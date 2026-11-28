@@ -420,13 +420,6 @@ fn render_store(text: &mut String, store: &Summary) {
         "behind the history (`serve` or `joedocs reindex` rebuilds it)"
     };
     let _ = writeln!(*text, "  index: {index}");
-    let stale = store.stale_index_files.len();
-    let index_files = if stale == 0 {
-        "up to date".to_owned()
-    } else {
-        format!("{stale} missing or out of date (`joedocs reindex` rewrites them)")
-    };
-    let _ = writeln!(*text, "  INDEX.md files: {index_files}");
     let _ = writeln!(
         *text,
         "  API keys: {} active, {} revoked",
@@ -635,12 +628,14 @@ mod tests {
                 history_head: None,
                 last_change: None,
                 index_current: false,
-                stale_index_files: vec!["p/INDEX.md".into()],
+                stale_index_files: Vec::new(),
             },
         };
         let mut out = Vec::new();
         render(&report, &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
+        // JD-84 D-01: INDEX.md is no longer maintained, so no line for it.
+        assert!(!text.contains("INDEX.md"), "{text}");
         for expected in [
             "JoeDocs 9.9.9 on box",
             "config file: none (built-in defaults)",
@@ -652,7 +647,6 @@ mod tests {
             "vault: /v (2.0 KiB, 2048 bytes, 3 files)",
             "history head: none (no commits yet)",
             "index: behind the history",
-            "INDEX.md files: 1 missing or out of date",
             "API keys: 0 active, 2 revoked",
             "admin tokens: 1 active, 0 revoked",
             "none (add one with `joedocs project add`)",

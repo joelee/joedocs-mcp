@@ -23,9 +23,6 @@ pub struct CheckReport {
     /// version does not know), as `<commit>: <why>`; `reindex` refuses
     /// them (JD-84 REQ-02).
     pub unknown_history: Vec<String>,
-    /// Projects' `INDEX.md` files that are missing or out of date,
-    /// vault-relative (`reindex` rewrites them).
-    pub stale_index_files: Vec<String>,
 }
 
 impl CheckReport {
@@ -36,7 +33,6 @@ impl CheckReport {
             + self.drifted.len()
             + self.unknown_files.len()
             + self.unknown_history.len()
-            + self.stale_index_files.len()
     }
 }
 
@@ -58,8 +54,8 @@ impl Store {
         let mut known = HashSet::new();
         for row in db::live_documents(&self.conn)? {
             if row.multifile {
-                // Never unknown, like a project's INDEX.md, even when
-                // index files are off and an old one is left in place.
+                // Never unknown, like a project's INDEX.md: one left from
+                // before 0.6.0 stays (JD-84 REQ-03).
                 known.insert(index_file::folder_index_path(&row));
                 for file in db::live_files(&self.conn, &row.id)? {
                     known.insert(super::files::vault_path(&row, &file.path));
@@ -82,7 +78,6 @@ impl Store {
                 .filter(|f| !known.contains(f) && !is_index_file(f, &projects))
                 .collect(),
             unknown_history,
-            stale_index_files: index_file::stale(&self.conn, &self.paths.home, &self.settings)?,
         })
     }
 }

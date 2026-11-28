@@ -178,7 +178,6 @@ impl Store {
     pub fn reindex(&mut self) -> Result<Reindexed, Error> {
         let Self {
             paths,
-            settings,
             conn,
             history,
             ..
@@ -231,7 +230,7 @@ impl Store {
         db::set_index_format(&tx)?;
         tx.commit()?;
 
-        index_file::refresh_all(conn, &paths.home, settings);
+        index_file::retire_all(conn, &paths.home);
         report.drifted = drifted(conn, &paths.home)?;
         Ok(report)
     }

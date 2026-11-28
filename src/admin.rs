@@ -905,15 +905,6 @@ pub(crate) fn report_check(
             writeln!(out, "  {commit}")?;
         }
     }
-    if !report.stale_index_files.is_empty() {
-        writeln!(
-            out,
-            "INDEX.md files that are missing or out of date (`joedocs reindex` rewrites them):"
-        )?;
-        for path in &report.stale_index_files {
-            writeln!(out, "  {path}")?;
-        }
-    }
     if report.problems() == 0 {
         writeln!(out, "No problems found.")?;
     }

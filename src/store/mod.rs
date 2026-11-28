@@ -347,8 +347,6 @@ pub struct Settings {
     pub default_status: String,
     /// Largest serialised document, in bytes.
     pub max_document_bytes: u64,
-    /// Whether each project folder gets a generated `INDEX.md`.
-    pub index_file: bool,
     /// Most live sub-files a multi-file document may hold.
     pub max_files: u64,
 }
@@ -363,7 +361,6 @@ impl Settings {
             default_type: config.documents.default_type.clone(),
             default_status: config.documents.default_status.clone(),
             max_document_bytes: config.server.max_document_bytes,
-            index_file: config.documents.index_file,
             max_files: u64::from(config.documents.max_files),
         }
     }

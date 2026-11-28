@@ -1384,9 +1384,11 @@ fn the_serve_command_runs_until_sigterm() {
         .output()
         .unwrap();
     assert!(added.status.success());
-    // serve rewrites a missing INDEX.md on start.
+    // serve marks an INDEX.md left from before 0.6.0 as no longer
+    // maintained on start (JD-84 REQ-03).
     let index = dir.path().join("vault/joedocs/INDEX.md");
-    std::fs::remove_file(&index).unwrap();
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
+    std::fs::write(&index, "old table\n").unwrap();
 
     let mut serve = Command::new(binary);
     env(&mut serve);
@@ -1404,7 +1406,12 @@ fn the_serve_command_runs_until_sigterm() {
         line.starts_with("JoeDocs MCP endpoint: http://127.0.0.1:"),
         "{line}"
     );
-    assert!(index.is_file(), "serve wrote INDEX.md before listening");
+    assert!(
+        std::fs::read_to_string(&index)
+            .unwrap()
+            .starts_with("# INDEX.md is no longer maintained"),
+        "serve retired INDEX.md before listening"
+    );
     let addr: std::net::SocketAddr = line
         .trim()
         .trim_start_matches("JoeDocs MCP endpoint: http://")

@@ -134,7 +134,7 @@
 │       ├── backup.rs       The consistent snapshot behind joedocs backup
 │       ├── summary.rs      Counts and state for joedocs status
 │       ├── check.rs        Drift report for joedocs check
-│       ├── index_file.rs   The generated INDEX.md of each project and multi-file document
+│       ├── index_file.rs   INDEX.md, no longer maintained: retires the files left in a vault
 │       ├── registry.rs     Projects and API keys
 │       ├── search.rs       Store::search
 │       ├── reindex.rs      Rebuilding the index from the history

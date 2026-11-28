@@ -339,12 +339,12 @@ fn local_browse(
     }
 }
 
-/// `joedocs serve`: catches the index up, refreshes the `INDEX.md` files,
+/// `joedocs serve`: catches the index up, retires any `INDEX.md` files,
 /// then serves until stopped.
 fn serve(loaded: &Loaded, ctx: &Context<'_>, out: &mut dyn Write) -> Result<(), Error> {
     let mut store = open_store(loaded, ctx)?;
     catch_up(&mut store)?;
-    store.refresh_index_files();
+    store.retire_index_files();
     mcp::run(
         store,
         loaded.config(),

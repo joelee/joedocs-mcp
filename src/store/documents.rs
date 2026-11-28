@@ -8,7 +8,7 @@ use rusqlite::Transaction;
 use sha2::{Digest as _, Sha256};
 
 use super::journal::Journal;
-use super::{Actor, Error, Settings, Store, begin_write, index_file};
+use super::{Actor, Error, Settings, Store, begin_write};
 use std::fmt::Write as _;
 
 use crate::db::{self, Connection, DocumentRow, FileChange, ListAcrossQuery, RevisionRow, Sort};
@@ -472,7 +472,6 @@ impl Store {
             files: &touched,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(changed)
     }
 
@@ -656,7 +655,6 @@ impl Store {
         let now = crate::clock::format_timestamp(at);
         let Self {
             paths,
-            settings,
             conn,
             history,
             ..
@@ -705,7 +703,6 @@ impl Store {
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         super::folders::clean_after_move(&paths.home, &row.path, None);
-        index_file::refresh(conn, &paths.home, settings, &row.project);
         Ok(Archived {
             id: row.id,
             revision: row.revision,
@@ -968,8 +965,7 @@ impl Store {
         if old_path != row.path {
             super::folders::clean_after_move(&paths.home, &old_path, Some(&row.path));
         }
-        index_file::refresh_document(conn, &paths.home, settings, &row);
-        let relinked = super::relink::refreshed(conn, &paths.home, settings, relinked);
+        let relinked = super::relink::refreshed(relinked);
         Ok((changed, relinked))
     }
 }

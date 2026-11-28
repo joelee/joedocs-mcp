@@ -4,7 +4,7 @@ use super::documents::{
     Action, Change, Changed, DocumentInfo, check_member, choose_path, finish, integrity, parse_id,
     revision_with_content, write_revision,
 };
-use super::{Actor, Error, Store, begin_write, index_file};
+use super::{Actor, Error, Store, begin_write};
 use crate::clock::format_timestamp;
 use crate::db;
 use crate::document::front_matter;
@@ -147,7 +147,6 @@ impl Store {
             files: &touched,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(changed)
     }
 }

@@ -133,7 +133,7 @@ pub fn resolve(
         sources.insert(cli_value.key.clone(), Source::Cli(cli_value.flag.clone()));
     }
 
-    let config = deserialize(&effective).map_err(|message| ConfigError::Invalid {
+    let mut config = deserialize(&effective).map_err(|message| ConfigError::Invalid {
         context: file
             .as_ref()
             .map(|path| format!(" in {}", path.display()))
@@ -150,6 +150,10 @@ pub fn resolve(
                 .unwrap_or(Source::Default),
             message: violation.message,
         })?;
+
+    config.documents.index_file_set = sources
+        .get("documents.index_file")
+        .is_some_and(|source| *source != Source::Default);
 
     Ok(Resolved {
         config,
@@ -573,13 +577,28 @@ mod tests {
         assert_eq!(resolved.config.documents.types, vec!["home", "plans"]);
     }
 
+    /// JD-84 REQ-04: `documents.index_file` is deprecated: still accepted
+    /// from a file or an override, and then reported as ignored.
     #[test]
-    fn index_file_is_on_by_default_and_a_boolean_override_turns_it_off() {
+    fn the_deprecated_index_file_key_is_accepted_with_a_warning() {
+        let warned = |resolved: &Resolved| {
+            resolved
+                .config
+                .warnings()
+                .iter()
+                .any(|w| w.key == "documents.index_file" && w.message.contains("ignored"))
+        };
         let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
-        assert!(resolved.config.documents.index_file);
+        assert!(!warned(&resolved), "unset: no warning");
         let env = MapEnv::new().with("MY_APP__DOCUMENTS__INDEX_FILE", "false");
         let resolved = resolve_with(&env, &MemFs::new()).unwrap();
-        assert!(!resolved.config.documents.index_file);
+        assert!(warned(&resolved), "set by its override");
+        let fs = MemFs::new().with("config.toml", "[documents]\nindex_file = true\n");
+        let resolved = resolve_with(&MapEnv::new(), &fs).unwrap();
+        assert!(
+            warned(&resolved),
+            "set in the file, even to the old default"
+        );
         let env = MapEnv::new().with("MY_APP__DOCUMENTS__INDEX_FILE", "no");
         let err = resolve_with(&env, &MemFs::new()).unwrap_err();
         assert!(

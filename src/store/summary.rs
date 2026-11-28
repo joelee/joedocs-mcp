@@ -1,6 +1,6 @@
 //! Counts and state of the store, for `joedocs status`.
 
-use super::{Error, Store, index_file};
+use super::{Error, Store};
 use crate::db;
 
 /// One project's document counts.
@@ -35,7 +35,9 @@ pub struct Summary {
     pub last_change: Option<String>,
     /// Whether the index matches the history (`serve` or `reindex` fixes it).
     pub index_current: bool,
-    /// Projects' `INDEX.md` files that are missing or out of date.
+    /// Deprecated, always empty: `INDEX.md` is no longer maintained (JD-84
+    /// D-01). Kept so the admin API's `GET /admin/v1/status` reply keeps
+    /// its fields until 1.0.
     pub stale_index_files: Vec<String>,
 }
 
@@ -68,7 +70,7 @@ impl Store {
             history_head: self.history.head()?,
             last_change: db::last_change_at(&self.conn)?,
             index_current: !self.needs_reindex()?,
-            stale_index_files: index_file::stale(&self.conn, &self.paths.home, &self.settings)?,
+            stale_index_files: Vec::new(),
         })
     }
 }

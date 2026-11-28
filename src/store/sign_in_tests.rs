@@ -740,7 +740,7 @@ fn reopening_keeps_real_users_locks_and_forgets_unknown_names() {
     fail_five_times(&mut fx, "alice");
     fail_five_times(&mut fx, "nobody");
     assert!(locked_now(&fx, "alice") && locked_now(&fx, "nobody"));
-    let reopened = super::reopen_with_index_file(&fx, false);
+    let reopened = super::reopen(&fx);
     fx.store = reopened;
     assert!(
         locked_now(&fx, "alice"),

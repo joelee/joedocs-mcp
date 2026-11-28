@@ -206,9 +206,15 @@ pub struct DocumentsConfig {
     pub default_type: String,
     /// Status used when a new document names none; must be in `statuses`.
     pub default_status: String,
-    /// Whether to write `INDEX.md`, a table of the live documents, in
-    /// each project folder.
+    /// Deprecated (JD-84 REQ-04): `INDEX.md` is no longer maintained, so
+    /// this has no effect. It is still accepted, with a warning, so an older
+    /// config file still starts the server; removed in 1.0.
     pub index_file: bool,
+    /// Whether a layer other than the defaults set [`Self::index_file`],
+    /// which [`Config::warnings`] then reports. Set by the resolver, never
+    /// read from or written to a file.
+    #[serde(skip)]
+    pub index_file_set: bool,
     /// Most live sub-files a multi-file document may hold, besides its main
     /// file.
     pub max_files: u32,
@@ -264,6 +270,7 @@ impl Default for DocumentsConfig {
             default_type: "home".to_owned(),
             default_status: "draft".to_owned(),
             index_file: true,
+            index_file_set: false,
             max_files: 500,
             closed_statuses: owned(&DEFAULT_CLOSED_STATUSES),
         }

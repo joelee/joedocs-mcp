@@ -68,6 +68,6 @@ The full procedure, with notes for each version: <https://github.com/joelee/joed
 ## Troubleshooting
 
 - **The service does not answer:** `joedocs status` (health and unit state), then the service logs. `serve` refuses to start when it cannot bind `server.bind`.
-- **`check` reports drift:** read each problem; `joedocs reindex` fixes an index behind the history and rewrites `INDEX.md` files. Files changed by hand need the operator's decision.
+- **`check` reports drift:** read each problem; `joedocs reindex` fixes an index behind the history. Files changed by hand need the operator's decision.
 - **A client gets `unauthorized`:** its key may be revoked or rotated; check `joedocs key list` and ask the operator.
 - **Disk space:** `joedocs status` shows the vault, database and history sizes.

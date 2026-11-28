@@ -32,7 +32,7 @@ flowchart LR
 | Module | Responsibility |
 | --- | --- |
 | `main.rs` | Parse args, build the real `Context`, load config, start logging, run, map errors to exit codes. |
-| `lib.rs` | `load`, `execute`, `open_store` and `catch_up` (the rebuild `serve` runs on start, followed by rewriting each project's `INDEX.md`), the `Error` type, exit codes. |
+| `lib.rs` | `load`, `execute`, `open_store` and `catch_up` (the rebuild `serve` runs on start, followed by retiring any `INDEX.md` left in the vault), the `Error` type, exit codes. |
 | `cli` | `clap` definitions and conversion of flags to config values. |
 | `config` | Schema and defaults (`mod.rs`), resolution (`resolve.rs`), rule checks (`validate.rs`), diagnostics (`show.rs`). |
 | `env` | `Env` trait, `ProcessEnv` (process environment over `.env`), `MapEnv` (tests). |
@@ -41,7 +41,7 @@ flowchart LR
 | `app_id` | Application name and the environment prefix derived from it. |
 | `clock` | `Clock` trait, `SystemClock`, `FixedClock` (tests), RFC 3339 formatting. |
 | `document` | Pure domain rules: slugs, project keys, `DocumentId`, titles and file stems, front matter classes, parsing, serialising and change rules. |
-| `store` | Document use cases (create, get, update, edit, append, rename, move, change front matter, restore a revision, archive and unarchive, list, search, history, diff), projects and API keys, the write lock, the integrity guard, the undo journal for vault files, the file → history → database ordering, each project's generated `INDEX.md` (`index_file.rs`), `reindex` and `check`, the backup snapshot (taken under the write lock), admin tokens with their TOTP logins, lockout and sessions, and users (`users.rs`, `sign_in.rs`, `throttle.rs`): user administration, sign-in in phases, TOTP setup, device credentials, user sessions and the per-name sign-in lock (real users' counts in the database by user ID, other names' in memory under a keyed hash). The store never sees a password: callers pass in a PHC string or the verifier's answer. |
+| `store` | Document use cases (create, get, update, edit, append, rename, move, change front matter, restore a revision, archive and unarchive, list, search, history, diff), projects and API keys, the write lock, the integrity guard, the undo journal for vault files, the file → history → database ordering, the retirement of `INDEX.md` files left from older releases (`index_file.rs`), `reindex` and `check`, the backup snapshot (taken under the write lock), admin tokens with their TOTP logins, lockout and sessions, and users (`users.rs`, `sign_in.rs`, `throttle.rs`): user administration, sign-in in phases, TOTP setup, device credentials, user sessions and the per-name sign-in lock (real users' counts in the database by user ID, other names' in memory under a keyed hash). The store never sees a password: callers pass in a PHC string or the verifier's answer. |
 | `db` | SQLite connection setup, embedded migrations, and queries as free functions over a connection, including the search index (`doc_fields`, `doc_fts`). |
 | `history` | `History` trait and `GitCli`, with the git directory outside the vault: commit, show, log and diff. |
 | `auth` | API key generation, parsing, hashing and verification; `Permission` and `Grant`; `RandomSource`; the prefixes of every credential (`jd_`, `jda_`, `jds_`, `jdw_`, `jdd_`, `jdu_`, `jdv_`, `jdt_`). |
@@ -162,7 +162,7 @@ A rename with `rewrite_links` (`Store::rename_with`, in `store/relink.rs`) finds
 
 Every change other than create and archive goes through one path (`Store::revise`): it reads the verified file, lets the operation change a draft of the title, type, status, other front matter and body, then writes the result, moving the file if the title or type changed. Rename, move, update, edit, append, front matter changes and restore differ only in how they change the draft.
 
-After the database commit, still holding the write lock, the change rewrites its project's `INDEX.md` (when `documents.index_file` is on), and so do `project add`, `reindex` and the start of `serve`. The file is generated from the database, written to a temporary file and renamed into place, and skipped when its content would not change. A failure only logs a warning, since the document change is already committed. A change to a multi-file document also rewrites the `INDEX.md` in its folder the same way. `INDEX.md` never enters the history: the store adds `/*/INDEX.md` and `/*/*/*/INDEX.md` to the history's `info/exclude`.
+Until 0.5.7 every change also rewrote its project's `INDEX.md`, a generated table of documents. 0.6.0 stopped maintaining it: `serve` at start and `reindex` replace each `INDEX.md` left at a reserved path with a notice, once, through a temporary file renamed into place, and never create one (`store/index_file.rs`). A failure only logs a warning. The history still ignores them: the store adds `/*/INDEX.md` and `/*/*/*/INDEX.md` to its `info/exclude`.
 
 ## Search
 

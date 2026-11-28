@@ -38,9 +38,6 @@ statuses = ["draft", "review", "approved", "rejected", "superseded", "done", "pa
 # Type and status used when a new document names none.
 default_type = "home"
 default_status = "draft"
-# Write INDEX.md, a table of the live documents sorted by ID, in each project
-# folder. When false, existing INDEX.md files are left in place.
-index_file = true
 # Most live sub-files a multi-file document may hold, besides its main file.
 max_files = 500
 # Closed work: the statuses the web interface's Board hides unless asked.

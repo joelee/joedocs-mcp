@@ -415,7 +415,6 @@ impl Store {
         let now = crate::clock::format_timestamp(at);
         let Self {
             paths,
-            settings,
             conn,
             history,
             ..
@@ -464,7 +463,6 @@ impl Store {
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         remove_empty_dirs(&paths.home, &row, &vault);
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(ArchivedFile {
             id: row.id,
             revision: row.revision,
@@ -569,7 +567,6 @@ impl Store {
         for vault in &removed {
             remove_empty_dirs(&paths.home, &row, vault);
         }
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(Changed {
             id: row.id.clone(),
             revision: row.revision,

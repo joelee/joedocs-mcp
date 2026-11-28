@@ -15,7 +15,16 @@ fn example_config_parses_and_matches_defaults() {
         "config.example.toml must list every key with its default value"
     );
 
-    let defaults = toml::Table::try_from(Config::default()).unwrap();
+    let mut defaults = toml::Table::try_from(Config::default()).unwrap();
+    // The one exception: `documents.index_file` is deprecated (JD-84
+    // REQ-04). It is still accepted, with a warning, so the example no
+    // longer lists it.
+    defaults
+        .get_mut("documents")
+        .and_then(toml::Value::as_table_mut)
+        .unwrap()
+        .remove("index_file")
+        .unwrap();
     let example: toml::Table = toml::from_str(&text).unwrap();
     assert_eq!(
         example, defaults,
