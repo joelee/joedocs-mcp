@@ -349,6 +349,7 @@ pre.token { background: var(--surface); white-space: pre-wrap; overflow-wrap: an
 .star-toggle { background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); font-size: 1.5rem; line-height: 1; padding: var(--space-1); min-width: 2.25rem; min-height: 2.25rem; cursor: pointer; }
 .star-toggle:hover, .star-toggle:focus-visible { border-color: var(--border); color: var(--text); }
 .star-toggle[aria-pressed="true"] { color: var(--warn); }
+.star-mark { color: var(--warn); }
 
 /* Maintenance */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4); margin-bottom: var(--space-4); }

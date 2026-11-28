@@ -233,6 +233,9 @@ pub struct ListAcross {
     pub doc_types: Vec<String>,
     /// Only these statuses; every status when empty.
     pub statuses: Vec<String>,
+    /// Only the documents a user put a mark on, as `(user ID, mark)`: the
+    /// web interface's starred filter (JD-84). `None` for MCP.
+    pub marked: Option<(String, String)>,
     /// Order. Ties break by project, then number.
     pub sort: Sort,
     /// 1-based position of the first item.
@@ -773,6 +776,7 @@ impl Store {
                 .cloned()
                 .collect(),
             statuses: request.status.iter().cloned().collect(),
+            marked: None,
             sort: request.sort,
             start: request.start,
             limit: request.limit,
@@ -824,6 +828,10 @@ impl Store {
                 project_ids: &project_ids,
                 doc_types: &doc_types,
                 statuses: &statuses,
+                marked: request
+                    .marked
+                    .as_ref()
+                    .map(|(user, mark)| (user.as_str(), mark.as_str())),
                 sort: request.sort,
                 offset,
                 limit: request.limit,

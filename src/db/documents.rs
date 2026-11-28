@@ -303,6 +303,7 @@ pub fn list_documents(
             project_ids: &[query.project_id],
             doc_types: query.doc_type.as_slice(),
             statuses: query.status.as_slice(),
+            marked: None,
             sort: query.sort,
             offset: query.offset,
             limit: query.limit,
@@ -319,6 +320,9 @@ pub struct ListAcrossQuery<'a> {
     pub doc_types: &'a [&'a str],
     /// Only these statuses; every status when empty.
     pub statuses: &'a [&'a str],
+    /// Only the documents this user put this mark on, as `(user ID,
+    /// mark)` (the web interface's starred filter, JD-84).
+    pub marked: Option<(&'a str, &'a str)>,
     /// Order.
     pub sort: Sort,
     /// Rows to skip.
@@ -352,6 +356,13 @@ pub fn list_documents_across(
             let _ = write!(filter, " AND {column} IN ({})", marks(wanted.len()));
             values.extend(wanted.iter().map(|v| SqlValue::Text((*v).to_owned())));
         }
+    }
+    if let Some((user_id, mark)) = query.marked {
+        filter.push_str(
+            " AND d.id IN (SELECT document_id FROM user_marks WHERE user_id = ? AND mark = ?)",
+        );
+        values.push(SqlValue::Text(user_id.to_owned()));
+        values.push(SqlValue::Text(mark.to_owned()));
     }
     let total = conn.query_row(
         &format!("SELECT count(*) FROM documents d {filter}"),

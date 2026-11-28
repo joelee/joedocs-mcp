@@ -7798,3 +7798,94 @@ async fn an_admin_token_session_cannot_star() -> TestResult<()> {
     );
     server.stop().await
 }
+
+/// JD-84 REQ-12: `starred=1` lists the user's starred documents, with the
+/// switch, its chip and a ★ on starred rows; for an admin token's session
+/// the switch is not there and the key is refused.
+#[tokio::test]
+async fn the_documents_page_filters_to_the_users_stars() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for id in ["JD-1", "JD-3"] {
+        let starred = server
+            .post_form(
+                &format!("/admin/documents/{id}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(starred.status, 303, "{}", starred.body);
+    }
+    let all = server.get("/admin/documents", Some(&alice)).await?;
+    assert_eq!(all.status, 200, "{}", all.body);
+    assert!(
+        all.body.contains(
+            "<input type=\"checkbox\" role=\"switch\" name=\"starred\" value=\"1\" id=\"df-starred\">"
+        ),
+        "{}",
+        all.body
+    );
+    assert_eq!(
+        all.body.matches("class=\"star-mark\"").count(),
+        2,
+        "{}",
+        all.body
+    );
+    assert!(
+        all.body
+            .contains("<span class=\"visually-hidden\">Starred</span>")
+    );
+
+    let starred = server
+        .get("/admin/documents?starred=1", Some(&alice))
+        .await?;
+    assert_eq!(starred.status, 200, "{}", starred.body);
+    assert_eq!(
+        listed_ids(&starred.body),
+        ["JD-3", "JD-1"],
+        "{}",
+        starred.body
+    );
+    assert!(
+        starred.body.contains("id=\"df-starred\" checked"),
+        "{}",
+        starred.body
+    );
+    // With other filters, and paged: the address keeps `starred=1`.
+    let paged = server
+        .get("/admin/documents?starred=1&limit=1", Some(&alice))
+        .await?;
+    assert_eq!(listed_ids(&paged.body).len(), 1);
+    assert!(
+        paged
+            .body
+            .contains("href=\"/admin/documents?starred=1&#38;start=2&#38;limit=1\""),
+        "{}",
+        paged.body
+    );
+    let refused = server
+        .get("/admin/documents?starred=2", Some(&alice))
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+
+    // Bob starred nothing.
+    let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let none = server.get("/admin/documents?starred=1", Some(&bob)).await?;
+    assert_eq!(
+        listed_ids(&none.body),
+        Vec::<String>::new(),
+        "{}",
+        none.body
+    );
+
+    // An admin token's session: no switch, and the key is unknown.
+    let token = server.login().await?;
+    let page = server.get("/admin/documents", Some(&token)).await?;
+    assert!(!page.body.contains("df-starred"), "{}", page.body);
+    let refused = server
+        .get("/admin/documents?starred=1", Some(&token))
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
