@@ -29,6 +29,50 @@ const REVISION: &str = "JoeDocs-Revision";
 const ACTION: &str = "JoeDocs-Action";
 const CLIENT: &str = "JoeDocs-Client";
 
+/// What every trailer of ours starts with.
+const TRAILER_PREFIX: &str = "JoeDocs-";
+
+/// The `JoeDocs-` trailers this version reads. No release has written
+/// another, so any other one comes from a newer release (JD-84 REQ-02).
+const KNOWN_TRAILERS: [&str; 11] = [
+    DOCUMENT,
+    REVISION,
+    ACTION,
+    CLIENT,
+    FILE_TRAILER,
+    FILE_FROM_TRAILER,
+    TARGET_DOCUMENT,
+    TARGET_FILE,
+    TARGET_REVISION,
+    RELINKED_TRAILER,
+    RELINKED_FILE_TRAILER,
+];
+
+/// Why `commit` was written by a newer release, if it was: a `JoeDocs-`
+/// trailer or a `JoeDocs-Action` value this version does not know.
+/// Trailers of other tools (`Co-Authored-By`) are not ours.
+pub(super) fn newer_history(commit: &Logged) -> Option<String> {
+    let version = env!("CARGO_PKG_VERSION");
+    for (key, value) in &commit.trailers {
+        let ours = key
+            .get(..TRAILER_PREFIX.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(TRAILER_PREFIX));
+        if ours && !KNOWN_TRAILERS.contains(&key.as_str()) {
+            return Some(format!(
+                "the trailer {key} is not known to JoeDocs {version}, so a newer JoeDocs wrote it: \
+                 use a newer JoeDocs, or restore a backup"
+            ));
+        }
+        if key == ACTION && Action::from_name(value).is_none() {
+            return Some(format!(
+                "the action {value} is not known to JoeDocs {version}, so a newer JoeDocs wrote it: \
+                 use a newer JoeDocs, or restore a backup"
+            ));
+        }
+    }
+    None
+}
+
 /// What [`Store::reindex`] rebuilt.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Reindexed {
@@ -145,6 +189,9 @@ impl Store {
         let mut replays: IndexMap<String, Replay> = IndexMap::new();
         let mut created = 0;
         for commit in history.log()? {
+            if let Some(why) = newer_history(&commit) {
+                return Err(bad(&commit.id, why));
+            }
             if commit.trailer(DOCUMENT).is_some() {
                 replay(&mut replays, &commit, &mut created)?;
             } else {

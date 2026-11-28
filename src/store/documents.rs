@@ -275,6 +275,33 @@ pub(super) enum Action {
 }
 
 impl Action {
+    /// Every action, so a value can be looked up.
+    const ALL: [Self; 17] = [
+        Self::Create,
+        Self::Update,
+        Self::Rename,
+        Self::FrontMatter,
+        Self::Archive,
+        Self::Move,
+        Self::Edit,
+        Self::Append,
+        Self::Restore,
+        Self::Unarchive,
+        Self::CreateFile,
+        Self::WriteFiles,
+        Self::ArchiveFile,
+        Self::Convert,
+        Self::MoveFile,
+        Self::RestoreFile,
+        Self::Relink,
+    ];
+
+    /// The action whose trailer value is `name`; no release has written
+    /// another (JD-84 REQ-02).
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.name() == name)
+    }
+
     /// The trailer value; `archive` is the only one without content.
     pub(super) fn name(self) -> &'static str {
         match self {

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
-use super::reindex::drifted;
+use super::reindex::{drifted, newer_history};
 use super::{Error, Store, index_file};
 use crate::db;
 
@@ -19,6 +19,10 @@ pub struct CheckReport {
     pub drifted: Vec<(String, String)>,
     /// Vault files that belong to no live document, vault-relative.
     pub unknown_files: Vec<String>,
+    /// History commits a newer release wrote (a trailer or action this
+    /// version does not know), as `<commit>: <why>`; `reindex` refuses
+    /// them (JD-84 REQ-02).
+    pub unknown_history: Vec<String>,
     /// Projects' `INDEX.md` files that are missing or out of date,
     /// vault-relative (`reindex` rewrites them).
     pub stale_index_files: Vec<String>,
@@ -31,6 +35,7 @@ impl CheckReport {
         usize::from(self.index_behind)
             + self.drifted.len()
             + self.unknown_files.len()
+            + self.unknown_history.len()
             + self.stale_index_files.len()
     }
 }
@@ -44,6 +49,12 @@ impl Store {
     pub fn check(&self) -> Result<CheckReport, Error> {
         let index_behind = self.needs_reindex()?;
         let drifted = drifted(&self.conn, &self.paths.home)?;
+        let unknown_history = self
+            .history
+            .log()?
+            .iter()
+            .filter_map(|commit| newer_history(commit).map(|why| format!("{}: {why}", commit.id)))
+            .collect();
         let mut known = HashSet::new();
         for row in db::live_documents(&self.conn)? {
             if row.multifile {
@@ -70,6 +81,7 @@ impl Store {
                 .into_iter()
                 .filter(|f| !known.contains(f) && !is_index_file(f, &projects))
                 .collect(),
+            unknown_history,
             stale_index_files: index_file::stale(&self.conn, &self.paths.home, &self.settings)?,
         })
     }

@@ -346,6 +346,65 @@ fn a_history_that_cannot_be_replayed_leaves_the_index_alone() {
     }
 }
 
+/// JD-84 REQ-02: a history written by a newer release, with a trailer or
+/// an action this version does not know, is refused, never rebuilt without
+/// what it skipped; `check` reports the same commits.
+#[test]
+fn a_history_from_a_newer_joedocs_is_refused() {
+    let cases = [
+        (
+            "x\n\nJoeDocs-Document: JD-1\nJoeDocs-Revision: 4\nJoeDocs-Action: update\nJoeDocs-Future: x\n",
+            "the trailer JoeDocs-Future",
+        ),
+        (
+            "x\n\nJoeDocs-Document: JD-1\nJoeDocs-Revision: 4\nJoeDocs-Action: teleport\n",
+            "the action teleport",
+        ),
+        // A commit naming no document is no longer skipped when it carries
+        // a JoeDocs trailer: a later release may write such commits.
+        (
+            "x\n\nJoeDocs-Project: joedocs\n",
+            "the trailer JoeDocs-Project",
+        ),
+    ];
+    for (message, expected) in cases {
+        let dir = TempDir::new().unwrap();
+        let mut store = open(dir.path()).unwrap();
+        populate(&mut store).unwrap();
+        let before = snapshot(dir.path()).unwrap();
+        commit_raw(dir.path(), message).unwrap();
+        let err = store.reindex().unwrap_err();
+        assert!(matches!(err, Error::Rebuild { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains(expected), "{expected}: {text}");
+        assert!(
+            text.contains("use a newer JoeDocs, or restore a backup"),
+            "{text}"
+        );
+        assert_eq!(snapshot(dir.path()).unwrap(), before, "{expected}");
+
+        let report = store.check().unwrap();
+        assert_eq!(report.unknown_history.len(), 1, "{report:?}");
+        assert!(report.unknown_history[0].contains(expected), "{report:?}");
+        assert!(report.problems() >= 1);
+    }
+}
+
+#[test]
+fn trailers_of_other_tools_are_not_refused() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    commit_raw(
+        dir.path(),
+        "by hand\n\nCo-Authored-By: someone <a@example.com>\n",
+    )
+    .unwrap();
+    let report = store.reindex().unwrap();
+    assert_eq!(report.skipped_commits, 1);
+    assert_eq!(store.check().unwrap().unknown_history, Vec::<String>::new());
+}
+
 fn create(store: &mut Store, title: &str, content: &str, multifile: bool) -> TestResult<String> {
     Ok(store
         .create(

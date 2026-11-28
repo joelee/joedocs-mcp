@@ -896,6 +896,15 @@ pub(crate) fn report_check(
             writeln!(out, "  {path}")?;
         }
     }
+    if !report.unknown_history.is_empty() {
+        writeln!(
+            out,
+            "History commits written by a newer JoeDocs (`reindex` refuses them: use a newer JoeDocs, or restore a backup):"
+        )?;
+        for commit in &report.unknown_history {
+            writeln!(out, "  {commit}")?;
+        }
+    }
     if !report.stale_index_files.is_empty() {
         writeln!(
             out,
