@@ -24,6 +24,7 @@ Design rules for the admin web interface (`src/web/`, `templates/`). Plans and c
 
 - **No build step, no framework:** hand-written HTML templates, `app.css` and plain JavaScript files, served as cached assets.
 - **No inline script or style** (the Content-Security-Policy). Behaviour is event listeners in the bundled scripts; positions that move are set through the CSSOM.
+- **Menus are popovers** (`popover`, opened by a `popovertarget` button): they close on a click outside them, on Escape and once an item is chosen, and give focus back to their button. A `<details>` that stays open until clicked again is not a menu (JD-84).
 - **Native, labelled controls underneath every part** (checkboxes, radio buttons, selects, buttons), each with an `id` and a `<label for>`, so names and states come from the browser.
 - **Both themes** through the `light-dark()` design tokens at the top of `app.css`, with at least 4.5:1 contrast in each.
 - **Phone width:** every page is usable at 390 px wide with no sideways scroll; popovers become bottom sheets on narrow screens.

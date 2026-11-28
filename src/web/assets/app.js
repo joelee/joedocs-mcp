@@ -362,6 +362,60 @@
     }
   });
 
+  // Popover menus (`[data-menu]`, JD-84): the button that opens one
+  // (`popovertarget`) toggles it, and the browser closes it on a click
+  // outside it or Escape and gives focus back. Here it opens below its
+  // button, inside the window, with focus on its first item; the arrow
+  // keys move between items, and choosing one closes it.
+  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem]")];
+  const placeMenu = (menu) => {
+    const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
+    if (!opener) {
+      return;
+    }
+    const r = opener.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8));
+    const down = r.bottom + 6;
+    const top =
+      down + menu.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - menu.offsetHeight - 6) : down;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  };
+  document.addEventListener(
+    "toggle",
+    (event) => {
+      const menu = event.target;
+      if (!(menu instanceof HTMLElement) || !menu.matches("[data-menu]")) {
+        return;
+      }
+      if (event.newState === "open") {
+        placeMenu(menu);
+        menuItems(menu)[0]?.focus();
+      }
+    },
+    true,
+  );
+  document.addEventListener("keydown", (event) => {
+    const menu = event.target instanceof Element ? event.target.closest("[data-menu]") : null;
+    if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      return;
+    }
+    const items = menuItems(menu);
+    const at = items.indexOf(document.activeElement);
+    const next = {
+      ArrowDown: (at + 1) % items.length,
+      ArrowUp: (at - 1 + items.length) % items.length,
+      Home: 0,
+      End: items.length - 1,
+    }[event.key];
+    event.preventDefault();
+    items[next]?.focus();
+  });
+  document.addEventListener("click", (event) => {
+    const item = event.target instanceof Element ? event.target.closest("[data-menu] [role=menuitem]") : null;
+    item?.closest("[data-menu]")?.hidePopover();
+  });
+
   // Mermaid diagrams: the server sends each as its source in a
   // `.diagram.mermaid` block; Pele draws it beside the source, with links
   // and images off. If it cannot draw, the source stays shown with the

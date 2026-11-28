@@ -961,6 +961,56 @@ async fn the_library_lists_filters_sorts_and_pages_documents() -> TestResult<()>
     server.stop().await
 }
 
+/// JD-84 REQ-05, REQ-06: the Actions menu is a popover opened from the
+/// breadcrumb's line, and on a file of a multi-file document the
+/// breadcrumb's ID opens the main file.
+#[tokio::test]
+async fn the_actions_menu_is_a_popover_and_the_crumb_links_the_main_file() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let main = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert_eq!(main.status, 200, "{}", main.body);
+    assert!(
+        !main.body.contains("<details class=\"actions-menu\">"),
+        "{}",
+        main.body
+    );
+    let line = main
+        .body
+        .split("<div class=\"doc-crumbline\">")
+        .nth(1)
+        .and_then(|rest| rest.split("</div>").next())
+        .ok_or("no crumb line")?;
+    assert!(line.contains("popovertarget=\"doc-actions\""), "{line}");
+    assert!(line.contains("aria-haspopup=\"menu\""), "{line}");
+    assert!(
+        main.body
+            .contains("id=\"doc-actions\" popover role=\"menu\" aria-label=\"Document actions\""),
+        "{}",
+        main.body
+    );
+    assert!(
+        main.body
+            .contains("role=\"menuitem\" commandfor=\"archive-dialog\""),
+        "{}",
+        main.body
+    );
+    // On the main file the ID is not a link.
+    assert!(line.contains("/ <code>JD-3</code>"), "{line}");
+
+    let file = server
+        .get("/admin/documents/JD-3?file=items%2Fone", Some(&cookie))
+        .await?;
+    assert_eq!(file.status, 200, "{}", file.body);
+    assert!(
+        file.body
+            .contains("<a href=\"/admin/documents/JD-3\"><code>JD-3</code></a> / items/one"),
+        "{}",
+        file.body
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_document_view_renders_files_revisions_and_properties() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;

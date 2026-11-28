@@ -3,7 +3,10 @@
 {% block content %}
 <div class="doc-page" data-doc-page{% if let Some(stream) = live %} data-live="{{ stream }}" data-revision="{{ fetched.document.revision }}"{% endif %}>
 <div class="page-head doc-head">
-  <p class="crumbs"><a href="/admin/documents?project={{ fetched.document.project }}">{{ fetched.document.project }}</a> / <code>{{ fetched.document.id }}</code>{% if let Some(file) = file %} / {{ file }}{% endif %}</p>
+  <div class="doc-crumbline">
+    <p class="crumbs"><a href="/admin/documents?project={{ fetched.document.project }}">{{ fetched.document.project }}</a> / {% if let Some(file) = file %}<a href="/admin/documents/{{ fetched.document.id }}"><code>{{ fetched.document.id }}</code></a> / {{ file }}{% else %}<code>{{ fetched.document.id }}</code>{% endif %}</p>
+    {% if !menu.is_empty() %}<button type="button" class="secondary doc-actions" id="doc-actions-button" popovertarget="doc-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>{% endif %}
+  </div>
   <h1>{{ facts.title }}</h1>
   <p class="doc-meta">
     <span class="badge badge-status-{{ facts.status }}">{{ facts.status }}</span>
@@ -14,14 +17,11 @@
   {% if facts.current %}<p class="hint" data-facts="current">The title and status shown are the document's current ones: a file of a multi-file document does not record them.</p>{% endif %}
   {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
   {% if !menu.is_empty() %}
-  <details class="actions-menu">
-    <summary>Actions</summary>
-    <div class="menu">
-      {% if menu.offer == Offer::Convert %}<button type="button" class="secondary" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
-      {% if menu.offer == Offer::Move %}<button type="button" class="secondary" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
-      {% if menu.archive %}<button type="button" class="danger" commandfor="archive-dialog" command="show-modal">Archive document</button>{% endif %}
-    </div>
-  </details>
+  <div class="pop-menu" id="doc-actions" popover role="menu" aria-label="Document actions" data-menu>
+    {% if menu.offer == Offer::Convert %}<button type="button" role="menuitem" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
+    {% if menu.offer == Offer::Move %}<button type="button" role="menuitem" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
+    {% if menu.archive %}<button type="button" role="menuitem" commandfor="archive-dialog" command="show-modal" class="menu-danger">Archive document</button>{% endif %}
+  </div>
   {% if menu.archive %}
   <dialog id="archive-dialog" aria-labelledby="archive-heading">
     <form method="post" action="/admin/documents/{{ fetched.document.id }}/archive" class="stack" data-busy="Archiving…">
