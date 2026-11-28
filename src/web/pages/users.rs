@@ -136,7 +136,7 @@ impl UserAction {
 }
 
 /// `403 user_required`: an admin token's session on a page only users use.
-fn user_required() -> WebError {
+pub(crate) fn user_required() -> WebError {
     WebError::new(
         StatusCode::FORBIDDEN,
         "user_required",

@@ -46,6 +46,7 @@
 //! | `GET /admin/documents/{id}/diff` | `admin:documents.diff` |
 //! | `GET /admin/documents/{id}/download` | `admin:documents.get` |
 //! | `GET /admin/documents/{id}/print` | `admin:documents.get` |
+//! | `POST /admin/documents/{id}/star` | `admin:web.star`, only when refused |
 //! | `GET /admin/documents/{id}/stream` | `admin:documents.stream` |
 //! | `GET /admin/diagrams/{key}.svg` | `admin:web.diagram` |
 //! | `GET /admin/search` | `admin:documents.search` |
@@ -248,6 +249,9 @@ pub(crate) enum Route {
     ArchiveList,
     ArchiveRestore(String),
     DocumentConvert(String),
+    /// `POST /admin/documents/{id}/star` (JD-84): never audited when it
+    /// succeeds, as a star is private to its user.
+    Star(String),
     DocumentArchive(String),
     FileMove(String),
     FileRestore(String),
@@ -340,6 +344,7 @@ impl Route {
                 let id = percent_decode(id);
                 match *action {
                     "convert" => Self::DocumentConvert(id),
+                    "star" => Self::Star(id),
                     "archive" => Self::DocumentArchive(id),
                     "move-file" => Self::FileMove(id),
                     "restore-file" => Self::FileRestore(id),
@@ -400,6 +405,7 @@ impl Route {
             Self::ArchiveList => "admin:archive.list",
             Self::ArchiveRestore(_) => "admin:archive.restore",
             Self::DocumentConvert(_) => "admin:document.convert",
+            Self::Star(_) => "admin:web.star",
             Self::DocumentArchive(_) => "admin:document.archive",
             Self::FileMove(_) => "admin:document.move_file",
             Self::FileRestore(_) => "admin:document.restore_file",
@@ -768,7 +774,12 @@ async fn run(
             Ok(_) => "ok",
             Err(error) => error.code,
         };
-        write_audit(&store, who.as_ref(), route.operation(), outcome);
+        // A star is visible to its user only (JD-83 Q-01), and every admin
+        // reads the audit log, so a star that was set is not written there
+        // (JD-84 D-04). A refused request still is: it names no document.
+        if !(matches!(route, Route::Star(_)) && outcome == "ok") {
+            write_audit(&store, who.as_ref(), route.operation(), outcome);
+        }
         result.unwrap_or_else(WebError::into_response)
     });
     let response = match task.await {

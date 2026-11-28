@@ -4371,11 +4371,21 @@ async fn switching_token_login_off_hides_and_refuses_the_token_form_and_its_sess
 /// Takes `alice` through her first sign-in on the web; returns her session
 /// cookie, the CSRF token of her pages, and her TOTP secret.
 async fn signed_in_user(server: &Server, initial: &str) -> TestResult<(String, String, Vec<u8>)> {
+    signed_in_as(server, "alice", initial).await
+}
+
+/// Takes `name` through their first sign-in on the web, as
+/// [`signed_in_user`] does for `alice`.
+async fn signed_in_as(
+    server: &Server,
+    name: &str,
+    initial: &str,
+) -> TestResult<(String, String, Vec<u8>)> {
     let signed = server
         .post_public(
             "/admin/sign-in",
             None,
-            &[("user", "alice"), ("password", initial)],
+            &[("user", name), ("password", initial)],
         )
         .await?;
     let ticket = set_cookie(&signed, "joedocs_setup").ok_or("no setup cookie")?;
@@ -7624,6 +7634,165 @@ async fn documents_have_the_boards_filters_bar_and_view_menu() -> TestResult<()>
     let refused = get("?project=nope").await?;
     assert!(
         refused.body.contains("Reset the Documents view"),
+        "{}",
+        refused.body
+    );
+    server.stop().await
+}
+
+// --- Stars (JD-84 STEP-08) ---------------------------------------------------
+
+/// The web fixture's documents, and users `alice` and `bob`; returns their
+/// one-time passwords.
+async fn start_with_two_users() -> TestResult<(Server, String, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            fixture(store)?;
+            for name in ["alice", "bob"] {
+                let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+                let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+                store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
+                if let Ok(mut slot) = keep.lock() {
+                    slot.push(password.expose_secret().to_owned());
+                }
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let passwords = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let [alice, bob]: [String; 2] = passwords.try_into().map_err(|_| "two passwords")?;
+    Ok((server, alice, bob))
+}
+
+/// Whether `page` shows the star toggle, and pressed.
+fn star_state(page: &Reply) -> Option<bool> {
+    let at = page.body.find("class=\"star-toggle\"")?;
+    let rest = &page.body[at..];
+    Some(rest.split('>').next()?.contains("aria-pressed=\"true\""))
+}
+
+#[tokio::test]
+async fn a_user_stars_a_document_privately() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = start_with_two_users().await?;
+    let (alice, alice_csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(star_state(&page), Some(false), "{}", page.body);
+    assert!(page.body.contains("aria-label=\"Star this document\""));
+    let audited = server.audit()?.len();
+
+    // Without the CSRF token: refused.
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            None,
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let starred = server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            Some(&alice_csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(starred.status, 303, "{}", starred.body);
+    assert_eq!(starred.header("location"), Some("/admin/documents/JD-1"));
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(star_state(&page), Some(true), "{}", page.body);
+    assert!(page.body.contains("aria-label=\"Unstar this document\""));
+    // A star is never in the audit log (D-04): only the refusal and the
+    // page views were written.
+    let rows = server.audit()?;
+    assert!(
+        rows[audited..]
+            .iter()
+            .all(|(tool, _, outcome)| tool != "admin:documents.star" || outcome != "ok"),
+        "{rows:?}"
+    );
+    // Nor in the document: its front matter and history are unchanged.
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    let text = source
+        .body
+        .split("<pre class=\"source\"><code>")
+        .nth(1)
+        .and_then(|rest| rest.split("</code></pre>").next())
+        .ok_or("no source")?;
+    assert!(!text.contains("starred"), "{text}");
+
+    // htmx gets the toggle back, not a redirect.
+    let unstar = server
+        .send(
+            "POST",
+            "/admin/documents/JD-1/star",
+            &format!(
+                "Cookie: {alice}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\ncontent-type: application/x-www-form-urlencoded\r\n",
+                server.origin()
+            ),
+            &form(&[("starred", "0"), ("csrf", &alice_csrf)]),
+        )
+        .await?;
+    assert_eq!(unstar.status, 200, "{}", unstar.body);
+    assert!(
+        unstar.body.starts_with("<form class=\"star-form\""),
+        "{}",
+        unstar.body
+    );
+    assert_eq!(star_state(&unstar), Some(false), "{}", unstar.body);
+    server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            Some(&alice_csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+
+    // Bob does not see Alice's star.
+    let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&bob)).await?;
+    assert_eq!(star_state(&page), Some(false), "{}", page.body);
+
+    // An unknown document is refused.
+    let missing = server
+        .post_form(
+            "/admin/documents/JD-99/star",
+            &alice,
+            Some(&alice_csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_session_cannot_star() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(star_state(&page), None, "no toggle: {}", page.body);
+    let csrf = server.csrf(&cookie).await?;
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &cookie,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(
+        refused.body.contains("needs a signed-in user"),
         "{}",
         refused.body
     );

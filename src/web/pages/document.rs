@@ -102,6 +102,8 @@ struct DocumentPage<'a> {
     /// The stream of the document's revisions, on its latest revision
     /// only: the page then updates itself (`document.js`).
     live: Option<String>,
+    /// The star toggle, for a signed-in user (JD-84 REQ-11).
+    star: Option<String>,
 }
 
 /// The Actions menu of the page shown.
@@ -289,6 +291,7 @@ pub(crate) fn view(
                 ],
             )
         }),
+        star: star_toggle(store, session, &document.id),
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;
@@ -558,6 +561,73 @@ pub(crate) fn convert(
         &back(&converted.id),
         &[("done", Some("converted"))],
     )))
+}
+
+/// The star toggle beside a document's title (JD-84 REQ-11), for a
+/// signed-in user only.
+#[derive(Template)]
+#[template(path = "star.html")]
+struct StarToggle<'a> {
+    id: &'a str,
+    csrf: &'a str,
+    starred: bool,
+}
+
+/// The star toggle of `id` for `session`'s user, as HTML; `None` for an
+/// admin token's session, which has no stars (JD-83 Q-04).
+fn star_toggle(store: &Store, session: &Session, id: &str) -> Option<String> {
+    let user = session.admin.user()?;
+    let starred = store
+        .has_mark(&user.id, id, crate::store::STARRED)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the user's stars");
+            false
+        });
+    let toggle = StarToggle {
+        id,
+        csrf: &session.csrf,
+        starred,
+    };
+    toggle.render().ok()
+}
+
+/// `POST /admin/documents/{id}/star` with `starred=1` (star) or `0`
+/// (unstar), by a signed-in user (`403 user_required` for an admin
+/// token's session). htmx gets the toggle back; a plain form goes back to
+/// the document.
+pub(crate) fn star(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let user = session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let on = match request.form("starred") {
+        Some("1") => true,
+        Some("0") => false,
+        _ => {
+            return Err(WebError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "starred must be 1 or 0",
+            ));
+        }
+    };
+    let canonical = store
+        .set_mark(&user.id, id, crate::store::STARRED, on)
+        .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
+    if request.is_htmx() {
+        let toggle = StarToggle {
+            id: &canonical,
+            csrf: &session.csrf,
+            starred: on,
+        };
+        return Ok(render(StatusCode::OK, &toggle));
+    }
+    Ok(super::super::redirect(&back(&canonical)))
 }
 
 /// `POST /admin/documents/{id}/archive` with a `reason`, as the MCP tool

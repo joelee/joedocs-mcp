@@ -1491,6 +1491,75 @@ fn check_reports_an_index_file_outside_a_project_as_unknown() {
     assert_eq!(report.unknown_files, ["stray/INDEX.md"]);
 }
 
+// --- Marks (stars, JD-84 REQ-11) ---------------------------------------------
+
+#[test]
+fn marks_are_per_user_kept_through_archive_and_go_with_the_user() {
+    let mut fx = fixture();
+    fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fx.store.create(&actor(), new_doc("Other")).unwrap();
+    let alice = fx
+        .store
+        .create_user("alice", "$argon2id$one-time", &crate::auth::OsRandom)
+        .unwrap()
+        .row;
+    let bob = fx
+        .store
+        .create_user("bob", "$argon2id$one-time", &crate::auth::OsRandom)
+        .unwrap()
+        .row;
+    // Set twice, or with a lower-case ID: one mark, under the stored ID.
+    assert_eq!(
+        fx.store.set_mark(&alice.id, "jd-1", STARRED, true).unwrap(),
+        "JD-1"
+    );
+    fx.store.set_mark(&alice.id, "JD-1", STARRED, true).unwrap();
+    fx.store.set_mark(&alice.id, "JD-2", STARRED, true).unwrap();
+    fx.store.set_mark(&bob.id, "JD-2", STARRED, true).unwrap();
+    assert_eq!(
+        fx.store.marked(&alice.id, STARRED).unwrap(),
+        ["JD-1", "JD-2"]
+    );
+    assert_eq!(fx.store.marked(&bob.id, STARRED).unwrap(), ["JD-2"]);
+    assert!(!fx.store.has_mark(&bob.id, "JD-1", STARRED).unwrap());
+    fx.store
+        .set_mark(&alice.id, "JD-2", STARRED, false)
+        .unwrap();
+    fx.store
+        .set_mark(&alice.id, "JD-2", STARRED, false)
+        .unwrap();
+    assert_eq!(fx.store.marked(&alice.id, STARRED).unwrap(), ["JD-1"]);
+
+    // Not a revision, a commit or front matter.
+    assert_eq!(fx.store.get("JD-1", None).unwrap().document.revision, 1);
+    assert!(!git_log(&fx).contains("star"), "{}", git_log(&fx));
+
+    // Archived: kept, but no new mark; restored: there again. `reindex`
+    // keeps marks too.
+    fx.store.archive(&actor(), "JD-1", "for now").unwrap();
+    let refused = fx
+        .store
+        .set_mark(&bob.id, "JD-1", STARRED, true)
+        .unwrap_err();
+    assert!(matches!(refused, Error::Archived(_)), "{refused}");
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    fx.store.reindex().unwrap();
+    assert!(fx.store.has_mark(&alice.id, "JD-1", STARRED).unwrap());
+    assert!(matches!(
+        fx.store
+            .set_mark(&alice.id, "JD-99", STARRED, true)
+            .unwrap_err(),
+        Error::NotFound(_)
+    ));
+
+    fx.store.remove_user("alice").unwrap();
+    assert_eq!(
+        fx.store.marked(&alice.id, STARRED).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(fx.store.marked(&bob.id, STARRED).unwrap(), ["JD-2"]);
+}
+
 // --- Admin tokens -----------------------------------------------------------
 
 /// The current TOTP code of `created`, `offset` steps from the clock's.

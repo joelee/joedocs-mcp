@@ -7,7 +7,7 @@
     <p class="crumbs"><a href="/admin/documents?project={{ fetched.document.project }}">{{ fetched.document.project }}</a> / {% if let Some(file) = file %}<a href="/admin/documents/{{ fetched.document.id }}"><code>{{ fetched.document.id }}</code></a> / {{ file }}{% else %}<code>{{ fetched.document.id }}</code>{% endif %}</p>
     <button type="button" class="secondary doc-actions" id="doc-actions-button" popovertarget="doc-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
   </div>
-  <h1>{{ facts.title }}</h1>
+  <div class="doc-title"><h1>{{ facts.title }}</h1>{% if let Some(toggle) = star %}{{ toggle|safe }}{% endif %}</div>
   <p class="doc-meta">
     <span class="badge badge-status-{{ facts.status }}">{{ facts.status }}</span>
     <span>{{ facts.doc_type }}</span>
