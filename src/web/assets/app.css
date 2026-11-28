@@ -491,7 +491,7 @@ summary.callout-title { cursor: pointer; }
 .diagram.plantuml img { max-width: 100%; height: auto; background: #fff; border-radius: var(--radius); }
 .diagram.plantuml figcaption { font-size: var(--text-sm); color: var(--muted); }
 /* The diagram viewer (JD-84). */
-.diagram-expand { margin: var(--space-2) var(--space-2) 0 0; font-size: var(--text-sm); padding: var(--space-1) var(--space-2); }
+.diagram-expand { margin: var(--space-2) 0 0 var(--space-2); font-size: var(--text-sm); padding: var(--space-1) var(--space-2); }
 .diagram-zoomable { cursor: zoom-in; }
 .diagram-viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--surface); color: var(--text); }
 .diagram-viewer[open] { display: flex; flex-direction: column; }
@@ -506,8 +506,9 @@ summary.callout-title { cursor: pointer; }
 .viewer-content svg { display: block; }
 @media (max-width: 40rem) { .viewer-hint { display: none; } }
 
-/* Pele's colours follow the design tokens. */
-.diagram-canvas {
+/* Pele's colours follow the design tokens, in the page and in the
+   diagram viewer (JD-84). */
+.diagram-canvas, .viewer-content {
   --pele-bg: var(--surface);
   --pele-surface: var(--surface);
   --pele-surface-alt: var(--surface-2);
@@ -778,7 +779,7 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .print-head h1 { margin-bottom: var(--space-1); }
 .print-meta { color: var(--muted); margin-top: 0; }
 @media print {
-  .print-bar, .diagram-toggle { display: none; }
+  .print-bar, .diagram-toggle, .print-doc .diagram details { display: none; }
   .print-doc { max-width: none; padding: 0; }
   .print-doc h1, .print-doc h2, .print-doc h3, .print-doc h4 { break-after: avoid; }
   .print-doc .diagram, .print-doc figure, .print-doc pre, .print-doc table, .print-doc img { break-inside: avoid; }

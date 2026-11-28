@@ -518,7 +518,7 @@
     content.style.transform = "none";
     const w = content.scrollWidth || 1;
     const h = content.scrollHeight || 1;
-    view.fit = Math.min((stage.width - 32) / w, (stage.height - 32) / h, 4);
+    view.fit = Math.min((stage.width - 32) / w, (stage.height - 32) / h, 2);
     view.scale = view.fit;
     view.x = (stage.width - w * view.scale) / 2;
     view.y = (stage.height - h * view.scale) / 2;
@@ -892,6 +892,14 @@
     const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
     const region = target instanceof HTMLElement ? target : null;
     if (!region) {
+      return;
+    }
+    // The star toggle (JD-84) replaces itself: focus goes to the new one,
+    // and the change is announced.
+    if (region.classList.contains("star-form")) {
+      const toggle = document.querySelector(".star-form .star-toggle");
+      toggle?.focus({ preventScroll: true });
+      announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
       return;
     }
     const lost = !document.activeElement || document.activeElement === document.body;
