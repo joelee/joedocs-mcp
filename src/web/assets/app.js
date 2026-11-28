@@ -32,7 +32,15 @@
     }
   };
 
-  applyTheme(storedTheme());
+  // The print page (JD-84) is always light: the theme choice is not applied.
+  if (!document.documentElement.hasAttribute("data-print")) {
+    applyTheme(storedTheme());
+  }
+  document.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("[data-print-button]")) {
+      window.print();
+    }
+  });
 
   // The navigation is open in the page, so it shows without this script;
   // on a narrow screen it folds behind its Menu control, and opens again

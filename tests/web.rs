@@ -1011,6 +1011,81 @@ async fn the_actions_menu_is_a_popover_and_the_crumb_links_the_main_file() -> Te
     server.stop().await
 }
 
+/// JD-84 REQ-07, REQ-08: Print opens a light page of the shown revision
+/// and file; the Actions menu also has the downloads.
+#[tokio::test]
+async fn print_opens_a_light_page_and_the_menu_has_the_downloads() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    for needle in [
+        "role=\"menuitem\" href=\"/admin/documents/JD-1/print\" target=\"_blank\" rel=\"noopener\"",
+        "role=\"menuitem\" href=\"/admin/documents/JD-1/download\" download",
+    ] {
+        assert!(page.body.contains(needle), "{needle}: {}", page.body);
+    }
+    // Downloads stay in the side panel too (D-03).
+    assert!(page.body.contains("id=\"downloads-heading\""));
+    let multi = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert!(
+        multi.body.contains(
+            "role=\"menuitem\" href=\"/admin/documents/JD-3/download?archive=true\" download"
+        ),
+        "{}",
+        multi.body
+    );
+    // An older revision still has the menu: Print and Download.
+    let old = server
+        .get("/admin/documents/JD-1?version=1", Some(&cookie))
+        .await?;
+    assert!(
+        old.body
+            .contains("href=\"/admin/documents/JD-1/print?version=1\""),
+        "{}",
+        old.body
+    );
+
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert_eq!(print.status, 200, "{}", print.body);
+    assert!(
+        print
+            .body
+            .contains("<html lang=\"en\" data-theme=\"light\" data-print>"),
+        "{}",
+        print.body
+    );
+    assert!(
+        print
+            .body
+            .contains("<meta name=\"color-scheme\" content=\"light\">")
+    );
+    assert!(print.body.contains("Rollout plan"));
+    assert!(print.body.contains("<code>JD-1</code>"));
+    assert!(print.body.contains("data-print-button"));
+    assert!(
+        print.body.contains("callout callout-warning"),
+        "rendered body"
+    );
+    assert!(print.body.contains("/pele.global.js\""), "Mermaid drawn");
+    for absent in ["class=\"doc-side\"", "class=\"topbar\"", "data-menu"] {
+        assert!(!print.body.contains(absent), "{absent}: {}", print.body);
+    }
+    let file = server
+        .get(
+            "/admin/documents/JD-3/print?file=items%2Fone",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(file.status, 200, "{}", file.body);
+    assert!(file.body.contains("Item one body."), "{}", file.body);
+    assert!(file.body.contains("items/one"));
+    let unsigned = server.get("/admin/documents/JD-1/print", None).await?;
+    assert_ne!(unsigned.status, 200);
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_document_view_renders_files_revisions_and_properties() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;

@@ -45,6 +45,7 @@
 //! | `GET /admin/documents/{id}/history` | `admin:documents.history` |
 //! | `GET /admin/documents/{id}/diff` | `admin:documents.diff` |
 //! | `GET /admin/documents/{id}/download` | `admin:documents.get` |
+//! | `GET /admin/documents/{id}/print` | `admin:documents.get` |
 //! | `GET /admin/documents/{id}/stream` | `admin:documents.stream` |
 //! | `GET /admin/diagrams/{key}.svg` | `admin:web.diagram` |
 //! | `GET /admin/search` | `admin:documents.search` |
@@ -230,6 +231,8 @@ pub(crate) enum Route {
     History(String),
     Diff(String),
     Download(String),
+    /// `GET /admin/documents/{id}/print` (JD-84).
+    Print(String),
     DocumentStream(String),
     Diagram(String),
     Search,
@@ -309,6 +312,9 @@ impl Route {
             (_, ["documents", id, "download"]) if get && !id.is_empty() => {
                 Self::Download(percent_decode(id))
             }
+            (_, ["documents", id, "print"]) if get && !id.is_empty() => {
+                Self::Print(percent_decode(id))
+            }
             (_, ["documents", id, "stream"]) if get && !id.is_empty() => {
                 Self::DocumentStream(percent_decode(id))
             }
@@ -374,7 +380,9 @@ impl Route {
             Self::Board => "admin:documents.board",
             Self::BoardStream => "admin:documents.board_stream",
             Self::DocumentsList => "admin:documents.list",
-            Self::Document(_) | Self::Download(_) | Self::BoardPreview(_) => "admin:documents.get",
+            Self::Document(_) | Self::Download(_) | Self::Print(_) | Self::BoardPreview(_) => {
+                "admin:documents.get"
+            }
             Self::History(_) => "admin:documents.history",
             Self::Diff(_) => "admin:documents.diff",
             Self::DocumentStream(_) => "admin:documents.stream",

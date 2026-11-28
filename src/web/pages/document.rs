@@ -90,6 +90,8 @@ struct DocumentPage<'a> {
     source_href: String,
     latest_href: String,
     history_href: String,
+    /// The print page of the revision and file shown (JD-84 REQ-07).
+    print_href: String,
     download_href: String,
     /// All files as a `.tgz`, for a multi-file document.
     archive_href: Option<String>,
@@ -109,13 +111,6 @@ pub(crate) struct Menu {
     /// Whether it offers to archive the document: on the latest revision
     /// of its main page.
     pub(crate) archive: bool,
-}
-
-impl Menu {
-    /// Whether the menu has anything to offer.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.offer == Offer::Nothing && !self.archive
-    }
 }
 
 /// What the Actions menu offers on the page shown.
@@ -214,11 +209,7 @@ pub(crate) fn view(
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
     let source = request.query("view") == Some("source");
-    let fetched = match file {
-        Some(file) => store.get_file(id, file, version),
-        None => store.get(id, version),
-    }
-    .map_err(|e| refused(&e))?;
+    let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
     let files = if document.multifile {
         store
@@ -235,12 +226,7 @@ pub(crate) fn view(
     let rendered = if source {
         markdown::Rendered::default()
     } else {
-        let rendered = markdown::render_with(&fetched.markdown, &resolver, &state.options.diagrams);
-        let cache = super::super::plantuml::Cache::new(&store.paths().state_dir);
-        if let Err(error) = cache.save_sources(&rendered.diagrams) {
-            tracing::warn!(%error, "cannot save PlantUML sources to the image cache");
-        }
-        rendered
+        render_body(store, state, &fetched.markdown, &resolver)
     };
     let fields = front_matter::parse(&fetched.markdown)
         .map(|parsed| parsed.fields)
@@ -286,6 +272,10 @@ pub(crate) fn view(
             &format!("/admin/documents/{}/history", document.id),
             &[("file", file)],
         ),
+        print_href: link(
+            &format!("/admin/documents/{}/print", document.id),
+            &[("file", file), ("version", pinned_text.as_deref())],
+        ),
         download_href: link(
             &format!("/admin/documents/{}/download", document.id),
             &[("file", file), ("version", pinned_text.as_deref())],
@@ -304,6 +294,95 @@ pub(crate) fn view(
     let needs_pele = page.needs_pele;
     let response = render(StatusCode::OK, &page);
     Ok(if needs_pele {
+        with_pele_policy(response, state)
+    } else {
+        response
+    })
+}
+
+/// The document, or one of its files, at `version` (the latest when
+/// `None`).
+fn fetch(
+    store: &Store,
+    id: &str,
+    file: Option<&str>,
+    version: Option<u64>,
+) -> Result<Fetched, WebError> {
+    match file {
+        Some(file) => store.get_file(id, file, version),
+        None => store.get(id, version),
+    }
+    .map_err(|e| refused(&e))
+}
+
+/// `markdown` rendered, with its `PlantUML` sources saved for the image
+/// cache when the server draws them.
+fn render_body(
+    store: &Store,
+    state: &WebState,
+    markdown: &str,
+    resolver: &StoreResolver<'_>,
+) -> markdown::Rendered {
+    let rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    let cache = super::super::plantuml::Cache::new(&store.paths().state_dir);
+    if let Err(error) = cache.save_sources(&rendered.diagrams) {
+        tracing::warn!(%error, "cannot save PlantUML sources to the image cache");
+    }
+    rendered
+}
+
+#[derive(Template)]
+#[template(path = "print.html")]
+struct PrintPage<'a> {
+    facts: &'a Facts,
+    assets: Urls,
+    id: &'a str,
+    file: Option<&'a str>,
+    revision: u64,
+    at: &'a str,
+    rendered: String,
+    needs_pele: bool,
+    back_href: String,
+}
+
+/// `GET /admin/documents/{id}/print`: the revision and file the document
+/// page shows (the same `file` and `version`), alone in the light theme,
+/// to print or save as PDF (JD-84 REQ-07).
+pub(crate) fn print(
+    store: &Store,
+    state: &WebState,
+    request: &WebRequest,
+    id: &str,
+) -> Result<Response, WebError> {
+    let version = version(request)?;
+    let file = request.query("file").filter(|f| !f.is_empty());
+    let fetched = fetch(store, id, file, version)?;
+    let document = &fetched.document;
+    let resolver = StoreResolver {
+        store,
+        project: &document.project,
+        folder: document.multifile.then_some(document.id.as_str()),
+    };
+    let rendered = render_body(store, state, &fetched.markdown, &resolver);
+    let fields = front_matter::parse(&fetched.markdown)
+        .map(|parsed| parsed.fields)
+        .unwrap_or_default();
+    let shown = fetched.revision.revision;
+    let pinned = (shown != document.revision).then_some(shown);
+    let facts = facts(document, &fields, file.is_some(), pinned.is_some());
+    let page = PrintPage {
+        facts: &facts,
+        assets: assets::urls(),
+        id: &document.id,
+        file,
+        revision: shown,
+        at: &fetched.revision.at,
+        needs_pele: rendered.needs_pele,
+        rendered: rendered.html,
+        back_href: href(&document.id, file, pinned, false),
+    };
+    let response = render(StatusCode::OK, &page);
+    Ok(if page.needs_pele {
         with_pele_policy(response, state)
     } else {
         response

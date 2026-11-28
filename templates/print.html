@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en" data-theme="light" data-print>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>{{ facts.title }} - JoeDocs</title>
+<link rel="icon" href="{{ assets.icon|safe }}" sizes="16x16 32x32 48x48">
+<link rel="icon" href="{{ assets.icon_svg|safe }}" type="image/svg+xml">
+<link rel="stylesheet" href="{{ assets.css|safe }}">
+{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}
+<script src="{{ assets.js|safe }}" defer></script>
+</head>
+<body class="print-page">
+{# The document alone, for printing or saving as PDF (JD-84 REQ-07): always
+   light, and the bar above it is not printed. #}
+<div class="print-bar">
+  <button type="button" data-print-button>Print or save as PDF</button>
+  <a href="{{ back_href }}">Back to the document</a>
+</div>
+<article class="print-doc" aria-label="{{ facts.title }}">
+  <header class="print-head">
+    <h1>{{ facts.title }}</h1>
+    <p class="print-meta"><code>{{ id }}</code>{% if let Some(file) = file %} / {{ file }}{% endif %} · {{ facts.doc_type }} · {{ facts.status }} · revision {{ revision }} · {{ at }}</p>
+  </header>
+  <div class="markdown">{{ rendered|safe }}</div>
+</article>
+</body>
+</html>

@@ -225,6 +225,7 @@ pub(crate) fn page(
         Route::History(id) => history::history(store, request, session, id),
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
+        Route::Print(id) => document::print(store, state, request, id),
         Route::Search => search::page(store, request, session),
         Route::ProjectsList => projects::list(store, request, session),
         Route::ProjectsAdd => projects::add(store, request, session),
