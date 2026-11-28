@@ -85,6 +85,67 @@
     document.getElementById("main")?.focus({ preventScroll: true });
   };
 
+  // The document page's side panel (JD-84 REQ-10): each section folds by
+  // its heading, and Expand all and Collapse all act on every one. Their
+  // states are kept for the viewer across documents (localStorage,
+  // `joedocs-doc-panel`, `{ "<section>": true | false }`).
+  const PANEL_KEY = "joedocs-doc-panel";
+  const readPanel = () => {
+    try {
+      const folds = JSON.parse(localStorage.getItem(PANEL_KEY) || "{}");
+      return folds && typeof folds === "object" ? folds : {};
+    } catch {
+      return {};
+    }
+  };
+  const savePanel = () => {
+    const folds = readPanel();
+    for (const fold of document.querySelectorAll("details[data-fold]")) {
+      folds[fold.dataset.fold] = fold.open;
+    }
+    try {
+      localStorage.setItem(PANEL_KEY, JSON.stringify(folds));
+    } catch {
+      // Nothing is remembered.
+    }
+  };
+  let restoringPanel = false;
+  const setUpPanel = (root) => {
+    const folds = readPanel();
+    restoringPanel = true;
+    for (const fold of root.querySelectorAll("details[data-fold]")) {
+      const open = folds[fold.dataset.fold];
+      if (typeof open === "boolean") {
+        fold.open = open;
+      }
+    }
+    // `toggle` events for these changes come later; they save nothing.
+    setTimeout(() => {
+      restoringPanel = false;
+    });
+  };
+  document.addEventListener(
+    "toggle",
+    (event) => {
+      if (!restoringPanel && event.target instanceof HTMLDetailsElement && event.target.dataset.fold) {
+        savePanel();
+      }
+    },
+    true,
+  );
+  document.addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-folds]") : null;
+    if (!button) {
+      return;
+    }
+    const open = button.dataset.folds === "open";
+    for (const fold of document.querySelectorAll("details[data-fold]")) {
+      fold.open = open;
+    }
+    savePanel();
+    announce(open ? "Every section expanded" : "Every section collapsed");
+  });
+
   // The Files panel of a multi-file document: each directory folds. What
   // was opened or closed is kept for the tab (sessionStorage), per
   // document, as `{ "<dir path>": true | false }`; a directory holding the
@@ -798,6 +859,7 @@
   expandImages(document);
   setUpSorting(document);
   setUpFiles(document);
+  setUpPanel(document);
 
   // A live document page (document.js) swapped in its latest revision.
   document.addEventListener("joedocs:swapped", (event) => {
@@ -807,6 +869,7 @@
       expandImages(region);
       setUpSorting(region);
       setUpFiles(region);
+      setUpPanel(region);
     }
   });
 

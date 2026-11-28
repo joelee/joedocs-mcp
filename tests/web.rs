@@ -1086,6 +1086,42 @@ async fn print_opens_a_light_page_and_the_menu_has_the_downloads() -> TestResult
     server.stop().await
 }
 
+/// JD-84 REQ-10: each section of the side panel folds by its heading, and
+/// the panel has Expand all and Collapse all.
+#[tokio::test]
+async fn the_side_panel_sections_fold() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for (fold, heading, label) in [
+        ("properties", "props-heading", "Properties"),
+        ("files", "files-heading", "Files"),
+        ("downloads", "downloads-heading", "Download"),
+        ("revisions", "revisions-heading", "Revisions"),
+    ] {
+        let needle = format!(
+            "<details class=\"side-fold\" data-fold=\"{fold}\" open><summary><h2 id=\"{heading}\">{label}</h2></summary>"
+        );
+        assert!(page.body.contains(&needle), "{needle}: {}", page.body);
+    }
+    let rollout = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert!(
+        rollout.body.contains(
+            "data-fold=\"toc\" open><summary><h2 id=\"toc-heading\">On this page</h2></summary>"
+        ),
+        "{}",
+        rollout.body
+    );
+    for button in [
+        "<button type=\"button\" class=\"link\" data-folds=\"open\">Expand all</button>",
+        "<button type=\"button\" class=\"link\" data-folds=\"close\">Collapse all</button>",
+    ] {
+        assert!(page.body.contains(button), "{button}");
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_document_view_renders_files_revisions_and_properties() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;
@@ -5411,9 +5447,10 @@ async fn the_files_panel_folds_each_directory_and_opens_the_shown_files() -> Tes
         .nth(1)
         .and_then(|rest| rest.split("</section>").next())
         .ok_or("no Files panel")?;
+    // The folder folds only: the section itself folds too (JD-84).
     let dirs: Vec<(String, bool)> = tags(panel)
         .into_iter()
-        .filter(|t| t.name == "details")
+        .filter(|t| t.name == "details" && t.get("data-dir").is_some())
         .map(|t| {
             (
                 t.get("data-dir").unwrap_or_default().to_owned(),
@@ -5455,8 +5492,14 @@ async fn the_files_panel_folds_each_directory_and_opens_the_shown_files() -> Tes
         .nth(1)
         .and_then(|rest| rest.split("</section>").next())
         .ok_or("no Files panel")?;
-    assert_eq!(panel.matches("<details").count(), 3, "{panel}");
-    assert!(!panel.contains(" open"), "{panel}");
+    // Three folder folds, all closed; the section's own fold is open.
+    assert_eq!(
+        panel.matches("<details class=\"file-dir\"").count(),
+        3,
+        "{panel}"
+    );
+    assert_eq!(panel.matches(" open").count(), 1, "{panel}");
+    assert!(panel.contains("data-fold=\"files\" open"), "{panel}");
     server.stop().await
 }
 

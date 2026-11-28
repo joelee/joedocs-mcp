@@ -91,8 +91,9 @@
   </article>
 
   <aside class="doc-side">
+    <div class="side-tools"><button type="button" class="link" data-folds="open">Expand all</button><button type="button" class="link" data-folds="close">Collapse all</button></div>
     <section class="properties" aria-labelledby="props-heading">
-      <h2 id="props-heading">Properties</h2>
+      <details class="side-fold" data-fold="properties" open><summary><h2 id="props-heading">Properties</h2></summary>
       <dl class="facts">
         {% if file.is_none() %}
         <dt>ID</dt><dd><code>{{ fetched.document.id }}</code></dd>
@@ -112,11 +113,12 @@
         <dd>{% for value in property.values %}{% match value %}{% when PropValue::Document(id) %}<a href="/admin/documents/{{ id }}">{{ id }}</a>{% when PropValue::Url(url) %}<a href="{{ url }}" rel="noopener noreferrer">{{ url }}</a>{% when PropValue::Text(text) %}<span class="value">{{ text }}</span>{% endmatch %}{% if !loop.last %}, {% endif %}{% endfor %}</dd>
         {% endfor %}
       </dl>
+      </details>
     </section>
 
     {% if !files.is_empty() %}
     <section aria-labelledby="files-heading" data-files="{{ fetched.document.id }}">
-      <h2 id="files-heading">Files</h2>
+      <details class="side-fold" data-fold="files" open><summary><h2 id="files-heading">Files</h2></summary>
       <ul class="side-list files-tree">
         {% for item in files %}{% match item %}
         {% when FileItem::Open(dir) %}<li><details class="file-dir" data-dir="{{ dir.path }}"{% if dir.open %} open data-holds-current{% endif %}><summary>{{ dir.name }} <span class="file-count">{{ dir.count }}<span class="visually-hidden"> files</span></span></summary><ul class="side-list">
@@ -124,36 +126,40 @@
         {% when FileItem::Close %}</ul></details></li>
         {% endmatch %}{% endfor %}
       </ul>
+      </details>
     </section>
     {% endif %}
 
     {% if !headings.is_empty() %}
     <section aria-labelledby="toc-heading">
-      <h2 id="toc-heading">On this page</h2>
+      <details class="side-fold" data-fold="toc" open><summary><h2 id="toc-heading">On this page</h2></summary>
       <ul class="side-list toc">
         {% for heading in headings %}
         <li class="toc-{{ heading.level }}"><a href="#{{ heading.id }}">{{ heading.text }}</a></li>
         {% endfor %}
       </ul>
+      </details>
     </section>
     {% endif %}
 
     <section aria-labelledby="downloads-heading">
-      <h2 id="downloads-heading">Download</h2>
+      <details class="side-fold" data-fold="downloads" open><summary><h2 id="downloads-heading">Download</h2></summary>
       <ul class="side-list">
         <li><a href="{{ download_href }}" download>This file (.md)</a></li>
         {% if let Some(href) = archive_href %}<li><a href="{{ href }}" download>All files (.tgz)</a></li>{% endif %}
       </ul>
+      </details>
     </section>
 
     <section aria-labelledby="revisions-heading">
-      <h2 id="revisions-heading">Revisions</h2>
+      <details class="side-fold" data-fold="revisions" open><summary><h2 id="revisions-heading">Revisions</h2></summary>
       <ul class="side-list revisions">
         {% for link in revisions %}
         <li><a href="{{ link.href }}"{% if link.current %} aria-current="page"{% endif %}>{{ link.label }}</a></li>
         {% endfor %}
       </ul>
       {% if older %}<p class="hint">Older revisions are in the History.</p>{% endif %}
+      </details>
     </section>
   </aside>
 </div>
