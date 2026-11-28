@@ -424,6 +424,232 @@
     item?.closest("[data-menu]")?.hidePopover();
   });
 
+  // The diagram viewer (JD-84 REQ-09): a drawn Mermaid diagram or a
+  // PlantUML image opens full-window, from its Expand button or a click,
+  // to zoom (buttons, wheel, pinch, + and -) and move (drag, arrow keys);
+  // 0 resets and Escape closes. One dialog, built on first use; its
+  // transform is set through the CSSOM (the CSP allows no style attribute).
+  const printing = document.documentElement.hasAttribute("data-print");
+  let viewer = null;
+  const view = { scale: 1, x: 0, y: 0, fit: 1 };
+  const clampScale = (s) => Math.min(Math.max(s, view.fit / 4), view.fit * 16);
+  const paint = () => {
+    const content = viewer?.querySelector(".viewer-content");
+    if (content) {
+      content.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+    }
+  };
+  // Zooms by `factor` around the stage point (`px`, `py`).
+  const zoomAt = (factor, px, py) => {
+    const next = clampScale(view.scale * factor);
+    view.x = px - ((px - view.x) * next) / view.scale;
+    view.y = py - ((py - view.y) * next) / view.scale;
+    view.scale = next;
+    paint();
+  };
+  const stageCentre = () => {
+    const r = viewer.querySelector(".viewer-stage").getBoundingClientRect();
+    return [r.width / 2, r.height / 2];
+  };
+  const resetView = () => {
+    const stage = viewer.querySelector(".viewer-stage").getBoundingClientRect();
+    const content = viewer.querySelector(".viewer-content");
+    content.style.transform = "none";
+    const w = content.scrollWidth || 1;
+    const h = content.scrollHeight || 1;
+    view.fit = Math.min((stage.width - 32) / w, (stage.height - 32) / h, 4);
+    view.scale = view.fit;
+    view.x = (stage.width - w * view.scale) / 2;
+    view.y = (stage.height - h * view.scale) / 2;
+    paint();
+  };
+  const buildViewer = () => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "diagram-viewer";
+    dialog.setAttribute("aria-label", "Diagram");
+    const bar = document.createElement("div");
+    bar.className = "viewer-bar";
+    for (const [act, label, text] of [
+      ["in", "Zoom in", "+"],
+      ["out", "Zoom out", "−"],
+      ["reset", "Reset the view", "Reset"],
+      ["close", "Close the diagram", "Close"],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.dataset.viewer = act;
+      button.setAttribute("aria-label", label);
+      button.textContent = text;
+      bar.append(button);
+    }
+    const hint = document.createElement("p");
+    hint.className = "viewer-hint";
+    hint.textContent = "Drag to move, wheel or pinch to zoom; keys: + − 0 and the arrows.";
+    bar.append(hint);
+    const stage = document.createElement("div");
+    stage.className = "viewer-stage";
+    stage.tabIndex = 0;
+    stage.setAttribute("role", "img");
+    const content = document.createElement("div");
+    content.className = "viewer-content";
+    stage.append(content);
+    dialog.append(bar, stage);
+    document.body.append(dialog);
+
+    bar.addEventListener("click", (event) => {
+      const act = event.target instanceof Element ? event.target.closest("[data-viewer]")?.dataset.viewer : null;
+      if (act === "close") {
+        dialog.close();
+      } else if (act === "reset") {
+        resetView();
+      } else if (act === "in" || act === "out") {
+        zoomAt(act === "in" ? 1.25 : 0.8, ...stageCentre());
+      }
+    });
+    stage.addEventListener(
+      "wheel",
+      (event) => {
+        event.preventDefault();
+        const r = stage.getBoundingClientRect();
+        zoomAt(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX - r.left, event.clientY - r.top);
+      },
+      { passive: false },
+    );
+    // One pointer drags; two pinch, around their midpoint.
+    const pointers = new Map();
+    let pinch = null;
+    stage.addEventListener("pointerdown", (event) => {
+      stage.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      stage.classList.add("dragging");
+    });
+    stage.addEventListener("pointermove", (event) => {
+      const last = pointers.get(event.pointerId);
+      if (!last) {
+        return;
+      }
+      const now = { x: event.clientX, y: event.clientY };
+      pointers.set(event.pointerId, now);
+      if (pointers.size === 1) {
+        view.x += now.x - last.x;
+        view.y += now.y - last.y;
+        paint();
+      } else if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        const distance = Math.hypot(a.x - b.x, a.y - b.y);
+        const r = stage.getBoundingClientRect();
+        const mid = [(a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top];
+        if (pinch) {
+          zoomAt(distance / pinch, ...mid);
+        }
+        pinch = distance;
+      }
+    });
+    const lift = (event) => {
+      pointers.delete(event.pointerId);
+      pinch = null;
+      if (pointers.size === 0) {
+        stage.classList.remove("dragging");
+      }
+    };
+    stage.addEventListener("pointerup", lift);
+    stage.addEventListener("pointercancel", lift);
+    dialog.addEventListener("keydown", (event) => {
+      const step = 40;
+      const moves = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+      if (event.key === "+" || event.key === "=") {
+        zoomAt(1.25, ...stageCentre());
+      } else if (event.key === "-" || event.key === "_") {
+        zoomAt(0.8, ...stageCentre());
+      } else if (event.key === "0") {
+        resetView();
+      } else if (moves[event.key] && !(event.target instanceof HTMLButtonElement)) {
+        view.x += moves[event.key][0];
+        view.y += moves[event.key][1];
+        paint();
+      } else {
+        return;
+      }
+      event.preventDefault();
+    });
+    dialog.addEventListener("close", () => {
+      content.replaceChildren();
+    });
+    return dialog;
+  };
+  // Opens `picture` (a drawn SVG, or an image) in the viewer.
+  const openViewer = (picture, label) => {
+    viewer = viewer || buildViewer();
+    const copy = picture.cloneNode(true);
+    if (copy instanceof SVGSVGElement) {
+      const box = copy.viewBox?.baseVal;
+      if (box && box.width && box.height) {
+        copy.setAttribute("width", String(box.width));
+        copy.setAttribute("height", String(box.height));
+      }
+      copy.style.maxWidth = "none";
+      copy.style.width = "";
+      copy.style.height = "";
+    } else if (copy instanceof HTMLImageElement) {
+      copy.removeAttribute("loading");
+    }
+    const content = viewer.querySelector(".viewer-content");
+    content.replaceChildren(copy);
+    viewer.querySelector(".viewer-stage").setAttribute("aria-label", label);
+    viewer.showModal();
+    const ready = () => {
+      resetView();
+      viewer.querySelector(".viewer-stage").focus();
+    };
+    if (copy instanceof HTMLImageElement && !copy.complete) {
+      copy.addEventListener("load", ready, { once: true });
+    } else {
+      requestAnimationFrame(ready);
+    }
+  };
+  // The diagram a block shows: Mermaid's drawn SVG, or PlantUML's image.
+  // Pele may also draw small icons, so the largest SVG is the diagram.
+  const pictureOf = (block) => {
+    if (!block.matches(".diagram.mermaid")) {
+      return block.querySelector("img");
+    }
+    const area = (svg) => {
+      const r = svg.getBoundingClientRect();
+      return r.width * r.height;
+    };
+    return [...block.querySelectorAll(".diagram-canvas svg")].sort((a, b) => area(b) - area(a))[0] || null;
+  };
+  // Gives `block` an Expand button, once; `target` is where a click opens it.
+  const addExpander = (block, target) => {
+    if (printing || block.querySelector(".diagram-expand")) {
+      return;
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary diagram-expand";
+    button.textContent = "Expand";
+    button.setAttribute("aria-label", "Expand the diagram to fill the window");
+    block.append(button);
+    target.classList.add("diagram-zoomable");
+  };
+  document.addEventListener("click", (event) => {
+    const hit = event.target instanceof Element ? event.target : null;
+    const block = hit?.closest(".diagram-expand, .diagram-zoomable")?.closest(".diagram");
+    const picture = block ? pictureOf(block) : null;
+    if (picture) {
+      openViewer(picture, block.matches(".mermaid") ? "Mermaid diagram" : "PlantUML diagram");
+    }
+  });
+  const expandImages = (root) => {
+    for (const figure of root.querySelectorAll("figure.diagram.plantuml")) {
+      const img = figure.querySelector("img");
+      if (img) {
+        addExpander(figure, img);
+      }
+    }
+  };
+
   // Mermaid diagrams: the server sends each as its source in a
   // `.diagram.mermaid` block; Pele draws it beside the source, with links
   // and images off. If it cannot draw, the source stays shown with the
@@ -474,6 +700,7 @@
         } else {
           block.classList.add("drawn");
           block.append(toggle);
+          addExpander(block, canvas);
         }
       } catch (error) {
         failed(error);
@@ -568,6 +795,7 @@
   };
 
   drawDiagrams(document);
+  expandImages(document);
   setUpSorting(document);
   setUpFiles(document);
 
@@ -576,6 +804,7 @@
     const region = event.target instanceof Element ? event.target : null;
     if (region) {
       drawDiagrams(region);
+      expandImages(region);
       setUpSorting(region);
       setUpFiles(region);
     }
