@@ -20,6 +20,12 @@ Agent:  search_documents("rate limit", type: ideas)  →  JD-12 "Rate limiting f
 Agent:  Draft plan JD-31 is ready for review: 6 steps, no open decisions.
 ```
 
+> [!WARNING]
+> **Before 1.0, releases may not be backward compatible.** JoeDocs is working towards a stable 1.0. Until then, an upgrade may need migration steps, and a release may change the command line, the configuration, the MCP tools, the admin API or what is stored.
+>
+> - Every such release lists its migration steps in the [upgrade guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md), and says in the [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) whether going back needs a backup.
+> - Going back to an earlier version needs restoring a backup taken before the upgrade, so [back up first](https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md#1-back-up-first) (`joedocs backup`).
+
 ## Why
 
 Coding agents write a lot of useful documents: plans, design notes, review findings, research. Usually they end up in one of four places:
