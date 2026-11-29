@@ -780,7 +780,11 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .ov-viewed .table-wrap { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
 .ov-panel tfoot td { border-bottom: 0; }
 .ov-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--space-6); margin-bottom: var(--space-8); }
-.ov-pair > .ov-panel { margin-bottom: 0; min-width: 0; }
+.ov-pair > .ov-panel { margin-bottom: 0; min-width: 0; display: flex; flex-direction: column; }
+/* Side by side, both frames are as tall as the taller (JD-88 AMD02). */
+.ov-pair > .ov-panel > .table-wrap { flex: 1; }
+/* The padding rows: as tall as a one-line row with its status badge. */
+.ov-ghost { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .ov-attention .table-wrap { animation: none; }
 }

@@ -48,6 +48,20 @@ struct OverviewPage<'a> {
     starred_more: bool,
     /// The signed-in user's recently viewed documents, likewise.
     viewed: Vec<DocumentInfo>,
+    /// Empty rows that keep Starred and Recently viewed five rows tall
+    /// (JD-88 AMD02-REQ-02).
+    starred_pad: usize,
+    viewed_pad: usize,
+}
+
+/// The empty rows that bring a shown list up to [`PANEL_ROWS`]; none for
+/// an empty list, which is not shown.
+fn pad(docs: &[DocumentInfo]) -> usize {
+    if docs.is_empty() {
+        0
+    } else {
+        PANEL_ROWS.saturating_sub(docs.len())
+    }
 }
 
 /// `GET /admin/`.
@@ -105,6 +119,7 @@ pub(crate) fn page(
     let starred_more = starred.len() > PANEL_ROWS;
     starred.truncate(PANEL_ROWS);
     let viewed = marked(VIEWED, RECENT_VIEWS)?;
+    let (starred_pad, viewed_pad) = (pad(&starred), pad(&viewed));
     let (health, health_ok) = match &report.health {
         Health::Ok => ("ok".to_owned(), true),
         Health::Unexpected(first) => (format!("unexpected answer ({first})"), false),
@@ -126,6 +141,8 @@ pub(crate) fn page(
         attention_more,
         starred,
         starred_more,
+        starred_pad,
+        viewed_pad,
         viewed,
         report: &report,
     };

@@ -89,6 +89,7 @@
         </tr>
         {% endfor %}
       </tbody>
+      {% if starred_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..starred_pad %}<tr><td colspan="4"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
       {% if starred_more %}<tfoot><tr><td colspan="4"><a href="/admin/documents?starred=1">View more…</a></td></tr></tfoot>{% endif %}
     </table>
   </div>
@@ -113,6 +114,8 @@
         </tr>
         {% endfor %}
       </tbody>
+      {% if viewed_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..viewed_pad %}<tr><td colspan="4"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
+      {% if starred_more %}<tfoot aria-hidden="true"><tr><td colspan="4">&nbsp;</td></tr></tfoot>{% endif %}
     </table>
   </div>
 </section>

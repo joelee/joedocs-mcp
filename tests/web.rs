@@ -8665,6 +8665,8 @@ async fn overview_with(lit: usize, starred: usize) -> TestResult<(String, String
             .await?;
         assert_eq!(reply.status, 303, "{}", reply.body);
     }
+    // One document opened, so Recently viewed shows too.
+    server.get("/admin/documents/JD-1", Some(&alice)).await?;
     let page = server.get("/admin/", Some(&alice)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
     let panel = |name: &str| {
@@ -8800,4 +8802,70 @@ async fn the_overview_panel_titles_carry_their_emoji() -> TestResult<()> {
         assert!(page.body.contains(heading), "{heading}: {}", page.body);
     }
     server.stop().await
+}
+
+/// The rows of `panel`'s hidden padding body.
+fn padding_rows(panel: &str) -> usize {
+    segment(
+        panel,
+        "<tbody class=\"ov-filler\" aria-hidden=\"true\">",
+        "</tbody>",
+    )
+    .matches("<tr>")
+    .count()
+}
+
+#[tokio::test]
+async fn starred_and_recently_viewed_keep_five_rows() -> TestResult<()> {
+    // JD-88 AMD02-REQ-02: two stars and one view, padded to five each in
+    // a body hidden from screen readers and left alone by the sort.
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for id in ["JD-1", "JD-3"] {
+        let reply = server
+            .post_form(
+                &format!("/admin/documents/{id}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(reply.status, 303, "{}", reply.body);
+    }
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let panel = |name: &str| {
+        segment(
+            &page.body,
+            &format!("aria-labelledby=\"{name}-heading\""),
+            "</section>",
+        )
+        .to_owned()
+    };
+    let (starred, viewed) = (panel("starred"), panel("viewed"));
+    assert_eq!(
+        (body_rows(&starred), padding_rows(&starred)),
+        (2, 3),
+        "{starred}"
+    );
+    assert_eq!(
+        (body_rows(&viewed), padding_rows(&viewed)),
+        (1, 4),
+        "{viewed}"
+    );
+    // No View more... on Starred: no footer on either.
+    assert!(
+        !starred.contains("<tfoot") && !viewed.contains("<tfoot"),
+        "{viewed}"
+    );
+    server.stop().await?;
+
+    // Six stars: Starred has View more..., and Recently viewed an empty
+    // footer of the same height; five real rows need no padding.
+    let (_, starred, page) = overview_with(6, 6).await?;
+    assert_eq!(padding_rows(&starred), 0, "{starred}");
+    assert!(starred.contains("View more"), "{starred}");
+    let viewed = segment(&page, "aria-labelledby=\"viewed-heading\"", "</section>");
+    assert!(viewed.contains("<tfoot aria-hidden=\"true\">"), "{viewed}");
+    Ok(())
 }
