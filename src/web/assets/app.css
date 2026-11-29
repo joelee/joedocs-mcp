@@ -775,14 +775,14 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 /* The Overview's panels (JD-88 amendment 01): colour-coded frames, Needs
    attention glowing as the Board's lit cards do; Starred and Recently
    viewed side by side where there is room, one alone across the row. */
-.panel-attention .table-wrap { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn), 0 0 14px -2px color-mix(in srgb, var(--warn) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
-.panel-starred .table-wrap { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.panel-viewed .table-wrap { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
-.panel tfoot td { border-bottom: 0; }
-.panel-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--space-6); margin-bottom: var(--space-8); }
-.panel-pair > .panel { margin-bottom: 0; min-width: 0; }
+.ov-attention .table-wrap { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn), 0 0 14px -2px color-mix(in srgb, var(--warn) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
+.ov-starred .table-wrap { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.ov-viewed .table-wrap { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
+.ov-panel tfoot td { border-bottom: 0; }
+.ov-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--space-6); margin-bottom: var(--space-8); }
+.ov-pair > .ov-panel { margin-bottom: 0; min-width: 0; }
 @media (prefers-reduced-motion: reduce) {
-  .panel-attention .table-wrap { animation: none; }
+  .ov-attention .table-wrap { animation: none; }
 }
 
 /* The print page (JD-84): the document alone, always light. */

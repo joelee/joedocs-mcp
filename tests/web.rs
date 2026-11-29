@@ -8749,9 +8749,9 @@ async fn the_overview_panels_are_colour_coded_and_paired() -> TestResult<()> {
     server.get("/admin/documents/JD-2", Some(&alice)).await?;
     let page = server.get("/admin/", Some(&alice)).await?;
     for (class, heading) in [
-        ("panel panel-attention", "attention-heading"),
-        ("panel panel-starred", "starred-heading"),
-        ("panel panel-viewed", "viewed-heading"),
+        ("ov-panel ov-attention", "attention-heading"),
+        ("ov-panel ov-starred", "starred-heading"),
+        ("ov-panel ov-viewed", "viewed-heading"),
     ] {
         assert!(
             page.body.contains(&format!(
@@ -8763,7 +8763,7 @@ async fn the_overview_panels_are_colour_coded_and_paired() -> TestResult<()> {
     }
     let pair = segment(
         &page.body,
-        "<div class=\"panel-pair\">",
+        "<div class=\"ov-pair\">",
         "<section aria-labelledby=\"projects-heading\">",
     );
     assert!(
