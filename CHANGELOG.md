@@ -10,7 +10,7 @@ The Overview page's first panels, Only starred on the Board, a mark for multi-fi
 
 ### Added
 
-- **The Overview's panels.** **Needs attention**, for every session: the live documents the Board lights (an `attention` reason on the main file, an open status), with their reasons and a link to the Board's Only needing attention. For a signed-in user, **Starred** (their starred live documents, most recently starred first, with a link to Documents' Only starred) and **Recently viewed**: opening a live document's page puts it first in their list of five. Like stars, a user's recently viewed documents are their own: no other user and no agent sees them, and they write no revision, commit or audit row. An admin token's session has neither panel and records no views.
+- **The Overview's panels.** **Needs attention**, for every session: the live documents the Board lights (an `attention` reason on the main file, an open status), the five that have waited longest, with their reasons, framed in yellow. For a signed-in user, side by side where there is room, **Starred** (the five most recently starred, framed in blue) and **Recently viewed** (framed in green): opening a live document's page puts it first in their list of five. A panel with nothing in it is not shown; when Needs attention or Starred has more, **View more…** in its footer opens the Board's Only needing attention or Documents' Only starred. The tables sort by any column. Like stars, a user's recently viewed documents are their own: no other user and no agent sees them, and they write no revision, commit or audit row. An admin token's session has neither panel and records no views.
 - **Only starred on the Board.** A signed-in user's Filters panel has an Only starred switch beside Only needing attention (`starred=1`, with a chip), and a ★ beside each starred card's ID; with both switches on, a card must be both. The remembered Board view keeps the switch, for signed-in users only. For an admin token's session there is no switch, and `starred` is refused (`400`), as is any value other than `1`.
 - **🗃️ beside a multi-file document's ID** on Board cards, Documents rows and the Overview's panels (named "Multi-file document" for screen readers).
 - **`serve` logs the running version** first, `starting JoeDocs 0.6.1`, before it catches up the index, and its `listening` line carries `version`.
@@ -18,7 +18,7 @@ The Overview page's first panels, Only starred on the Board, a mark for multi-fi
 ### Changed
 
 - **`"multifile": false`** is now in every document object of the MCP tools' results (`get_document`, `list_documents`, `search_documents`, `get_document_history`, `diff_document`), the CLI's `--json` and the admin API, where a single-file document used to leave the key out. `files` is still left out for a single-file document.
-- **The Overview's Index card** no longer has an `INDEX.md` line (0.6.0 stopped maintaining those files).
+- **The Overview's Index card is gone:** its state (current, or behind the history with a link to rebuild it) is in the Health card, beside the check and the address it listens on. The `INDEX.md` line it had is gone too (0.6.0 stopped maintaining those files).
 - **A download from the document page** names its file from the document's metadata, without reading its latest content.
 
 ## [0.6.0] - 2026-11-29
