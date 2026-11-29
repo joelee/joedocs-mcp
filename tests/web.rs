@@ -8729,3 +8729,48 @@ async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
     }
     server.stop().await
 }
+
+#[tokio::test]
+async fn the_overview_panels_are_colour_coded_and_paired() -> TestResult<()> {
+    // Each panel has its class (yellow, blue, green borders in app.css),
+    // and Starred and Recently viewed share a row (JD-88 AMD01-REQ-05,
+    // REQ-06).
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let reply = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    for (class, heading) in [
+        ("panel panel-attention", "attention-heading"),
+        ("panel panel-starred", "starred-heading"),
+        ("panel panel-viewed", "viewed-heading"),
+    ] {
+        assert!(
+            page.body.contains(&format!(
+                "<section class=\"{class}\" aria-labelledby=\"{heading}\">"
+            )),
+            "{class}: {}",
+            page.body
+        );
+    }
+    let pair = segment(
+        &page.body,
+        "<div class=\"panel-pair\">",
+        "<section aria-labelledby=\"projects-heading\">",
+    );
+    assert!(
+        pair.contains("starred-heading") && pair.contains("viewed-heading"),
+        "{}",
+        page.body
+    );
+    assert!(!pair.contains("attention-heading"), "{pair}");
+    server.stop().await
+}

@@ -45,7 +45,7 @@
 </section>
 
 {% if !attention.is_empty() %}
-<section aria-labelledby="attention-heading">
+<section class="panel panel-attention" aria-labelledby="attention-heading">
   <div class="section-head">
     <h2 id="attention-heading">Needs attention</h2>
   </div>
@@ -69,8 +69,10 @@
 </section>
 {% endif %}
 
+{% if !starred.is_empty() || !viewed.is_empty() %}
+<div class="panel-pair">
 {% if !starred.is_empty() %}
-<section aria-labelledby="starred-heading">
+<section class="panel panel-starred" aria-labelledby="starred-heading">
   <div class="section-head">
     <h2 id="starred-heading">Starred</h2>
   </div>
@@ -94,7 +96,7 @@
 {% endif %}
 
 {% if !viewed.is_empty() %}
-<section aria-labelledby="viewed-heading">
+<section class="panel panel-viewed" aria-labelledby="viewed-heading">
   <div class="section-head">
     <h2 id="viewed-heading">Recently viewed</h2>
   </div>
@@ -114,6 +116,8 @@
     </table>
   </div>
 </section>
+{% endif %}
+</div>
 {% endif %}
 
 <section aria-labelledby="projects-heading">
