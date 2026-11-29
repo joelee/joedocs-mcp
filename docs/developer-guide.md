@@ -34,7 +34,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just secrets` | Scan git history for secrets: gitleaks' built-in rules plus a `.gitleaks.toml` rule for JoeDocs API keys (checked by `tests/secrets.rs`). |
 | `just msrv` | Check the declared MSRV builds (library profile). |
 | `just docker-test [port]` | Build a throwaway Compose stack, run the deployment tests against it before and after a restart, then remove it (default port 18750). |
-| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.5.7), then remove what it made. CI runs it after `docker-test`. |
+| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.0), then remove what it made. CI runs it after `docker-test`. |
 | `just ci` | Everything above, in CI order. |
 
 ## Testing
@@ -237,7 +237,7 @@ No production release while a RustSec advisory is active: `just advisories` (`ca
    cargo install --path . --locked --root /tmp/joedocs-release && /tmp/joedocs-release/bin/joedocs --version
    ```
 
-3. Run `just ci`, open a pull request, and merge it once CI passes.
+3. Run `just ci`, open a pull request, and merge it once CI passes. An agent may push the branch and open the pull request once you have reviewed and approved the work; the merge is yours (`AGENTS.md`, Release roles).
 4. Dry-run the release workflow, from `main` or, before merging, from the pushed release branch. It runs the checks, CI, the binary builds and `cargo publish --dry-run`, and never publishes, releases or attests. Do this whenever the workflow changed:
 
    ```bash
@@ -245,7 +245,7 @@ No production release while a RustSec advisory is active: `just advisories` (`ca
    gh workflow run release.yml --ref <branch> -f dry_run=true  # from a branch
    ```
 
-5. From an up-to-date `main`, sign, check and push the tag:
+5. From an up-to-date `main`, sign, check and push the tag (yours: an agent never tags):
 
    ```bash
    git tag -s vX.Y.Z -m "JoeDocs X.Y.Z"
@@ -253,7 +253,7 @@ No production release while a RustSec advisory is active: `just advisories` (`ca
    git push origin vX.Y.Z
    ```
 
-6. In the Actions tab, open the Release run and approve the `release` deployment once the checks and CI pass. After the GitHub release, approve the second `release` deployment, for `image-publish` (the container images).
+6. In the Actions tab, open the Release run and approve the `release` deployment once the checks and CI pass. After the GitHub release, approve the second `release` deployment, for `image-publish` (the container images). An agent may approve both once you have pushed the tag, after checking the tag's signature and that the checks, CI and advisory check passed (`AGENTS.md`, Release roles).
 7. Check the result:
    - the version on crates.io;
    - the GitHub release, with the three archives and `SHA256SUMS`, checked with `gh release download vX.Y.Z -p '*' -D /tmp/jd-X.Y.Z && (cd /tmp/jd-X.Y.Z && shasum -a 256 -c SHA256SUMS)` and `gh attestation verify /tmp/jd-X.Y.Z/joedocs-X.Y.Z-<target>.tar.gz -R joelee/joedocs-mcp`;
