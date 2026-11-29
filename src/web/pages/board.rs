@@ -653,6 +653,28 @@ fn matching(
     }
 }
 
+/// The live documents of `projects` that need attention, as the Board
+/// lights them: a non-empty `attention` text on the main file, cut to
+/// [`REASON_CHARS`], and a status not in `closed`. Most recently updated
+/// first. The Overview's panel reads this too (JD-88 REQ-02).
+pub(crate) fn needing_attention(
+    store: &Store,
+    projects: &[String],
+    closed: &[String],
+) -> Result<Vec<(DocumentInfo, String)>, WebError> {
+    let mut lit = Vec::new();
+    for (id, reason) in attention(store, projects)? {
+        let Ok(info) = store.document_info(&id) else {
+            continue;
+        };
+        if !closed.contains(&info.status) {
+            lit.push((info, reason));
+        }
+    }
+    lit.sort_by(|(a, _), (b, _)| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    Ok(lit)
+}
+
 /// Documents whose main file has a non-empty `attention` text, with the
 /// text cut to [`REASON_CHARS`].
 fn attention(store: &Store, projects: &[String]) -> Result<HashMap<String, String>, WebError> {

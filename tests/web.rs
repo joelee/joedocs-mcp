@@ -655,6 +655,9 @@ async fn the_overview_shows_the_server_its_projects_and_recent_activity() -> Tes
     let cookie = server.login().await?;
     let page = server.get("/admin/", Some(&cookie)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
+    // 0.6.0 retired INDEX.md, so the Index card no longer speaks of it
+    // (JD-88 REQ-05).
+    assert!(!page.body.contains("INDEX.md"), "{}", page.body);
     for expected in [
         concat!("JoeDocs ", env!("CARGO_PKG_VERSION")),
         "joedocs",
@@ -8469,5 +8472,127 @@ async fn opening_a_document_records_a_signed_in_users_view() -> TestResult<()> {
         rows.iter().all(|(tool, _, _)| !tool.contains("view")),
         "{rows:?}"
     );
+    server.stop().await
+}
+
+/// [`attention_fixture`], with JD-2 closed (`done`) though it asks for
+/// attention: a closed document never needs it.
+fn overview_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    attention_fixture(store)?;
+    let set: joedocs::document::front_matter::Fields = [
+        ("status".to_owned(), serde_json::json!("done")),
+        ("attention".to_owned(), serde_json::json!("Old news")),
+    ]
+    .into_iter()
+    .collect();
+    store.change_front_matter(
+        &Actor::new("laptop-key", "claude-code"),
+        "JD-2",
+        &set,
+        &[],
+        None,
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = start_with_two_users_on(overview_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let (bob, bob_csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let star = |cookie: String, csrf: String, id: &'static str| {
+        let server = &server;
+        async move {
+            let reply = server
+                .post_form(
+                    &format!("/admin/documents/{id}/star"),
+                    &cookie,
+                    Some(&csrf),
+                    &[("starred", "1")],
+                )
+                .await?;
+            assert_eq!(reply.status, 303, "{}", reply.body);
+            TestResult::Ok(())
+        }
+    };
+    star(alice.clone(), csrf.clone(), "JD-3").await?;
+    star(bob.clone(), bob_csrf.clone(), "JD-1").await?;
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    server.get("/admin/documents/JD-3", Some(&alice)).await?;
+
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    // JD-88 REQ-05: no INDEX.md claim since 0.6.0 retired them.
+    assert!(!page.body.contains("INDEX.md"), "{}", page.body);
+    let panel = |name: &str| {
+        segment(
+            &page.body,
+            &format!("aria-labelledby=\"{name}-heading\""),
+            "</section>",
+        )
+        .to_owned()
+    };
+    // Needs attention (REQ-02): JD-1 with its reason; JD-2 is closed.
+    let attention = panel("attention");
+    assert!(attention.contains("<code>JD-1</code>"), "{attention}");
+    assert!(attention.contains("Decide the rollout"), "{attention}");
+    assert!(!attention.contains("JD-2"), "{attention}");
+    assert!(
+        attention.contains("href=\"/admin/board?attention=1\""),
+        "{attention}"
+    );
+    // Starred (REQ-01): alice's own, with the multi-file mark (REQ-07).
+    let starred = panel("starred");
+    assert!(starred.contains("<code>JD-3</code>"), "{starred}");
+    assert!(!starred.contains("<code>JD-1</code>"), "{starred}");
+    assert!(
+        starred.contains("aria-label=\"Multi-file document\""),
+        "{starred}"
+    );
+    assert!(
+        starred.contains("href=\"/admin/documents?starred=1\""),
+        "{starred}"
+    );
+    // Recently viewed (REQ-03): newest first.
+    let viewed = panel("viewed");
+    let (two, three) = (
+        viewed.find("<code>JD-2</code>"),
+        viewed.find("<code>JD-3</code>"),
+    );
+    assert!(two.is_some() && three.is_some(), "{viewed}");
+    // Needs attention first, above Projects.
+    let at = |needle: &str| page.body.find(needle).unwrap_or(usize::MAX);
+    assert!(
+        at("attention-heading") < at("starred-heading")
+            && at("starred-heading") < at("viewed-heading")
+            && at("viewed-heading") < at("projects-heading"),
+        "{}",
+        page.body
+    );
+    // Another user's lists are their own: bob has viewed nothing.
+    let bobs = server.get("/admin/", Some(&bob)).await?;
+    let viewed = segment(
+        &bobs.body,
+        "aria-labelledby=\"viewed-heading\"",
+        "</section>",
+    );
+    assert!(viewed.contains("class=\"empty\""), "{viewed}");
+    let starred = segment(
+        &bobs.body,
+        "aria-labelledby=\"starred-heading\"",
+        "</section>",
+    );
+    assert!(
+        starred.contains("<code>JD-1</code>") && !starred.contains("JD-3"),
+        "{starred}"
+    );
+    // An admin token's session: only Needs attention (JD-83 Q-04).
+    let token = server.login().await?;
+    let plain = server.get("/admin/", Some(&token)).await?;
+    assert_eq!(plain.status, 200, "{}", plain.body);
+    assert!(plain.body.contains("attention-heading"), "{}", plain.body);
+    assert!(!plain.body.contains("starred-heading"), "{}", plain.body);
+    assert!(!plain.body.contains("viewed-heading"), "{}", plain.body);
     server.stop().await
 }

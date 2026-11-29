@@ -19,11 +19,6 @@
     <p><span class="badge badge-warn">behind the history</span></p>
     <p><a href="/admin/maintenance">Rebuild it in Maintenance</a></p>
     {% endif %}
-    {% if report.store.stale_index_files.is_empty() %}
-    <p class="hint">INDEX.md files up to date</p>
-    {% else %}
-    <p class="hint">{{ report.store.stale_index_files.len() }} INDEX.md files missing or out of date. <a href="/admin/maintenance">Maintenance</a></p>
-    {% endif %}
   </article>
   <article class="card">
     <h2>History</h2>
@@ -53,6 +48,90 @@
     <p><a href="/admin/maintenance">Back up or check the store</a></p>
   </article>
 </section>
+
+<section aria-labelledby="attention-heading">
+  <div class="section-head">
+    <h2 id="attention-heading">Needs attention</h2>
+    <a href="/admin/board?attention=1">On the Board</a>
+  </div>
+  {% if attention.is_empty() %}
+  <p class="empty">Nothing needs attention.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Reason</th></tr></thead>
+      <tbody>
+        {% for (doc, reason) in attention %}
+        <tr>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+          <td>{{ doc.project }}</td>
+          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
+          <td><span aria-hidden="true">&#9873;</span> {{ reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+{% if let Some(docs) = starred %}
+<section aria-labelledby="starred-heading">
+  <div class="section-head">
+    <h2 id="starred-heading">Starred</h2>
+    <a href="/admin/documents?starred=1">All starred</a>
+  </div>
+  {% if docs.is_empty() %}
+  <p class="empty">No starred documents. Star one with the &#9734; beside its title.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Last updated</th></tr></thead>
+      <tbody>
+        {% for doc in docs %}
+        <tr>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+          <td>{{ doc.project }}</td>
+          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
+          <td><time datetime="{{ doc.updated }}">{{ doc.updated }}</time></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
+
+{% if let Some(docs) = viewed %}
+<section aria-labelledby="viewed-heading">
+  <div class="section-head">
+    <h2 id="viewed-heading">Recently viewed</h2>
+  </div>
+  {% if docs.is_empty() %}
+  <p class="empty">The documents you open appear here.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Last updated</th></tr></thead>
+      <tbody>
+        {% for doc in docs %}
+        <tr>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+          <td>{{ doc.project }}</td>
+          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
+          <td><time datetime="{{ doc.updated }}">{{ doc.updated }}</time></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
 
 <section aria-labelledby="projects-heading">
   <div class="section-head">

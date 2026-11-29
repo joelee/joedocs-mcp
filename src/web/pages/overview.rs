@@ -1,5 +1,7 @@
-//! The Overview: what `joedocs status` reports, the projects and the latest
-//! audit entries, each linking to its workspace.
+//! The Overview: what `joedocs status` reports, the documents that need
+//! attention, a signed-in user's starred and recently viewed documents
+//! (JD-88), the projects and the latest audit entries, each linking to its
+//! workspace.
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -10,10 +12,14 @@ use super::super::{Session, WebError, WebState, render};
 use super::{Chrome, Section};
 use crate::db::AuditRow;
 use crate::status::{self, Health, StatusReport};
-use crate::store::{AuditRequest, Store};
+use crate::store::{AuditRequest, DocumentInfo, RECENT_VIEWS, STARRED, Store, VIEWED};
 
 /// How many audit entries the Overview shows.
 const RECENT: u64 = 10;
+
+/// How many starred, and how many lit, documents the Overview lists
+/// (JD-88 D-05).
+const PANEL_ROWS: usize = 10;
 
 #[derive(Template)]
 #[template(path = "overview.html")]
@@ -29,6 +35,13 @@ struct OverviewPage<'a> {
     database: String,
     history: String,
     audit: Vec<AuditRow>,
+    /// The documents that need attention, with their reasons.
+    attention: Vec<(DocumentInfo, String)>,
+    /// The signed-in user's starred documents; none for an admin token's
+    /// session (JD-83 Q-04).
+    starred: Option<Vec<DocumentInfo>>,
+    /// The signed-in user's recently viewed documents, likewise.
+    viewed: Option<Vec<DocumentInfo>>,
 }
 
 /// `GET /admin/`.
@@ -64,6 +77,25 @@ pub(crate) fn page(
         })
         .map_err(|e| WebError::from_store(&e))?
         .items;
+    let projects: Vec<String> = report
+        .store
+        .projects
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    let mut attention =
+        super::board::needing_attention(store, &projects, &state.options.board.closed_statuses)?;
+    attention.truncate(PANEL_ROWS);
+    let user = session.admin.user();
+    let marked = |mark: &str, limit: u64| match user {
+        Some(user) => store
+            .marked_by(&user.id, mark, limit)
+            .map(Some)
+            .map_err(|e| WebError::from_store(&e)),
+        None => Ok(None),
+    };
+    let starred = marked(STARRED, PANEL_ROWS as u64)?;
+    let viewed = marked(VIEWED, RECENT_VIEWS)?;
     let (health, health_ok) = match &report.health {
         Health::Ok => ("ok".to_owned(), true),
         Health::Unexpected(first) => (format!("unexpected answer ({first})"), false),
@@ -81,6 +113,9 @@ pub(crate) fn page(
         database: status::human(report.database_bytes),
         history: size(&report.history),
         audit,
+        attention,
+        starred,
+        viewed,
         report: &report,
     };
     Ok(render(StatusCode::OK, &page))
