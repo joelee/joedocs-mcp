@@ -8774,3 +8774,30 @@ async fn the_overview_panels_are_colour_coded_and_paired() -> TestResult<()> {
     assert!(!pair.contains("attention-heading"), "{pair}");
     server.stop().await
 }
+
+#[tokio::test]
+async fn the_overview_panel_titles_carry_their_emoji() -> TestResult<()> {
+    // JD-88 AMD02-REQ-01: an emoji after each title, hidden from screen
+    // readers so each heading's name is its words.
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let reply = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    for heading in [
+        "<h2 id=\"attention-heading\">Needs attention <span aria-hidden=\"true\">⚠️</span></h2>",
+        "<h2 id=\"starred-heading\">Starred <span aria-hidden=\"true\">⭐</span></h2>",
+        "<h2 id=\"viewed-heading\">Recently viewed <span aria-hidden=\"true\">👁️</span></h2>",
+    ] {
+        assert!(page.body.contains(heading), "{heading}: {}", page.body);
+    }
+    server.stop().await
+}

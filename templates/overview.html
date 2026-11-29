@@ -47,7 +47,7 @@
 {% if !attention.is_empty() %}
 <section class="ov-panel ov-attention" aria-labelledby="attention-heading">
   <div class="section-head">
-    <h2 id="attention-heading">Needs attention</h2>
+    <h2 id="attention-heading">Needs attention <span aria-hidden="true">⚠️</span></h2>
   </div>
   <div class="table-wrap">
     <table data-sortable>
@@ -74,7 +74,7 @@
 {% if !starred.is_empty() %}
 <section class="ov-panel ov-starred" aria-labelledby="starred-heading">
   <div class="section-head">
-    <h2 id="starred-heading">Starred</h2>
+    <h2 id="starred-heading">Starred <span aria-hidden="true">⭐</span></h2>
   </div>
   <div class="table-wrap">
     <table data-sortable>
@@ -98,7 +98,7 @@
 {% if !viewed.is_empty() %}
 <section class="ov-panel ov-viewed" aria-labelledby="viewed-heading">
   <div class="section-head">
-    <h2 id="viewed-heading">Recently viewed</h2>
+    <h2 id="viewed-heading">Recently viewed <span aria-hidden="true">👁️</span></h2>
   </div>
   <div class="table-wrap">
     <table data-sortable>
