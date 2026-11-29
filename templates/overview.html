@@ -8,17 +8,12 @@
 <section class="cards" aria-label="Server state">
   <article class="card">
     <h2>Health</h2>
-    <p><span class="badge {% if health_ok %}badge-ok{% else %}badge-bad{% endif %}">{{ health }}</span></p>
-    <p class="hint">Listening on <code>{{ report.bind }}</code></p>
-  </article>
-  <article class="card">
-    <h2>Index</h2>
-    {% if report.store.index_current %}
-    <p><span class="badge badge-ok">current</span></p>
-    {% else %}
-    <p><span class="badge badge-warn">behind the history</span></p>
-    <p><a href="/admin/maintenance">Rebuild it in Maintenance</a></p>
-    {% endif %}
+    <dl class="facts">
+      <dt>Check</dt><dd><span class="badge {% if health_ok %}badge-ok{% else %}badge-bad{% endif %}">{{ health }}</span></dd>
+      <dt>Index</dt><dd>{% if report.store.index_current %}<span class="badge badge-ok">current</span>{% else %}<span class="badge badge-warn">behind the history</span>{% endif %}</dd>
+      <dt>Listening on</dt><dd><code>{{ report.bind }}</code></dd>
+    </dl>
+    {% if !report.store.index_current %}<p><a href="/admin/maintenance">Rebuild it in Maintenance</a></p>{% endif %}
   </article>
   <article class="card">
     <h2>History</h2>

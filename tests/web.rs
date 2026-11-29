@@ -8596,3 +8596,34 @@ async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<
     assert!(!plain.body.contains("viewed-heading"), "{}", plain.body);
     server.stop().await
 }
+
+#[tokio::test]
+async fn the_health_card_holds_the_index_state() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let health = |body: &str| segment(body, "<h2>Health</h2>", "</article>").to_owned();
+    // JD-88 AMD01-REQ-01: no Index card; Health says Check, Index and
+    // Listening on.
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("<h2>Index</h2>"), "{}", page.body);
+    let card = health(&page.body);
+    for expected in ["Check", "Index", "current", "Listening on"] {
+        assert!(card.contains(expected), "{expected}: {card}");
+    }
+    // A commit the index has not seen puts it behind the history.
+    let status = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(server.dir.path().join("state/history.git"))
+        .arg("--work-tree")
+        .arg(server.dir.path().join("vault"))
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.net"])
+        .args(["commit", "--allow-empty", "-q", "-m", "outside JoeDocs"])
+        .status()?;
+    assert!(status.success());
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let card = health(&page.body);
+    assert!(card.contains("behind the history"), "{card}");
+    assert!(card.contains("href=\"/admin/maintenance\""), "{card}");
+    server.stop().await
+}
