@@ -1519,11 +1519,15 @@ fn marks_are_per_user_kept_through_archive_and_go_with_the_user() {
     fx.store.set_mark(&alice.id, "JD-1", STARRED, true).unwrap();
     fx.store.set_mark(&alice.id, "JD-2", STARRED, true).unwrap();
     fx.store.set_mark(&bob.id, "JD-2", STARRED, true).unwrap();
+    let all = ["JD-1".to_owned(), "JD-2".to_owned()];
     assert_eq!(
-        fx.store.marked(&alice.id, STARRED).unwrap(),
+        fx.store.marked_among(&alice.id, STARRED, &all).unwrap(),
         ["JD-1", "JD-2"]
     );
-    assert_eq!(fx.store.marked(&bob.id, STARRED).unwrap(), ["JD-2"]);
+    assert_eq!(
+        fx.store.marked_among(&bob.id, STARRED, &all).unwrap(),
+        ["JD-2"]
+    );
     assert!(!fx.store.has_mark(&bob.id, "JD-1", STARRED).unwrap());
     fx.store
         .set_mark(&alice.id, "JD-2", STARRED, false)
@@ -1531,7 +1535,10 @@ fn marks_are_per_user_kept_through_archive_and_go_with_the_user() {
     fx.store
         .set_mark(&alice.id, "JD-2", STARRED, false)
         .unwrap();
-    assert_eq!(fx.store.marked(&alice.id, STARRED).unwrap(), ["JD-1"]);
+    assert_eq!(
+        fx.store.marked_among(&alice.id, STARRED, &all).unwrap(),
+        ["JD-1"]
+    );
 
     // Not a revision, a commit or front matter.
     assert_eq!(fx.store.get("JD-1", None).unwrap().document.revision, 1);
@@ -1557,10 +1564,13 @@ fn marks_are_per_user_kept_through_archive_and_go_with_the_user() {
 
     fx.store.remove_user("alice").unwrap();
     assert_eq!(
-        fx.store.marked(&alice.id, STARRED).unwrap(),
+        fx.store.marked_among(&alice.id, STARRED, &all).unwrap(),
         Vec::<String>::new()
     );
-    assert_eq!(fx.store.marked(&bob.id, STARRED).unwrap(), ["JD-2"]);
+    assert_eq!(
+        fx.store.marked_among(&bob.id, STARRED, &all).unwrap(),
+        ["JD-2"]
+    );
 }
 
 // --- Admin tokens -----------------------------------------------------------

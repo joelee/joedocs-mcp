@@ -3,6 +3,8 @@
 //! (JD-81), paged as `joedocs list` does, and sorted from the View menu or
 //! any column header across every page.
 
+use std::collections::HashSet;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -253,8 +255,9 @@ struct DocumentsResults {
     /// What the region announces when htmx swaps it in: the order.
     announcement: String,
     items: Vec<DocumentInfo>,
-    /// The signed-in user's starred documents, for the ★ on their rows.
-    stars: Vec<String>,
+    /// Which of the listed documents the signed-in user starred, for the ★
+    /// on their rows.
+    stars: HashSet<String>,
     total: u64,
     start: u64,
     shown_to: u64,
@@ -265,7 +268,7 @@ struct DocumentsResults {
 impl DocumentsResults {
     /// Whether the user starred `id` (the ★ on its row).
     fn is_starred(&self, id: &str) -> bool {
-        self.stars.iter().any(|starred| starred == id)
+        self.stars.contains(id)
     }
 }
 
@@ -466,13 +469,18 @@ pub(crate) fn list(
         previous: (filters.start > 1)
             .then(|| filters.url(filters.start.saturating_sub(filters.limit).max(1))),
         next: listing.next_start.map(|next| filters.url(next)),
-        items: listing.items,
         stars: match user {
-            Some(u) => store
-                .marked(&u.id, STARRED)
-                .map_err(|e| WebError::from_store(&e))?,
-            None => Vec::new(),
+            Some(u) => {
+                let shown: Vec<String> = listing.items.iter().map(|d| d.id.clone()).collect();
+                store
+                    .marked_among(&u.id, STARRED, &shown)
+                    .map_err(|e| WebError::from_store(&e))?
+                    .into_iter()
+                    .collect()
+            }
+            None => HashSet::new(),
         },
+        items: listing.items,
     };
     if request.wants_fragment() {
         return Ok(render(StatusCode::OK, &results));
@@ -559,7 +567,7 @@ fn empty(session: &Session) -> Response {
             order: ("updated", true),
             announcement: Order::announcement(None),
             items: Vec::new(),
-            stars: Vec::new(),
+            stars: HashSet::new(),
             total: 0,
             start: 1,
             shown_to: 0,

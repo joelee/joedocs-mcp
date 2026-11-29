@@ -30,25 +30,28 @@ impl Store {
         Ok(row.id)
     }
 
-    /// The IDs of the documents `user_id` has put `mark` on, archived ones
-    /// included, sorted.
+    /// Which of `ids` (the documents a page lists) `user_id` has put
+    /// `mark` on, sorted.
     ///
     /// # Errors
     ///
     /// Returns database errors.
-    pub fn marked(&self, user_id: &str, mark: &str) -> Result<Vec<String>, Error> {
-        Ok(db::marked_documents(&self.conn, user_id, mark)?)
+    pub fn marked_among(
+        &self,
+        user_id: &str,
+        mark: &str,
+        ids: &[String],
+    ) -> Result<Vec<String>, Error> {
+        Ok(db::marked_among(&self.conn, user_id, mark, ids)?)
     }
 
-    /// Whether `user_id` has put `mark` on the document `id`.
+    /// Whether `user_id` has put `mark` on the document `id`, archived or
+    /// not.
     ///
     /// # Errors
     ///
     /// Returns database errors.
     pub fn has_mark(&self, user_id: &str, id: &str, mark: &str) -> Result<bool, Error> {
-        Ok(self
-            .marked(user_id, mark)?
-            .iter()
-            .any(|marked| marked == id))
+        Ok(db::has_mark(&self.conn, user_id, id, mark)?)
     }
 }

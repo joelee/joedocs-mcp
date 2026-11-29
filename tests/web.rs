@@ -7880,6 +7880,25 @@ async fn the_documents_page_filters_to_the_users_stars() -> TestResult<()> {
         "{}",
         paged.body
     );
+    // One row a page: a ★ on exactly the starred document's own page, read
+    // from that page's rows only.
+    let mut start = 1;
+    let mut seen = 0;
+    loop {
+        let page = server
+            .get(
+                &format!("/admin/documents?start={start}&limit=1"),
+                Some(&alice),
+            )
+            .await?;
+        let ids = listed_ids(&page.body);
+        let Some(id) = ids.first() else { break };
+        let marked = page.body.matches("class=\"star-mark\"").count();
+        assert_eq!(marked, usize::from(id == "JD-1" || id == "JD-3"), "{id}");
+        seen += 1;
+        start += 1;
+    }
+    assert!(seen >= 3, "{seen} pages");
     let refused = server
         .get("/admin/documents?starred=2", Some(&alice))
         .await?;
