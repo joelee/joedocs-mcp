@@ -44,17 +44,14 @@
   </article>
 </section>
 
+{% if !attention.is_empty() %}
 <section aria-labelledby="attention-heading">
   <div class="section-head">
     <h2 id="attention-heading">Needs attention</h2>
-    <a href="/admin/board?attention=1">On the Board</a>
   </div>
-  {% if attention.is_empty() %}
-  <p class="empty">Nothing needs attention.</p>
-  {% else %}
   <div class="table-wrap">
-    <table>
-      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Reason</th></tr></thead>
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th><th scope="col" data-sort>Reason</th></tr></thead>
       <tbody>
         {% for (doc, reason) in attention %}
         <tr>
@@ -66,65 +63,56 @@
         </tr>
         {% endfor %}
       </tbody>
+      {% if attention_more %}<tfoot><tr><td colspan="5"><a href="/admin/board?attention=1">View more…</a></td></tr></tfoot>{% endif %}
     </table>
   </div>
-  {% endif %}
 </section>
+{% endif %}
 
-{% if let Some(docs) = starred %}
+{% if !starred.is_empty() %}
 <section aria-labelledby="starred-heading">
   <div class="section-head">
     <h2 id="starred-heading">Starred</h2>
-    <a href="/admin/documents?starred=1">All starred</a>
   </div>
-  {% if docs.is_empty() %}
-  <p class="empty">No starred documents. Star one with the &#9734; beside its title.</p>
-  {% else %}
   <div class="table-wrap">
-    <table>
-      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Last updated</th></tr></thead>
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th></tr></thead>
       <tbody>
-        {% for doc in docs %}
+        {% for doc in starred %}
         <tr>
           <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
           <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
-          <td><time datetime="{{ doc.updated }}">{{ doc.updated }}</time></td>
         </tr>
         {% endfor %}
       </tbody>
+      {% if starred_more %}<tfoot><tr><td colspan="4"><a href="/admin/documents?starred=1">View more…</a></td></tr></tfoot>{% endif %}
     </table>
   </div>
-  {% endif %}
 </section>
 {% endif %}
 
-{% if let Some(docs) = viewed %}
+{% if !viewed.is_empty() %}
 <section aria-labelledby="viewed-heading">
   <div class="section-head">
     <h2 id="viewed-heading">Recently viewed</h2>
   </div>
-  {% if docs.is_empty() %}
-  <p class="empty">The documents you open appear here.</p>
-  {% else %}
   <div class="table-wrap">
-    <table>
-      <thead><tr><th scope="col">ID</th><th scope="col">Title</th><th scope="col">Project</th><th scope="col">Status</th><th scope="col">Last updated</th></tr></thead>
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th></tr></thead>
       <tbody>
-        {% for doc in docs %}
+        {% for doc in viewed %}
         <tr>
           <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
           <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
-          <td><time datetime="{{ doc.updated }}">{{ doc.updated }}</time></td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  {% endif %}
 </section>
 {% endif %}
 

@@ -17,9 +17,9 @@ use crate::store::{AuditRequest, DocumentInfo, RECENT_VIEWS, STARRED, Store, VIE
 /// How many audit entries the Overview shows.
 const RECENT: u64 = 10;
 
-/// How many starred, and how many lit, documents the Overview lists
-/// (JD-88 D-05).
-const PANEL_ROWS: usize = 10;
+/// How many lit and starred documents the Overview lists before "View
+/// more…" (JD-88 AMD01-REQ-04).
+const PANEL_ROWS: usize = 5;
 
 #[derive(Template)]
 #[template(path = "overview.html")]
@@ -35,13 +35,19 @@ struct OverviewPage<'a> {
     database: String,
     history: String,
     audit: Vec<AuditRow>,
-    /// The documents that need attention, with their reasons.
+    /// The documents that need attention, longest waiting first, with
+    /// their reasons; at most [`PANEL_ROWS`].
     attention: Vec<(DocumentInfo, String)>,
-    /// The signed-in user's starred documents; none for an admin token's
-    /// session (JD-83 Q-04).
-    starred: Option<Vec<DocumentInfo>>,
+    /// More need attention than are shown: "View more…".
+    attention_more: bool,
+    /// The signed-in user's starred documents, most recently starred
+    /// first, at most [`PANEL_ROWS`]; empty for an admin token's session
+    /// (JD-83 Q-04). An empty panel is not shown.
+    starred: Vec<DocumentInfo>,
+    /// More are starred than are shown: "View more…".
+    starred_more: bool,
     /// The signed-in user's recently viewed documents, likewise.
-    viewed: Option<Vec<DocumentInfo>>,
+    viewed: Vec<DocumentInfo>,
 }
 
 /// `GET /admin/`.
@@ -85,16 +91,19 @@ pub(crate) fn page(
         .collect();
     let mut attention =
         super::board::needing_attention(store, &projects, &state.options.board.closed_statuses)?;
+    let attention_more = attention.len() > PANEL_ROWS;
     attention.truncate(PANEL_ROWS);
     let user = session.admin.user();
     let marked = |mark: &str, limit: u64| match user {
         Some(user) => store
             .marked_by(&user.id, mark, limit)
-            .map(Some)
             .map_err(|e| WebError::from_store(&e)),
-        None => Ok(None),
+        None => Ok(Vec::new()),
     };
-    let starred = marked(STARRED, PANEL_ROWS as u64)?;
+    // One more than shown says whether there are more.
+    let mut starred = marked(STARRED, PANEL_ROWS as u64 + 1)?;
+    let starred_more = starred.len() > PANEL_ROWS;
+    starred.truncate(PANEL_ROWS);
     let viewed = marked(VIEWED, RECENT_VIEWS)?;
     let (health, health_ok) = match &report.health {
         Health::Ok => ("ok".to_owned(), true),
@@ -114,7 +123,9 @@ pub(crate) fn page(
         history: size(&report.history),
         audit,
         attention,
+        attention_more,
         starred,
+        starred_more,
         viewed,
         report: &report,
     };

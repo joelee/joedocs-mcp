@@ -8538,10 +8538,8 @@ async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<
     assert!(attention.contains("<code>JD-1</code>"), "{attention}");
     assert!(attention.contains("Decide the rollout"), "{attention}");
     assert!(!attention.contains("JD-2"), "{attention}");
-    assert!(
-        attention.contains("href=\"/admin/board?attention=1\""),
-        "{attention}"
-    );
+    // One lit document: no View more... (AMD01-REQ-04).
+    assert!(!attention.contains("<tfoot>"), "{attention}");
     // Starred (REQ-01): alice's own, with the multi-file mark (REQ-07).
     let starred = panel("starred");
     assert!(starred.contains("<code>JD-3</code>"), "{starred}");
@@ -8550,10 +8548,7 @@ async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<
         starred.contains("aria-label=\"Multi-file document\""),
         "{starred}"
     );
-    assert!(
-        starred.contains("href=\"/admin/documents?starred=1\""),
-        "{starred}"
-    );
+    assert!(!starred.contains("<tfoot>"), "{starred}");
     // Recently viewed (REQ-03): newest first.
     let viewed = panel("viewed");
     let (two, three) = (
@@ -8570,14 +8565,10 @@ async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<
         "{}",
         page.body
     );
-    // Another user's lists are their own: bob has viewed nothing.
+    // Another user's lists are their own: bob has viewed nothing, so he
+    // has no Recently viewed panel at all (JD-88 AMD01-REQ-03).
     let bobs = server.get("/admin/", Some(&bob)).await?;
-    let viewed = segment(
-        &bobs.body,
-        "aria-labelledby=\"viewed-heading\"",
-        "</section>",
-    );
-    assert!(viewed.contains("class=\"empty\""), "{viewed}");
+    assert!(!bobs.body.contains("viewed-heading"), "{}", bobs.body);
     let starred = segment(
         &bobs.body,
         "aria-labelledby=\"starred-heading\"",
@@ -8625,5 +8616,116 @@ async fn the_health_card_holds_the_index_state() -> TestResult<()> {
     let card = health(&page.body);
     assert!(card.contains("behind the history"), "{card}");
     assert!(card.contains("href=\"/admin/maintenance\""), "{card}");
+    server.stop().await
+}
+
+/// [`fixture`], with `n` more plans asking for attention, `Lit 1` to
+/// `Lit n`.
+fn lit_fixture(store: &mut Store, n: usize) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    fixture(store)?;
+    for i in 1..=n {
+        store.create(
+            &Actor::new("laptop-key", "claude-code"),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                title: format!("Lit {i}"),
+                content: "Waiting.\n".into(),
+                front_matter: [("attention".to_owned(), serde_json::json!("Decide"))]
+                    .into_iter()
+                    .collect(),
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The Overview with `lit` documents asking for attention (5 or 6) and
+/// the first `starred` of them starred by alice: the attention panel, the
+/// starred panel and the page.
+async fn overview_with(lit: usize, starred: usize) -> TestResult<(String, String, String)> {
+    let fill: fn(&mut Store) -> TestResult<()> = if lit == 5 {
+        |store| lit_fixture(store, 5)
+    } else {
+        |store| lit_fixture(store, 6)
+    };
+    let (server, alice_initial, _) = start_with_two_users_on(fill).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // The fixture's four documents come first: the lit ones are JD-5 on.
+    for n in 5..5 + starred {
+        let reply = server
+            .post_form(
+                &format!("/admin/documents/JD-{n}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(reply.status, 303, "{}", reply.body);
+    }
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let panel = |name: &str| {
+        segment(
+            &page.body,
+            &format!("aria-labelledby=\"{name}-heading\""),
+            "</section>",
+        )
+        .to_owned()
+    };
+    let out = (panel("attention"), panel("starred"), page.body.clone());
+    server.stop().await?;
+    Ok(out)
+}
+
+/// How many rows the body of the table in `panel` has.
+fn body_rows(panel: &str) -> usize {
+    segment(panel, "<tbody>", "</tbody>")
+        .matches("<tr>")
+        .count()
+}
+
+#[tokio::test]
+async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
+    // Six of each: five rows and View more... in the footer (JD-88
+    // AMD01-REQ-04); every header sorts as the Projects table's do (REQ-02).
+    let (attention, starred, page) = overview_with(6, 6).await?;
+    assert_eq!(body_rows(&attention), 5, "{attention}");
+    assert!(
+        attention.contains("<tfoot>")
+            && attention.contains("href=\"/admin/board?attention=1\">View more"),
+        "{attention}"
+    );
+    assert_eq!(body_rows(&starred), 5, "{starred}");
+    assert!(
+        starred.contains("<tfoot>")
+            && starred.contains("href=\"/admin/documents?starred=1\">View more"),
+        "{starred}"
+    );
+    for panel in [&attention, &starred] {
+        assert!(panel.contains("<table data-sortable>"), "{panel}");
+        assert!(
+            !panel.contains("<th scope=\"col\">"),
+            "every header sorts: {panel}"
+        );
+    }
+    // Starred and Recently viewed have no Last updated column (REQ-06).
+    assert!(!starred.contains("Last updated"), "{starred}");
+    assert!(!page.contains("Rebuild it"), "the index is current");
+    // Five of each: no footer.
+    let (attention, starred, _) = overview_with(5, 5).await?;
+    assert_eq!(body_rows(&attention), 5, "{attention}");
+    assert!(!attention.contains("<tfoot>"), "{attention}");
+    assert_eq!(body_rows(&starred), 5, "{starred}");
+    assert!(!starred.contains("<tfoot>"), "{starred}");
+    // Nothing lit and nothing starred or viewed: no panel at all (REQ-03).
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    for heading in ["attention-heading", "starred-heading", "viewed-heading"] {
+        assert!(!page.body.contains(heading), "{heading}: {}", page.body);
+    }
     server.stop().await
 }

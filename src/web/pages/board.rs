@@ -655,8 +655,9 @@ fn matching(
 
 /// The live documents of `projects` that need attention, as the Board
 /// lights them: a non-empty `attention` text on the main file, cut to
-/// [`REASON_CHARS`], and a status not in `closed`. Most recently updated
-/// first. The Overview's panel reads this too (JD-88 REQ-02).
+/// [`REASON_CHARS`], and a status not in `closed`. Oldest last update
+/// first: the longest waiting (JD-88 AMD01-REQ-04). The Overview's panel
+/// reads it.
 pub(crate) fn needing_attention(
     store: &Store,
     projects: &[String],
@@ -671,7 +672,7 @@ pub(crate) fn needing_attention(
             lit.push((info, reason));
         }
     }
-    lit.sort_by(|(a, _), (b, _)| b.updated.cmp(&a.updated).then_with(|| a.id.cmp(&b.id)));
+    lit.sort_by(|(a, _), (b, _)| a.updated.cmp(&b.updated).then_with(|| a.id.cmp(&b.id)));
     Ok(lit)
 }
 
