@@ -7799,6 +7799,64 @@ async fn a_user_stars_a_document_privately() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn a_star_without_htmx_returns_to_the_file_shown() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // The toggle on a file's page carries the file (JD-84 amendment 01,
+    // D-A04); the main file's does not.
+    let page = server
+        .get("/admin/documents/JD-3?file=items%2Fone", Some(&alice))
+        .await?;
+    assert!(
+        page.body
+            .contains("<input type=\"hidden\" name=\"file\" value=\"items/one\">"),
+        "{}",
+        page.body
+    );
+    let main = server.get("/admin/documents/JD-3", Some(&alice)).await?;
+    assert!(!main.body.contains("name=\"file\""), "{}", main.body);
+
+    let starred = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1"), ("file", "items/one")],
+        )
+        .await?;
+    assert_eq!(starred.status, 303, "{}", starred.body);
+    assert_eq!(
+        starred.header("location"),
+        Some("/admin/documents/JD-3?file=items%2Fone")
+    );
+    for file in [None, Some("")] {
+        let mut fields = vec![("starred", "0")];
+        if let Some(file) = file {
+            fields.push(("file", file));
+        }
+        let unstarred = server
+            .post_form("/admin/documents/JD-3/star", &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(unstarred.status, 303, "{}", unstarred.body);
+        assert_eq!(unstarred.header("location"), Some("/admin/documents/JD-3"));
+    }
+    // A file name never leaves the document's own address.
+    let odd = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1"), ("file", "//elsewhere.example/x?y=1&z")],
+        )
+        .await?;
+    assert_eq!(
+        odd.header("location"),
+        Some("/admin/documents/JD-3?file=%2F%2Felsewhere.example%2Fx%3Fy%3D1%26z")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
 async fn bad_starred_addresses_are_refused_on_every_library() -> TestResult<()> {
     // An empty library, then the populated one: the same refusals
     // (JD-84 amendment 01, D-A03).

@@ -291,7 +291,7 @@ pub(crate) fn view(
                 ],
             )
         }),
-        star: star_toggle(store, session, &document.id),
+        star: star_toggle(store, session, &document.id, file),
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;
@@ -569,13 +569,16 @@ pub(crate) fn convert(
 #[template(path = "star.html")]
 struct StarToggle<'a> {
     id: &'a str,
+    /// The file shown, sent back so a plain POST returns to it (JD-84
+    /// amendment 01, D-A04); `None` on the main file.
+    file: Option<&'a str>,
     csrf: &'a str,
     starred: bool,
 }
 
 /// The star toggle of `id` for `session`'s user, as HTML; `None` for an
 /// admin token's session, which has no stars (JD-83 Q-04).
-fn star_toggle(store: &Store, session: &Session, id: &str) -> Option<String> {
+fn star_toggle(store: &Store, session: &Session, id: &str, file: Option<&str>) -> Option<String> {
     let user = session.admin.user()?;
     let starred = store
         .has_mark(&user.id, id, crate::store::STARRED)
@@ -585,6 +588,7 @@ fn star_toggle(store: &Store, session: &Session, id: &str) -> Option<String> {
         });
     let toggle = StarToggle {
         id,
+        file,
         csrf: &session.csrf,
         starred,
     };
@@ -619,15 +623,21 @@ pub(crate) fn star(
     let canonical = store
         .set_mark(&user.id, id, crate::store::STARRED, on)
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
+    let file = request.form("file").filter(|f| !f.is_empty());
     if request.is_htmx() {
         let toggle = StarToggle {
             id: &canonical,
+            file,
             csrf: &session.csrf,
             starred: on,
         };
         return Ok(render(StatusCode::OK, &toggle));
     }
-    Ok(super::super::redirect(&back(&canonical)))
+    // The file goes only into the query of the document's own address.
+    Ok(super::super::redirect(&link(
+        &back(&canonical),
+        &[("file", file)],
+    )))
 }
 
 /// `POST /admin/documents/{id}/archive` with a `reason`, as the MCP tool
