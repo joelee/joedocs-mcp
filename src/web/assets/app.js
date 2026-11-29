@@ -714,11 +714,24 @@
       openViewer(picture, block.matches(".mermaid") ? "Mermaid diagram" : "PlantUML diagram");
     }
   });
+  // A PlantUML drawing gets Expand only once its image has loaded: one
+  // that failed (the server could not draw it) has nothing to show
+  // (JD-84 REQ-09, amendment 01). A lazy image waits for its load.
   const expandImages = (root) => {
     for (const figure of root.querySelectorAll("figure.diagram.plantuml")) {
       const img = figure.querySelector("img");
-      if (img) {
-        addExpander(figure, img);
+      if (!img) {
+        continue;
+      }
+      const loaded = () => {
+        if (img.naturalWidth > 0) {
+          addExpander(figure, img);
+        }
+      };
+      if (img.complete) {
+        loaded();
+      } else {
+        img.addEventListener("load", loaded, { once: true });
       }
     }
   };
