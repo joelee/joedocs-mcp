@@ -91,7 +91,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.6.0 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.6.1 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -107,7 +107,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.6.0
+  joeworks/joedocs:0.6.1
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -214,10 +214,10 @@ flowchart LR
 
 ## Roadmap
 
-The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`, has shipped):
+The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`, and 0.6.1, the Overview's first panels, have shipped):
 
-- **0.6.1, the Overview page:** panels for your starred documents, the documents that need attention, and the last five documents you opened.
 - **0.6.2, project instructions:** each project gets an `AGENTS.md` (instructions for agents) and an `ABOUT.md`, read and written over MCP and followed by the agent skills, with a notice on the Board whenever a project's `AGENTS.md` changes. A Project page in the web interface shows a project's details, these files and its documents that need attention. Also an idea critic skill.
+- **0.6.3, a customisable Overview:** panels each user can show or hide and drag into place, kept per user (an idea to explore first).
 - **0.6.x, more web interface work:** full filters on Search and Archive, hiding projects from the Board per user, a stylesheet of your own on top of the bundled one, and automated Chrome and Firefox tests of the page scripts.
 - **0.7.0, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.
 - **0.7.1, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project. Writers own their MCP keys, within the projects they are granted.

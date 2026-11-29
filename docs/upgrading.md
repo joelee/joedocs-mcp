@@ -105,6 +105,13 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.0 to 0.6.1
+
+- **No migration:** the database stays at version 9, so going back to 0.6.0 needs only the older binary (no backup restore). A signed-in user's recently viewed documents are kept as marks in the table 0.6.0 added for stars; 0.6.0 reads only stars from it and ignores them.
+- **MCP, CLI and admin API results** now always carry `multifile` in a document object, `false` for a single-file document, where 0.6.0 left the key out. A client that tested for the key's presence should test its value.
+- **`serve`'s log** starts with `starting JoeDocs 0.6.1`, and the `listening` line carries `version`. Its standard output (the endpoint lines scripts read) is unchanged.
+- **The web interface:** the Overview has Needs attention, Starred and Recently viewed; the Board has Only starred (`?starred=1`, signed-in users only; refused with `400` for an admin token's session); multi-file documents show 🗃️ beside their ID.
+
 ### 0.5.7 to 0.6.0
 
 - **Migration 9** runs on the first start, making the database version 9: it adds the table of users' private marks on documents (their stars). Nothing existing changes. **Take the backup in step 1 first:** going back to 0.5.x means restoring it, because 0.5.x refuses a version 9 database (`database schema version 9 is newer than this build supports (8)`). As with any restore, changes made after the backup are lost ([going back](#4-going-back)).

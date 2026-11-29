@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-11-29
+
+The Overview page's first panels, Only starred on the Board, a mark for multi-file documents, an explicit `"multifile": false` in every document result, and the running version in `serve`'s log. No migration: the database stays at version 9, and going back to 0.6.0 needs only the older binary. See [upgrading](docs/upgrading.md#060-to-061).
+
+### Added
+
+- **The Overview's panels.** **Needs attention**, for every session: the live documents the Board lights (an `attention` reason on the main file, an open status), with their reasons and a link to the Board's Only needing attention. For a signed-in user, **Starred** (their starred live documents, most recently starred first, with a link to Documents' Only starred) and **Recently viewed**: opening a live document's page puts it first in their list of five. Like stars, a user's recently viewed documents are their own: no other user and no agent sees them, and they write no revision, commit or audit row. An admin token's session has neither panel and records no views.
+- **Only starred on the Board.** A signed-in user's Filters panel has an Only starred switch beside Only needing attention (`starred=1`, with a chip), and a ★ beside each starred card's ID; with both switches on, a card must be both. The remembered Board view keeps the switch, for signed-in users only. For an admin token's session there is no switch, and `starred` is refused (`400`), as is any value other than `1`.
+- **🗃️ beside a multi-file document's ID** on Board cards, Documents rows and the Overview's panels (named "Multi-file document" for screen readers).
+- **`serve` logs the running version** first, `starting JoeDocs 0.6.1`, before it catches up the index, and its `listening` line carries `version`.
+
+### Changed
+
+- **`"multifile": false`** is now in every document object of the MCP tools' results (`get_document`, `list_documents`, `search_documents`, `get_document_history`, `diff_document`), the CLI's `--json` and the admin API, where a single-file document used to leave the key out. `files` is still left out for a single-file document.
+- **The Overview's Index card** no longer has an `INDEX.md` line (0.6.0 stopped maintaining those files).
+- **A download from the document page** names its file from the document's metadata, without reading its latest content.
+
 ## [0.6.0] - 2026-11-29
 
 The first release on the [roadmap to 1.0](README.md#roadmap): a better document page (an Actions menu that closes like other menus, Print, Download, full-window diagrams, folding side panel), private stars with an "Only starred" switch on Documents, `reindex` refusing history from a newer JoeDocs, and the end of `INDEX.md`. **Migration 0009** makes the database version 9, so going back to 0.5.x needs the backup taken before the upgrade: 0.5.x refuses a version 9 database. See [upgrading](docs/upgrading.md#057-to-060).
@@ -517,7 +534,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/joelee/joedocs-mcp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/joelee/joedocs-mcp/compare/v0.5.7...v0.6.0
 [0.5.7]: https://github.com/joelee/joedocs-mcp/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/joelee/joedocs-mcp/compare/v0.5.5...v0.5.6
