@@ -775,8 +775,9 @@ async fn run(
             Err(error) => error.code,
         };
         // A star is visible to its user only (JD-83 Q-01), and every admin
-        // reads the audit log, so a star that was set is not written there
-        // (JD-84 D-04). A refused request still is: it names no document.
+        // reads the audit log, so a star or unstar that succeeds is not
+        // written there. A refused request still is, naming no document
+        // (JD-84 D-04, narrowed by amendment 01 D-A01).
         if !(matches!(route, Route::Star(_)) && outcome == "ok") {
             write_audit(&store, who.as_ref(), route.operation(), outcome);
         }

@@ -7708,14 +7708,21 @@ async fn a_user_stars_a_document_privately() -> TestResult<()> {
     let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
     assert_eq!(star_state(&page), Some(true), "{}", page.body);
     assert!(page.body.contains("aria-label=\"Unstar this document\""));
-    // A star is never in the audit log (D-04): only the refusal and the
-    // page views were written.
+    // A star that is set is never in the audit log; a refused one is
+    // (JD-84 D-A01). The page views around them are, as a control.
     let rows = server.audit()?;
+    let written = &rows[audited..];
+    let stars: Vec<&str> = written
+        .iter()
+        .filter(|(tool, _, _)| tool == "admin:web.star")
+        .map(|(_, _, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(stars, ["forbidden"], "{written:?}");
     assert!(
-        rows[audited..]
+        written
             .iter()
-            .all(|(tool, _, outcome)| tool != "admin:documents.star" || outcome != "ok"),
-        "{rows:?}"
+            .any(|(tool, _, outcome)| tool == "admin:documents.get" && outcome == "ok"),
+        "{written:?}"
     );
     // Nor in the document: its front matter and history are unchanged.
     let source = server
@@ -7772,6 +7779,15 @@ async fn a_user_stars_a_document_privately() -> TestResult<()> {
         )
         .await?;
     assert_eq!(missing.status, 404, "{}", missing.body);
+    // The unstar and the second star wrote nothing either; the unknown
+    // document's refusal did.
+    let rows = server.audit()?;
+    let stars: Vec<&str> = rows[audited..]
+        .iter()
+        .filter(|(tool, _, _)| tool == "admin:web.star")
+        .map(|(_, _, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(stars, ["forbidden", "not_found"], "{rows:?}");
     server.stop().await
 }
 
