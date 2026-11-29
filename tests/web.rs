@@ -8064,6 +8064,11 @@ async fn bad_starred_addresses_are_refused_on_every_library() -> TestResult<()> 
         ("/admin/documents?starred=", &token),
         ("/admin/documents?starred=2", &alice),
         ("/admin/documents?starred=", &alice),
+        // The Board's the same (JD-88 REQ-06).
+        ("/admin/board?starred=1", &token),
+        ("/admin/board?starred=", &token),
+        ("/admin/board?starred=2", &alice),
+        ("/admin/board?starred=", &alice),
     ] {
         let reply = empty.get(address, Some(cookie)).await?;
         assert_eq!(reply.status, 400, "{address}: {}", reply.body);
@@ -8278,5 +8283,139 @@ async fn a_multi_file_document_is_marked_beside_its_id() -> TestResult<()> {
     assert!(!multi.is_empty() && !single.is_empty(), "{}", list.body);
     assert!(multi.contains(mark), "{multi}");
     assert!(!single.contains(mark), "{single}");
+    server.stop().await
+}
+
+/// [`fixture`], with JD-1's main file asking for attention.
+fn attention_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    fixture(store)?;
+    let set: joedocs::document::front_matter::Fields = [(
+        "attention".to_owned(),
+        serde_json::json!("Decide the rollout"),
+    )]
+    .into_iter()
+    .collect();
+    store.change_front_matter(
+        &Actor::new("laptop-key", "claude-code"),
+        "JD-1",
+        &set,
+        &[],
+        None,
+    )?;
+    Ok(())
+}
+
+/// The IDs of the cards on a Board page, in order.
+fn card_ids(body: &str) -> Vec<String> {
+    body.split("<article class=\"bcard")
+        .skip(1)
+        .filter_map(|card| {
+            let at = card.find("data-id=\"")? + "data-id=\"".len();
+            card[at..].split('"').next().map(str::to_owned)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_board_filters_to_the_users_stars() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for id in ["JD-1", "JD-3"] {
+        let starred = server
+            .post_form(
+                &format!("/admin/documents/{id}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(starred.status, 303, "{}", starred.body);
+    }
+    // The switch beside Only needing attention, and a ★ on starred cards
+    // (JD-88 REQ-06).
+    let board = server.get("/admin/board", Some(&alice)).await?;
+    assert_eq!(board.status, 200, "{}", board.body);
+    assert!(
+        board.body.contains(
+            "<input type=\"checkbox\" role=\"switch\" name=\"starred\" value=\"1\" id=\"bf-starred\">"
+        ),
+        "{}",
+        board.body
+    );
+    assert!(
+        board.body.find("id=\"bf-attention\"") < board.body.find("id=\"bf-starred\""),
+        "{}",
+        board.body
+    );
+    for (id, starred) in [("JD-1", true), ("JD-2", false), ("JD-3", true)] {
+        let card = segment(&board.body, &format!("id=\"card-{id}\""), "</article>");
+        assert!(!card.is_empty(), "{id}: {}", board.body);
+        assert_eq!(
+            card.contains("class=\"star-mark\""),
+            starred,
+            "{id}: {card}"
+        );
+    }
+    // The Board link (from another page) carries the session's stars.
+    let documents = server.get("/admin/documents", Some(&alice)).await?;
+    assert!(
+        documents
+            .body
+            .contains("href=\"/admin/board\" data-remember=\"board\" data-stars>"),
+        "{}",
+        documents.body
+    );
+    // Only the starred cards, on the page and in the grid the script
+    // fetches; with Only needing attention too, only cards that are both.
+    for address in [
+        "/admin/board?starred=1",
+        "/admin/board?starred=1&fragment=1",
+    ] {
+        let only = server.get(address, Some(&alice)).await?;
+        assert_eq!(only.status, 200, "{address}: {}", only.body);
+        let mut ids = card_ids(&only.body);
+        ids.sort();
+        assert_eq!(ids, ["JD-1", "JD-3"], "{address}: {}", only.body);
+    }
+    let checked = server.get("/admin/board?starred=1", Some(&alice)).await?;
+    assert!(
+        checked.body.contains("id=\"bf-starred\" checked"),
+        "{}",
+        checked.body
+    );
+    let both = server
+        .get("/admin/board?starred=1&attention=1", Some(&alice))
+        .await?;
+    assert_eq!(card_ids(&both.body), ["JD-1"], "{}", both.body);
+    // A signed-in user's bad values are refused.
+    for address in ["/admin/board?starred=", "/admin/board?starred=2"] {
+        let refused = server.get(address, Some(&alice)).await?;
+        assert_eq!(refused.status, 400, "{address}: {}", refused.body);
+        assert!(refused.body.contains("Reset the Board"), "{}", refused.body);
+    }
+    // An admin token's session has no stars: no switch, no ★, `starred`
+    // refused, and a Board link that does not carry them.
+    let token = server.login().await?;
+    let plain = server.get("/admin/board", Some(&token)).await?;
+    assert_eq!(plain.status, 200, "{}", plain.body);
+    assert!(!plain.body.contains("bf-starred"), "{}", plain.body);
+    assert!(
+        !plain.body.contains("class=\"star-mark\""),
+        "{}",
+        plain.body
+    );
+    let documents = server.get("/admin/documents", Some(&token)).await?;
+    assert!(
+        documents
+            .body
+            .contains("href=\"/admin/board\" data-remember=\"board\">"),
+        "{}",
+        documents.body
+    );
+    for address in ["/admin/board?starred=1", "/admin/board?starred="] {
+        let refused = server.get(address, Some(&token)).await?;
+        assert_eq!(refused.status, 400, "{address}: {}", refused.body);
+    }
     server.stop().await
 }

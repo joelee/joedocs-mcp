@@ -206,7 +206,8 @@
     board: {
       path: "/admin/board",
       form: "form[data-board-filters]",
-      keys: ["project", "type", "status", "attention", "group", "sort", "dir", "collapse", "filters"],
+      keys: ["project", "type", "status", "attention", "starred", "group", "sort", "dir", "collapse", "filters"],
+      personal: ["starred"],
     },
     documents: {
       path: "/admin/documents",
@@ -341,7 +342,7 @@
   document.addEventListener("joedocs:view-changed", (event) => {
     const view = event.detail?.view;
     if (VIEWS[view]) {
-      saveView(view, viewQuery(view, location.search));
+      saveView(view, viewQuery(view, location.search, personalHere(view)));
     }
   });
 
