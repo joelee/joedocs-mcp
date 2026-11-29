@@ -3317,9 +3317,42 @@ fn href_of(body: &str, text: &str) -> TestResult<String> {
     Ok(href.replace("&#38;", "&").replace("&amp;", "&"))
 }
 
+/// [`structure_fixture`], with `items/second` written twice: "Item two.",
+/// then "Item two, revised." So restoring its first version changes the
+/// file a page downloads (JD-87).
+fn pinned_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    structure_fixture(store)?;
+    store.update_file(
+        &Actor::new("laptop-key", "claude-code"),
+        "JD-3",
+        "items/second",
+        "Item two, revised.\n",
+        &joedocs::document::front_matter::Fields::new(),
+        None,
+        None,
+    )?;
+    Ok(())
+}
+
+/// The text of the file `name` ends with in the `.tgz` `bytes`.
+fn tgz_entry(bytes: &[u8], name: &str) -> TestResult<String> {
+    use std::io::Read as _;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry.path()?.to_string_lossy().ends_with(name) {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            return Ok(text);
+        }
+    }
+    Err(format!("no {name} in the archive").into())
+}
+
 #[tokio::test]
 async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
-    let server = start_full(|_| {}, structure_fixture).await?;
+    let server = start_full(|_| {}, pinned_fixture).await?;
     let cookie = server.login().await?;
     let csrf = server.csrf(&cookie).await?;
     let main = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
@@ -3372,19 +3405,43 @@ async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
         printed.body
     );
 
-    // A later revision of the document (another file).
+    // Revision N's bytes, as the page's links give them.
+    let shown_n: u64 = shown.parse()?;
+    let before = server.get(&links[4], Some(&cookie)).await?;
+    assert!(
+        String::from_utf8_lossy(&before.bytes).contains("Item two, revised."),
+        "{}",
+        before.body
+    );
+    // A later revision that changes the downloaded file itself: its first
+    // version back (JD-87).
     let restored = server
         .post_form(
             "/admin/documents/JD-3/restore-file",
             &cookie,
             Some(&csrf),
-            &[("file", "items/one"), ("version", "2")],
+            &[
+                ("file", "items/second"),
+                ("version", &(shown_n - 1).to_string()),
+            ],
         )
         .await?;
     assert_eq!(restored.status, 303, "{}", restored.body);
 
+    pinned_after_a_later_revision(&server, &cookie, &links, &shown).await?;
+    server.stop().await
+}
+
+/// The checks of [`print_and_download_keep_the_revision_shown`] after the
+/// later revision: the links taken at revision `shown` still give it.
+async fn pinned_after_a_later_revision(
+    server: &Server,
+    cookie: &str,
+    links: &[String],
+    shown: &str,
+) -> TestResult<()> {
     // The links taken before it still give the revision that was shown.
-    let printed = server.get(&links[3], Some(&cookie)).await?;
+    let printed = server.get(&links[3], Some(cookie)).await?;
     assert!(
         printed.body.contains(&format!("revision {shown} ·")),
         "{}",
@@ -3396,21 +3453,30 @@ async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
         "{}",
         printed.body
     );
-    let pinned = server.get(&links[4], Some(&cookie)).await?;
+    let pinned = server.get(&links[4], Some(cookie)).await?;
     let latest = server
         .get(
             "/admin/documents/JD-3/download?file=items%2Fsecond",
-            Some(&cookie),
+            Some(cookie),
         )
         .await?;
     let exact = server
         .get(
             &format!("/admin/documents/JD-3/download?file=items%2Fsecond&version={shown}"),
-            Some(&cookie),
+            Some(cookie),
         )
         .await?;
     assert_eq!(pinned.status, 200);
     assert_eq!(pinned.body, exact.body);
+    // The pinned link holds N's bytes, a fresh one N+1's.
+    let text = |r: &Reply| String::from_utf8_lossy(&r.bytes).into_owned();
+    assert!(
+        text(&pinned).contains("Item two, revised."),
+        "{}",
+        text(&pinned)
+    );
+    assert!(text(&latest).contains("Item two.\n"), "{}", text(&latest));
+    assert!(!text(&latest).contains("revised"), "{}", text(&latest));
     assert_eq!(
         latest.header("content-disposition"),
         Some("attachment; filename=\"JD-3-items-second.md\"")
@@ -3420,13 +3486,20 @@ async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
         pinned.header("content-disposition"),
         Some(format!("attachment; filename=\"JD-3-items-second-r{shown}.md\"").as_str())
     );
-    let archive = server.get(&links[2], Some(&cookie)).await?;
+    let archive = server.get(&links[2], Some(cookie)).await?;
     assert_eq!(archive.status, 200);
+    let entry = tgz_entry(&archive.bytes, "items/second.md")?;
+    assert!(entry.contains("Item two, revised."), "{entry}");
+    let fresh = server
+        .get("/admin/documents/JD-3/download?archive=true", Some(cookie))
+        .await?;
+    let entry = tgz_entry(&fresh.bytes, "items/second.md")?;
+    assert!(!entry.contains("revised"), "{entry}");
     assert_eq!(
         archive.header("content-disposition"),
         Some(format!("attachment; filename=\"JD-3-r{shown}.tgz\"").as_str())
     );
-    server.stop().await
+    Ok(())
 }
 
 #[tokio::test]
