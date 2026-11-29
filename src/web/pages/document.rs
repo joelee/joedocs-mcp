@@ -438,11 +438,12 @@ pub(crate) fn download(
     let file = request.query("file").filter(|f| !f.is_empty());
     // The page's links always name the revision shown (JD-84 amendment
     // 01); the file name carries it only when it is no longer the latest,
-    // as before.
+    // as before. The latest revision comes from the metadata alone
+    // (JD-86): no body is read to name the file.
     let named = match version {
         Some(asked) => {
-            let latest = store.get(id, None).map_err(|e| refused(&e))?;
-            (asked != latest.document.revision).then_some(asked)
+            let latest = store.document_info(id).map_err(|e| refused(&e))?;
+            (asked != latest.revision).then_some(asked)
         }
         None => None,
     };
