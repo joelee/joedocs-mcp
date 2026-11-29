@@ -1019,8 +1019,8 @@ async fn print_opens_a_light_page_and_the_menu_has_the_downloads() -> TestResult
     let cookie = server.login().await?;
     let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
     for needle in [
-        "role=\"menuitem\" href=\"/admin/documents/JD-1/print\" target=\"_blank\" rel=\"noopener\"",
-        "role=\"menuitem\" href=\"/admin/documents/JD-1/download\" download",
+        "role=\"menuitem\" href=\"/admin/documents/JD-1/print?version=2\" target=\"_blank\" rel=\"noopener\"",
+        "role=\"menuitem\" href=\"/admin/documents/JD-1/download?version=2\" download",
     ] {
         assert!(page.body.contains(needle), "{needle}: {}", page.body);
     }
@@ -1029,7 +1029,7 @@ async fn print_opens_a_light_page_and_the_menu_has_the_downloads() -> TestResult
     let multi = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
     assert!(
         multi.body.contains(
-            "role=\"menuitem\" href=\"/admin/documents/JD-3/download?archive=true\" download"
+            "role=\"menuitem\" href=\"/admin/documents/JD-3/download?archive=true&#38;version=2\" download"
         ),
         "{}",
         multi.body
@@ -2254,8 +2254,8 @@ async fn downloads_hold_the_bytes_the_command_line_writes() -> TestResult<()> {
     // The document view offers the downloads and the History tab.
     let view = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
     for link in [
-        "href=\"/admin/documents/JD-3/download\"",
-        "href=\"/admin/documents/JD-3/download?archive=true\"",
+        "href=\"/admin/documents/JD-3/download?version=4\"",
+        "href=\"/admin/documents/JD-3/download?archive=true&#38;version=4\"",
         "href=\"/admin/documents/JD-3/history\"",
     ] {
         assert!(view.body.contains(link), "{link}: {}", view.body);
@@ -3302,6 +3302,129 @@ async fn files_move_between_documents_with_the_messages_of_move_file() -> TestRe
         main.status >= 400 && main.status < 500,
         "the main file cannot move: {}",
         main.body
+    );
+    server.stop().await
+}
+
+/// The `href` of the link in `body` whose text is `text`.
+fn href_of(body: &str, text: &str) -> TestResult<String> {
+    let end = body
+        .find(&format!(">{text}</a>"))
+        .ok_or(format!("no {text}"))?;
+    let start = body[..end].rfind("href=\"").ok_or("no href")? + 6;
+    let href = &body[start..end];
+    let href = &href[..href.find('"').ok_or("no quote")?];
+    Ok(href.replace("&#38;", "&").replace("&amp;", "&"))
+}
+
+#[tokio::test]
+async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
+    let server = start_full(|_| {}, structure_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let main = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert_eq!(main.status, 200, "{}", main.body);
+    let shown = main
+        .body
+        .split("data-revision=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or("no revision")?
+        .to_owned();
+    let sub = server
+        .get("/admin/documents/JD-3?file=items%2Fsecond", Some(&cookie))
+        .await?;
+    assert_eq!(sub.status, 200, "{}", sub.body);
+    let links = [
+        href_of(&main.body, "Print")?,
+        href_of(&main.body, "Download (.md)")?,
+        href_of(&main.body, "Download all files (.tgz)")?,
+        href_of(&sub.body, "Print")?,
+        href_of(&sub.body, "Download (.md)")?,
+    ];
+    for link in &links {
+        assert!(link.contains(&format!("version={shown}")), "{link}");
+    }
+    // Downloaded while it is the latest: named as before, without the
+    // revision.
+    let now = server.get(&links[4], Some(&cookie)).await?;
+    assert_eq!(
+        now.header("content-disposition"),
+        Some("attachment; filename=\"JD-3-items-second.md\"")
+    );
+    let now = server.get(&links[2], Some(&cookie)).await?;
+    assert_eq!(
+        now.header("content-disposition"),
+        Some("attachment; filename=\"JD-3.tgz\"")
+    );
+    // Printed while it is the latest: back to the latest page.
+    let printed = server.get(&links[3], Some(&cookie)).await?;
+    assert!(
+        printed.body.contains(
+            "<a href=\"/admin/documents/JD-3?file=items%2Fsecond\">Back to the document</a>"
+        ),
+        "{}",
+        printed.body
+    );
+    assert!(
+        !printed.body.contains("data-facts=\"current\""),
+        "{}",
+        printed.body
+    );
+
+    // A later revision of the document (another file).
+    let restored = server
+        .post_form(
+            "/admin/documents/JD-3/restore-file",
+            &cookie,
+            Some(&csrf),
+            &[("file", "items/one"), ("version", "2")],
+        )
+        .await?;
+    assert_eq!(restored.status, 303, "{}", restored.body);
+
+    // The links taken before it still give the revision that was shown.
+    let printed = server.get(&links[3], Some(&cookie)).await?;
+    assert!(
+        printed.body.contains(&format!("revision {shown} ·")),
+        "{}",
+        printed.body
+    );
+    // An old revision of a file: its title and status are today's.
+    assert!(
+        printed.body.contains("data-facts=\"current\""),
+        "{}",
+        printed.body
+    );
+    let pinned = server.get(&links[4], Some(&cookie)).await?;
+    let latest = server
+        .get(
+            "/admin/documents/JD-3/download?file=items%2Fsecond",
+            Some(&cookie),
+        )
+        .await?;
+    let exact = server
+        .get(
+            &format!("/admin/documents/JD-3/download?file=items%2Fsecond&version={shown}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(pinned.status, 200);
+    assert_eq!(pinned.body, exact.body);
+    assert_eq!(
+        latest.header("content-disposition"),
+        Some("attachment; filename=\"JD-3-items-second.md\"")
+    );
+    // Now an older revision: its name says which.
+    assert_eq!(
+        pinned.header("content-disposition"),
+        Some(format!("attachment; filename=\"JD-3-items-second-r{shown}.md\"").as_str())
+    );
+    let archive = server.get(&links[2], Some(&cookie)).await?;
+    assert_eq!(archive.status, 200);
+    assert_eq!(
+        archive.header("content-disposition"),
+        Some(format!("attachment; filename=\"JD-3-r{shown}.tgz\"").as_str())
     );
     server.stop().await
 }

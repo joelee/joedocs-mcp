@@ -236,7 +236,10 @@ pub(crate) fn view(
     let shown_version = fetched.revision.revision;
     let latest = document.revision;
     let pinned = (shown_version != latest).then_some(shown_version);
-    let pinned_text = pinned.map(|v| v.to_string());
+    // Print and the downloads name the revision on screen, the latest one
+    // too, so a later write cannot change what they give (JD-84 amendment
+    // 01, AMD01-REQ-07).
+    let shown_text = shown_version.to_string();
     let facts = facts(document, &fields, file.is_some(), pinned.is_some());
     let page = DocumentPage {
         title: &facts.title,
@@ -276,19 +279,16 @@ pub(crate) fn view(
         ),
         print_href: link(
             &format!("/admin/documents/{}/print", document.id),
-            &[("file", file), ("version", pinned_text.as_deref())],
+            &[("file", file), ("version", Some(&shown_text))],
         ),
         download_href: link(
             &format!("/admin/documents/{}/download", document.id),
-            &[("file", file), ("version", pinned_text.as_deref())],
+            &[("file", file), ("version", Some(&shown_text))],
         ),
         archive_href: document.multifile.then(|| {
             link(
                 &format!("/admin/documents/{}/download", document.id),
-                &[
-                    ("archive", Some("true")),
-                    ("version", pinned_text.as_deref()),
-                ],
+                &[("archive", Some("true")), ("version", Some(&shown_text))],
             )
         }),
         star: star_toggle(store, session, &document.id, file),
@@ -436,12 +436,22 @@ pub(crate) fn download(
 ) -> Result<Response, WebError> {
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
+    // The page's links always name the revision shown (JD-84 amendment
+    // 01); the file name carries it only when it is no longer the latest,
+    // as before.
+    let named = match version {
+        Some(asked) => {
+            let latest = store.get(id, None).map_err(|e| refused(&e))?;
+            (asked != latest.document.revision).then_some(asked)
+        }
+        None => None,
+    };
     if request.query("archive") == Some("true") {
         let bytes = crate::admin::folder_archive(store, id, version).map_err(|e| failed(&e))?;
         return Ok(attachment(
             bytes,
             "application/gzip",
-            &download_name(id, None, version, "tgz"),
+            &download_name(id, None, named, "tgz"),
         ));
     }
     let markdown = match file {
@@ -452,7 +462,7 @@ pub(crate) fn download(
     Ok(attachment(
         markdown.into_bytes(),
         "text/markdown; charset=utf-8",
-        &download_name(id, file, version, "md"),
+        &download_name(id, file, named, "md"),
     ))
 }
 
