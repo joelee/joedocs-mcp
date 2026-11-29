@@ -1392,10 +1392,11 @@ fn the_serve_command_runs_until_sigterm() {
 
     let mut serve = Command::new(binary);
     env(&mut serve);
+    let log = dir.path().join("serve.log");
     let mut child = serve
         .arg("serve")
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
         .spawn()
         .unwrap();
     let mut line = String::new();
@@ -1433,6 +1434,23 @@ fn the_serve_command_runs_until_sigterm() {
         .unwrap();
     assert!(killed.success());
     assert!(child.wait().unwrap().success(), "graceful shutdown exits 0");
+    // The log names the running version first, before the index catch-up,
+    // and again where it listens (JD-88 REQ-09).
+    let logged = std::fs::read_to_string(&log).unwrap();
+    let version = env!("CARGO_PKG_VERSION");
+    let first = logged.lines().next().unwrap_or_default();
+    assert!(
+        first.contains(&format!("starting JoeDocs {version}")),
+        "{logged}"
+    );
+    let listening = logged
+        .lines()
+        .find(|l| l.contains("listening"))
+        .unwrap_or_default();
+    assert!(
+        listening.contains(&format!("version={version}")),
+        "{logged}"
+    );
 }
 
 #[test]

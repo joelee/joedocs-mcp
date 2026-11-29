@@ -318,7 +318,7 @@ pub fn run(
             writeln!(out, "JoeDocs web interface: http://{local}/admin/")?;
         }
         out.flush()?;
-        tracing::info!(%local, "listening");
+        tracing::info!(%local, version = %env!("CARGO_PKG_VERSION"), "listening");
         serve(listener, Shared::new(store), &options, shutdown_signal())
             .await
             .map_err(failed)
