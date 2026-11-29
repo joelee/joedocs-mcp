@@ -20,7 +20,7 @@
       <tr>
         <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a></td>
         {% if project_column %}<td>{{ doc.project }}</td>{% endif %}
-        <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+        <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a>{% if self.is_starred(doc.id) %} <span class="star-mark" title="Starred"><span aria-hidden="true">★</span><span class="visually-hidden">Starred</span></span>{% endif %}</td>
         <td>{{ doc.doc_type }}</td>
         <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
         <td class="num">{{ doc.revision }}</td>

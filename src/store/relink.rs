@@ -14,7 +14,7 @@ use super::documents::{Action, Changed, FileTouch, integrity, read_verified, wri
 use super::file_changes::{FileDraft, bump, render, save, verify_all};
 use super::files::{main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
-use super::{Actor, Error, Settings, index_file};
+use super::{Actor, Error, Settings};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionFileRow, RevisionRow};
 use crate::document::front_matter::{self, Fields};
 use crate::document::links::{replace_ranges, wiki_pages};
@@ -316,22 +316,13 @@ pub(super) fn record(
     Ok(())
 }
 
-/// After the commit: rewrites the `INDEX.md` files of each rewritten
-/// document, and says which they were.
-pub(super) fn refreshed(
-    conn: &Connection,
-    home: &std::path::Path,
-    settings: &Settings,
-    relinked: Vec<Written>,
-) -> Vec<Relinked> {
+/// After the commit: which documents were rewritten.
+pub(super) fn refreshed(relinked: Vec<Written>) -> Vec<Relinked> {
     relinked
         .into_iter()
-        .map(|written| {
-            index_file::refresh_document(conn, home, settings, &written.row);
-            Relinked {
-                document_id: written.row.id,
-                revision: written.row.revision,
-            }
+        .map(|written| Relinked {
+            document_id: written.row.id,
+            revision: written.row.revision,
         })
         .collect()
 }

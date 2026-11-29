@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-11-29
+
+The first release on the [roadmap to 1.0](README.md#roadmap): a better document page (an Actions menu that closes like other menus, Print, Download, full-window diagrams, folding side panel), private stars with an "Only starred" switch on Documents, `reindex` refusing history from a newer JoeDocs, and the end of `INDEX.md`. **Migration 0009** makes the database version 9, so going back to 0.5.x needs the backup taken before the upgrade: 0.5.x refuses a version 9 database. See [upgrading](docs/upgrading.md#057-to-060).
+
+### Added
+
+- **Stars.** A signed-in user stars a document with the ☆ beside its title, and unstars it the same way. A star is the user's own: no other user sees it, and it is not in the document, its history, search, MCP replies, the admin API, or the audit log once set (a refused star request is audited). Removing a user removes their stars; an archived document keeps them for when it is restored. A session signed in with an admin token has none (`403 user_required`). Stars are kept in a new table of per-user marks (migration 0009, `user_marks`), so later marks need no migration.
+- **"Only starred" on Documents.** The Filters panel has an "Only starred" switch (`?starred=1`, with a chip) for signed-in users, and a ★ marks each starred row. An admin token's session has no switch, and `starred` is refused for it (`400`), as is any value other than `1` (an empty one included). The remembered Documents view keeps the switch, for signed-in users only.
+- **Print.** The Actions menu's Print opens the shown revision and file in a new tab (`/admin/documents/{id}/print`), always in the light theme, with the title, its facts, the body and drawn diagrams, and a "Print or save as PDF" button that is left out of the printout. Print and the downloads keep the revision that was on screen when a newer one is written meanwhile; a download of the latest revision keeps its plain file name.
+- **Download in the Actions menu:** "Download (.md)" for the shown file and, for a multi-file document, "Download all files (.tgz)". The side panel keeps its Download section.
+- **Full-window diagrams.** Each drawn Mermaid or PlantUML diagram on a document page has an Expand button, and a click on it opens it too: a full-window view to zoom (buttons, mouse wheel, pinch, `+` and `-`) and move (drag, arrow keys), where `0` resets and Escape closes. A live update of the page waits until the view is closed. A PlantUML image that failed to load has no Expand.
+- **The side panel folds.** Each section of a document page's side panel (Properties, Files, On this page, Download, Revisions) folds by its heading, with Expand all and Collapse all above them, and the browser remembers each section's state for the next document.
+- **`README.md` says what to expect before 1.0:** an upgrade may need migration steps, listed in `docs/upgrading.md`; `CHANGELOG.md` says whether going back needs a backup; going back means restoring a backup taken before the upgrade.
+
+### Changed
+
+- **`joedocs reindex` refuses history from a newer JoeDocs.** A history commit with a `JoeDocs-` trailer or a `JoeDocs-Action` this version does not know stops the rebuild before anything is replaced (exit 70), naming the commit and what is unknown, with the advice to use a newer JoeDocs or restore a backup. `serve`'s rebuild on start does the same, and `joedocs check` reports those commits. Every history earlier versions wrote still rebuilds; trailers that do not start with `JoeDocs-` are ignored as before. From 0.6.0 on, a downgrade fails safely instead of rebuilding a wrong index.
+- **The document page's Actions menu** sits at the right end of the breadcrumb's line and opens over the page. It closes on a click outside it, on Escape, or once an item is chosen, giving focus back to its button, and it is on every document page. A live update of the page waits until the menu is closed.
+- **The breadcrumb opens the main file:** on a file of a multi-file document, the document ID in the breadcrumb links to its main file.
+- **`joedocs status` and `joedocs check` no longer have `INDEX.md` lines** in their text. The JSON of `GET /admin/v1/status` keeps `stale_index_files`, always `[]`, until 1.0.
+
+### Deprecated
+
+- **`documents.index_file`** (`JOEDOCS__DOCUMENTS__INDEX_FILE`) has no effect. It is still accepted, so an older config file still starts the server, but setting it gives a warning: `serve` logs it, and `status` and `check` show it (`check` exits `1`). It is removed in 1.0, and `config.example.toml` no longer lists it.
+
+### Removed
+
+- **`INDEX.md` is no longer maintained.** No write, `project add`, `reindex` or `serve` creates or updates it. On `serve`'s first start of 0.6.0, and on `reindex`, each `INDEX.md` left in a project folder or a multi-file document's folder is replaced, once, by a short notice that it is no longer maintained and can be deleted; a deleted one is never created again. Find documents in the web interface, or with `joedocs list` and `joedocs search`. The history still ignores these files, and their paths stay reserved.
+
 ## [0.5.7] - 2026-11-28
 
 PlantUML drawn on the server itself, link rewriting on rename, MCP file tools that make a single-file document multi-file, the Board's filters and sort on the Documents page (and its parts on Search, Archive and Audit), `list_documents` across projects, and `cargo binstall`. The database stays at version 8 (no migration); the new configuration key and MCP parameters are optional.
@@ -488,7 +517,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.5.7...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/joelee/joedocs-mcp/compare/v0.5.7...v0.6.0
 [0.5.7]: https://github.com/joelee/joedocs-mcp/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/joelee/joedocs-mcp/compare/v0.5.5...v0.5.6
 [0.5.6-rc.3]: https://github.com/joelee/joedocs-mcp/compare/v0.5.6-rc.2...v0.5.6-rc.3

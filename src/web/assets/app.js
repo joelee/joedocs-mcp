@@ -32,7 +32,15 @@
     }
   };
 
-  applyTheme(storedTheme());
+  // The print page (JD-84) is always light: the theme choice is not applied.
+  if (!document.documentElement.hasAttribute("data-print")) {
+    applyTheme(storedTheme());
+  }
+  document.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("[data-print-button]")) {
+      window.print();
+    }
+  });
 
   // The navigation is open in the page, so it shows without this script;
   // on a narrow screen it folds behind its Menu control, and opens again
@@ -76,6 +84,67 @@
     scrollTo({ top: 0, behavior: reduceMotion.matches ? "auto" : "smooth" });
     document.getElementById("main")?.focus({ preventScroll: true });
   };
+
+  // The document page's side panel (JD-84 REQ-10): each section folds by
+  // its heading, and Expand all and Collapse all act on every one. Their
+  // states are kept for the viewer across documents (localStorage,
+  // `joedocs-doc-panel`, `{ "<section>": true | false }`).
+  const PANEL_KEY = "joedocs-doc-panel";
+  const readPanel = () => {
+    try {
+      const folds = JSON.parse(localStorage.getItem(PANEL_KEY) || "{}");
+      return folds && typeof folds === "object" ? folds : {};
+    } catch {
+      return {};
+    }
+  };
+  const savePanel = () => {
+    const folds = readPanel();
+    for (const fold of document.querySelectorAll("details[data-fold]")) {
+      folds[fold.dataset.fold] = fold.open;
+    }
+    try {
+      localStorage.setItem(PANEL_KEY, JSON.stringify(folds));
+    } catch {
+      // Nothing is remembered.
+    }
+  };
+  let restoringPanel = false;
+  const setUpPanel = (root) => {
+    const folds = readPanel();
+    restoringPanel = true;
+    for (const fold of root.querySelectorAll("details[data-fold]")) {
+      const open = folds[fold.dataset.fold];
+      if (typeof open === "boolean") {
+        fold.open = open;
+      }
+    }
+    // `toggle` events for these changes come later; they save nothing.
+    setTimeout(() => {
+      restoringPanel = false;
+    });
+  };
+  document.addEventListener(
+    "toggle",
+    (event) => {
+      if (!restoringPanel && event.target instanceof HTMLDetailsElement && event.target.dataset.fold) {
+        savePanel();
+      }
+    },
+    true,
+  );
+  document.addEventListener("click", (event) => {
+    const button = event.target instanceof Element ? event.target.closest("[data-folds]") : null;
+    if (!button) {
+      return;
+    }
+    const open = button.dataset.folds === "open";
+    for (const fold of document.querySelectorAll("details[data-fold]")) {
+      fold.open = open;
+    }
+    savePanel();
+    announce(open ? "Every section expanded" : "Every section collapsed");
+  });
 
   // The Files panel of a multi-file document: each directory folds. What
   // was opened or closed is kept for the tab (sessionStorage), per
@@ -128,7 +197,11 @@
   // view" (Board) and "Reset filters" (Documents) forget the view. A view
   // is remembered only from a page with its filter form (`form`), so an
   // error page at the same address, such as a 400 refusal, leaves the
-  // remembered view alone (JD-74).
+  // remembered view alone (JD-74). A view's `personal` keys belong to a
+  // signed-in user (Documents' "Only starred", JD-84): they are saved only
+  // from a form that has their control, and a menu link restores them only
+  // when it is marked `data-stars`, so an admin token's session sharing the
+  // browser is never led to an address it would be refused.
   const VIEWS = {
     board: {
       path: "/admin/board",
@@ -138,7 +211,8 @@
     documents: {
       path: "/admin/documents",
       form: "#documents-filters",
-      keys: ["project", "type", "status", "filters", "sort", "dir", "limit"],
+      keys: ["project", "type", "status", "filters", "starred", "sort", "dir", "limit"],
+      personal: ["starred"],
     },
   };
   const viewKey = (view) => `joedocs-${view}-view`;
@@ -152,7 +226,9 @@
   // The view's own keys of a query string, without empty values, copied
   // as written: a comma-separated list (`status=draft,done`, JD-71) keeps
   // its commas, which the server splits before decoding.
-  const viewQuery = (view, search) => {
+  // Without `personal`, the view's personal keys are left out too.
+  const viewQuery = (view, search, personal = true) => {
+    const skip = personal ? [] : VIEWS[view].personal || [];
     const out = [];
     for (const pair of search.replace(/^\?/, "").split("&")) {
       const at = pair.indexOf("=");
@@ -165,7 +241,7 @@
       } catch {
         continue;
       }
-      if (VIEWS[view].keys.includes(key)) {
+      if (VIEWS[view].keys.includes(key) && !skip.includes(key)) {
         out.push(pair);
       }
     }
@@ -225,11 +301,16 @@
       form.requestSubmit();
     }
   });
+  // Whether this page's filter form for `view` has its personal controls.
+  const personalHere = (view) => {
+    const { form, personal = [] } = VIEWS[view];
+    return personal.every((key) => document.querySelector(`${form} [name="${key}"]`));
+  };
   const rememberLinks = () => {
     for (const link of document.querySelectorAll("a[data-remember]")) {
       const view = VIEWS[link.dataset.remember];
       if (view) {
-        const query = storedView(link.dataset.remember);
+        const query = viewQuery(link.dataset.remember, storedView(link.dataset.remember), link.hasAttribute("data-stars"));
         link.href = query ? `${view.path}?${query}` : view.path;
       }
     }
@@ -249,7 +330,7 @@
   // A view's own page opened with a view in its address remembers it.
   for (const [view, { path, form }] of Object.entries(VIEWS)) {
     const own = location.pathname === path && document.querySelector(form);
-    const query = own ? viewQuery(view, location.search) : "";
+    const query = own ? viewQuery(view, location.search, personalHere(view)) : "";
     if (query) {
       saveView(view, query);
     }
@@ -362,6 +443,299 @@
     }
   });
 
+  // Popover menus (`[data-menu]`, JD-84): the button that opens one
+  // (`popovertarget`) toggles it, and the browser closes it on a click
+  // outside it or Escape and gives focus back. Here it opens below its
+  // button, inside the window, with focus on its first item; the arrow
+  // keys move between items, and choosing one closes it.
+  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem]")];
+  const placeMenu = (menu) => {
+    const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
+    if (!opener) {
+      return;
+    }
+    const r = opener.getBoundingClientRect();
+    const left = Math.max(8, Math.min(r.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 8));
+    const down = r.bottom + 6;
+    const top =
+      down + menu.offsetHeight > innerHeight - 8 ? Math.max(8, r.top - menu.offsetHeight - 6) : down;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  };
+  document.addEventListener(
+    "toggle",
+    (event) => {
+      const menu = event.target;
+      if (!(menu instanceof HTMLElement) || !menu.matches("[data-menu]")) {
+        return;
+      }
+      if (event.newState === "open") {
+        placeMenu(menu);
+        menuItems(menu)[0]?.focus();
+      }
+    },
+    true,
+  );
+  document.addEventListener("keydown", (event) => {
+    const menu = event.target instanceof Element ? event.target.closest("[data-menu]") : null;
+    if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      return;
+    }
+    const items = menuItems(menu);
+    const at = items.indexOf(document.activeElement);
+    const next = {
+      ArrowDown: (at + 1) % items.length,
+      ArrowUp: (at - 1 + items.length) % items.length,
+      Home: 0,
+      End: items.length - 1,
+    }[event.key];
+    event.preventDefault();
+    items[next]?.focus();
+  });
+  document.addEventListener("click", (event) => {
+    const item = event.target instanceof Element ? event.target.closest("[data-menu] [role=menuitem]") : null;
+    item?.closest("[data-menu]")?.hidePopover();
+  });
+
+  // The diagram viewer (JD-84 REQ-09): a drawn Mermaid diagram or a
+  // PlantUML image opens full-window, from its Expand button or a click,
+  // to zoom (buttons, wheel, pinch, + and -) and move (drag, arrow keys);
+  // 0 resets and Escape closes. One dialog, built on first use; its
+  // transform is set through the CSSOM (the CSP allows no style attribute).
+  const printing = document.documentElement.hasAttribute("data-print");
+  let viewer = null;
+  const view = { scale: 1, x: 0, y: 0, fit: 1 };
+  const clampScale = (s) => Math.min(Math.max(s, view.fit / 4), view.fit * 16);
+  const paint = () => {
+    const content = viewer?.querySelector(".viewer-content");
+    if (content) {
+      content.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+    }
+  };
+  // Zooms by `factor` around the stage point (`px`, `py`).
+  const zoomAt = (factor, px, py) => {
+    const next = clampScale(view.scale * factor);
+    view.x = px - ((px - view.x) * next) / view.scale;
+    view.y = py - ((py - view.y) * next) / view.scale;
+    view.scale = next;
+    paint();
+  };
+  const stageCentre = () => {
+    const r = viewer.querySelector(".viewer-stage").getBoundingClientRect();
+    return [r.width / 2, r.height / 2];
+  };
+  const resetView = () => {
+    const stage = viewer.querySelector(".viewer-stage").getBoundingClientRect();
+    const content = viewer.querySelector(".viewer-content");
+    content.style.transform = "none";
+    const w = content.scrollWidth || 1;
+    const h = content.scrollHeight || 1;
+    view.fit = Math.min((stage.width - 32) / w, (stage.height - 32) / h, 2);
+    view.scale = view.fit;
+    view.x = (stage.width - w * view.scale) / 2;
+    view.y = (stage.height - h * view.scale) / 2;
+    paint();
+  };
+  const buildViewer = () => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "diagram-viewer";
+    dialog.setAttribute("aria-label", "Diagram");
+    const bar = document.createElement("div");
+    bar.className = "viewer-bar";
+    for (const [act, label, text] of [
+      ["in", "Zoom in", "+"],
+      ["out", "Zoom out", "−"],
+      ["reset", "Reset the view", "Reset"],
+      ["close", "Close the diagram", "Close"],
+    ]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "secondary";
+      button.dataset.viewer = act;
+      button.setAttribute("aria-label", label);
+      button.textContent = text;
+      bar.append(button);
+    }
+    const hint = document.createElement("p");
+    hint.className = "viewer-hint";
+    hint.textContent = "Drag to move, wheel or pinch to zoom; keys: + − 0 and the arrows.";
+    bar.append(hint);
+    const stage = document.createElement("div");
+    stage.className = "viewer-stage";
+    stage.tabIndex = 0;
+    stage.setAttribute("role", "img");
+    const content = document.createElement("div");
+    content.className = "viewer-content";
+    stage.append(content);
+    dialog.append(bar, stage);
+    document.body.append(dialog);
+
+    bar.addEventListener("click", (event) => {
+      const act = event.target instanceof Element ? event.target.closest("[data-viewer]")?.dataset.viewer : null;
+      if (act === "close") {
+        dialog.close();
+      } else if (act === "reset") {
+        resetView();
+      } else if (act === "in" || act === "out") {
+        zoomAt(act === "in" ? 1.25 : 0.8, ...stageCentre());
+      }
+    });
+    stage.addEventListener(
+      "wheel",
+      (event) => {
+        event.preventDefault();
+        const r = stage.getBoundingClientRect();
+        zoomAt(event.deltaY < 0 ? 1.15 : 1 / 1.15, event.clientX - r.left, event.clientY - r.top);
+      },
+      { passive: false },
+    );
+    // One pointer drags; two pinch, around their midpoint.
+    const pointers = new Map();
+    let pinch = null;
+    stage.addEventListener("pointerdown", (event) => {
+      stage.setPointerCapture(event.pointerId);
+      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      stage.classList.add("dragging");
+    });
+    stage.addEventListener("pointermove", (event) => {
+      const last = pointers.get(event.pointerId);
+      if (!last) {
+        return;
+      }
+      const now = { x: event.clientX, y: event.clientY };
+      pointers.set(event.pointerId, now);
+      if (pointers.size === 1) {
+        view.x += now.x - last.x;
+        view.y += now.y - last.y;
+        paint();
+      } else if (pointers.size === 2) {
+        const [a, b] = [...pointers.values()];
+        const distance = Math.hypot(a.x - b.x, a.y - b.y);
+        const r = stage.getBoundingClientRect();
+        const mid = [(a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top];
+        if (pinch) {
+          zoomAt(distance / pinch, ...mid);
+        }
+        pinch = distance;
+      }
+    });
+    const lift = (event) => {
+      pointers.delete(event.pointerId);
+      pinch = null;
+      if (pointers.size === 0) {
+        stage.classList.remove("dragging");
+      }
+    };
+    stage.addEventListener("pointerup", lift);
+    stage.addEventListener("pointercancel", lift);
+    dialog.addEventListener("keydown", (event) => {
+      const step = 40;
+      const moves = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
+      if (event.key === "+" || event.key === "=") {
+        zoomAt(1.25, ...stageCentre());
+      } else if (event.key === "-" || event.key === "_") {
+        zoomAt(0.8, ...stageCentre());
+      } else if (event.key === "0") {
+        resetView();
+      } else if (moves[event.key] && !(event.target instanceof HTMLButtonElement)) {
+        view.x += moves[event.key][0];
+        view.y += moves[event.key][1];
+        paint();
+      } else {
+        return;
+      }
+      event.preventDefault();
+    });
+    dialog.addEventListener("close", () => {
+      content.replaceChildren();
+    });
+    return dialog;
+  };
+  // Opens `picture` (a drawn SVG, or an image) in the viewer.
+  const openViewer = (picture, label) => {
+    viewer = viewer || buildViewer();
+    const copy = picture.cloneNode(true);
+    if (copy instanceof SVGSVGElement) {
+      const box = copy.viewBox?.baseVal;
+      if (box && box.width && box.height) {
+        copy.setAttribute("width", String(box.width));
+        copy.setAttribute("height", String(box.height));
+      }
+      copy.style.maxWidth = "none";
+      copy.style.width = "";
+      copy.style.height = "";
+    } else if (copy instanceof HTMLImageElement) {
+      copy.removeAttribute("loading");
+    }
+    const content = viewer.querySelector(".viewer-content");
+    content.replaceChildren(copy);
+    viewer.querySelector(".viewer-stage").setAttribute("aria-label", label);
+    viewer.showModal();
+    const ready = () => {
+      resetView();
+      viewer.querySelector(".viewer-stage").focus();
+    };
+    if (copy instanceof HTMLImageElement && !copy.complete) {
+      copy.addEventListener("load", ready, { once: true });
+    } else {
+      requestAnimationFrame(ready);
+    }
+  };
+  // The diagram a block shows: Mermaid's drawn SVG, or PlantUML's image.
+  // Pele may also draw small icons, so the largest SVG is the diagram.
+  const pictureOf = (block) => {
+    if (!block.matches(".diagram.mermaid")) {
+      return block.querySelector("img");
+    }
+    const area = (svg) => {
+      const r = svg.getBoundingClientRect();
+      return r.width * r.height;
+    };
+    return [...block.querySelectorAll(".diagram-canvas svg")].sort((a, b) => area(b) - area(a))[0] || null;
+  };
+  // Gives `block` an Expand button, once; `target` is where a click opens it.
+  const addExpander = (block, target) => {
+    if (printing || block.querySelector(".diagram-expand")) {
+      return;
+    }
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary diagram-expand";
+    button.textContent = "Expand";
+    button.setAttribute("aria-label", "Expand the diagram to fill the window");
+    block.append(button);
+    target.classList.add("diagram-zoomable");
+  };
+  document.addEventListener("click", (event) => {
+    const hit = event.target instanceof Element ? event.target : null;
+    const block = hit?.closest(".diagram-expand, .diagram-zoomable")?.closest(".diagram");
+    const picture = block ? pictureOf(block) : null;
+    if (picture) {
+      openViewer(picture, block.matches(".mermaid") ? "Mermaid diagram" : "PlantUML diagram");
+    }
+  });
+  // A PlantUML drawing gets Expand only once its image has loaded: one
+  // that failed (the server could not draw it) has nothing to show
+  // (JD-84 REQ-09, amendment 01). A lazy image waits for its load.
+  const expandImages = (root) => {
+    for (const figure of root.querySelectorAll("figure.diagram.plantuml")) {
+      const img = figure.querySelector("img");
+      if (!img) {
+        continue;
+      }
+      const loaded = () => {
+        if (img.naturalWidth > 0) {
+          addExpander(figure, img);
+        }
+      };
+      if (img.complete) {
+        loaded();
+      } else {
+        img.addEventListener("load", loaded, { once: true });
+      }
+    }
+  };
+
   // Mermaid diagrams: the server sends each as its source in a
   // `.diagram.mermaid` block; Pele draws it beside the source, with links
   // and images off. If it cannot draw, the source stays shown with the
@@ -412,6 +786,7 @@
         } else {
           block.classList.add("drawn");
           block.append(toggle);
+          addExpander(block, canvas);
         }
       } catch (error) {
         failed(error);
@@ -506,16 +881,20 @@
   };
 
   drawDiagrams(document);
+  expandImages(document);
   setUpSorting(document);
   setUpFiles(document);
+  setUpPanel(document);
 
   // A live document page (document.js) swapped in its latest revision.
   document.addEventListener("joedocs:swapped", (event) => {
     const region = event.target instanceof Element ? event.target : null;
     if (region) {
       drawDiagrams(region);
+      expandImages(region);
       setUpSorting(region);
       setUpFiles(region);
+      setUpPanel(region);
     }
   });
 
@@ -538,6 +917,14 @@
     const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
     const region = target instanceof HTMLElement ? target : null;
     if (!region) {
+      return;
+    }
+    // The star toggle (JD-84) replaces itself: focus goes to the new one,
+    // and the change is announced.
+    if (region.classList.contains("star-form")) {
+      const toggle = document.querySelector(".star-form .star-toggle");
+      toggle?.focus({ preventScroll: true });
+      announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
       return;
     }
     const lost = !document.activeElement || document.activeElement === document.body;
@@ -577,7 +964,7 @@
         form.joedocsFilters?.refresh();
       }
       if (form instanceof HTMLFormElement && form.joedocsFilters) {
-        saveView("documents", viewQuery("documents", filterAddress(form)));
+        saveView("documents", viewQuery("documents", filterAddress(form), personalHere("documents")));
       }
     }
     drawDiagrams(region);

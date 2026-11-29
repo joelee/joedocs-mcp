@@ -48,7 +48,9 @@ token_for() {
 
 # write_config [HOST...]: the store's config.toml, for the server on
 # 127.0.0.1:$port with its vault and state in $scratch; each HOST joins
-# allowed_hosts. Rewritten on every run.
+# allowed_hosts. PlantUML diagrams are drawn by the local `plantuml`
+# command (without one, serve warns and shows them as source). Rewritten
+# on every run.
 write_config() {
     local hosts='"localhost", "127.0.0.1", "::1"' name
     for name in "$@"; do
@@ -67,6 +69,7 @@ state_dir = "$scratch/state"
 [admin]
 enabled = true
 web_ui = true
+use_plantuml_cli = true
 TOML
 }
 

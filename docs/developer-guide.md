@@ -34,7 +34,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just secrets` | Scan git history for secrets: gitleaks' built-in rules plus a `.gitleaks.toml` rule for JoeDocs API keys (checked by `tests/secrets.rs`). |
 | `just msrv` | Check the declared MSRV builds (library profile). |
 | `just docker-test [port]` | Build a throwaway Compose stack, run the deployment tests against it before and after a restart, then remove it (default port 18750). |
-| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.5.6), then remove what it made. CI runs it after `docker-test`. |
+| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.5.7), then remove what it made. CI runs it after `docker-test`. |
 | `just ci` | Everything above, in CI order. |
 
 ## Testing
@@ -119,6 +119,7 @@ just scratch-server --port 8761 --https-port 8444 --no-tailscale
 ```
 
 - **The store** is `.local/scratch` (git-ignored), kept between runs. The first run fills it with sample data over MCP (`examples/scratch_seed.rs`): projects `demo`, with more than one page of documents in every type and status, diagrams, revisions, a multi-file backlog and an archived document, and `sandbox`. It also creates user `dev` and prints its one-time password once. The first sign-in sets a password and an authenticator; later runs keep both, and print how to reset them. `fresh` deletes `.local/scratch` and starts over.
+- **Diagrams:** PlantUML diagrams are drawn by the `plantuml` command on `PATH` (`admin.use_plantuml_cli`), so no diagram text leaves the machine. Without it, the server logs a warning and shows them as source.
 - **On this machine:** `http://127.0.0.1:8760/admin/` (`--port` changes it; `8750`, the default `server.bind`, is refused, as is a port in use).
 - **On a phone:** signing in needs HTTPS off loopback, so, unless `--no-tailscale` is given, the script adds a `tailscale serve` entry on port `8443` (`--https-port`) and prints `https://<machine>.<tailnet>.ts.net:8443/admin/`. The phone needs the Tailscale app on the same tailnet. The entry is removed when the server stops, also after Ctrl-C or an error; if one is ever left, `tailscale serve --https=8443 off` removes it. On Linux, if `tailscale serve` is refused, allow your user once with `sudo tailscale set --operator=$USER`; the script never uses `sudo`. A port that Tailscale already serves is refused.
 - **A proxy of your own** (Caddy, for example) can point at the loopback address. List the names it passes as `Host` in `SCRATCH_ALLOWED_HOSTS` (comma-separated), or the server answers `403`: `SCRATCH_ALLOWED_HOSTS=scratch.example.net just scratch-server`.

@@ -19,7 +19,7 @@ use super::documents::{
     parse_id, revision_with_content, sha256, tidy_line,
 };
 use super::journal::Journal;
-use super::{Actor, Error, Store, begin_write, index_file};
+use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionFileRow};
 use crate::document::FilePath;
 use crate::document::front_matter::{self, Fields, FileHeader};
@@ -422,7 +422,6 @@ impl Store {
             files: &touched,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(Changed {
             id: row.id,
             revision: row.revision,

@@ -8,7 +8,7 @@ use rusqlite::Transaction;
 use sha2::{Digest as _, Sha256};
 
 use super::journal::Journal;
-use super::{Actor, Error, Settings, Store, begin_write, index_file};
+use super::{Actor, Error, Settings, Store, begin_write};
 use std::fmt::Write as _;
 
 use crate::db::{self, Connection, DocumentRow, FileChange, ListAcrossQuery, RevisionRow, Sort};
@@ -233,6 +233,9 @@ pub struct ListAcross {
     pub doc_types: Vec<String>,
     /// Only these statuses; every status when empty.
     pub statuses: Vec<String>,
+    /// Only the documents a user put a mark on, as `(user ID, mark)`: the
+    /// web interface's starred filter (JD-84). `None` for MCP.
+    pub marked: Option<(String, String)>,
     /// Order. Ties break by project, then number.
     pub sort: Sort,
     /// 1-based position of the first item.
@@ -275,6 +278,33 @@ pub(super) enum Action {
 }
 
 impl Action {
+    /// Every action, so a value can be looked up.
+    const ALL: [Self; 17] = [
+        Self::Create,
+        Self::Update,
+        Self::Rename,
+        Self::FrontMatter,
+        Self::Archive,
+        Self::Move,
+        Self::Edit,
+        Self::Append,
+        Self::Restore,
+        Self::Unarchive,
+        Self::CreateFile,
+        Self::WriteFiles,
+        Self::ArchiveFile,
+        Self::Convert,
+        Self::MoveFile,
+        Self::RestoreFile,
+        Self::Relink,
+    ];
+
+    /// The action whose trailer value is `name`; no release has written
+    /// another (JD-84 REQ-02).
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|action| action.name() == name)
+    }
+
     /// The trailer value; `archive` is the only one without content.
     pub(super) fn name(self) -> &'static str {
         match self {
@@ -445,7 +475,6 @@ impl Store {
             files: &touched,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(changed)
     }
 
@@ -629,7 +658,6 @@ impl Store {
         let now = crate::clock::format_timestamp(at);
         let Self {
             paths,
-            settings,
             conn,
             history,
             ..
@@ -678,7 +706,6 @@ impl Store {
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         super::folders::clean_after_move(&paths.home, &row.path, None);
-        index_file::refresh(conn, &paths.home, settings, &row.project);
         Ok(Archived {
             id: row.id,
             revision: row.revision,
@@ -749,6 +776,7 @@ impl Store {
                 .cloned()
                 .collect(),
             statuses: request.status.iter().cloned().collect(),
+            marked: None,
             sort: request.sort,
             start: request.start,
             limit: request.limit,
@@ -800,6 +828,10 @@ impl Store {
                 project_ids: &project_ids,
                 doc_types: &doc_types,
                 statuses: &statuses,
+                marked: request
+                    .marked
+                    .as_ref()
+                    .map(|(user, mark)| (user.as_str(), mark.as_str())),
                 sort: request.sort,
                 offset,
                 limit: request.limit,
@@ -941,8 +973,7 @@ impl Store {
         if old_path != row.path {
             super::folders::clean_after_move(&paths.home, &old_path, Some(&row.path));
         }
-        index_file::refresh_document(conn, &paths.home, settings, &row);
-        let relinked = super::relink::refreshed(conn, &paths.home, settings, relinked);
+        let relinked = super::relink::refreshed(relinked);
         Ok((changed, relinked))
     }
 }

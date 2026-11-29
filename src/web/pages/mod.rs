@@ -121,6 +121,9 @@ pub(crate) struct NavItem {
     pub(crate) current: bool,
     /// The remembered view the link leads back to (`data-remember`).
     pub(crate) remember: Option<&'static str>,
+    /// The Documents link of a session with stars (`data-stars`): only then
+    /// does the remembered view keep "Only starred" (JD-84 amendment 01).
+    pub(crate) stars: bool,
 }
 
 /// What the layout around every signed-in page shows: the session menu,
@@ -148,6 +151,7 @@ impl<'a> Chrome<'a> {
                     label: s.label(),
                     current: *s == section,
                     remember: s.remembers(),
+                    stars: *s == Section::Documents && session.admin.user().is_some(),
                 })
                 .collect(),
         }
@@ -225,6 +229,7 @@ pub(crate) fn page(
         Route::History(id) => history::history(store, request, session, id),
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
+        Route::Print(id) => document::print(store, state, request, id),
         Route::Search => search::page(store, request, session),
         Route::ProjectsList => projects::list(store, request, session),
         Route::ProjectsAdd => projects::add(store, request, session),
@@ -238,6 +243,7 @@ pub(crate) fn page(
         Route::ArchiveList => archive::list(store, request, session),
         Route::ArchiveRestore(id) => archive::restore(store, session, id),
         Route::DocumentConvert(id) => document::convert(store, session, id),
+        Route::Star(id) => document::star(store, request, session, id),
         Route::DocumentArchive(id) => document::archive(store, request, session, id),
         Route::FileMove(id) => document::move_file(store, request, session, id),
         Route::FileRestore(id) => document::restore_file(store, request, session, id),

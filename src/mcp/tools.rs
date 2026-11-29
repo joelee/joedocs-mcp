@@ -1155,6 +1155,7 @@ impl JoeDocsServer {
                         .into_iter()
                         .collect(),
                     statuses: params.status.into_iter().collect(),
+                    marked: None,
                     sort: params.sort.into(),
                     start: params.start,
                     limit: params.limit,

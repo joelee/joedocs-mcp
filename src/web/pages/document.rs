@@ -90,6 +90,8 @@ struct DocumentPage<'a> {
     source_href: String,
     latest_href: String,
     history_href: String,
+    /// The print page of the revision and file shown (JD-84 REQ-07).
+    print_href: String,
     download_href: String,
     /// All files as a `.tgz`, for a multi-file document.
     archive_href: Option<String>,
@@ -100,6 +102,8 @@ struct DocumentPage<'a> {
     /// The stream of the document's revisions, on its latest revision
     /// only: the page then updates itself (`document.js`).
     live: Option<String>,
+    /// The star toggle, for a signed-in user (JD-84 REQ-11).
+    star: Option<String>,
 }
 
 /// The Actions menu of the page shown.
@@ -109,13 +113,6 @@ pub(crate) struct Menu {
     /// Whether it offers to archive the document: on the latest revision
     /// of its main page.
     pub(crate) archive: bool,
-}
-
-impl Menu {
-    /// Whether the menu has anything to offer.
-    pub(crate) fn is_empty(&self) -> bool {
-        self.offer == Offer::Nothing && !self.archive
-    }
 }
 
 /// What the Actions menu offers on the page shown.
@@ -214,11 +211,7 @@ pub(crate) fn view(
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
     let source = request.query("view") == Some("source");
-    let fetched = match file {
-        Some(file) => store.get_file(id, file, version),
-        None => store.get(id, version),
-    }
-    .map_err(|e| refused(&e))?;
+    let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
     let files = if document.multifile {
         store
@@ -235,12 +228,7 @@ pub(crate) fn view(
     let rendered = if source {
         markdown::Rendered::default()
     } else {
-        let rendered = markdown::render_with(&fetched.markdown, &resolver, &state.options.diagrams);
-        let cache = super::super::plantuml::Cache::new(&store.paths().state_dir);
-        if let Err(error) = cache.save_sources(&rendered.diagrams) {
-            tracing::warn!(%error, "cannot save PlantUML sources to the image cache");
-        }
-        rendered
+        render_body(store, state, &fetched.markdown, &resolver)
     };
     let fields = front_matter::parse(&fetched.markdown)
         .map(|parsed| parsed.fields)
@@ -248,7 +236,10 @@ pub(crate) fn view(
     let shown_version = fetched.revision.revision;
     let latest = document.revision;
     let pinned = (shown_version != latest).then_some(shown_version);
-    let pinned_text = pinned.map(|v| v.to_string());
+    // Print and the downloads name the revision on screen, the latest one
+    // too, so a later write cannot change what they give (JD-84 amendment
+    // 01, AMD01-REQ-07).
+    let shown_text = shown_version.to_string();
     let facts = facts(document, &fields, file.is_some(), pinned.is_some());
     let page = DocumentPage {
         title: &facts.title,
@@ -286,24 +277,115 @@ pub(crate) fn view(
             &format!("/admin/documents/{}/history", document.id),
             &[("file", file)],
         ),
+        print_href: link(
+            &format!("/admin/documents/{}/print", document.id),
+            &[("file", file), ("version", Some(&shown_text))],
+        ),
         download_href: link(
             &format!("/admin/documents/{}/download", document.id),
-            &[("file", file), ("version", pinned_text.as_deref())],
+            &[("file", file), ("version", Some(&shown_text))],
         ),
         archive_href: document.multifile.then(|| {
             link(
                 &format!("/admin/documents/{}/download", document.id),
-                &[
-                    ("archive", Some("true")),
-                    ("version", pinned_text.as_deref()),
-                ],
+                &[("archive", Some("true")), ("version", Some(&shown_text))],
             )
         }),
+        star: star_toggle(store, session, &document.id, file),
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;
     let response = render(StatusCode::OK, &page);
     Ok(if needs_pele {
+        with_pele_policy(response, state)
+    } else {
+        response
+    })
+}
+
+/// The document, or one of its files, at `version` (the latest when
+/// `None`).
+fn fetch(
+    store: &Store,
+    id: &str,
+    file: Option<&str>,
+    version: Option<u64>,
+) -> Result<Fetched, WebError> {
+    match file {
+        Some(file) => store.get_file(id, file, version),
+        None => store.get(id, version),
+    }
+    .map_err(|e| refused(&e))
+}
+
+/// `markdown` rendered, with its `PlantUML` sources saved for the image
+/// cache when the server draws them.
+fn render_body(
+    store: &Store,
+    state: &WebState,
+    markdown: &str,
+    resolver: &StoreResolver<'_>,
+) -> markdown::Rendered {
+    let rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    let cache = super::super::plantuml::Cache::new(&store.paths().state_dir);
+    if let Err(error) = cache.save_sources(&rendered.diagrams) {
+        tracing::warn!(%error, "cannot save PlantUML sources to the image cache");
+    }
+    rendered
+}
+
+#[derive(Template)]
+#[template(path = "print.html")]
+struct PrintPage<'a> {
+    facts: &'a Facts,
+    assets: Urls,
+    id: &'a str,
+    file: Option<&'a str>,
+    revision: u64,
+    at: &'a str,
+    rendered: String,
+    needs_pele: bool,
+    back_href: String,
+}
+
+/// `GET /admin/documents/{id}/print`: the revision and file the document
+/// page shows (the same `file` and `version`), alone in the light theme,
+/// to print or save as PDF (JD-84 REQ-07).
+pub(crate) fn print(
+    store: &Store,
+    state: &WebState,
+    request: &WebRequest,
+    id: &str,
+) -> Result<Response, WebError> {
+    let version = version(request)?;
+    let file = request.query("file").filter(|f| !f.is_empty());
+    let fetched = fetch(store, id, file, version)?;
+    let document = &fetched.document;
+    let resolver = StoreResolver {
+        store,
+        project: &document.project,
+        folder: document.multifile.then_some(document.id.as_str()),
+    };
+    let rendered = render_body(store, state, &fetched.markdown, &resolver);
+    let fields = front_matter::parse(&fetched.markdown)
+        .map(|parsed| parsed.fields)
+        .unwrap_or_default();
+    let shown = fetched.revision.revision;
+    let pinned = (shown != document.revision).then_some(shown);
+    let facts = facts(document, &fields, file.is_some(), pinned.is_some());
+    let page = PrintPage {
+        facts: &facts,
+        assets: assets::urls(),
+        id: &document.id,
+        file,
+        revision: shown,
+        at: &fetched.revision.at,
+        needs_pele: rendered.needs_pele,
+        rendered: rendered.html,
+        back_href: href(&document.id, file, pinned, false),
+    };
+    let response = render(StatusCode::OK, &page);
+    Ok(if page.needs_pele {
         with_pele_policy(response, state)
     } else {
         response
@@ -354,12 +436,22 @@ pub(crate) fn download(
 ) -> Result<Response, WebError> {
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
+    // The page's links always name the revision shown (JD-84 amendment
+    // 01); the file name carries it only when it is no longer the latest,
+    // as before.
+    let named = match version {
+        Some(asked) => {
+            let latest = store.get(id, None).map_err(|e| refused(&e))?;
+            (asked != latest.document.revision).then_some(asked)
+        }
+        None => None,
+    };
     if request.query("archive") == Some("true") {
         let bytes = crate::admin::folder_archive(store, id, version).map_err(|e| failed(&e))?;
         return Ok(attachment(
             bytes,
             "application/gzip",
-            &download_name(id, None, version, "tgz"),
+            &download_name(id, None, named, "tgz"),
         ));
     }
     let markdown = match file {
@@ -370,7 +462,7 @@ pub(crate) fn download(
     Ok(attachment(
         markdown.into_bytes(),
         "text/markdown; charset=utf-8",
-        &download_name(id, file, version, "md"),
+        &download_name(id, file, named, "md"),
     ))
 }
 
@@ -478,6 +570,83 @@ pub(crate) fn convert(
     Ok(super::super::redirect(&link(
         &back(&converted.id),
         &[("done", Some("converted"))],
+    )))
+}
+
+/// The star toggle beside a document's title (JD-84 REQ-11), for a
+/// signed-in user only.
+#[derive(Template)]
+#[template(path = "star.html")]
+struct StarToggle<'a> {
+    id: &'a str,
+    /// The file shown, sent back so a plain POST returns to it (JD-84
+    /// amendment 01, D-A04); `None` on the main file.
+    file: Option<&'a str>,
+    csrf: &'a str,
+    starred: bool,
+}
+
+/// The star toggle of `id` for `session`'s user, as HTML; `None` for an
+/// admin token's session, which has no stars (JD-83 Q-04).
+fn star_toggle(store: &Store, session: &Session, id: &str, file: Option<&str>) -> Option<String> {
+    let user = session.admin.user()?;
+    let starred = store
+        .has_mark(&user.id, id, crate::store::STARRED)
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "cannot read the user's stars");
+            false
+        });
+    let toggle = StarToggle {
+        id,
+        file,
+        csrf: &session.csrf,
+        starred,
+    };
+    toggle.render().ok()
+}
+
+/// `POST /admin/documents/{id}/star` with `starred=1` (star) or `0`
+/// (unstar), by a signed-in user (`403 user_required` for an admin
+/// token's session). htmx gets the toggle back; a plain form goes back to
+/// the document.
+pub(crate) fn star(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let user = session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let on = match request.form("starred") {
+        Some("1") => true,
+        Some("0") => false,
+        _ => {
+            return Err(WebError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "starred must be 1 or 0",
+            ));
+        }
+    };
+    let canonical = store
+        .set_mark(&user.id, id, crate::store::STARRED, on)
+        .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
+    let file = request.form("file").filter(|f| !f.is_empty());
+    if request.is_htmx() {
+        let toggle = StarToggle {
+            id: &canonical,
+            file,
+            csrf: &session.csrf,
+            starred: on,
+        };
+        return Ok(render(StatusCode::OK, &toggle));
+    }
+    // The file goes only into the query of the document's own address.
+    Ok(super::super::redirect(&link(
+        &back(&canonical),
+        &[("file", file)],
     )))
 }
 

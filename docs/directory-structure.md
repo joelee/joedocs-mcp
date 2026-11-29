@@ -41,7 +41,7 @@
 ├── .env.example            Supported secret variables with placeholders
 ├── .gitleaks.toml          Secret-scan rules and allowlists
 ├── .githooks/pre-commit    Git hook running `just pre-commit` (enabled by just setup)
-├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro
+├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page and star.html the star toggle
 ├── docs/                   Maintained documentation (rules in docs/AGENTS.md)
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
@@ -81,12 +81,13 @@
 │   │   ├── mod.rs          Connection setup, migrations, history head, index format, audit log
 │   │   ├── projects.rs     Project queries
 │   │   ├── keys.rs         API key and grant queries
+│   │   ├── marks.rs        A user's marks on documents (stars)
 │   │   ├── admin.rs        Admin token and session queries
 │   │   ├── users.rs        User, device, user session and sign-in lock queries (by user ID)
 │   │   ├── documents.rs    Document, listing and revision queries
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
 │   │   ├── search.rs       Search index upkeep and the search query
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
@@ -126,6 +127,7 @@
 │       ├── revisions.rs    History pages and diffs
 │       ├── admin_tokens.rs Admin tokens, TOTP logins, lockout, sessions
 │       ├── principal.rs    Admin: who made an admin request (an admin token or a user)
+│       ├── marks.rs        A signed-in user's private marks on documents: stars (JD-84)
 │       ├── users.rs        User administration: create, list, disable, enable, unlock, resets, remove
 │       ├── sign_in.rs      User sign-in in phases, TOTP setup, devices, user sessions, the sign-in lock
 │       ├── throttle.rs     The sign-in lock of names that are no user's: in memory, by keyed hash, capped
@@ -134,7 +136,7 @@
 │       ├── backup.rs       The consistent snapshot behind joedocs backup
 │       ├── summary.rs      Counts and state for joedocs status
 │       ├── check.rs        Drift report for joedocs check
-│       ├── index_file.rs   The generated INDEX.md of each project and multi-file document
+│       ├── index_file.rs   INDEX.md, no longer maintained: retires the files left in a vault
 │       ├── registry.rs     Projects and API keys
 │       ├── search.rs       Store::search
 │       ├── reindex.rs      Rebuilding the index from the history

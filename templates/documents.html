@@ -53,6 +53,14 @@
       <span class="flabel" id="df-status-label">Statuses</span>
       <div class="fbody">{% if panel.statuses.picker %}{% call parts::picker("df", "status", "statuses", panel.statuses.choices, panel.statuses.named, "All statuses", "") %}{% endcall %}{% else %}{% call parts::pills("df", "status", panel.statuses.choices, panel.statuses.named, true) %}{% endcall %}{% endif %}</div>
     </div>
+    {% if let Some(on) = panel.starred %}
+    <div class="frow" role="group" aria-labelledby="df-show-label">
+      <span class="flabel" id="df-show-label">Show</span>
+      <div class="fbody">
+        <label class="switch" for="df-starred"><input type="checkbox" role="switch" name="starred" value="1" id="df-starred"{% if on %} checked{% endif %}> Only starred</label>
+      </div>
+    </div>
+    {% endif %}
   </div>
   {% if panel.closed %}<input type="hidden" name="filters" value="closed" data-filters-closed>{% endif %}
   <div class="filters-apply"><button type="submit">Show</button></div>

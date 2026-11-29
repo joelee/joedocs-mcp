@@ -3,8 +3,11 @@
 {% block content %}
 <div class="doc-page" data-doc-page{% if let Some(stream) = live %} data-live="{{ stream }}" data-revision="{{ fetched.document.revision }}"{% endif %}>
 <div class="page-head doc-head">
-  <p class="crumbs"><a href="/admin/documents?project={{ fetched.document.project }}">{{ fetched.document.project }}</a> / <code>{{ fetched.document.id }}</code>{% if let Some(file) = file %} / {{ file }}{% endif %}</p>
-  <h1>{{ facts.title }}</h1>
+  <div class="doc-crumbline">
+    <p class="crumbs"><a href="/admin/documents?project={{ fetched.document.project }}">{{ fetched.document.project }}</a> / {% if let Some(file) = file %}<a href="/admin/documents/{{ fetched.document.id }}"><code>{{ fetched.document.id }}</code></a> / {{ file }}{% else %}<code>{{ fetched.document.id }}</code>{% endif %}</p>
+    <button type="button" class="secondary doc-actions" id="doc-actions-button" popovertarget="doc-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
+  </div>
+  <div class="doc-title"><h1>{{ facts.title }}</h1>{% if let Some(toggle) = star %}{{ toggle|safe }}{% endif %}</div>
   <p class="doc-meta">
     <span class="badge badge-status-{{ facts.status }}">{{ facts.status }}</span>
     <span>{{ facts.doc_type }}</span>
@@ -13,15 +16,14 @@
   </p>
   {% if facts.current %}<p class="hint" data-facts="current">The title and status shown are the document's current ones: a file of a multi-file document does not record them.</p>{% endif %}
   {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
-  {% if !menu.is_empty() %}
-  <details class="actions-menu">
-    <summary>Actions</summary>
-    <div class="menu">
-      {% if menu.offer == Offer::Convert %}<button type="button" class="secondary" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
-      {% if menu.offer == Offer::Move %}<button type="button" class="secondary" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
-      {% if menu.archive %}<button type="button" class="danger" commandfor="archive-dialog" command="show-modal">Archive document</button>{% endif %}
-    </div>
-  </details>
+  <div class="pop-menu" id="doc-actions" popover role="menu" aria-label="Document actions" data-menu>
+    <a role="menuitem" href="{{ print_href }}" target="_blank" rel="noopener">Print</a>
+    <a role="menuitem" href="{{ download_href }}" download>Download (.md)</a>
+    {% if let Some(href) = archive_href %}<a role="menuitem" href="{{ href }}" download>Download all files (.tgz)</a>{% endif %}
+    {% if menu.offer == Offer::Convert %}<button type="button" role="menuitem" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
+    {% if menu.offer == Offer::Move %}<button type="button" role="menuitem" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
+    {% if menu.archive %}<button type="button" role="menuitem" commandfor="archive-dialog" command="show-modal" class="menu-danger">Archive document</button>{% endif %}
+  </div>
   {% if menu.archive %}
   <dialog id="archive-dialog" aria-labelledby="archive-heading">
     <form method="post" action="/admin/documents/{{ fetched.document.id }}/archive" class="stack" data-busy="Archiving…">
@@ -68,7 +70,6 @@
     </form>
   </dialog>
   {% endif %}{% endif %}
-  {% endif %}
   {% if fetched.revision.revision != fetched.document.revision %}
   <p class="notice">You are reading revision {{ fetched.revision.revision }}. <a href="{{ latest_href }}">Read the latest</a>.</p>
   {% endif %}
@@ -90,8 +91,9 @@
   </article>
 
   <aside class="doc-side">
+    <div class="side-tools"><button type="button" class="link" data-folds="open">Expand all</button><button type="button" class="link" data-folds="close">Collapse all</button></div>
     <section class="properties" aria-labelledby="props-heading">
-      <h2 id="props-heading">Properties</h2>
+      <details class="side-fold" data-fold="properties" open><summary><h2 id="props-heading">Properties</h2></summary>
       <dl class="facts">
         {% if file.is_none() %}
         <dt>ID</dt><dd><code>{{ fetched.document.id }}</code></dd>
@@ -111,11 +113,12 @@
         <dd>{% for value in property.values %}{% match value %}{% when PropValue::Document(id) %}<a href="/admin/documents/{{ id }}">{{ id }}</a>{% when PropValue::Url(url) %}<a href="{{ url }}" rel="noopener noreferrer">{{ url }}</a>{% when PropValue::Text(text) %}<span class="value">{{ text }}</span>{% endmatch %}{% if !loop.last %}, {% endif %}{% endfor %}</dd>
         {% endfor %}
       </dl>
+      </details>
     </section>
 
     {% if !files.is_empty() %}
     <section aria-labelledby="files-heading" data-files="{{ fetched.document.id }}">
-      <h2 id="files-heading">Files</h2>
+      <details class="side-fold" data-fold="files" open><summary><h2 id="files-heading">Files</h2></summary>
       <ul class="side-list files-tree">
         {% for item in files %}{% match item %}
         {% when FileItem::Open(dir) %}<li><details class="file-dir" data-dir="{{ dir.path }}"{% if dir.open %} open data-holds-current{% endif %}><summary>{{ dir.name }} <span class="file-count">{{ dir.count }}<span class="visually-hidden"> files</span></span></summary><ul class="side-list">
@@ -123,36 +126,40 @@
         {% when FileItem::Close %}</ul></details></li>
         {% endmatch %}{% endfor %}
       </ul>
+      </details>
     </section>
     {% endif %}
 
     {% if !headings.is_empty() %}
     <section aria-labelledby="toc-heading">
-      <h2 id="toc-heading">On this page</h2>
+      <details class="side-fold" data-fold="toc" open><summary><h2 id="toc-heading">On this page</h2></summary>
       <ul class="side-list toc">
         {% for heading in headings %}
         <li class="toc-{{ heading.level }}"><a href="#{{ heading.id }}">{{ heading.text }}</a></li>
         {% endfor %}
       </ul>
+      </details>
     </section>
     {% endif %}
 
     <section aria-labelledby="downloads-heading">
-      <h2 id="downloads-heading">Download</h2>
+      <details class="side-fold" data-fold="downloads" open><summary><h2 id="downloads-heading">Download</h2></summary>
       <ul class="side-list">
         <li><a href="{{ download_href }}" download>This file (.md)</a></li>
         {% if let Some(href) = archive_href %}<li><a href="{{ href }}" download>All files (.tgz)</a></li>{% endif %}
       </ul>
+      </details>
     </section>
 
     <section aria-labelledby="revisions-heading">
-      <h2 id="revisions-heading">Revisions</h2>
+      <details class="side-fold" data-fold="revisions" open><summary><h2 id="revisions-heading">Revisions</h2></summary>
       <ul class="side-list revisions">
         {% for link in revisions %}
         <li><a href="{{ link.href }}"{% if link.current %} aria-current="page"{% endif %}>{{ link.label }}</a></li>
         {% endfor %}
       </ul>
       {% if older %}<p class="hint">Older revisions are in the History.</p>{% endif %}
+      </details>
     </section>
   </aside>
 </div>

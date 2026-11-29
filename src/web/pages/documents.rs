@@ -3,6 +3,8 @@
 //! (JD-81), paged as `joedocs list` does, and sorted from the View menu or
 //! any column header across every page.
 
+use std::collections::HashSet;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -13,7 +15,7 @@ use super::filters::{self, Group};
 use super::{Chrome, Section};
 use crate::cli::DEFAULT_LIST_LIMIT;
 use crate::db::{ProjectRow, Sort};
-use crate::store::{DocumentInfo, ListAcross, Store};
+use crate::store::{DocumentInfo, ListAcross, STARRED, Store};
 
 /// A column the library sorts by, as its header and the `sort` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +186,9 @@ struct Panel {
     projects: Group,
     types: Group,
     statuses: Group,
+    /// The "Only starred" switch, for a signed-in user (`None` for an
+    /// admin token's session, which has no stars): whether it is on.
+    starred: Option<bool>,
     /// How many groups the address narrows: the bar's count and chips.
     active: usize,
     /// Whether the panel is shut (`filters=closed`).
@@ -250,11 +255,21 @@ struct DocumentsResults {
     /// What the region announces when htmx swaps it in: the order.
     announcement: String,
     items: Vec<DocumentInfo>,
+    /// Which of the listed documents the signed-in user starred, for the ★
+    /// on their rows.
+    stars: HashSet<String>,
     total: u64,
     start: u64,
     shown_to: u64,
     previous: Option<String>,
     next: Option<String>,
+}
+
+impl DocumentsResults {
+    /// Whether the user starred `id` (the ★ on its row).
+    fn is_starred(&self, id: &str) -> bool {
+        self.stars.contains(id)
+    }
 }
 
 /// What the page lists, from its query.
@@ -265,6 +280,8 @@ struct Filters {
     statuses: Vec<String>,
     /// The panel is shut (`filters=closed`), kept by every link.
     closed: bool,
+    /// Only the user's starred documents (`starred=1`, JD-84).
+    starred: bool,
     order: Option<Order>,
     start: u64,
     limit: u64,
@@ -292,6 +309,9 @@ impl Filters {
                 let list: Vec<String> = values.iter().map(|v| encode(v)).collect();
                 pairs.push(format!("{key}={}", list.join(",")));
             }
+        }
+        if self.starred {
+            pairs.push("starred=1".to_owned());
         }
         if self.closed {
             pairs.push("filters=closed".to_owned());
@@ -395,30 +415,13 @@ pub(crate) fn list(
     session: &Session,
 ) -> Result<Response, WebError> {
     let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
-    if projects.is_empty() {
-        return Ok(empty(session));
-    }
     let settings = store.settings();
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
-    let unknown = filters::unknown_values(
-        request,
-        &[
-            ("project", &names),
-            ("type", &settings.types),
-            ("status", &settings.statuses),
-        ],
-        &[],
-    );
-    if !unknown.is_empty() {
-        return Err(filters::unknown_refusal(
-            &filters::Refusing {
-                address: "The Documents page's address",
-                path: "/admin/documents",
-                reset: "Reset the Documents view",
-                view: "documents",
-            },
-            &unknown,
-        ));
+    let user = session.admin.user();
+    // Checked first, so an empty library refuses what a full one does.
+    check_address(request, &names, settings, user.is_some())?;
+    if projects.is_empty() {
+        return Ok(empty(session));
     }
     let order = Order::parse(request.query("sort"), request.query("dir"))?;
     let filters = Filters {
@@ -426,6 +429,7 @@ pub(crate) fn list(
         types: filters::named(request, "type", &settings.types),
         statuses: filters::named(request, "status", &settings.statuses),
         closed: request.query("filters") == Some("closed"),
+        starred: user.is_some() && request.query("starred") == Some("1"),
         order,
         start: number(request, "start", 1)?,
         limit: number(request, "limit", DEFAULT_LIST_LIMIT)?,
@@ -441,6 +445,9 @@ pub(crate) fn list(
             projects: in_view.clone(),
             doc_types: filters.types.clone(),
             statuses: filters.statuses.clone(),
+            marked: user
+                .filter(|_| filters.starred)
+                .map(|u| (u.id.clone(), STARRED.to_owned())),
             sort: Order::sort(filters.order),
             start: filters.start,
             limit: filters.limit,
@@ -463,6 +470,17 @@ pub(crate) fn list(
         previous: (filters.start > 1)
             .then(|| filters.url(filters.start.saturating_sub(filters.limit).max(1))),
         next: listing.next_start.map(|next| filters.url(next)),
+        stars: match user {
+            Some(u) => {
+                let shown: Vec<String> = listing.items.iter().map(|d| d.id.clone()).collect();
+                store
+                    .marked_among(&u.id, STARRED, &shown)
+                    .map_err(|e| WebError::from_store(&e))?
+                    .into_iter()
+                    .collect()
+            }
+            None => HashSet::new(),
+        },
         items: listing.items,
     };
     if request.wants_fragment() {
@@ -474,9 +492,11 @@ pub(crate) fn list(
         // keeps its own name.
         types: filters::group(&[], &settings.types, &filters.types, false),
         statuses: filters::group(&[], &settings.statuses, &filters.statuses, false),
+        starred: user.map(|_| filters.starred),
         active: usize::from(!filters.projects.is_empty())
             + usize::from(!filters.types.is_empty())
-            + usize::from(!filters.statuses.is_empty()),
+            + usize::from(!filters.statuses.is_empty())
+            + usize::from(filters.starred),
         closed: filters.closed,
         empty: false,
     };
@@ -491,6 +511,44 @@ pub(crate) fn list(
     Ok(render(StatusCode::OK, &page))
 }
 
+/// Refuses an address naming a project, type or status that does not
+/// exist, or a `starred` other than `1`. Only a signed-in user has stars:
+/// for an admin token's session `starred` is an unknown key (JD-83 Q-04).
+fn check_address(
+    request: &WebRequest,
+    names: &[String],
+    settings: &crate::store::Settings,
+    signed_in: bool,
+) -> Result<(), WebError> {
+    let starred: &[&str] = if signed_in { &["1"] } else { &[] };
+    let mut unknown = filters::unknown_values(
+        request,
+        &[
+            ("project", names),
+            ("type", &settings.types),
+            ("status", &settings.statuses),
+        ],
+        &[("starred", starred)],
+    );
+    // `starred` names its one value exactly: present but empty is refused
+    // too (JD-84 amendment 01, D-A03). Other keys read empty as no filter.
+    if request.query("starred") == Some("") {
+        unknown.push("starred: (empty)".to_owned());
+    }
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(filters::unknown_refusal(
+        &filters::Refusing {
+            address: "The Documents page's address",
+            path: "/admin/documents",
+            reset: "Reset the Documents view",
+            view: "documents",
+        },
+        &unknown,
+    ))
+}
+
 /// The library before any project exists.
 fn empty(session: &Session) -> Response {
     let none = || filters::group(&[], &[], &[], false);
@@ -502,6 +560,7 @@ fn empty(session: &Session) -> Response {
             projects: none(),
             types: none(),
             statuses: none(),
+            starred: None,
             active: 0,
             closed: false,
             empty: true,
@@ -514,6 +573,7 @@ fn empty(session: &Session) -> Response {
             order: ("updated", true),
             announcement: Order::announcement(None),
             items: Vec::new(),
+            stars: HashSet::new(),
             total: 0,
             start: 1,
             shown_to: 0,

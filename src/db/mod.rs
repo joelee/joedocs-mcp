@@ -10,6 +10,7 @@ mod admin;
 mod documents;
 mod files;
 mod keys;
+mod marks;
 mod projects;
 mod search;
 mod users;
@@ -35,6 +36,7 @@ pub use keys::{
     KeyRow, find_key_by_id, find_key_by_name, insert_key, key_secret, list_keys, remove_grant,
     revoke_key, set_grant, set_key_secret, touch_key,
 };
+pub use marks::{clear_mark, clear_marks_of, has_mark, marked_among, set_mark};
 pub use projects::{
     ProjectRow, allocate_seq, find_project, find_project_by_id, insert_project, list_projects,
     raise_next_seq,
@@ -66,6 +68,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0006_web_sessions.sql"),
     include_str!("migrations/0007_users.sql"),
     include_str!("migrations/0008_sign_in_lock.sql"),
+    include_str!("migrations/0009_user_marks.sql"),
 ];
 
 /// The schema version this build expects.
@@ -532,7 +535,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -581,7 +584,12 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
+        // 0009 (0.6.0, JD-84): users' marks on documents, empty.
+        let marks: i64 = conn
+            .query_row("SELECT count(*) FROM user_marks", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(marks, 0);
         let columns: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info('sign_in_throttle') ORDER BY cid")
             .unwrap()

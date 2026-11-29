@@ -368,8 +368,8 @@ fn create_validates_its_arguments() {
     assert!(invalid(&mut fx, r).contains("server.max_document_bytes"));
 
     assert_eq!(git_log(&fx), "");
-    // Only the project's generated INDEX.md, no document.
-    assert_eq!(vault_files(&fx.paths.home), ["joedocs/INDEX.md"]);
+    // No document, and no INDEX.md (no longer maintained).
+    assert_eq!(vault_files(&fx.paths.home), Vec::<String>::new());
 }
 
 #[test]
@@ -595,8 +595,8 @@ fn archive_removes_the_file_but_keeps_the_history() {
     );
     assert_eq!(
         vault_files(&fx.paths.home),
-        ["joedocs/INDEX.md"],
-        "the project folder keeps only its INDEX.md"
+        Vec::<String>::new(),
+        "the project folder is empty"
     );
     assert!(git_log(&fx).starts_with("laptop|Archive JD-1: superseded by JD-2|archive\n"));
     assert_eq!(fx.store.projects().unwrap()[0].documents, 0);
@@ -663,6 +663,7 @@ fn across(projects: &[&str]) -> ListAcross {
         projects: projects.iter().map(|p| (*p).to_owned()).collect(),
         doc_types: Vec::new(),
         statuses: Vec::new(),
+        marked: None,
         sort: Sort::UpdatedDesc,
         start: 1,
         limit: 10,
@@ -678,6 +679,7 @@ fn listing_across_projects_types_and_statuses() {
         projects: vec!["joedocs".into(), "infra".into()],
         doc_types: Vec::new(),
         statuses: Vec::new(),
+        marked: None,
         sort: Sort::UpdatedDesc,
         start: 1,
         limit: 10,
@@ -738,6 +740,7 @@ fn listing_one_project_across_is_listing_it_and_refusals_name_the_fault() {
             projects: vec!["infra".into()],
             doc_types: vec!["plans".into()],
             statuses: vec!["draft".into()],
+            marked: None,
             sort,
             start: 1,
             limit: 10,
@@ -1288,147 +1291,118 @@ fn a_stale_revision_is_reported_before_a_no_op() {
     ));
 }
 
-// --- INDEX.md --------------------------------------------------------------
+// --- INDEX.md (no longer maintained, JD-84 REQ-03) -------------------------
 
-/// What `<home>/joedocs/INDEX.md` should hold for the live documents.
-fn expected_index(fx: &Fixture) -> String {
-    let project = db::find_project(&fx.store.conn, "joedocs")
-        .unwrap()
-        .unwrap();
-    let entries: Vec<index_file::Entry> = db::live_documents(&fx.store.conn)
-        .unwrap()
-        .iter()
-        .filter(|row| row.project == "joedocs")
-        .map(|row| index_file::Entry::from_row(&project, row))
-        .collect();
-    index_file::render(&project, &entries)
-}
-
-fn index_text(fx: &Fixture) -> Option<String> {
-    fs::read_to_string(fx.paths.home.join("joedocs/INDEX.md")).ok()
+/// Every `INDEX.md` in the vault, vault-relative.
+fn index_files(home: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![home.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.file_name().is_some_and(|n| n == "INDEX.md") {
+                found.push(path.strip_prefix(home).unwrap().display().to_string());
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 #[test]
-fn index_file_follows_every_kind_of_change() {
+fn no_change_writes_an_index_file() {
     let mut fx = fixture();
-    // Adding the project wrote the empty index.
-    assert!(
-        index_text(&fx).unwrap().ends_with("No documents yet.\n"),
-        "{:?}",
-        index_text(&fx)
-    );
-
+    fx.store.add_project("other", "OT", None).unwrap();
     let created = fx.store.create(&actor(), new_doc("Plan")).unwrap();
-    assert_eq!(index_text(&fx).unwrap(), expected_index(&fx));
-    assert!(
-        index_text(&fx)
-            .unwrap()
-            .contains("| JD-1 | [Plan](plans/Plan.md) |")
-    );
-    fx.store.create(&actor(), new_doc("Second")).unwrap();
-
-    fx.clock.advance(86_400);
     fx.store
         .update(&actor(), update("JD-1", "New\n", created.revision))
-        .unwrap();
-    assert_eq!(index_text(&fx).unwrap(), expected_index(&fx));
-    fx.store
-        .edit(&actor(), "JD-1", &[replacement("New", "Newer")], None, None)
-        .unwrap();
-    fx.store
-        .append(&actor(), "JD-1", "More.", None, None)
         .unwrap();
     fx.store
         .rename(&actor(), "JD-1", "Renamed plan", None)
         .unwrap();
-    assert!(
-        index_text(&fx)
-            .unwrap()
-            .contains("[Renamed plan](plans/Renamed%20plan.md)")
-    );
-    fx.store
-        .move_document(&actor(), "JD-1", "ideas", None)
-        .unwrap();
-    assert!(
-        index_text(&fx)
-            .unwrap()
-            .contains("](ideas/Renamed%20plan.md) | ideas |")
-    );
-    let status = fields(json!({"status": "review"}));
-    fx.store
-        .change_front_matter(&actor(), "JD-1", &status, &[], None)
-        .unwrap();
-    assert!(index_text(&fx).unwrap().contains("| ideas | review |"));
-    fx.store
-        .restore_version(&actor(), "JD-1", 1, None, None)
-        .unwrap();
-    assert_eq!(index_text(&fx).unwrap(), expected_index(&fx));
-
-    fx.store.archive(&actor(), "JD-2", "done with it").unwrap();
-    assert!(!index_text(&fx).unwrap().contains("JD-2"));
-    fx.store.unarchive(&actor(), "JD-2").unwrap();
-    assert!(index_text(&fx).unwrap().contains("| JD-2 |"));
-    assert_eq!(index_text(&fx).unwrap(), expected_index(&fx));
-
-    // INDEX.md is never part of a commit.
-    let output = Command::new("git")
-        .arg("--git-dir")
-        .arg(fx.paths.git_dir())
-        .args(["log", "--name-only", "--format="])
-        .output()
-        .unwrap();
-    let names = String::from_utf8(output.stdout).unwrap();
-    assert!(!names.contains("INDEX.md"), "{names}");
+    let mut folder = new_doc("Folder");
+    folder.multifile = true;
+    fx.store.create(&actor(), folder).unwrap();
+    fx.store.archive(&actor(), "JD-1", "done with it").unwrap();
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    fx.store.reindex().unwrap();
+    fx.store.retire_index_files();
+    assert_eq!(index_files(&fx.paths.home), Vec::<String>::new());
 }
 
 #[test]
-fn an_unchanged_index_file_is_not_rewritten() {
+fn index_files_left_in_a_vault_become_the_notice_once() {
     let mut fx = fixture();
-    fx.store.create(&actor(), new_doc("Plan")).unwrap();
-    let path = fx.paths.home.join("joedocs/INDEX.md");
+    let mut folder = new_doc("Folder");
+    folder.multifile = true;
+    let created = fx.store.create(&actor(), folder).unwrap();
+    let project = fx.paths.home.join("joedocs/INDEX.md");
+    let folder_index = fx
+        .paths
+        .home
+        .join(&created.path)
+        .parent()
+        .unwrap()
+        .join("INDEX.md");
+    fs::write(&project, "# joedocs (JD)\n\nold table\n").unwrap();
+    fs::write(&folder_index, "# JD-1 Folder\n\nold list\n").unwrap();
+
+    fx.store.retire_index_files();
+    assert_eq!(fs::read_to_string(&project).unwrap(), index_file::RETIRED);
+    assert_eq!(
+        fs::read_to_string(&folder_index).unwrap(),
+        index_file::RETIRED
+    );
+
+    // Written once: a second pass, and `reindex`, leave it alone.
     let long_ago = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
     File::options()
         .write(true)
-        .open(&path)
+        .open(&project)
         .unwrap()
         .set_modified(long_ago)
         .unwrap();
-    // Same day, same title, type and status: the table does not change.
-    fx.store
-        .update(&actor(), update("JD-1", "Other body\n", 1))
-        .unwrap();
-    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), long_ago);
-    // A new title does change it.
-    fx.store
-        .rename(&actor(), "JD-1", "New title", None)
-        .unwrap();
-    assert_ne!(fs::metadata(&path).unwrap().modified().unwrap(), long_ago);
-}
+    fx.store.retire_index_files();
+    fx.store.reindex().unwrap();
+    assert_eq!(
+        fs::metadata(&project).unwrap().modified().unwrap(),
+        long_ago
+    );
 
-/// A store over `fx`'s vault and history with `index_file` set to `on`.
-fn reopen_with_index_file(fx: &Fixture, on: bool) -> Store {
-    let settings = Settings {
-        index_file: on,
-        ..Settings::from_config(&Config::default())
-    };
-    Store::open(
-        fx.paths.clone(),
-        settings,
-        Box::new(git_for(&fx.paths)),
-        Arc::clone(&fx.clock) as Arc<dyn Clock>,
-    )
-    .unwrap()
+    // A deleted one is never created again.
+    fs::remove_file(&project).unwrap();
+    fx.store.reindex().unwrap();
+    fx.store.retire_index_files();
+    assert!(!project.exists());
+
+    // Reserved paths: never unknown, never stale.
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0, "{report:?}");
 }
 
 #[test]
-fn with_index_file_off_no_index_is_written_and_old_ones_stay() {
-    let fx = fixture();
-    let mut store = reopen_with_index_file(&fx, false);
-    store.add_project("other", "OT", None).unwrap();
-    assert!(!fx.paths.home.join("other/INDEX.md").exists());
-    let before = index_text(&fx).unwrap();
-    store.create(&actor(), new_doc("Plan")).unwrap();
-    assert_eq!(index_text(&fx).unwrap(), before);
+fn reindex_retires_index_files_too() {
+    let mut fx = fixture();
+    let path = fx.paths.home.join("joedocs/INDEX.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "edited by hand\n").unwrap();
+    fx.store.reindex().unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), index_file::RETIRED);
+}
+
+#[test]
+fn check_never_reports_index_files_as_stale() {
+    let mut fx = fixture();
+    fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fs::write(fx.paths.home.join("joedocs/INDEX.md"), "edited by hand\n").unwrap();
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0, "{report:?}");
+    assert_eq!(
+        fx.store.summary().unwrap().stale_index_files,
+        Vec::<String>::new()
+    );
 }
 
 /// Everything `tracing` writes while `f` runs, as text.
@@ -1455,20 +1429,59 @@ fn captured_logs(f: impl FnOnce()) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
+#[cfg(unix)]
 #[test]
-fn a_failed_index_write_warns_and_keeps_the_change() {
-    let mut fx = fixture();
-    let path = fx.paths.home.join("joedocs/INDEX.md");
-    fs::remove_file(&path).unwrap();
-    fs::create_dir(&path).unwrap();
-    let mut changed = None;
-    let logs = captured_logs(|| changed = Some(fx.store.create(&actor(), new_doc("Plan"))));
-    let changed = changed.unwrap().unwrap();
-    assert_eq!(changed.revision, 1);
-    assert!(fx.paths.home.join(&changed.path).is_file());
-    assert!(git_log(&fx).contains("Create JD-1"), "{}", git_log(&fx));
+fn a_failed_notice_write_warns() {
+    // The temporary file cannot be made: a directory is at its name. No
+    // permission change, so this holds when the tests run as root too.
+    let fx = fixture();
+    let dir = fx.paths.home.join("joedocs");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("INDEX.md"), "old\n").unwrap();
+    let temp = index_file::temp_name(&dir);
+    fs::create_dir(&temp).unwrap();
+    let logs = captured_logs(|| fx.store.retire_index_files());
     assert!(logs.contains("WARN"), "{logs}");
-    assert!(logs.contains("INDEX.md"), "{logs}");
+    assert!(logs.contains("joedocs/INDEX.md"), "{logs}");
+    assert_eq!(fs::read_to_string(dir.join("INDEX.md")).unwrap(), "old\n");
+    assert!(temp.is_dir(), "what was there is left alone");
+}
+
+#[test]
+fn the_notice_never_writes_through_a_file_or_link_beside_it() {
+    let fx = fixture();
+    let dir = fx.paths.home.join("joedocs");
+    fs::create_dir_all(&dir).unwrap();
+    let index = dir.join("INDEX.md");
+    // The name 0.6.0's first build wrote to: a file, then a link to a file
+    // outside the folder.
+    let old_temp = dir.join(".INDEX.md.tmp");
+    let outside = fx.paths.home.join("outside.txt");
+    fs::write(&outside, "outside\n").unwrap();
+
+    fs::write(&index, "old\n").unwrap();
+    fs::write(&old_temp, "mine\n").unwrap();
+    fx.store.retire_index_files();
+    assert_eq!(fs::read_to_string(&index).unwrap(), index_file::RETIRED);
+    assert_eq!(fs::read_to_string(&old_temp).unwrap(), "mine\n");
+
+    fs::remove_file(&old_temp).unwrap();
+    std::os::unix::fs::symlink(&outside, &old_temp).unwrap();
+    fs::write(&index, "old\n").unwrap();
+    fx.store.retire_index_files();
+    assert_eq!(fs::read_to_string(&index).unwrap(), index_file::RETIRED);
+    assert!(
+        fs::symlink_metadata(&old_temp)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&old_temp).unwrap(), outside);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "outside\n");
+    assert!(
+        !index_file::temp_name(&dir).exists(),
+        "no temporary file left"
+    );
 }
 
 #[test]
@@ -1479,6 +1492,7 @@ fn the_history_ignores_index_files_from_init_and_on_open() {
     assert_eq!(lines(&fs::read_to_string(&exclude).unwrap()), 1);
 
     fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fs::write(fx.paths.home.join("joedocs/INDEX.md"), "left over\n").unwrap();
     let status = Command::new("git")
         .arg("--git-dir")
         .arg(fx.paths.git_dir())
@@ -1492,52 +1506,23 @@ fn the_history_ignores_index_files_from_init_and_on_open() {
 
     // An older install: the line is missing, other lines are kept.
     fs::write(&exclude, "# local rules\n*.swp").unwrap();
-    drop(reopen_with_index_file(&fx, true));
+    drop(reopen(&fx));
     let text = fs::read_to_string(&exclude).unwrap();
     assert!(text.starts_with("# local rules\n*.swp\n"), "{text}");
     assert_eq!(lines(&text), 1, "{text}");
-    drop(reopen_with_index_file(&fx, true));
+    drop(reopen(&fx));
     assert_eq!(fs::read_to_string(&exclude).unwrap(), text, "added once");
 }
 
-#[test]
-fn reindex_and_refresh_rewrite_every_index_file() {
-    let mut fx = fixture();
-    fx.store.create(&actor(), new_doc("Plan")).unwrap();
-    let path = fx.paths.home.join("joedocs/INDEX.md");
-    fs::remove_file(&path).unwrap();
-    fx.store.reindex().unwrap();
-    assert_eq!(index_text(&fx).unwrap(), expected_index(&fx));
-
-    fs::write(&path, "edited by hand\n").unwrap();
-    fx.store.refresh_index_files();
-    assert_eq!(index_text(&fx).unwrap(), expected_index(&fx));
-}
-
-#[test]
-fn check_reports_a_missing_or_stale_index_file() {
-    let mut fx = fixture();
-    fx.store.create(&actor(), new_doc("Plan")).unwrap();
-    assert_eq!(fx.store.check().unwrap().problems(), 0);
-
-    let path = fx.paths.home.join("joedocs/INDEX.md");
-    fs::write(&path, "edited by hand\n").unwrap();
-    let report = fx.store.check().unwrap();
-    assert_eq!(report.stale_index_files, ["joedocs/INDEX.md"]);
-    assert!(report.unknown_files.is_empty(), "{report:?}");
-    assert_eq!(report.problems(), 1);
-
-    fs::remove_file(&path).unwrap();
-    assert_eq!(
-        fx.store.check().unwrap().stale_index_files,
-        ["joedocs/INDEX.md"]
-    );
-
-    // With index_file off, INDEX.md is neither expected nor unknown.
-    let off = reopen_with_index_file(&fx, false);
-    assert_eq!(off.check().unwrap().problems(), 0);
-    fs::write(&path, "left over\n").unwrap();
-    assert_eq!(off.check().unwrap().problems(), 0);
+/// Another store over `fx`'s vault and history.
+fn reopen(fx: &Fixture) -> Store {
+    Store::open(
+        fx.paths.clone(),
+        Settings::from_config(&Config::default()),
+        Box::new(git_for(&fx.paths)),
+        Arc::clone(&fx.clock) as Arc<dyn Clock>,
+    )
+    .unwrap()
 }
 
 #[test]
@@ -1547,7 +1532,85 @@ fn check_reports_an_index_file_outside_a_project_as_unknown() {
     fs::write(fx.paths.home.join("stray/INDEX.md"), "not a project\n").unwrap();
     let report = fx.store.check().unwrap();
     assert_eq!(report.unknown_files, ["stray/INDEX.md"]);
-    assert!(report.stale_index_files.is_empty(), "{report:?}");
+}
+
+// --- Marks (stars, JD-84 REQ-11) ---------------------------------------------
+
+#[test]
+fn marks_are_per_user_kept_through_archive_and_go_with_the_user() {
+    let mut fx = fixture();
+    fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fx.store.create(&actor(), new_doc("Other")).unwrap();
+    let alice = fx
+        .store
+        .create_user("alice", "$argon2id$one-time", &crate::auth::OsRandom)
+        .unwrap()
+        .row;
+    let bob = fx
+        .store
+        .create_user("bob", "$argon2id$one-time", &crate::auth::OsRandom)
+        .unwrap()
+        .row;
+    // Set twice, or with a lower-case ID: one mark, under the stored ID.
+    assert_eq!(
+        fx.store.set_mark(&alice.id, "jd-1", STARRED, true).unwrap(),
+        "JD-1"
+    );
+    fx.store.set_mark(&alice.id, "JD-1", STARRED, true).unwrap();
+    fx.store.set_mark(&alice.id, "JD-2", STARRED, true).unwrap();
+    fx.store.set_mark(&bob.id, "JD-2", STARRED, true).unwrap();
+    let all = ["JD-1".to_owned(), "JD-2".to_owned()];
+    assert_eq!(
+        fx.store.marked_among(&alice.id, STARRED, &all).unwrap(),
+        ["JD-1", "JD-2"]
+    );
+    assert_eq!(
+        fx.store.marked_among(&bob.id, STARRED, &all).unwrap(),
+        ["JD-2"]
+    );
+    assert!(!fx.store.has_mark(&bob.id, "JD-1", STARRED).unwrap());
+    fx.store
+        .set_mark(&alice.id, "JD-2", STARRED, false)
+        .unwrap();
+    fx.store
+        .set_mark(&alice.id, "JD-2", STARRED, false)
+        .unwrap();
+    assert_eq!(
+        fx.store.marked_among(&alice.id, STARRED, &all).unwrap(),
+        ["JD-1"]
+    );
+
+    // Not a revision, a commit or front matter.
+    assert_eq!(fx.store.get("JD-1", None).unwrap().document.revision, 1);
+    assert!(!git_log(&fx).contains("star"), "{}", git_log(&fx));
+
+    // Archived: kept, but no new mark; restored: there again. `reindex`
+    // keeps marks too.
+    fx.store.archive(&actor(), "JD-1", "for now").unwrap();
+    let refused = fx
+        .store
+        .set_mark(&bob.id, "JD-1", STARRED, true)
+        .unwrap_err();
+    assert!(matches!(refused, Error::Archived(_)), "{refused}");
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    fx.store.reindex().unwrap();
+    assert!(fx.store.has_mark(&alice.id, "JD-1", STARRED).unwrap());
+    assert!(matches!(
+        fx.store
+            .set_mark(&alice.id, "JD-99", STARRED, true)
+            .unwrap_err(),
+        Error::NotFound(_)
+    ));
+
+    fx.store.remove_user("alice").unwrap();
+    assert_eq!(
+        fx.store.marked_among(&alice.id, STARRED, &all).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        fx.store.marked_among(&bob.id, STARRED, &all).unwrap(),
+        ["JD-2"]
+    );
 }
 
 // --- Admin tokens -----------------------------------------------------------

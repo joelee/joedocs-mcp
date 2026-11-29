@@ -896,13 +896,13 @@ pub(crate) fn report_check(
             writeln!(out, "  {path}")?;
         }
     }
-    if !report.stale_index_files.is_empty() {
+    if !report.unknown_history.is_empty() {
         writeln!(
             out,
-            "INDEX.md files that are missing or out of date (`joedocs reindex` rewrites them):"
+            "History commits written by a newer JoeDocs (`reindex` refuses them: use a newer JoeDocs, or restore a backup):"
         )?;
-        for path in &report.stale_index_files {
-            writeln!(out, "  {path}")?;
+        for commit in &report.unknown_history {
+            writeln!(out, "  {commit}")?;
         }
     }
     if report.problems() == 0 {

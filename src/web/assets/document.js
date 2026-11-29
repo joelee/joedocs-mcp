@@ -72,7 +72,10 @@
     if (!wrapper) {
       return false;
     }
-    if (wrapper.querySelector("dialog[open], details.actions-menu[open]")) {
+    // The Actions menu (a popover in the page) or any open dialog: the
+    // Convert, Move and Archive dialogs, and the diagram viewer, which
+    // app.js puts at the end of the body (JD-84 amendment 01).
+    if (wrapper.querySelector(":popover-open") || document.querySelector("dialog[open]")) {
       return true;
     }
     const selection = window.getSelection();
@@ -115,6 +118,11 @@
       }
     }
     document.title = next.title || document.title;
+    // htmx wires up the new content's own `hx-` markup (the star toggle),
+    // as it does for content it swaps in itself.
+    if (typeof htmx !== "undefined") {
+      htmx.process(wrapper);
+    }
     window.scrollTo(0, y);
     // app.js draws diagrams, sets up sorting and the Files panel's folds.
     wrapper.dispatchEvent(new CustomEvent("joedocs:swapped", { bubbles: true }));

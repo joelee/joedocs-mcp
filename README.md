@@ -20,6 +20,12 @@ Agent:  search_documents("rate limit", type: ideas)  →  JD-12 "Rate limiting f
 Agent:  Draft plan JD-31 is ready for review: 6 steps, no open decisions.
 ```
 
+> [!WARNING]
+> **Before 1.0, releases may not be backward compatible.** JoeDocs is working towards a stable 1.0. Until then, an upgrade may need migration steps, and a release may change the command line, the configuration, the MCP tools, the admin API or what is stored.
+>
+> - Every such release lists its migration steps in the [upgrade guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md), and says in the [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) whether going back needs a backup.
+> - Going back to an earlier version needs restoring a backup taken before the upgrade, so [back up first](https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md#1-back-up-first) (`joedocs backup`).
+
 ## Why
 
 Coding agents write a lot of useful documents: plans, design notes, review findings, research. Usually they end up in one of four places:
@@ -85,7 +91,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.5.7 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.6.0 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -101,7 +107,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.5.7
+  joeworks/joedocs:0.6.0
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -208,21 +214,25 @@ flowchart LR
 
 ## Roadmap
 
-Planned:
+The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`, has shipped):
 
-- Members and key ownership for user accounts: users who manage only their own MCP keys, within the projects an admin grants them, and keys stopped with their owner.
-- The research workflow skills out of beta (shipped as beta in 0.5.6: a coordinator, a scout, a writer and a critic, with your approval at each checkpoint), after a live trial.
+- **0.6.1, the Overview page:** panels for your starred documents, the documents that need attention, and the last five documents you opened.
+- **0.6.2, project instructions:** each project gets an `AGENTS.md` (instructions for agents) and an `ABOUT.md`, read and written over MCP and followed by the agent skills, with a notice on the Board whenever a project's `AGENTS.md` changes. A Project page in the web interface shows a project's details, these files and its documents that need attention. Also an idea critic skill.
+- **0.6.x, more web interface work:** full filters on Search and Archive, hiding projects from the Board per user, a stylesheet of your own on top of the bundled one, and automated Chrome and Firefox tests of the page scripts.
+- **0.7.0, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.
+- **0.7.1, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project. Writers own their MCP keys, within the projects they are granted.
+- **0.7.x:** ways to stop hand edits of the vault, so every change is in the history.
+- **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
+- **0.8.x, many users:** pushing the history to a private remote after each commit, and removing admin tokens in favour of users.
+- **0.9.x, large volumes:** measuring and improving the pages, search, the audit log, `reindex` and start-up with 5,000 or more documents.
+
+Not yet placed:
+
+- The research workflow skills out of beta (shipped as beta in 0.5.6), after a live trial.
 - More agent skills: decision records, a session journal and a gardener.
-- An optional `git push` of the history to a private remote after each commit.
-- Another way to install: an Arch Linux AUR package `joedocs-bin`.
-
-Further out:
-
+- Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).
-- Approval provenance: server-stamped status changes, and optionally a grant needed to approve.
-- Web interface appearance: a stylesheet of your own, named in the configuration, on top of the bundled one (an idea to explore first).
-- Hiding projects from the Board, per user, so a server with many projects does not flood it (an idea to explore first).
-- A homebrew-core formula.
+- Safer document writes: each through a temporary file of its own, created exclusively, as the admin commands' writes already are.
 - From the design plan's "Later" list: per-type templates, documents as MCP resources, backlinks, embedding search, attachments, secret scanning on write.
 
 The detailed backlog is kept in JoeDocs itself, as a multi-file document; what has shipped is in the [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md).

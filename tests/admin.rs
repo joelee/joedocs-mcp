@@ -933,8 +933,11 @@ fn systemd_install_dry_run_shows_the_unit_for_this_binary() {
         .stderr("error: --run-as needs --system; a user unit runs as you\n");
 }
 
+/// JD-84 REQ-03, REQ-04: `INDEX.md` is no longer written or checked; one
+/// left in a vault becomes the notice on `reindex`, and setting the
+/// deprecated key is a warning, not an error.
 #[test]
-fn check_reports_a_stale_index_file_and_reindex_rewrites_it() {
+fn index_files_are_retired_and_the_old_key_warns() {
     let root = TempDir::new().unwrap();
     cmd(root.path()).arg("init").assert().success();
     cmd(root.path())
@@ -942,23 +945,34 @@ fn check_reports_a_stale_index_file_and_reindex_rewrites_it() {
         .assert()
         .success();
     let index = vault(root.path()).join("joedocs/INDEX.md");
-    assert!(index.is_file());
+    assert!(!index.exists());
+    std::fs::create_dir_all(index.parent().unwrap()).unwrap();
     std::fs::write(&index, "edited by hand\n").unwrap();
-    cmd(root.path())
-        .arg("check")
-        .assert()
-        .code(1)
-        .stdout(predicate::str::contains(
-            "INDEX.md files that are missing or out of date (`joedocs reindex` rewrites them):\n  \
-             joedocs/INDEX.md\n",
-        ))
-        .stderr(predicate::str::starts_with("error: check found 1 "));
-    cmd(root.path()).arg("reindex").assert().success();
     cmd(root.path())
         .arg("check")
         .assert()
         .success()
         .stdout("No problems found.\n");
+    cmd(root.path()).arg("reindex").assert().success();
+    let text = std::fs::read_to_string(&index).unwrap();
+    assert!(
+        text.starts_with("# INDEX.md is no longer maintained"),
+        "{text}"
+    );
+
+    let warning = "documents.index_file: is no longer used and is ignored";
+    cmd(root.path())
+        .env("JOEDOCS__DOCUMENTS__INDEX_FILE", "true")
+        .arg("check")
+        .assert()
+        .stdout(predicate::str::contains(warning));
+    cmd(root.path())
+        .env("JOEDOCS__DOCUMENTS__INDEX_FILE", "false")
+        .arg("status")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(warning))
+        .stdout(predicate::str::contains("INDEX.md files").not());
 }
 
 #[test]
@@ -1320,7 +1334,6 @@ fn backup_writes_a_private_consistent_archive() {
         "state/joedocs.db",
         "state/history.git/HEAD",
         "content/joedocs/home/Plan.md",
-        "content/joedocs/INDEX.md",
     ] {
         assert!(
             names.iter().any(|n| n == expected),

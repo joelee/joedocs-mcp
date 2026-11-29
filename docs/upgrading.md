@@ -105,6 +105,16 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.5.7 to 0.6.0
+
+- **Migration 9** runs on the first start, making the database version 9: it adds the table of users' private marks on documents (their stars). Nothing existing changes. **Take the backup in step 1 first:** going back to 0.5.x means restoring it, because 0.5.x refuses a version 9 database (`database schema version 9 is newer than this build supports (8)`). As with any restore, changes made after the backup are lost ([going back](#4-going-back)).
+- **`INDEX.md` is no longer maintained.** On its first start (and on `reindex`), 0.6.0 replaces each `INDEX.md` left in a project folder or a multi-file document's folder with a short notice that it is no longer maintained, once, and never creates one again. Delete them when you like. They were never in the history, so neither the notice nor deleting them is a change there. If you browsed the vault through them in Obsidian, use the web interface's Documents page, or `joedocs list` and `joedocs search`.
+- **`documents.index_file` is deprecated** and has no effect. A config file or a `JOEDOCS__DOCUMENTS__INDEX_FILE` override that still sets it starts the server, with a warning in `serve`'s log, `status` and `check`. **While it is set, `joedocs check` exits `1`**, so a script that runs `check` (a timer or a health job) reports a problem until you remove the key. Remove it from `config.toml`, or the override from the service's environment, at the upgrade; 0.5.x does not need it either (it defaults to on there).
+- **`joedocs status` and `joedocs check`** no longer print `INDEX.md` lines. `GET /admin/v1/status` keeps its `stale_index_files` field, now always `[]`, until 1.0.
+- **`reindex` refuses history from a newer JoeDocs:** a history commit with a `JoeDocs-` trailer or a `JoeDocs-Action` this version does not know stops the rebuild before anything is replaced (exit 70), and `check` reports it. Every history 0.5.7 and earlier wrote still rebuilds, and 0.6.0 writes no new trailer or action, so going back from 0.6.0 to 0.5.7 (with the backup restored) is not affected. From now on, running an older JoeDocs over a newer one's history refuses instead of rebuilding a wrong index.
+- **The web interface:** the document page's Actions menu has moved to the right end of the breadcrumb's line and closes like other menus; it now has Print (`/admin/documents/{id}/print`, opened in a new tab) and Download. Signed-in users can star documents and filter Documents with "Only starred" (`?starred=1`); sessions signed in with an admin token have no stars, and `starred` is refused for them (`400`). Diagrams open full-window, and the side panel's sections fold. Behind a reverse proxy, the print page and the star route need nothing new: they are ordinary requests under `/admin/`.
+- **The README** now says what to expect from upgrades before 1.0: an upgrade may need migration steps, listed here, and going back means restoring a backup taken before it.
+
 ### 0.5.6 to 0.5.7
 
 - **No migration:** the database stays at version 8, so going back to 0.5.6 needs only the older binary, with the notes below.

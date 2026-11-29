@@ -338,10 +338,18 @@ pre.token { background: var(--surface); white-space: pre-wrap; overflow-wrap: an
 .pager { display: flex; gap: var(--space-4); align-items: center; margin-top: var(--space-3); }
 
 /* Document actions */
-.actions-menu { position: relative; display: inline-block; margin: var(--space-2) 0; }
-.actions-menu summary { cursor: pointer; list-style: none; padding: var(--space-1) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
-.actions-menu summary::-webkit-details-marker { display: none; }
-.actions-menu .menu { position: absolute; z-index: 5; margin-top: var(--space-1); display: grid; gap: var(--space-2); min-width: 14rem; padding: var(--space-3); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
+/* The breadcrumb's line, with the Actions button at its right end (JD-84). */
+.doc-crumbline { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.doc-crumbline .crumbs { margin: 0; }
+.doc-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
+/* The title and its star toggle (JD-84). */
+.doc-title { display: flex; align-items: center; gap: var(--space-2); }
+.doc-title h1 { margin: 0; }
+.star-form { margin: 0; }
+.star-toggle { background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); font-size: 1.5rem; line-height: 1; padding: var(--space-1); min-width: 2.25rem; min-height: 2.25rem; cursor: pointer; }
+.star-toggle:hover, .star-toggle:focus-visible { border-color: var(--border); color: var(--text); }
+.star-toggle[aria-pressed="true"] { color: var(--warn); }
+.star-mark { color: var(--warn); }
 
 /* Maintenance */
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-4); margin-bottom: var(--space-4); }
@@ -394,6 +402,11 @@ code.nowrap, .nowrap { white-space: nowrap; }
    Download, Revisions) sets the panel's parts apart. */
 .doc-side section + section { border-top: 1px solid var(--border); padding-top: var(--space-4); margin-top: calc(-1 * var(--space-2)); }
 .doc-side h2 { font-size: 1rem; color: var(--muted); }
+/* Folding side sections (JD-84). */
+.side-tools { display: flex; justify-content: flex-end; gap: var(--space-2); margin-bottom: var(--space-3); }
+.side-fold > summary { cursor: pointer; margin-bottom: var(--space-2); }
+.side-fold > summary h2 { display: inline; margin: 0; }
+.side-fold:not([open]) > summary { margin-bottom: 0; }
 .side-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: var(--text-sm); }
 .side-list a { display: block; padding: var(--space-1) var(--space-2); border-radius: var(--radius); text-decoration: none; }
 .side-list a[aria-current="page"] { background: var(--accent-soft); font-weight: 600; }
@@ -477,9 +490,25 @@ summary.callout-title { cursor: pointer; }
 .diagram.diagram-failed .diagram-canvas { display: none; }
 .diagram.plantuml img { max-width: 100%; height: auto; background: #fff; border-radius: var(--radius); }
 .diagram.plantuml figcaption { font-size: var(--text-sm); color: var(--muted); }
+/* The diagram viewer (JD-84). */
+.diagram-expand { margin: var(--space-2) 0 0 var(--space-2); font-size: var(--text-sm); padding: var(--space-1) var(--space-2); }
+.diagram-zoomable { cursor: zoom-in; }
+.diagram-viewer { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--surface); color: var(--text); }
+.diagram-viewer[open] { display: flex; flex-direction: column; }
+.diagram-viewer::backdrop { background: rgb(0 0 0 / 0.5); }
+.viewer-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--border); }
+.viewer-hint { margin: 0 0 0 auto; color: var(--muted); font-size: var(--text-sm); }
+.viewer-stage { position: relative; flex: 1; overflow: hidden; touch-action: none; cursor: grab; }
+.viewer-stage.dragging { cursor: grabbing; }
+.viewer-stage:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.viewer-content { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.viewer-content img { display: block; max-width: none; background: #fff; }
+.viewer-content svg { display: block; }
+@media (max-width: 40rem) { .viewer-hint { display: none; } }
 
-/* Pele's colours follow the design tokens. */
-.diagram-canvas {
+/* Pele's colours follow the design tokens, in the page and in the
+   diagram viewer (JD-84). */
+.diagram-canvas, .viewer-content {
   --pele-bg: var(--surface);
   --pele-surface: var(--surface);
   --pele-surface-alt: var(--surface-2);
@@ -724,10 +753,11 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .board-debug { font-size: 0.75rem; white-space: pre-wrap; background: var(--surface-2); padding: var(--space-2); border-radius: var(--radius); }
 
 /* Menus and the preview are popovers placed by board.js. */
-.board-menu, .board-preview { position: fixed; inset: auto; margin: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8)); }
-.board-menu { padding: var(--space-1); min-width: 15rem; }
-.board-menu [role=menuitem] { display: block; width: 100%; text-align: left; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius); background: none; color: var(--text); font: inherit; text-decoration: none; cursor: pointer; }
-.board-menu [role=menuitem]:hover, .board-menu [role=menuitem]:focus-visible { background: var(--accent-soft); outline: none; }
+.board-menu, .pop-menu, .board-preview { position: fixed; inset: auto; margin: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8)); }
+.board-menu, .pop-menu { padding: var(--space-1); min-width: 15rem; }
+.board-menu [role=menuitem], .pop-menu [role=menuitem] { display: block; width: 100%; text-align: left; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius); background: none; color: var(--text); font: inherit; text-decoration: none; cursor: pointer; }
+.board-menu [role=menuitem]:hover, .board-menu [role=menuitem]:focus-visible, .pop-menu [role=menuitem]:hover, .pop-menu [role=menuitem]:focus-visible { background: var(--accent-soft); outline: none; }
+.pop-menu .menu-danger { color: var(--bad); }
 .board-preview { width: min(26rem, calc(100vw - 1rem)); max-height: min(28rem, calc(100vh - 1rem)); overflow: auto; padding: var(--space-3) var(--space-4); font-size: var(--text-sm); }
 .board-preview p { margin: 0 0 var(--space-2); }
 .board-preview-title { font-size: 1rem; }
@@ -740,4 +770,18 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
   ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
   .bcard-attention, .board-live[data-state="live"]::before { animation: none; }
   .bcard:hover { transform: none; }
+}
+
+/* The print page (JD-84): the document alone, always light. */
+.print-page { background: var(--surface); }
+.print-bar { display: flex; gap: var(--space-3); align-items: center; justify-content: space-between; max-width: 52rem; margin: 0 auto; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
+.print-doc { max-width: 52rem; margin: 0 auto; padding: var(--space-4); }
+.print-head h1 { margin-bottom: var(--space-1); }
+.print-meta { color: var(--muted); margin-top: 0; }
+@media print {
+  .print-bar, .diagram-toggle, .print-doc .diagram details { display: none; }
+  .print-doc { max-width: none; padding: 0; }
+  .print-doc h1, .print-doc h2, .print-doc h3, .print-doc h4 { break-after: avoid; }
+  .print-doc .diagram, .print-doc figure, .print-doc pre, .print-doc table, .print-doc img { break-inside: avoid; }
+  .print-doc a { color: inherit; }
 }

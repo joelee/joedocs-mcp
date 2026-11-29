@@ -240,6 +240,8 @@ impl Store {
         db::set_user_removed(&tx, &row.id, &now)?;
         db::revoke_all_of(&tx, &row.id, None, &now)?;
         db::throttle_clear(&tx, &row.id)?;
+        // Their stars and other marks go with them (JD-84 REQ-11).
+        db::clear_marks_of(&tx, &row.id)?;
         let row = db::find_user_by_id(&tx, &row.id)?
             .ok_or_else(|| Error::UserNotFound(name.to_owned()))?;
         tx.commit()?;

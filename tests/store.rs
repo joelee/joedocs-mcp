@@ -174,8 +174,8 @@ fn a_document_lifecycle_is_recorded_in_files_history_and_index() {
     assert_eq!(listing.total, 0);
     assert_eq!(
         vault_files(&root.path().join("vault")).unwrap(),
-        ["joedocs/INDEX.md"],
-        "the vault holds only live documents and each project's INDEX.md"
+        Vec::<String>::new(),
+        "the vault holds only live documents"
     );
 }
 

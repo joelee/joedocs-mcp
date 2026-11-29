@@ -32,6 +32,7 @@ mod folders;
 mod index_file;
 mod journal;
 mod links;
+mod marks;
 mod principal;
 mod registry;
 mod reindex;
@@ -65,6 +66,7 @@ pub use editing::{MAX_EDITS, Replacement};
 pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
+pub use marks::STARRED;
 pub use principal::Admin;
 pub use registry::CreatedKey;
 pub use reindex::Reindexed;
@@ -347,8 +349,6 @@ pub struct Settings {
     pub default_status: String,
     /// Largest serialised document, in bytes.
     pub max_document_bytes: u64,
-    /// Whether each project folder gets a generated `INDEX.md`.
-    pub index_file: bool,
     /// Most live sub-files a multi-file document may hold.
     pub max_files: u64,
 }
@@ -363,7 +363,6 @@ impl Settings {
             default_type: config.documents.default_type.clone(),
             default_status: config.documents.default_status.clone(),
             max_document_bytes: config.server.max_document_bytes,
-            index_file: config.documents.index_file,
             max_files: u64::from(config.documents.max_files),
         }
     }

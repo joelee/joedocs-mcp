@@ -33,10 +33,23 @@ impl Violation {
 impl Config {
     /// Problems that do not stop the server: the setting falls back to
     /// something usable, and `joedocs check` and `joedocs status` report
-    /// them. Only `documents.closed_statuses` has any (the one exception to
-    /// "a bad value is a start-up error", recorded in `AGENTS.md`).
+    /// them. Only `documents.closed_statuses` and the deprecated
+    /// `documents.index_file` have any (the exceptions to "a bad value is a
+    /// start-up error", recorded in `AGENTS.md`).
     #[must_use]
     pub fn warnings(&self) -> Vec<Violation> {
+        let mut warnings = self.closed_statuses_warnings();
+        if self.documents.index_file_set {
+            warnings.push(Violation::new(
+                "documents.index_file",
+                "is no longer used and is ignored: INDEX.md is no longer maintained (the key is removed in 1.0)",
+            ));
+        }
+        warnings
+    }
+
+    /// The warnings for `documents.closed_statuses`.
+    fn closed_statuses_warnings(&self) -> Vec<Violation> {
         let docs = &self.documents;
         let key = "documents.closed_statuses";
         if docs.closed_statuses.is_empty() {

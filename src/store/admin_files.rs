@@ -18,7 +18,7 @@ use super::file_changes::{
 use super::files::{files_at, main_stem, read_verified_file, vault_path};
 use super::folders::clean_after_move;
 use super::journal::Journal;
-use super::{Actor, Error, Store, begin_write, index_file};
+use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, DocumentRow, FileChange, FileRow, RevisionFileRow, RevisionRow};
 use crate::document::{DocumentId, front_matter};
 use crate::history::{Commit, History};
@@ -140,7 +140,6 @@ pub(super) fn convert_locked(
     };
     finish(tx, history, journal, &commit)?;
     clean_after_move(&paths.home, &old_path, Some(&row.path));
-    index_file::refresh_document(conn, &paths.home, settings, &row);
     Ok(Changed {
         id: row.id.clone(),
         revision: row.revision,
@@ -283,8 +282,6 @@ impl Store {
         };
         finish_move(tx, history.as_ref(), journal, &moved, at, actor)?;
         remove_empty_dirs(&paths.home, &source, &old_vault);
-        index_file::refresh_document(conn, &paths.home, settings, &source);
-        index_file::refresh_document(conn, &paths.home, settings, &target);
         Ok(MovedFile {
             source: source.id,
             source_revision: source.revision,
@@ -381,7 +378,6 @@ impl Store {
         let fields = front_matter::parse(&rendered)
             .map(|p| p.fields)
             .unwrap_or_default();
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(Changed {
             id: row.id,
             revision: row.revision,

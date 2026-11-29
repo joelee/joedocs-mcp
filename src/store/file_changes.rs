@@ -19,7 +19,7 @@ use super::documents::{
 use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
 use super::files::{folder, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
-use super::{Actor, Error, Settings, Store, begin_write, index_file};
+use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow};
 use crate::document::FilePath;
 use crate::document::front_matter::{self, Fields, FileHeader};
@@ -515,7 +515,6 @@ impl Store {
         if old_vault != new_vault {
             remove_empty_dirs(&paths.home, &row, &old_vault);
         }
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(Changed {
             id: row.id,
             revision: row.revision,
@@ -630,7 +629,6 @@ impl Store {
             files: &touched,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        index_file::refresh_document(conn, &paths.home, settings, &row);
         Ok(WrittenFiles {
             id: row.id,
             revision: row.revision,

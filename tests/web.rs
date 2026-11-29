@@ -961,6 +961,167 @@ async fn the_library_lists_filters_sorts_and_pages_documents() -> TestResult<()>
     server.stop().await
 }
 
+/// JD-84 REQ-05, REQ-06: the Actions menu is a popover opened from the
+/// breadcrumb's line, and on a file of a multi-file document the
+/// breadcrumb's ID opens the main file.
+#[tokio::test]
+async fn the_actions_menu_is_a_popover_and_the_crumb_links_the_main_file() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let main = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert_eq!(main.status, 200, "{}", main.body);
+    assert!(
+        !main.body.contains("<details class=\"actions-menu\">"),
+        "{}",
+        main.body
+    );
+    let line = main
+        .body
+        .split("<div class=\"doc-crumbline\">")
+        .nth(1)
+        .and_then(|rest| rest.split("</div>").next())
+        .ok_or("no crumb line")?;
+    assert!(line.contains("popovertarget=\"doc-actions\""), "{line}");
+    assert!(line.contains("aria-haspopup=\"menu\""), "{line}");
+    assert!(
+        main.body
+            .contains("id=\"doc-actions\" popover role=\"menu\" aria-label=\"Document actions\""),
+        "{}",
+        main.body
+    );
+    assert!(
+        main.body
+            .contains("role=\"menuitem\" commandfor=\"archive-dialog\""),
+        "{}",
+        main.body
+    );
+    // On the main file the ID is not a link.
+    assert!(line.contains("/ <code>JD-3</code>"), "{line}");
+
+    let file = server
+        .get("/admin/documents/JD-3?file=items%2Fone", Some(&cookie))
+        .await?;
+    assert_eq!(file.status, 200, "{}", file.body);
+    assert!(
+        file.body
+            .contains("<a href=\"/admin/documents/JD-3\"><code>JD-3</code></a> / items/one"),
+        "{}",
+        file.body
+    );
+    server.stop().await
+}
+
+/// JD-84 REQ-07, REQ-08: Print opens a light page of the shown revision
+/// and file; the Actions menu also has the downloads.
+#[tokio::test]
+async fn print_opens_a_light_page_and_the_menu_has_the_downloads() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    for needle in [
+        "role=\"menuitem\" href=\"/admin/documents/JD-1/print?version=2\" target=\"_blank\" rel=\"noopener\"",
+        "role=\"menuitem\" href=\"/admin/documents/JD-1/download?version=2\" download",
+    ] {
+        assert!(page.body.contains(needle), "{needle}: {}", page.body);
+    }
+    // Downloads stay in the side panel too (D-03).
+    assert!(page.body.contains("id=\"downloads-heading\""));
+    let multi = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert!(
+        multi.body.contains(
+            "role=\"menuitem\" href=\"/admin/documents/JD-3/download?archive=true&#38;version=2\" download"
+        ),
+        "{}",
+        multi.body
+    );
+    // An older revision still has the menu: Print and Download.
+    let old = server
+        .get("/admin/documents/JD-1?version=1", Some(&cookie))
+        .await?;
+    assert!(
+        old.body
+            .contains("href=\"/admin/documents/JD-1/print?version=1\""),
+        "{}",
+        old.body
+    );
+
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert_eq!(print.status, 200, "{}", print.body);
+    assert!(
+        print
+            .body
+            .contains("<html lang=\"en\" data-theme=\"light\" data-print>"),
+        "{}",
+        print.body
+    );
+    assert!(
+        print
+            .body
+            .contains("<meta name=\"color-scheme\" content=\"light\">")
+    );
+    assert!(print.body.contains("Rollout plan"));
+    assert!(print.body.contains("<code>JD-1</code>"));
+    assert!(print.body.contains("data-print-button"));
+    assert!(
+        print.body.contains("callout callout-warning"),
+        "rendered body"
+    );
+    assert!(print.body.contains("/pele.global.js\""), "Mermaid drawn");
+    for absent in ["class=\"doc-side\"", "class=\"topbar\"", "data-menu"] {
+        assert!(!print.body.contains(absent), "{absent}: {}", print.body);
+    }
+    let file = server
+        .get(
+            "/admin/documents/JD-3/print?file=items%2Fone",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(file.status, 200, "{}", file.body);
+    assert!(file.body.contains("Item one body."), "{}", file.body);
+    assert!(file.body.contains("items/one"));
+    let unsigned = server.get("/admin/documents/JD-1/print", None).await?;
+    assert_ne!(unsigned.status, 200);
+    server.stop().await
+}
+
+/// JD-84 REQ-10: each section of the side panel folds by its heading, and
+/// the panel has Expand all and Collapse all.
+#[tokio::test]
+async fn the_side_panel_sections_fold() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for (fold, heading, label) in [
+        ("properties", "props-heading", "Properties"),
+        ("files", "files-heading", "Files"),
+        ("downloads", "downloads-heading", "Download"),
+        ("revisions", "revisions-heading", "Revisions"),
+    ] {
+        let needle = format!(
+            "<details class=\"side-fold\" data-fold=\"{fold}\" open><summary><h2 id=\"{heading}\">{label}</h2></summary>"
+        );
+        assert!(page.body.contains(&needle), "{needle}: {}", page.body);
+    }
+    let rollout = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert!(
+        rollout.body.contains(
+            "data-fold=\"toc\" open><summary><h2 id=\"toc-heading\">On this page</h2></summary>"
+        ),
+        "{}",
+        rollout.body
+    );
+    for button in [
+        "<button type=\"button\" class=\"link\" data-folds=\"open\">Expand all</button>",
+        "<button type=\"button\" class=\"link\" data-folds=\"close\">Collapse all</button>",
+    ] {
+        assert!(page.body.contains(button), "{button}");
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_document_view_renders_files_revisions_and_properties() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;
@@ -2093,8 +2254,8 @@ async fn downloads_hold_the_bytes_the_command_line_writes() -> TestResult<()> {
     // The document view offers the downloads and the History tab.
     let view = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
     for link in [
-        "href=\"/admin/documents/JD-3/download\"",
-        "href=\"/admin/documents/JD-3/download?archive=true\"",
+        "href=\"/admin/documents/JD-3/download?version=4\"",
+        "href=\"/admin/documents/JD-3/download?archive=true&#38;version=4\"",
         "href=\"/admin/documents/JD-3/history\"",
     ] {
         assert!(view.body.contains(link), "{link}: {}", view.body);
@@ -3141,6 +3302,129 @@ async fn files_move_between_documents_with_the_messages_of_move_file() -> TestRe
         main.status >= 400 && main.status < 500,
         "the main file cannot move: {}",
         main.body
+    );
+    server.stop().await
+}
+
+/// The `href` of the link in `body` whose text is `text`.
+fn href_of(body: &str, text: &str) -> TestResult<String> {
+    let end = body
+        .find(&format!(">{text}</a>"))
+        .ok_or(format!("no {text}"))?;
+    let start = body[..end].rfind("href=\"").ok_or("no href")? + 6;
+    let href = &body[start..end];
+    let href = &href[..href.find('"').ok_or("no quote")?];
+    Ok(href.replace("&#38;", "&").replace("&amp;", "&"))
+}
+
+#[tokio::test]
+async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
+    let server = start_full(|_| {}, structure_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let main = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    assert_eq!(main.status, 200, "{}", main.body);
+    let shown = main
+        .body
+        .split("data-revision=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .ok_or("no revision")?
+        .to_owned();
+    let sub = server
+        .get("/admin/documents/JD-3?file=items%2Fsecond", Some(&cookie))
+        .await?;
+    assert_eq!(sub.status, 200, "{}", sub.body);
+    let links = [
+        href_of(&main.body, "Print")?,
+        href_of(&main.body, "Download (.md)")?,
+        href_of(&main.body, "Download all files (.tgz)")?,
+        href_of(&sub.body, "Print")?,
+        href_of(&sub.body, "Download (.md)")?,
+    ];
+    for link in &links {
+        assert!(link.contains(&format!("version={shown}")), "{link}");
+    }
+    // Downloaded while it is the latest: named as before, without the
+    // revision.
+    let now = server.get(&links[4], Some(&cookie)).await?;
+    assert_eq!(
+        now.header("content-disposition"),
+        Some("attachment; filename=\"JD-3-items-second.md\"")
+    );
+    let now = server.get(&links[2], Some(&cookie)).await?;
+    assert_eq!(
+        now.header("content-disposition"),
+        Some("attachment; filename=\"JD-3.tgz\"")
+    );
+    // Printed while it is the latest: back to the latest page.
+    let printed = server.get(&links[3], Some(&cookie)).await?;
+    assert!(
+        printed.body.contains(
+            "<a href=\"/admin/documents/JD-3?file=items%2Fsecond\">Back to the document</a>"
+        ),
+        "{}",
+        printed.body
+    );
+    assert!(
+        !printed.body.contains("data-facts=\"current\""),
+        "{}",
+        printed.body
+    );
+
+    // A later revision of the document (another file).
+    let restored = server
+        .post_form(
+            "/admin/documents/JD-3/restore-file",
+            &cookie,
+            Some(&csrf),
+            &[("file", "items/one"), ("version", "2")],
+        )
+        .await?;
+    assert_eq!(restored.status, 303, "{}", restored.body);
+
+    // The links taken before it still give the revision that was shown.
+    let printed = server.get(&links[3], Some(&cookie)).await?;
+    assert!(
+        printed.body.contains(&format!("revision {shown} ·")),
+        "{}",
+        printed.body
+    );
+    // An old revision of a file: its title and status are today's.
+    assert!(
+        printed.body.contains("data-facts=\"current\""),
+        "{}",
+        printed.body
+    );
+    let pinned = server.get(&links[4], Some(&cookie)).await?;
+    let latest = server
+        .get(
+            "/admin/documents/JD-3/download?file=items%2Fsecond",
+            Some(&cookie),
+        )
+        .await?;
+    let exact = server
+        .get(
+            &format!("/admin/documents/JD-3/download?file=items%2Fsecond&version={shown}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(pinned.status, 200);
+    assert_eq!(pinned.body, exact.body);
+    assert_eq!(
+        latest.header("content-disposition"),
+        Some("attachment; filename=\"JD-3-items-second.md\"")
+    );
+    // Now an older revision: its name says which.
+    assert_eq!(
+        pinned.header("content-disposition"),
+        Some(format!("attachment; filename=\"JD-3-items-second-r{shown}.md\"").as_str())
+    );
+    let archive = server.get(&links[2], Some(&cookie)).await?;
+    assert_eq!(archive.status, 200);
+    assert_eq!(
+        archive.header("content-disposition"),
+        Some(format!("attachment; filename=\"JD-3-r{shown}.tgz\"").as_str())
     );
     server.stop().await
 }
@@ -4210,11 +4494,21 @@ async fn switching_token_login_off_hides_and_refuses_the_token_form_and_its_sess
 /// Takes `alice` through her first sign-in on the web; returns her session
 /// cookie, the CSRF token of her pages, and her TOTP secret.
 async fn signed_in_user(server: &Server, initial: &str) -> TestResult<(String, String, Vec<u8>)> {
+    signed_in_as(server, "alice", initial).await
+}
+
+/// Takes `name` through their first sign-in on the web, as
+/// [`signed_in_user`] does for `alice`.
+async fn signed_in_as(
+    server: &Server,
+    name: &str,
+    initial: &str,
+) -> TestResult<(String, String, Vec<u8>)> {
     let signed = server
         .post_public(
             "/admin/sign-in",
             None,
-            &[("user", "alice"), ("password", initial)],
+            &[("user", name), ("password", initial)],
         )
         .await?;
     let ticket = set_cookie(&signed, "joedocs_setup").ok_or("no setup cookie")?;
@@ -5286,9 +5580,10 @@ async fn the_files_panel_folds_each_directory_and_opens_the_shown_files() -> Tes
         .nth(1)
         .and_then(|rest| rest.split("</section>").next())
         .ok_or("no Files panel")?;
+    // The folder folds only: the section itself folds too (JD-84).
     let dirs: Vec<(String, bool)> = tags(panel)
         .into_iter()
-        .filter(|t| t.name == "details")
+        .filter(|t| t.name == "details" && t.get("data-dir").is_some())
         .map(|t| {
             (
                 t.get("data-dir").unwrap_or_default().to_owned(),
@@ -5330,8 +5625,14 @@ async fn the_files_panel_folds_each_directory_and_opens_the_shown_files() -> Tes
         .nth(1)
         .and_then(|rest| rest.split("</section>").next())
         .ok_or("no Files panel")?;
-    assert_eq!(panel.matches("<details").count(), 3, "{panel}");
-    assert!(!panel.contains(" open"), "{panel}");
+    // Three folder folds, all closed; the section's own fold is open.
+    assert_eq!(
+        panel.matches("<details class=\"file-dir\"").count(),
+        3,
+        "{panel}"
+    );
+    assert_eq!(panel.matches(" open").count(), 1, "{panel}");
+    assert!(panel.contains("data-fold=\"files\" open"), "{panel}");
     server.stop().await
 }
 
@@ -7459,5 +7760,416 @@ async fn documents_have_the_boards_filters_bar_and_view_menu() -> TestResult<()>
         "{}",
         refused.body
     );
+    server.stop().await
+}
+
+// --- Stars (JD-84 STEP-08) ---------------------------------------------------
+
+/// The web fixture's documents, and users `alice` and `bob`; returns their
+/// one-time passwords.
+async fn start_with_two_users() -> TestResult<(Server, String, String)> {
+    start_with_two_users_on(fixture).await
+}
+
+/// As [`start_with_two_users`], on a store `fill` sets up.
+async fn start_with_two_users_on(
+    fill: fn(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            fill(store)?;
+            for name in ["alice", "bob"] {
+                let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+                let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+                store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
+                if let Ok(mut slot) = keep.lock() {
+                    slot.push(password.expose_secret().to_owned());
+                }
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let passwords = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let [alice, bob]: [String; 2] = passwords.try_into().map_err(|_| "two passwords")?;
+    Ok((server, alice, bob))
+}
+
+/// Whether `page` shows the star toggle, and pressed.
+fn star_state(page: &Reply) -> Option<bool> {
+    let at = page.body.find("class=\"star-toggle\"")?;
+    let rest = &page.body[at..];
+    Some(rest.split('>').next()?.contains("aria-pressed=\"true\""))
+}
+
+#[tokio::test]
+async fn a_user_stars_a_document_privately() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = start_with_two_users().await?;
+    let (alice, alice_csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(star_state(&page), Some(false), "{}", page.body);
+    assert!(page.body.contains("aria-label=\"Star this document\""));
+    let audited = server.audit()?.len();
+
+    // Without the CSRF token: refused.
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            None,
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let starred = server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            Some(&alice_csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(starred.status, 303, "{}", starred.body);
+    assert_eq!(starred.header("location"), Some("/admin/documents/JD-1"));
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(star_state(&page), Some(true), "{}", page.body);
+    assert!(page.body.contains("aria-label=\"Unstar this document\""));
+    // A star that is set is never in the audit log; a refused one is
+    // (JD-84 D-A01). The page views around them are, as a control.
+    let rows = server.audit()?;
+    let written = &rows[audited..];
+    let stars: Vec<&str> = written
+        .iter()
+        .filter(|(tool, _, _)| tool == "admin:web.star")
+        .map(|(_, _, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(stars, ["forbidden"], "{written:?}");
+    assert!(
+        written
+            .iter()
+            .any(|(tool, _, outcome)| tool == "admin:documents.get" && outcome == "ok"),
+        "{written:?}"
+    );
+    // Nor in the document: its front matter and history are unchanged.
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    let text = source
+        .body
+        .split("<pre class=\"source\"><code>")
+        .nth(1)
+        .and_then(|rest| rest.split("</code></pre>").next())
+        .ok_or("no source")?;
+    assert!(!text.contains("starred"), "{text}");
+
+    // htmx gets the toggle back, not a redirect.
+    let unstar = server
+        .send(
+            "POST",
+            "/admin/documents/JD-1/star",
+            &format!(
+                "Cookie: {alice}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\ncontent-type: application/x-www-form-urlencoded\r\n",
+                server.origin()
+            ),
+            &form(&[("starred", "0"), ("csrf", &alice_csrf)]),
+        )
+        .await?;
+    assert_eq!(unstar.status, 200, "{}", unstar.body);
+    assert!(
+        unstar.body.starts_with("<form class=\"star-form\""),
+        "{}",
+        unstar.body
+    );
+    assert_eq!(star_state(&unstar), Some(false), "{}", unstar.body);
+    server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            Some(&alice_csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+
+    // Bob does not see Alice's star.
+    let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&bob)).await?;
+    assert_eq!(star_state(&page), Some(false), "{}", page.body);
+
+    // An unknown document is refused.
+    let missing = server
+        .post_form(
+            "/admin/documents/JD-99/star",
+            &alice,
+            Some(&alice_csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    // The unstar and the second star wrote nothing either; the unknown
+    // document's refusal did.
+    let rows = server.audit()?;
+    let stars: Vec<&str> = rows[audited..]
+        .iter()
+        .filter(|(tool, _, _)| tool == "admin:web.star")
+        .map(|(_, _, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(stars, ["forbidden", "not_found"], "{rows:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_star_without_htmx_returns_to_the_file_shown() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // The toggle on a file's page carries the file (JD-84 amendment 01,
+    // D-A04); the main file's does not.
+    let page = server
+        .get("/admin/documents/JD-3?file=items%2Fone", Some(&alice))
+        .await?;
+    assert!(
+        page.body
+            .contains("<input type=\"hidden\" name=\"file\" value=\"items/one\">"),
+        "{}",
+        page.body
+    );
+    let main = server.get("/admin/documents/JD-3", Some(&alice)).await?;
+    assert!(!main.body.contains("name=\"file\""), "{}", main.body);
+
+    let starred = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1"), ("file", "items/one")],
+        )
+        .await?;
+    assert_eq!(starred.status, 303, "{}", starred.body);
+    assert_eq!(
+        starred.header("location"),
+        Some("/admin/documents/JD-3?file=items%2Fone")
+    );
+    for file in [None, Some("")] {
+        let mut fields = vec![("starred", "0")];
+        if let Some(file) = file {
+            fields.push(("file", file));
+        }
+        let unstarred = server
+            .post_form("/admin/documents/JD-3/star", &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(unstarred.status, 303, "{}", unstarred.body);
+        assert_eq!(unstarred.header("location"), Some("/admin/documents/JD-3"));
+    }
+    // A file name never leaves the document's own address.
+    let odd = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1"), ("file", "//elsewhere.example/x?y=1&z")],
+        )
+        .await?;
+    assert_eq!(
+        odd.header("location"),
+        Some("/admin/documents/JD-3?file=%2F%2Felsewhere.example%2Fx%3Fy%3D1%26z")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn bad_starred_addresses_are_refused_on_every_library() -> TestResult<()> {
+    // An empty library, then the populated one: the same refusals
+    // (JD-84 amendment 01, D-A03).
+    let (empty, alice_initial, _) = start_with_two_users_on(|_| Ok(())).await?;
+    let (alice, _, _) = signed_in_as(&empty, "alice", &alice_initial).await?;
+    let token = empty.login().await?;
+    for (address, cookie) in [
+        ("/admin/documents?starred=1", &token),
+        ("/admin/documents?starred=", &token),
+        ("/admin/documents?starred=2", &alice),
+        ("/admin/documents?starred=", &alice),
+    ] {
+        let reply = empty.get(address, Some(cookie)).await?;
+        assert_eq!(reply.status, 400, "{address}: {}", reply.body);
+    }
+    let fine = empty
+        .get("/admin/documents?starred=1", Some(&alice))
+        .await?;
+    assert_eq!(fine.status, 200, "{}", fine.body);
+    empty.stop().await?;
+
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let token = server.login().await?;
+    for cookie in [&alice, &token] {
+        let reply = server
+            .get("/admin/documents?starred=", Some(cookie))
+            .await?;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        // Other keys still read an empty value as no filter.
+        let reply = server
+            .get("/admin/documents?project=&sort=", Some(cookie))
+            .await?;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+    }
+    let fine = server
+        .get("/admin/documents?starred=1", Some(&alice))
+        .await?;
+    assert_eq!(fine.status, 200, "{}", fine.body);
+    // The Documents menu link says whether the session has stars, so the
+    // script restores a remembered "Only starred" only where it is allowed.
+    let board = server.get("/admin/board", Some(&alice)).await?;
+    assert!(
+        board
+            .body
+            .contains("href=\"/admin/documents\" data-remember=\"documents\" data-stars>"),
+        "{}",
+        board.body
+    );
+    let board = server.get("/admin/board", Some(&token)).await?;
+    assert!(
+        board
+            .body
+            .contains("href=\"/admin/documents\" data-remember=\"documents\">"),
+        "{}",
+        board.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_session_cannot_star() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(star_state(&page), None, "no toggle: {}", page.body);
+    let csrf = server.csrf(&cookie).await?;
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &cookie,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(
+        refused.body.contains("needs a signed-in user"),
+        "{}",
+        refused.body
+    );
+    server.stop().await
+}
+
+/// JD-84 REQ-12: `starred=1` lists the user's starred documents, with the
+/// switch, its chip and a ★ on starred rows; for an admin token's session
+/// the switch is not there and the key is refused.
+#[tokio::test]
+async fn the_documents_page_filters_to_the_users_stars() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for id in ["JD-1", "JD-3"] {
+        let starred = server
+            .post_form(
+                &format!("/admin/documents/{id}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(starred.status, 303, "{}", starred.body);
+    }
+    let all = server.get("/admin/documents", Some(&alice)).await?;
+    assert_eq!(all.status, 200, "{}", all.body);
+    assert!(
+        all.body.contains(
+            "<input type=\"checkbox\" role=\"switch\" name=\"starred\" value=\"1\" id=\"df-starred\">"
+        ),
+        "{}",
+        all.body
+    );
+    assert_eq!(
+        all.body.matches("class=\"star-mark\"").count(),
+        2,
+        "{}",
+        all.body
+    );
+    assert!(
+        all.body
+            .contains("<span class=\"visually-hidden\">Starred</span>")
+    );
+
+    let starred = server
+        .get("/admin/documents?starred=1", Some(&alice))
+        .await?;
+    assert_eq!(starred.status, 200, "{}", starred.body);
+    assert_eq!(
+        listed_ids(&starred.body),
+        ["JD-3", "JD-1"],
+        "{}",
+        starred.body
+    );
+    assert!(
+        starred.body.contains("id=\"df-starred\" checked"),
+        "{}",
+        starred.body
+    );
+    // With other filters, and paged: the address keeps `starred=1`.
+    let paged = server
+        .get("/admin/documents?starred=1&limit=1", Some(&alice))
+        .await?;
+    assert_eq!(listed_ids(&paged.body).len(), 1);
+    assert!(
+        paged
+            .body
+            .contains("href=\"/admin/documents?starred=1&#38;start=2&#38;limit=1\""),
+        "{}",
+        paged.body
+    );
+    // One row a page: a ★ on exactly the starred document's own page, read
+    // from that page's rows only.
+    let mut start = 1;
+    let mut seen = 0;
+    loop {
+        let page = server
+            .get(
+                &format!("/admin/documents?start={start}&limit=1"),
+                Some(&alice),
+            )
+            .await?;
+        let ids = listed_ids(&page.body);
+        let Some(id) = ids.first() else { break };
+        let marked = page.body.matches("class=\"star-mark\"").count();
+        assert_eq!(marked, usize::from(id == "JD-1" || id == "JD-3"), "{id}");
+        seen += 1;
+        start += 1;
+    }
+    assert!(seen >= 3, "{seen} pages");
+    let refused = server
+        .get("/admin/documents?starred=2", Some(&alice))
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+
+    // Bob starred nothing.
+    let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let none = server.get("/admin/documents?starred=1", Some(&bob)).await?;
+    assert_eq!(
+        listed_ids(&none.body),
+        Vec::<String>::new(),
+        "{}",
+        none.body
+    );
+
+    // An admin token's session: no switch, and the key is unknown.
+    let token = server.login().await?;
+    let page = server.get("/admin/documents", Some(&token)).await?;
+    assert!(!page.body.contains("df-starred"), "{}", page.body);
+    let refused = server
+        .get("/admin/documents?starred=1", Some(&token))
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
     server.stop().await
 }
