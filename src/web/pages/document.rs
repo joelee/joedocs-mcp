@@ -213,6 +213,13 @@ pub(crate) fn view(
     let source = request.query("view") == Some("source");
     let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
+    // A signed-in user's recently viewed list (JD-88 REQ-03): a failure is
+    // logged and never fails the page.
+    if let Some(user) = session.admin.user()
+        && let Err(error) = store.record_view(&user.id, &document.id)
+    {
+        tracing::warn!(%error, id = %document.id, "cannot record a recently viewed document");
+    }
     let files = if document.multifile {
         store
             .list_files(&document.id, version)

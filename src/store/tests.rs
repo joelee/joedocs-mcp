@@ -1613,6 +1613,83 @@ fn marks_are_per_user_kept_through_archive_and_go_with_the_user() {
     );
 }
 
+#[test]
+fn views_keep_a_users_five_latest_live_documents_and_go_with_the_user() {
+    let mut fx = fixture();
+    for n in 1..=7 {
+        fx.store
+            .create(&actor(), new_doc(&format!("Doc {n}")))
+            .unwrap();
+    }
+    let alice = fx
+        .store
+        .create_user("alice", "$argon2id$one-time", &crate::auth::OsRandom)
+        .unwrap()
+        .row;
+    let bob = fx
+        .store
+        .create_user("bob", "$argon2id$one-time", &crate::auth::OsRandom)
+        .unwrap()
+        .row;
+    let ids = |docs: Vec<DocumentInfo>| docs.into_iter().map(|d| d.id).collect::<Vec<_>>();
+    // Opened one after another (a lower-case ID is the stored one): the
+    // newest five, newest first (JD-88 REQ-03).
+    for id in ["jd-1", "JD-2", "JD-3", "JD-4", "JD-5", "JD-6"] {
+        fx.clock.advance(1);
+        fx.store.record_view(&alice.id, id).unwrap();
+    }
+    assert_eq!(
+        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        ["JD-6", "JD-5", "JD-4", "JD-3", "JD-2"]
+    );
+    // Opened again: first, no duplicate.
+    fx.clock.advance(1);
+    fx.store.record_view(&alice.id, "JD-3").unwrap();
+    assert_eq!(
+        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        ["JD-3", "JD-6", "JD-5", "JD-4", "JD-2"]
+    );
+    // Another user's are their own; a view is not a star.
+    fx.store.record_view(&bob.id, "JD-7").unwrap();
+    assert_eq!(
+        ids(fx.store.marked_by(&bob.id, VIEWED, 10).unwrap()),
+        ["JD-7"]
+    );
+    assert_eq!(
+        ids(fx.store.marked_by(&alice.id, STARRED, 10).unwrap()),
+        Vec::<String>::new()
+    );
+    // An archived document is left out, and no view of it is recorded.
+    fx.store.archive(&actor(), "JD-6", "for now").unwrap();
+    assert_eq!(
+        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        ["JD-3", "JD-5", "JD-4", "JD-2"]
+    );
+    assert!(matches!(
+        fx.store.record_view(&alice.id, "JD-6").unwrap_err(),
+        Error::Archived(_)
+    ));
+    assert!(matches!(
+        fx.store.record_view(&alice.id, "JD-99").unwrap_err(),
+        Error::NotFound(_)
+    ));
+    // Not a revision, a commit or a change the Board's stream sees.
+    let marker = fx.store.change_marker().unwrap();
+    fx.store.record_view(&alice.id, "JD-1").unwrap();
+    assert_eq!(fx.store.change_marker().unwrap(), marker);
+    assert_eq!(fx.store.get("JD-1", None).unwrap().document.revision, 1);
+    // Removing the user removes them.
+    fx.store.remove_user("alice").unwrap();
+    assert_eq!(
+        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        ids(fx.store.marked_by(&bob.id, VIEWED, 10).unwrap()),
+        ["JD-7"]
+    );
+}
+
 // --- Admin tokens -----------------------------------------------------------
 
 /// The current TOTP code of `created`, `offset` steps from the clock's.

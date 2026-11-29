@@ -87,6 +87,59 @@ pub fn marked_among(
     ids.collect()
 }
 
+/// Sets `mark` on `document_id` for `user_id` at `at`, or moves it to `at`
+/// when it is set already, then keeps only the user's `keep` newest such
+/// marks, the one just set always among them (JD-88: recently viewed).
+/// Marks with the same time are ordered by document ID.
+///
+/// # Errors
+///
+/// Returns an error when a statement fails; nothing is changed then.
+pub fn record_latest(
+    conn: &Connection,
+    user_id: &str,
+    document_id: &str,
+    mark: &str,
+    at: &str,
+    keep: u64,
+) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO user_marks (user_id, mark, document_id, set_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (user_id, mark, document_id) DO UPDATE SET set_at = excluded.set_at",
+        params![user_id, mark, document_id, at],
+    )?;
+    tx.execute(
+        "DELETE FROM user_marks WHERE user_id = ?1 AND mark = ?2 AND document_id NOT IN (
+             SELECT document_id FROM user_marks WHERE user_id = ?1 AND mark = ?2
+                 ORDER BY document_id = ?3 DESC, set_at DESC, document_id LIMIT ?4)",
+        params![user_id, mark, document_id, keep],
+    )?;
+    tx.commit()
+}
+
+/// The live documents `user_id` has put `mark` on, most recently marked
+/// first (by document ID within the same time), at most `limit`. Marks on
+/// archived or unknown documents are left out, and kept.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn marked_by(
+    conn: &Connection,
+    user_id: &str,
+    mark: &str,
+    limit: u64,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.document_id FROM user_marks m JOIN documents d ON d.id = m.document_id
+             WHERE m.user_id = ?1 AND m.mark = ?2 AND d.archived_at IS NULL
+             ORDER BY m.set_at DESC, m.document_id LIMIT ?3",
+    )?;
+    let ids = stmt.query_map(params![user_id, mark, limit], |row| row.get(0))?;
+    ids.collect()
+}
+
 /// Clears every mark of `user_id`, as removing the user does.
 ///
 /// # Errors
@@ -163,5 +216,96 @@ mod tests {
         assert_eq!(among(&["JD-1", "JD-2", "JD-3", "JD-4"]), ["JD-1", "JD-3"]);
         assert_eq!(among(&["JD-2"]), Vec::<String>::new());
         assert_eq!(among(&[]), Vec::<String>::new());
+    }
+
+    /// The `(document_id, set_at)` of `user_id`'s `mark` rows, newest
+    /// first, every document counted live.
+    fn rows(conn: &Connection, user_id: &str, mark: &str) -> Vec<(String, String)> {
+        conn.prepare(
+            "SELECT document_id, set_at FROM user_marks WHERE user_id = ?1 AND mark = ?2
+                 ORDER BY set_at DESC, document_id",
+        )
+        .unwrap()
+        .query_map(params![user_id, mark], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_latest_mark_moves_up_and_keeps_only_the_newest() {
+        let conn = with_users(&["alice", "bob"]);
+        set_mark(&conn, "alice", "JD-9", "starred", "t0").unwrap();
+        set_mark(&conn, "bob", "JD-1", "viewed", "t0").unwrap();
+        for (n, at) in (1..=6).zip(["t1", "t2", "t3", "t4", "t5", "t6"]) {
+            record_latest(&conn, "alice", &format!("JD-{n}"), "viewed", at, 5).unwrap();
+        }
+        // The sixth dropped the oldest.
+        let ids: Vec<String> = rows(&conn, "alice", "viewed")
+            .into_iter()
+            .map(|r| r.0)
+            .collect();
+        assert_eq!(ids, ["JD-6", "JD-5", "JD-4", "JD-3", "JD-2"]);
+        // Opened again: one row, moved to the top.
+        record_latest(&conn, "alice", "JD-3", "viewed", "t7", 5).unwrap();
+        assert_eq!(
+            rows(&conn, "alice", "viewed")[0],
+            ("JD-3".to_owned(), "t7".to_owned())
+        );
+        assert_eq!(rows(&conn, "alice", "viewed").len(), 5);
+        // Within one second the one just recorded is kept, and the order
+        // is the document IDs'.
+        for id in ["JD-20", "JD-21", "JD-22", "JD-23", "JD-24"] {
+            record_latest(&conn, "alice", id, "viewed", "t8", 5).unwrap();
+        }
+        record_latest(&conn, "alice", "JD-30", "viewed", "t8", 5).unwrap();
+        let ids: Vec<String> = rows(&conn, "alice", "viewed")
+            .into_iter()
+            .map(|r| r.0)
+            .collect();
+        assert!(ids.contains(&"JD-30".to_owned()), "{ids:?}");
+        assert_eq!(ids.len(), 5);
+        // Other users and other marks are untouched; a star is not a view.
+        assert_eq!(rows(&conn, "bob", "viewed").len(), 1);
+        assert_eq!(rows(&conn, "alice", "starred").len(), 1);
+        assert!(!has_mark(&conn, "alice", "JD-30", "starred").unwrap());
+        let ids: Vec<String> = ["JD-30", "JD-9"].map(str::to_owned).to_vec();
+        assert_eq!(
+            marked_among(&conn, "alice", "starred", &ids).unwrap(),
+            ["JD-9"]
+        );
+    }
+
+    #[test]
+    fn a_users_marked_documents_are_listed_newest_first_live_only() {
+        let conn = with_users(&["alice"]);
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, key, title, next_seq, created_at)
+                 VALUES (1, 'p', 'P', 'P', 4, 't');",
+        )
+        .unwrap();
+        for (n, archived) in [(1, false), (2, true), (3, false)] {
+            conn.execute(
+                "INSERT INTO documents (id, project_id, seq, type, title, status, path, revision,
+                     created_at, created_by, updated_at, updated_by, client, content_sha256,
+                     archived_at)
+                 VALUES (?1, 1, ?2, 'notes', ?1, 'draft', ?1, 1, 't', 'k', 't', 'k', 'c', x'00', ?3)",
+                params![format!("P-{n}"), n, archived.then_some("t")],
+            )
+            .unwrap();
+        }
+        for (id, at) in [("P-1", "t1"), ("P-2", "t2"), ("P-3", "t3"), ("P-9", "t4")] {
+            set_mark(&conn, "alice", id, "starred", at).unwrap();
+        }
+        // Newest first; the archived and the unknown document left out.
+        assert_eq!(
+            marked_by(&conn, "alice", "starred", 10).unwrap(),
+            ["P-3", "P-1"]
+        );
+        assert_eq!(marked_by(&conn, "alice", "starred", 1).unwrap(), ["P-3"]);
+        assert_eq!(
+            marked_by(&conn, "alice", "viewed", 10).unwrap(),
+            Vec::<String>::new()
+        );
     }
 }

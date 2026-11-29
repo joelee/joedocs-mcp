@@ -270,6 +270,17 @@ impl Server {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The `(user name, document)` of every `viewed` mark, newest first.
+    fn views(&self) -> TestResult<Vec<(String, String)>> {
+        let conn = rusqlite::Connection::open(self.dir.path().join("state/joedocs.db"))?;
+        let mut stmt = conn.prepare(
+            "SELECT u.name, m.document_id FROM user_marks m JOIN users u ON u.id = m.user_id
+                 WHERE m.mark = 'viewed' ORDER BY m.set_at DESC, m.document_id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     async fn stop(mut self) -> TestResult<()> {
         if let Some(stop) = self.stop.take() {
             stop.send(()).ok();
@@ -8417,5 +8428,46 @@ async fn the_board_filters_to_the_users_stars() -> TestResult<()> {
         let refused = server.get(address, Some(&token)).await?;
         assert_eq!(refused.status, 400, "{address}: {}", refused.body);
     }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn opening_a_document_records_a_signed_in_users_view() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_on(structure_fixture).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // A main file, a file of a multi-file document and an old revision all
+    // count as opening the document (JD-88 REQ-03).
+    for address in [
+        "/admin/documents/JD-1?version=1",
+        "/admin/documents/JD-3?file=items%2Fsecond",
+    ] {
+        let page = server.get(address, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{address}: {}", page.body);
+    }
+    let mut views = server.views()?;
+    views.sort();
+    assert_eq!(
+        views,
+        [
+            ("alice".to_owned(), "JD-1".to_owned()),
+            ("alice".to_owned(), "JD-3".to_owned())
+        ]
+    );
+    // An unknown or archived document records nothing; nor does an admin
+    // token's session (JD-83 Q-04).
+    for address in ["/admin/documents/JD-99", "/admin/documents/JD-4"] {
+        let page = server.get(address, Some(&alice)).await?;
+        assert_ne!(page.status, 200, "{address}");
+    }
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-2", Some(&token)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(server.views()?.len(), 2, "{:?}", server.views()?);
+    // No audit row of its own: the page's read is all the log holds.
+    let rows = server.audit()?;
+    assert!(
+        rows.iter().all(|(tool, _, _)| !tool.contains("view")),
+        "{rows:?}"
+    );
     server.stop().await
 }

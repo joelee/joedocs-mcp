@@ -36,7 +36,9 @@ pub use keys::{
     KeyRow, find_key_by_id, find_key_by_name, insert_key, key_secret, list_keys, remove_grant,
     revoke_key, set_grant, set_key_secret, touch_key,
 };
-pub use marks::{clear_mark, clear_marks_of, has_mark, marked_among, set_mark};
+pub use marks::{
+    clear_mark, clear_marks_of, has_mark, marked_among, marked_by, record_latest, set_mark,
+};
 pub use projects::{
     ProjectRow, allocate_seq, find_project, find_project_by_id, insert_project, list_projects,
     raise_next_seq,
