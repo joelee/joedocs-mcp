@@ -385,37 +385,7 @@ async fn multi_file_documents_round_trip() {
 
     multi_file_reads(&viewer).await.unwrap();
 
-    let single = ok(
-        &client,
-        "new_document",
-        json!({"project": "joedocs", "title": "Plain", "content": "x\n"}),
-    )
-    .await
-    .unwrap();
-    let plain = ok(
-        &viewer,
-        "get_document",
-        json!({"document_id": single["document_id"]}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        plain["document"].get("multifile"),
-        None,
-        "single-file output is unchanged"
-    );
-    assert_eq!(plain["document"].get("files"), None);
-    assert_eq!(plain.get("files"), None);
-    let found = ok(
-        &viewer,
-        "search_documents",
-        json!({"project": "joedocs", "query": "plain"}),
-    )
-    .await
-    .unwrap();
-    let hit = &found["items"][0];
-    assert_eq!(hit["id"], single["document_id"], "{found}");
-    assert_eq!((hit.get("multifile"), hit.get("files")), (None, None));
+    single_file_reads(&client, &viewer).await.unwrap();
 
     single_file_conversion(&client, &viewer).await.unwrap();
 
@@ -758,6 +728,46 @@ async fn file_refusals(client: &Client) -> TestResult<()> {
 }
 
 /// Adding a file to the single-file JD-2 converts it first: two revisions.
+/// A single-file document says so: `multifile` is always present, `false`,
+/// in every document object; `files` stays left out (JD-88 REQ-08).
+async fn single_file_reads(client: &Client, viewer: &Client) -> TestResult<()> {
+    let single = ok(
+        client,
+        "new_document",
+        json!({"project": "joedocs", "title": "Plain", "content": "x\n"}),
+    )
+    .await?;
+    let id = &single["document_id"];
+    let plain = ok(viewer, "get_document", json!({"document_id": id})).await?;
+    assert_eq!(plain["document"].get("multifile"), Some(&json!(false)));
+    assert_eq!(plain["document"].get("files"), None);
+    assert_eq!(plain.get("files"), None);
+    let listed = ok(viewer, "list_documents", json!({"project": "joedocs"})).await?;
+    let row = listed["items"]
+        .as_array()
+        .and_then(|items| items.iter().find(|d| &d["id"] == id))
+        .ok_or("the plain document is listed")?;
+    assert_eq!(
+        (row.get("multifile"), row.get("files")),
+        (Some(&json!(false)), None)
+    );
+    let history = ok(viewer, "get_document_history", json!({"document_id": id})).await?;
+    assert_eq!(history["document"].get("multifile"), Some(&json!(false)));
+    let found = ok(
+        viewer,
+        "search_documents",
+        json!({"project": "joedocs", "query": "plain"}),
+    )
+    .await?;
+    let hit = &found["items"][0];
+    assert_eq!(&hit["id"], id, "{found}");
+    assert_eq!(
+        (hit.get("multifile"), hit.get("files")),
+        (Some(&json!(false)), None)
+    );
+    Ok(())
+}
+
 async fn single_file_conversion(client: &Client, viewer: &Client) -> TestResult<()> {
     let converted = ok(
         client,

@@ -632,11 +632,11 @@ pub struct DocumentOut {
     pub updated_by: String,
     /// Client that wrote the latest revision.
     pub client: String,
-    /// True for a multi-file document (left out otherwise).
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    /// Whether it is a multi-file document: always present, `false` for a
+    /// single-file one (JD-88 REQ-08).
     pub multifile: bool,
     /// For a multi-file document, how many files it has besides the main
-    /// file.
+    /// file (left out for a single-file one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<u64>,
 }
