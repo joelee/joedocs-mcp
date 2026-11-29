@@ -772,6 +772,27 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
   .bcard:hover { transform: none; }
 }
 
+/* The Overview's panels (JD-88 amendment 01): colour-coded frames, Needs
+   attention glowing as the Board's lit cards do; Starred and Recently
+   viewed side by side where there is room, one alone across the row. */
+.ov-attention .table-wrap { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn), 0 0 14px -2px color-mix(in srgb, var(--warn) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
+.ov-starred .table-wrap { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.ov-viewed .table-wrap { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
+.ov-panel tfoot td { border-bottom: 0; }
+.ov-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--space-6); margin-bottom: var(--space-8); }
+.ov-pair > .ov-panel { margin-bottom: 0; min-width: 0; display: flex; flex-direction: column; }
+/* Side by side, both frames are as tall as the taller (JD-88 AMD02). */
+.ov-pair > .ov-panel > .table-wrap { flex: 1; }
+/* The padding rows: as tall as a one-line row with its status badge. */
+.ov-ghost { visibility: hidden; }
+/* Rows go on into the padding with their dividing lines; the very last
+   row of the frame has none. */
+.ov-panel tbody:has(+ tbody.ov-filler) tr:last-child td { border-bottom: 1px solid var(--border); }
+.ov-filler tr:last-child td { border-bottom: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .ov-attention .table-wrap { animation: none; }
+}
+
 /* The print page (JD-84): the document alone, always light. */
 .print-page { background: var(--surface); }
 .print-bar { display: flex; gap: var(--space-3); align-items: center; justify-content: space-between; max-width: 52rem; margin: 0 auto; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }

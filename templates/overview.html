@@ -8,22 +8,12 @@
 <section class="cards" aria-label="Server state">
   <article class="card">
     <h2>Health</h2>
-    <p><span class="badge {% if health_ok %}badge-ok{% else %}badge-bad{% endif %}">{{ health }}</span></p>
-    <p class="hint">Listening on <code>{{ report.bind }}</code></p>
-  </article>
-  <article class="card">
-    <h2>Index</h2>
-    {% if report.store.index_current %}
-    <p><span class="badge badge-ok">current</span></p>
-    {% else %}
-    <p><span class="badge badge-warn">behind the history</span></p>
-    <p><a href="/admin/maintenance">Rebuild it in Maintenance</a></p>
-    {% endif %}
-    {% if report.store.stale_index_files.is_empty() %}
-    <p class="hint">INDEX.md files up to date</p>
-    {% else %}
-    <p class="hint">{{ report.store.stale_index_files.len() }} INDEX.md files missing or out of date. <a href="/admin/maintenance">Maintenance</a></p>
-    {% endif %}
+    <dl class="facts">
+      <dt>Check</dt><dd><span class="badge {% if health_ok %}badge-ok{% else %}badge-bad{% endif %}">{{ health }}</span></dd>
+      <dt>Index</dt><dd>{% if report.store.index_current %}<span class="badge badge-ok">current</span>{% else %}<span class="badge badge-warn">behind the history</span>{% endif %}</dd>
+      <dt>Listening on</dt><dd><code>{{ report.bind }}</code></dd>
+    </dl>
+    {% if !report.store.index_current %}<p><a href="/admin/maintenance">Rebuild it in Maintenance</a></p>{% endif %}
   </article>
   <article class="card">
     <h2>History</h2>
@@ -53,6 +43,85 @@
     <p><a href="/admin/maintenance">Back up or check the store</a></p>
   </article>
 </section>
+
+{% if !attention.is_empty() %}
+<section class="ov-panel ov-attention" aria-labelledby="attention-heading">
+  <div class="section-head">
+    <h2 id="attention-heading">Needs attention <span aria-hidden="true">⚠️</span></h2>
+  </div>
+  <div class="table-wrap">
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th><th scope="col" data-sort>Reason</th></tr></thead>
+      <tbody>
+        {% for (doc, reason) in attention %}
+        <tr>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+          <td>{{ doc.project }}</td>
+          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
+          <td><span aria-hidden="true">&#9873;</span> {{ reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% if attention_more %}<tfoot><tr><td colspan="5"><a href="/admin/board?attention=1">View more…</a></td></tr></tfoot>{% endif %}
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if !starred.is_empty() || !viewed.is_empty() %}
+<div class="ov-pair">
+{% if !starred.is_empty() %}
+<section class="ov-panel ov-starred" aria-labelledby="starred-heading">
+  <div class="section-head">
+    <h2 id="starred-heading">Starred <span aria-hidden="true">⭐</span></h2>
+  </div>
+  <div class="table-wrap">
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th></tr></thead>
+      <tbody>
+        {% for doc in starred %}
+        <tr>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+          <td>{{ doc.project }}</td>
+          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% if starred_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..starred_pad %}<tr><td colspan="4"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
+      {% if starred_more %}<tfoot><tr><td colspan="4"><a href="/admin/documents?starred=1">View more…</a></td></tr></tfoot>{% endif %}
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% if !viewed.is_empty() %}
+<section class="ov-panel ov-viewed" aria-labelledby="viewed-heading">
+  <div class="section-head">
+    <h2 id="viewed-heading">Recently viewed <span aria-hidden="true">👁️</span></h2>
+  </div>
+  <div class="table-wrap">
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th></tr></thead>
+      <tbody>
+        {% for doc in viewed %}
+        <tr>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+          <td>{{ doc.project }}</td>
+          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+      {% if viewed_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..viewed_pad %}<tr><td colspan="4"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
+      {% if starred_more %}<tfoot aria-hidden="true"><tr><td colspan="4">&nbsp;</td></tr></tfoot>{% endif %}
+    </table>
+  </div>
+</section>
+{% endif %}
+</div>
+{% endif %}
 
 <section aria-labelledby="projects-heading">
   <div class="section-head">

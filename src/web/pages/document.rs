@@ -213,6 +213,13 @@ pub(crate) fn view(
     let source = request.query("view") == Some("source");
     let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
+    // A signed-in user's recently viewed list (JD-88 REQ-03): a failure is
+    // logged and never fails the page.
+    if let Some(user) = session.admin.user()
+        && let Err(error) = store.record_view(&user.id, &document.id)
+    {
+        tracing::warn!(%error, id = %document.id, "cannot record a recently viewed document");
+    }
     let files = if document.multifile {
         store
             .list_files(&document.id, version)
@@ -438,11 +445,12 @@ pub(crate) fn download(
     let file = request.query("file").filter(|f| !f.is_empty());
     // The page's links always name the revision shown (JD-84 amendment
     // 01); the file name carries it only when it is no longer the latest,
-    // as before.
+    // as before. The latest revision comes from the metadata alone
+    // (JD-86): no body is read to name the file.
     let named = match version {
         Some(asked) => {
-            let latest = store.get(id, None).map_err(|e| refused(&e))?;
-            (asked != latest.document.revision).then_some(asked)
+            let latest = store.document_info(id).map_err(|e| refused(&e))?;
+            (asked != latest.revision).then_some(asked)
         }
         None => None,
     };

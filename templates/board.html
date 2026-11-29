@@ -76,6 +76,7 @@
       <div class="fbody">
         <label class="switch" for="bf-attention"><input type="checkbox" role="switch" name="attention" value="1"{% if view.attention_only %} checked{% endif %} id="bf-attention"> Only needing attention</label>
         <span class="switch-count" data-attention-count hidden></span>
+        {% if let Some(on) = panel.starred %}<label class="switch" for="bf-starred"><input type="checkbox" role="switch" name="starred" value="1" id="bf-starred"{% if on %} checked{% endif %}> Only starred</label>{% endif %}
       </div>
     </div>
   </div>

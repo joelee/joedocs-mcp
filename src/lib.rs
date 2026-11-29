@@ -342,6 +342,10 @@ fn local_browse(
 /// `joedocs serve`: catches the index up, retires any `INDEX.md` files,
 /// then serves until stopped.
 fn serve(loaded: &Loaded, ctx: &Context<'_>, out: &mut dyn Write) -> Result<(), Error> {
+    // The running version, first in the log (JD-88 REQ-09): the systemd
+    // unit's own "Starting ..." line is written once at install, so it
+    // cannot say which version runs.
+    tracing::info!("starting JoeDocs {}", env!("CARGO_PKG_VERSION"));
     let mut store = open_store(loaded, ctx)?;
     catch_up(&mut store)?;
     store.retire_index_files();

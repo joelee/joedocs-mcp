@@ -66,7 +66,7 @@ pub use editing::{MAX_EDITS, Replacement};
 pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
-pub use marks::STARRED;
+pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
 pub use principal::Admin;
 pub use registry::CreatedKey;
 pub use reindex::Reindexed;

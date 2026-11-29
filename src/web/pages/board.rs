@@ -3,7 +3,7 @@
 //! reads. The page script (`board.js`) fetches the grid again
 //! (`?fragment=1`) when the change stream says something changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -16,7 +16,7 @@ use super::filters::{self, Group};
 use super::{Chrome, Section};
 use crate::db::Sort;
 use crate::store::{
-    DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, SearchRequest, Store,
+    DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, STARRED, SearchRequest, Store,
 };
 
 /// The longest `attention` reason a card shows, in characters.
@@ -71,12 +71,17 @@ struct Panel {
     statuses_at_default: bool,
     /// Every status is lit, so All would do nothing.
     statuses_all_lit: bool,
+    /// The Only starred switch, for a signed-in user only: whether it is
+    /// on (JD-88 REQ-06).
+    starred: Option<bool>,
 }
 
 /// How the grid is grouped and sorted, and whether only lit cards show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct View {
     attention_only: bool,
+    /// `starred=1`: only the signed-in user's starred cards.
+    starred_only: bool,
     /// `type`, `project` or `none`.
     group: &'static str,
     /// `updated`, `created` or `id`.
@@ -99,6 +104,7 @@ impl View {
         };
         Self {
             attention_only: request.query("attention") == Some("1"),
+            starred_only: request.query("starred") == Some("1"),
             filters_closed: request.query("filters") == Some("closed"),
             group: pick("group", &["type", "project", "none"]),
             sort: pick("sort", &["updated", "created", "id"]),
@@ -155,6 +161,10 @@ struct Card {
     building: Option<Building>,
     /// The key of the row the card sits in.
     row: String,
+    /// A multi-file document: 🗃️ beside its ID (JD-88 REQ-07).
+    multifile: bool,
+    /// Starred by the signed-in user: ★ beside its ID.
+    starred: bool,
 }
 
 /// `GET /admin/board`: `project`, `type` and `status` (any number each;
@@ -171,6 +181,9 @@ pub(crate) fn page(
     session: &Session,
 ) -> Result<Response, WebError> {
     let board = &state.options.board;
+    // Stars are a signed-in user's own; an admin token's session has none
+    // (JD-83 Q-04).
+    let user = session.admin.user().map(|u| u.id.as_str());
     let all_projects = store.projects().map_err(|e| WebError::from_store(&e))?;
     let settings = store.settings();
     let chosen = |key: &str, all: &[String], default: &dyn Fn(&str) -> bool| {
@@ -192,8 +205,15 @@ pub(crate) fn page(
             ("group", &["type", "project", "none"]),
             ("sort", &["updated", "created", "id"]),
             ("dir", &["desc", "asc"]),
+            ("starred", if user.is_some() { &["1"] } else { &[] }),
         ],
     );
+    let mut unknown = unknown;
+    // `starred` names its one value exactly, as on Documents: present but
+    // empty is refused too (JD-84 amendment 01, D-A03).
+    if request.query("starred") == Some("") {
+        unknown.push("starred: (empty)".to_owned());
+    }
     if !unknown.is_empty() {
         return Err(filters::unknown_refusal(
             &filters::Refusing {
@@ -213,10 +233,13 @@ pub(crate) fn page(
     let view = View::of(request);
     let grid = grid(
         store,
-        &projects,
-        &types,
-        &statuses,
-        &board.closed_statuses,
+        &Chosen {
+            projects: &projects,
+            types: &types,
+            statuses: &statuses,
+            closed: &board.closed_statuses,
+        },
+        user,
         &view,
     )?;
     if request.query("fragment") == Some("1") {
@@ -242,10 +265,12 @@ pub(crate) fn page(
         active: usize::from(!named("project", &project_names).is_empty())
             + usize::from(!named("type", &settings.types).is_empty())
             + usize::from(statuses != status_default)
-            + usize::from(view.attention_only),
+            + usize::from(view.attention_only)
+            + usize::from(view.starred_only),
         statuses_at_default: statuses == status_default,
         statuses_all_lit: statuses.len() == settings.statuses.len(),
         status_default: status_default.join(","),
+        starred: user.map(|_| view.starred_only),
     };
     let page = BoardPage {
         title: "Board",
@@ -402,14 +427,45 @@ fn id_order(id: &str) -> (String, u64) {
     }
 }
 
+/// The projects, types and statuses a grid shows, and the closed statuses.
+struct Chosen<'a> {
+    projects: &'a [String],
+    types: &'a [String],
+    statuses: &'a [String],
+    closed: &'a [String],
+}
+
+/// Which of `docs` the user `user` has starred, read in chunks well under
+/// SQLite's limit on bound values.
+fn starred_among(
+    store: &Store,
+    user: &str,
+    docs: &[DocumentInfo],
+) -> Result<HashSet<String>, WebError> {
+    let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
+    let mut starred = HashSet::new();
+    for chunk in ids.chunks(500) {
+        starred.extend(
+            store
+                .marked_among(user, STARRED, chunk)
+                .map_err(|e| WebError::from_store(&e))?,
+        );
+    }
+    Ok(starred)
+}
+
 fn grid(
     store: &Store,
-    projects: &[String],
-    types: &[String],
-    statuses: &[String],
-    closed: &[String],
+    chosen: &Chosen<'_>,
+    user: Option<&str>,
     view: &View,
 ) -> Result<BoardGrid, WebError> {
+    let Chosen {
+        projects,
+        types,
+        statuses,
+        closed,
+    } = *chosen;
     // The marker first: a write while the cards are read leaves the page
     // behind its marker, so the stream announces it (an extra refresh at
     // worst). Read last, it could name a revision the cards do not show.
@@ -419,7 +475,7 @@ fn grid(
         .unwrap_or_default();
     let lit = attention(store, projects)?;
     let building = building(store, projects)?;
-    let mut cards = Vec::new();
+    let mut found = Vec::new();
     for project in projects {
         let listing = store
             .list(&ListRequest {
@@ -431,22 +487,35 @@ fn grid(
                 limit: MAX_LIST_LIMIT,
             })
             .map_err(|e| WebError::from_store(&e))?;
-        for d in listing.items {
-            if !statuses.contains(&d.status) || !types.contains(&d.doc_type) {
-                continue;
-            }
-            // A closed card is never lit: the work is over.
-            let reason = (!closed.contains(&d.status))
-                .then(|| lit.get(&d.id).cloned())
-                .flatten();
-            if view.attention_only && reason.is_none() {
-                continue;
-            }
-            let built = (d.status == "approved")
-                .then(|| building.get(&d.id).cloned())
-                .flatten();
-            cards.push(card(d, reason, built, view.group));
+        found.extend(
+            listing
+                .items
+                .into_iter()
+                .filter(|d| statuses.contains(&d.status) && types.contains(&d.doc_type)),
+        );
+    }
+    // Stars are read only for the cards listed (JD-88 REQ-06).
+    let stars = match user {
+        Some(user) => starred_among(store, user, &found)?,
+        None => HashSet::new(),
+    };
+    let mut cards = Vec::new();
+    for d in found {
+        // A closed card is never lit: the work is over.
+        let reason = (!closed.contains(&d.status))
+            .then(|| lit.get(&d.id).cloned())
+            .flatten();
+        if view.attention_only && reason.is_none() {
+            continue;
         }
+        let starred = stars.contains(&d.id);
+        if view.starred_only && !starred {
+            continue;
+        }
+        let built = (d.status == "approved")
+            .then(|| building.get(&d.id).cloned())
+            .flatten();
+        cards.push(card(d, reason, built, starred, view.group));
     }
     sort_cards(&mut cards, view);
     let lit = cards.iter().filter(|c| c.attention.is_some()).count();
@@ -520,6 +589,7 @@ fn card(
     d: DocumentInfo,
     attention: Option<String>,
     building: Option<Building>,
+    starred: bool,
     group: &str,
 ) -> Card {
     let row = match group {
@@ -539,6 +609,8 @@ fn card(
         attention,
         building,
         row,
+        multifile: d.multifile,
+        starred,
     }
 }
 
@@ -579,6 +651,29 @@ fn matching(
             None => return Ok(ids),
         }
     }
+}
+
+/// The live documents of `projects` that need attention, as the Board
+/// lights them: a non-empty `attention` text on the main file, cut to
+/// [`REASON_CHARS`], and a status not in `closed`. Oldest last update
+/// first: the longest waiting (JD-88 AMD01-REQ-04). The Overview's panel
+/// reads it.
+pub(crate) fn needing_attention(
+    store: &Store,
+    projects: &[String],
+    closed: &[String],
+) -> Result<Vec<(DocumentInfo, String)>, WebError> {
+    let mut lit = Vec::new();
+    for (id, reason) in attention(store, projects)? {
+        let Ok(info) = store.document_info(&id) else {
+            continue;
+        };
+        if !closed.contains(&info.status) {
+            lit.push((info, reason));
+        }
+    }
+    lit.sort_by(|(a, _), (b, _)| a.updated.cmp(&b.updated).then_with(|| a.id.cmp(&b.id)));
+    Ok(lit)
 }
 
 /// Documents whose main file has a non-empty `attention` text, with the

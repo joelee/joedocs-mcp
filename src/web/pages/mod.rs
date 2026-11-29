@@ -151,7 +151,8 @@ impl<'a> Chrome<'a> {
                     label: s.label(),
                     current: *s == section,
                     remember: s.remembers(),
-                    stars: *s == Section::Documents && session.admin.user().is_some(),
+                    stars: matches!(s, Section::Documents | Section::Board)
+                        && session.admin.user().is_some(),
                 })
                 .collect(),
         }

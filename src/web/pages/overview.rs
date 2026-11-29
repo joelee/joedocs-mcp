@@ -1,5 +1,7 @@
-//! The Overview: what `joedocs status` reports, the projects and the latest
-//! audit entries, each linking to its workspace.
+//! The Overview: what `joedocs status` reports, the documents that need
+//! attention, a signed-in user's starred and recently viewed documents
+//! (JD-88), the projects and the latest audit entries, each linking to its
+//! workspace.
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -10,10 +12,14 @@ use super::super::{Session, WebError, WebState, render};
 use super::{Chrome, Section};
 use crate::db::AuditRow;
 use crate::status::{self, Health, StatusReport};
-use crate::store::{AuditRequest, Store};
+use crate::store::{AuditRequest, DocumentInfo, RECENT_VIEWS, STARRED, Store, VIEWED};
 
 /// How many audit entries the Overview shows.
 const RECENT: u64 = 10;
+
+/// How many lit and starred documents the Overview lists before "View
+/// more…" (JD-88 AMD01-REQ-04).
+const PANEL_ROWS: usize = 5;
 
 #[derive(Template)]
 #[template(path = "overview.html")]
@@ -29,6 +35,33 @@ struct OverviewPage<'a> {
     database: String,
     history: String,
     audit: Vec<AuditRow>,
+    /// The documents that need attention, longest waiting first, with
+    /// their reasons; at most [`PANEL_ROWS`].
+    attention: Vec<(DocumentInfo, String)>,
+    /// More need attention than are shown: "View more…".
+    attention_more: bool,
+    /// The signed-in user's starred documents, most recently starred
+    /// first, at most [`PANEL_ROWS`]; empty for an admin token's session
+    /// (JD-83 Q-04). An empty panel is not shown.
+    starred: Vec<DocumentInfo>,
+    /// More are starred than are shown: "View more…".
+    starred_more: bool,
+    /// The signed-in user's recently viewed documents, likewise.
+    viewed: Vec<DocumentInfo>,
+    /// Empty rows that keep Starred and Recently viewed five rows tall
+    /// (JD-88 AMD02-REQ-02).
+    starred_pad: usize,
+    viewed_pad: usize,
+}
+
+/// The empty rows that bring a shown list up to [`PANEL_ROWS`]; none for
+/// an empty list, which is not shown.
+fn pad(docs: &[DocumentInfo]) -> usize {
+    if docs.is_empty() {
+        0
+    } else {
+        PANEL_ROWS.saturating_sub(docs.len())
+    }
 }
 
 /// `GET /admin/`.
@@ -64,6 +97,29 @@ pub(crate) fn page(
         })
         .map_err(|e| WebError::from_store(&e))?
         .items;
+    let projects: Vec<String> = report
+        .store
+        .projects
+        .iter()
+        .map(|p| p.name.clone())
+        .collect();
+    let mut attention =
+        super::board::needing_attention(store, &projects, &state.options.board.closed_statuses)?;
+    let attention_more = attention.len() > PANEL_ROWS;
+    attention.truncate(PANEL_ROWS);
+    let user = session.admin.user();
+    let marked = |mark: &str, limit: u64| match user {
+        Some(user) => store
+            .marked_by(&user.id, mark, limit)
+            .map_err(|e| WebError::from_store(&e)),
+        None => Ok(Vec::new()),
+    };
+    // One more than shown says whether there are more.
+    let mut starred = marked(STARRED, PANEL_ROWS as u64 + 1)?;
+    let starred_more = starred.len() > PANEL_ROWS;
+    starred.truncate(PANEL_ROWS);
+    let viewed = marked(VIEWED, RECENT_VIEWS)?;
+    let (starred_pad, viewed_pad) = (pad(&starred), pad(&viewed));
     let (health, health_ok) = match &report.health {
         Health::Ok => ("ok".to_owned(), true),
         Health::Unexpected(first) => (format!("unexpected answer ({first})"), false),
@@ -81,6 +137,13 @@ pub(crate) fn page(
         database: status::human(report.database_bytes),
         history: size(&report.history),
         audit,
+        attention,
+        attention_more,
+        starred,
+        starred_more,
+        starred_pad,
+        viewed_pad,
+        viewed,
         report: &report,
     };
     Ok(render(StatusCode::OK, &page))

@@ -270,6 +270,17 @@ impl Server {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The `(user name, document)` of every `viewed` mark, newest first.
+    fn views(&self) -> TestResult<Vec<(String, String)>> {
+        let conn = rusqlite::Connection::open(self.dir.path().join("state/joedocs.db"))?;
+        let mut stmt = conn.prepare(
+            "SELECT u.name, m.document_id FROM user_marks m JOIN users u ON u.id = m.user_id
+                 WHERE m.mark = 'viewed' ORDER BY m.set_at DESC, m.document_id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     async fn stop(mut self) -> TestResult<()> {
         if let Some(stop) = self.stop.take() {
             stop.send(()).ok();
@@ -644,6 +655,9 @@ async fn the_overview_shows_the_server_its_projects_and_recent_activity() -> Tes
     let cookie = server.login().await?;
     let page = server.get("/admin/", Some(&cookie)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
+    // 0.6.0 retired INDEX.md, so the Index card no longer speaks of it
+    // (JD-88 REQ-05).
+    assert!(!page.body.contains("INDEX.md"), "{}", page.body);
     for expected in [
         concat!("JoeDocs ", env!("CARGO_PKG_VERSION")),
         "joedocs",
@@ -3317,9 +3331,42 @@ fn href_of(body: &str, text: &str) -> TestResult<String> {
     Ok(href.replace("&#38;", "&").replace("&amp;", "&"))
 }
 
+/// [`structure_fixture`], with `items/second` written twice: "Item two.",
+/// then "Item two, revised." So restoring its first version changes the
+/// file a page downloads (JD-87).
+fn pinned_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    structure_fixture(store)?;
+    store.update_file(
+        &Actor::new("laptop-key", "claude-code"),
+        "JD-3",
+        "items/second",
+        "Item two, revised.\n",
+        &joedocs::document::front_matter::Fields::new(),
+        None,
+        None,
+    )?;
+    Ok(())
+}
+
+/// The text of the file `name` ends with in the `.tgz` `bytes`.
+fn tgz_entry(bytes: &[u8], name: &str) -> TestResult<String> {
+    use std::io::Read as _;
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if entry.path()?.to_string_lossy().ends_with(name) {
+            let mut text = String::new();
+            entry.read_to_string(&mut text)?;
+            return Ok(text);
+        }
+    }
+    Err(format!("no {name} in the archive").into())
+}
+
 #[tokio::test]
 async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
-    let server = start_full(|_| {}, structure_fixture).await?;
+    let server = start_full(|_| {}, pinned_fixture).await?;
     let cookie = server.login().await?;
     let csrf = server.csrf(&cookie).await?;
     let main = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
@@ -3372,19 +3419,43 @@ async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
         printed.body
     );
 
-    // A later revision of the document (another file).
+    // Revision N's bytes, as the page's links give them.
+    let shown_n: u64 = shown.parse()?;
+    let before = server.get(&links[4], Some(&cookie)).await?;
+    assert!(
+        String::from_utf8_lossy(&before.bytes).contains("Item two, revised."),
+        "{}",
+        before.body
+    );
+    // A later revision that changes the downloaded file itself: its first
+    // version back (JD-87).
     let restored = server
         .post_form(
             "/admin/documents/JD-3/restore-file",
             &cookie,
             Some(&csrf),
-            &[("file", "items/one"), ("version", "2")],
+            &[
+                ("file", "items/second"),
+                ("version", &(shown_n - 1).to_string()),
+            ],
         )
         .await?;
     assert_eq!(restored.status, 303, "{}", restored.body);
 
+    pinned_after_a_later_revision(&server, &cookie, &links, &shown).await?;
+    server.stop().await
+}
+
+/// The checks of [`print_and_download_keep_the_revision_shown`] after the
+/// later revision: the links taken at revision `shown` still give it.
+async fn pinned_after_a_later_revision(
+    server: &Server,
+    cookie: &str,
+    links: &[String],
+    shown: &str,
+) -> TestResult<()> {
     // The links taken before it still give the revision that was shown.
-    let printed = server.get(&links[3], Some(&cookie)).await?;
+    let printed = server.get(&links[3], Some(cookie)).await?;
     assert!(
         printed.body.contains(&format!("revision {shown} ·")),
         "{}",
@@ -3396,21 +3467,30 @@ async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
         "{}",
         printed.body
     );
-    let pinned = server.get(&links[4], Some(&cookie)).await?;
+    let pinned = server.get(&links[4], Some(cookie)).await?;
     let latest = server
         .get(
             "/admin/documents/JD-3/download?file=items%2Fsecond",
-            Some(&cookie),
+            Some(cookie),
         )
         .await?;
     let exact = server
         .get(
             &format!("/admin/documents/JD-3/download?file=items%2Fsecond&version={shown}"),
-            Some(&cookie),
+            Some(cookie),
         )
         .await?;
     assert_eq!(pinned.status, 200);
     assert_eq!(pinned.body, exact.body);
+    // The pinned link holds N's bytes, a fresh one N+1's.
+    let text = |r: &Reply| String::from_utf8_lossy(&r.bytes).into_owned();
+    assert!(
+        text(&pinned).contains("Item two, revised."),
+        "{}",
+        text(&pinned)
+    );
+    assert!(text(&latest).contains("Item two.\n"), "{}", text(&latest));
+    assert!(!text(&latest).contains("revised"), "{}", text(&latest));
     assert_eq!(
         latest.header("content-disposition"),
         Some("attachment; filename=\"JD-3-items-second.md\"")
@@ -3420,13 +3500,20 @@ async fn print_and_download_keep_the_revision_shown() -> TestResult<()> {
         pinned.header("content-disposition"),
         Some(format!("attachment; filename=\"JD-3-items-second-r{shown}.md\"").as_str())
     );
-    let archive = server.get(&links[2], Some(&cookie)).await?;
+    let archive = server.get(&links[2], Some(cookie)).await?;
     assert_eq!(archive.status, 200);
+    let entry = tgz_entry(&archive.bytes, "items/second.md")?;
+    assert!(entry.contains("Item two, revised."), "{entry}");
+    let fresh = server
+        .get("/admin/documents/JD-3/download?archive=true", Some(cookie))
+        .await?;
+    let entry = tgz_entry(&fresh.bytes, "items/second.md")?;
+    assert!(!entry.contains("revised"), "{entry}");
     assert_eq!(
         archive.header("content-disposition"),
         Some(format!("attachment; filename=\"JD-3-r{shown}.tgz\"").as_str())
     );
-    server.stop().await
+    Ok(())
 }
 
 #[tokio::test]
@@ -7991,6 +8078,11 @@ async fn bad_starred_addresses_are_refused_on_every_library() -> TestResult<()> 
         ("/admin/documents?starred=", &token),
         ("/admin/documents?starred=2", &alice),
         ("/admin/documents?starred=", &alice),
+        // The Board's the same (JD-88 REQ-06).
+        ("/admin/board?starred=1", &token),
+        ("/admin/board?starred=", &token),
+        ("/admin/board?starred=2", &alice),
+        ("/admin/board?starred=", &alice),
     ] {
         let reply = empty.get(address, Some(cookie)).await?;
         assert_eq!(reply.status, 400, "{address}: {}", reply.body);
@@ -8172,4 +8264,608 @@ async fn the_documents_page_filters_to_the_users_stars() -> TestResult<()> {
         .await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
     server.stop().await
+}
+
+/// The part of `body` from `start` to the next `end`, or "" when `start`
+/// is missing.
+fn segment<'a>(body: &'a str, start: &str, end: &str) -> &'a str {
+    body.find(start).map_or("", |at| {
+        let rest = &body[at..];
+        &rest[..rest.find(end).unwrap_or(rest.len())]
+    })
+}
+
+#[tokio::test]
+async fn a_multi_file_document_is_marked_beside_its_id() -> TestResult<()> {
+    let server = start_full(|_| {}, structure_fixture).await?;
+    let cookie = server.login().await?;
+    let mark = "role=\"img\" aria-label=\"Multi-file document\"";
+    // The Board's cards (JD-88 REQ-07): JD-3 is multi-file, JD-1 is not.
+    let board = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(board.status, 200, "{}", board.body);
+    let multi = segment(&board.body, "id=\"card-JD-3\"", "</article>");
+    let single = segment(&board.body, "id=\"card-JD-1\"", "</article>");
+    assert!(!multi.is_empty() && !single.is_empty(), "{}", board.body);
+    assert!(multi.contains(mark), "{multi}");
+    assert!(multi.contains("&#128451;&#65039;"), "{multi}");
+    assert!(!single.contains(mark), "{single}");
+    // The Documents rows.
+    let list = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(list.status, 200, "{}", list.body);
+    let multi = segment(&list.body, "<code>JD-3</code>", "</tr>");
+    let single = segment(&list.body, "<code>JD-1</code>", "</tr>");
+    assert!(!multi.is_empty() && !single.is_empty(), "{}", list.body);
+    assert!(multi.contains(mark), "{multi}");
+    assert!(!single.contains(mark), "{single}");
+    server.stop().await
+}
+
+/// [`fixture`], with JD-1's main file asking for attention.
+fn attention_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    fixture(store)?;
+    let set: joedocs::document::front_matter::Fields = [(
+        "attention".to_owned(),
+        serde_json::json!("Decide the rollout"),
+    )]
+    .into_iter()
+    .collect();
+    store.change_front_matter(
+        &Actor::new("laptop-key", "claude-code"),
+        "JD-1",
+        &set,
+        &[],
+        None,
+    )?;
+    Ok(())
+}
+
+/// The IDs of the cards on a Board page, in order.
+fn card_ids(body: &str) -> Vec<String> {
+    body.split("<article class=\"bcard")
+        .skip(1)
+        .filter_map(|card| {
+            let at = card.find("data-id=\"")? + "data-id=\"".len();
+            card[at..].split('"').next().map(str::to_owned)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_board_filters_to_the_users_stars() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for id in ["JD-1", "JD-3"] {
+        let starred = server
+            .post_form(
+                &format!("/admin/documents/{id}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(starred.status, 303, "{}", starred.body);
+    }
+    // The switch beside Only needing attention, and a ★ on starred cards
+    // (JD-88 REQ-06).
+    let board = server.get("/admin/board", Some(&alice)).await?;
+    assert_eq!(board.status, 200, "{}", board.body);
+    assert!(
+        board.body.contains(
+            "<input type=\"checkbox\" role=\"switch\" name=\"starred\" value=\"1\" id=\"bf-starred\">"
+        ),
+        "{}",
+        board.body
+    );
+    assert!(
+        board.body.find("id=\"bf-attention\"") < board.body.find("id=\"bf-starred\""),
+        "{}",
+        board.body
+    );
+    for (id, starred) in [("JD-1", true), ("JD-2", false), ("JD-3", true)] {
+        let card = segment(&board.body, &format!("id=\"card-{id}\""), "</article>");
+        assert!(!card.is_empty(), "{id}: {}", board.body);
+        assert_eq!(
+            card.contains("class=\"star-mark\""),
+            starred,
+            "{id}: {card}"
+        );
+    }
+    // The Board link (from another page) carries the session's stars.
+    let documents = server.get("/admin/documents", Some(&alice)).await?;
+    assert!(
+        documents
+            .body
+            .contains("href=\"/admin/board\" data-remember=\"board\" data-stars>"),
+        "{}",
+        documents.body
+    );
+    // Only the starred cards, on the page and in the grid the script
+    // fetches; with Only needing attention too, only cards that are both.
+    for address in [
+        "/admin/board?starred=1",
+        "/admin/board?starred=1&fragment=1",
+    ] {
+        let only = server.get(address, Some(&alice)).await?;
+        assert_eq!(only.status, 200, "{address}: {}", only.body);
+        let mut ids = card_ids(&only.body);
+        ids.sort();
+        assert_eq!(ids, ["JD-1", "JD-3"], "{address}: {}", only.body);
+    }
+    let checked = server.get("/admin/board?starred=1", Some(&alice)).await?;
+    assert!(
+        checked.body.contains("id=\"bf-starred\" checked"),
+        "{}",
+        checked.body
+    );
+    let both = server
+        .get("/admin/board?starred=1&attention=1", Some(&alice))
+        .await?;
+    assert_eq!(card_ids(&both.body), ["JD-1"], "{}", both.body);
+    // A signed-in user's bad values are refused.
+    for address in ["/admin/board?starred=", "/admin/board?starred=2"] {
+        let refused = server.get(address, Some(&alice)).await?;
+        assert_eq!(refused.status, 400, "{address}: {}", refused.body);
+        assert!(refused.body.contains("Reset the Board"), "{}", refused.body);
+    }
+    // An admin token's session has no stars: no switch, no ★, `starred`
+    // refused, and a Board link that does not carry them.
+    let token = server.login().await?;
+    let plain = server.get("/admin/board", Some(&token)).await?;
+    assert_eq!(plain.status, 200, "{}", plain.body);
+    assert!(!plain.body.contains("bf-starred"), "{}", plain.body);
+    assert!(
+        !plain.body.contains("class=\"star-mark\""),
+        "{}",
+        plain.body
+    );
+    let documents = server.get("/admin/documents", Some(&token)).await?;
+    assert!(
+        documents
+            .body
+            .contains("href=\"/admin/board\" data-remember=\"board\">"),
+        "{}",
+        documents.body
+    );
+    for address in ["/admin/board?starred=1", "/admin/board?starred="] {
+        let refused = server.get(address, Some(&token)).await?;
+        assert_eq!(refused.status, 400, "{address}: {}", refused.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn opening_a_document_records_a_signed_in_users_view() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_on(structure_fixture).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // A main file, a file of a multi-file document and an old revision all
+    // count as opening the document (JD-88 REQ-03).
+    for address in [
+        "/admin/documents/JD-1?version=1",
+        "/admin/documents/JD-3?file=items%2Fsecond",
+    ] {
+        let page = server.get(address, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{address}: {}", page.body);
+    }
+    let mut views = server.views()?;
+    views.sort();
+    assert_eq!(
+        views,
+        [
+            ("alice".to_owned(), "JD-1".to_owned()),
+            ("alice".to_owned(), "JD-3".to_owned())
+        ]
+    );
+    // An unknown or archived document records nothing; nor does an admin
+    // token's session (JD-83 Q-04).
+    for address in ["/admin/documents/JD-99", "/admin/documents/JD-4"] {
+        let page = server.get(address, Some(&alice)).await?;
+        assert_ne!(page.status, 200, "{address}");
+    }
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-2", Some(&token)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(server.views()?.len(), 2, "{:?}", server.views()?);
+    // No audit row of its own: the page's read is all the log holds.
+    let rows = server.audit()?;
+    assert!(
+        rows.iter().all(|(tool, _, _)| !tool.contains("view")),
+        "{rows:?}"
+    );
+    server.stop().await
+}
+
+/// [`attention_fixture`], with JD-2 closed (`done`) though it asks for
+/// attention: a closed document never needs it.
+fn overview_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    attention_fixture(store)?;
+    let set: joedocs::document::front_matter::Fields = [
+        ("status".to_owned(), serde_json::json!("done")),
+        ("attention".to_owned(), serde_json::json!("Old news")),
+    ]
+    .into_iter()
+    .collect();
+    store.change_front_matter(
+        &Actor::new("laptop-key", "claude-code"),
+        "JD-2",
+        &set,
+        &[],
+        None,
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = start_with_two_users_on(overview_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let (bob, bob_csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let star = |cookie: String, csrf: String, id: &'static str| {
+        let server = &server;
+        async move {
+            let reply = server
+                .post_form(
+                    &format!("/admin/documents/{id}/star"),
+                    &cookie,
+                    Some(&csrf),
+                    &[("starred", "1")],
+                )
+                .await?;
+            assert_eq!(reply.status, 303, "{}", reply.body);
+            TestResult::Ok(())
+        }
+    };
+    star(alice.clone(), csrf.clone(), "JD-3").await?;
+    star(bob.clone(), bob_csrf.clone(), "JD-1").await?;
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    server.get("/admin/documents/JD-3", Some(&alice)).await?;
+
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    // JD-88 REQ-05: no INDEX.md claim since 0.6.0 retired them.
+    assert!(!page.body.contains("INDEX.md"), "{}", page.body);
+    let panel = |name: &str| {
+        segment(
+            &page.body,
+            &format!("aria-labelledby=\"{name}-heading\""),
+            "</section>",
+        )
+        .to_owned()
+    };
+    // Needs attention (REQ-02): JD-1 with its reason; JD-2 is closed.
+    let attention = panel("attention");
+    assert!(attention.contains("<code>JD-1</code>"), "{attention}");
+    assert!(attention.contains("Decide the rollout"), "{attention}");
+    assert!(!attention.contains("JD-2"), "{attention}");
+    // One lit document: no View more... (AMD01-REQ-04).
+    assert!(!attention.contains("<tfoot>"), "{attention}");
+    // Starred (REQ-01): alice's own, with the multi-file mark (REQ-07).
+    let starred = panel("starred");
+    assert!(starred.contains("<code>JD-3</code>"), "{starred}");
+    assert!(!starred.contains("<code>JD-1</code>"), "{starred}");
+    assert!(
+        starred.contains("aria-label=\"Multi-file document\""),
+        "{starred}"
+    );
+    assert!(!starred.contains("<tfoot>"), "{starred}");
+    // Recently viewed (REQ-03): newest first.
+    let viewed = panel("viewed");
+    let (two, three) = (
+        viewed.find("<code>JD-2</code>"),
+        viewed.find("<code>JD-3</code>"),
+    );
+    assert!(two.is_some() && three.is_some(), "{viewed}");
+    // Needs attention first, above Projects.
+    let at = |needle: &str| page.body.find(needle).unwrap_or(usize::MAX);
+    assert!(
+        at("attention-heading") < at("starred-heading")
+            && at("starred-heading") < at("viewed-heading")
+            && at("viewed-heading") < at("projects-heading"),
+        "{}",
+        page.body
+    );
+    // Another user's lists are their own: bob has viewed nothing, so he
+    // has no Recently viewed panel at all (JD-88 AMD01-REQ-03).
+    let bobs = server.get("/admin/", Some(&bob)).await?;
+    assert!(!bobs.body.contains("viewed-heading"), "{}", bobs.body);
+    let starred = segment(
+        &bobs.body,
+        "aria-labelledby=\"starred-heading\"",
+        "</section>",
+    );
+    assert!(
+        starred.contains("<code>JD-1</code>") && !starred.contains("JD-3"),
+        "{starred}"
+    );
+    // An admin token's session: only Needs attention (JD-83 Q-04).
+    let token = server.login().await?;
+    let plain = server.get("/admin/", Some(&token)).await?;
+    assert_eq!(plain.status, 200, "{}", plain.body);
+    assert!(plain.body.contains("attention-heading"), "{}", plain.body);
+    assert!(!plain.body.contains("starred-heading"), "{}", plain.body);
+    assert!(!plain.body.contains("viewed-heading"), "{}", plain.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_health_card_holds_the_index_state() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let health = |body: &str| segment(body, "<h2>Health</h2>", "</article>").to_owned();
+    // JD-88 AMD01-REQ-01: no Index card; Health says Check, Index and
+    // Listening on.
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("<h2>Index</h2>"), "{}", page.body);
+    let card = health(&page.body);
+    for expected in ["Check", "Index", "current", "Listening on"] {
+        assert!(card.contains(expected), "{expected}: {card}");
+    }
+    // A commit the index has not seen puts it behind the history.
+    let status = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(server.dir.path().join("state/history.git"))
+        .arg("--work-tree")
+        .arg(server.dir.path().join("vault"))
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.net"])
+        .args(["commit", "--allow-empty", "-q", "-m", "outside JoeDocs"])
+        .status()?;
+    assert!(status.success());
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let card = health(&page.body);
+    assert!(card.contains("behind the history"), "{card}");
+    assert!(card.contains("href=\"/admin/maintenance\""), "{card}");
+    server.stop().await
+}
+
+/// [`fixture`], with `n` more plans asking for attention, `Lit 1` to
+/// `Lit n`.
+fn lit_fixture(store: &mut Store, n: usize) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    fixture(store)?;
+    for i in 1..=n {
+        store.create(
+            &Actor::new("laptop-key", "claude-code"),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                title: format!("Lit {i}"),
+                content: "Waiting.\n".into(),
+                front_matter: [("attention".to_owned(), serde_json::json!("Decide"))]
+                    .into_iter()
+                    .collect(),
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The Overview with `lit` documents asking for attention (5 or 6) and
+/// the first `starred` of them starred by alice: the attention panel, the
+/// starred panel and the page.
+async fn overview_with(lit: usize, starred: usize) -> TestResult<(String, String, String)> {
+    let fill: fn(&mut Store) -> TestResult<()> = if lit == 5 {
+        |store| lit_fixture(store, 5)
+    } else {
+        |store| lit_fixture(store, 6)
+    };
+    let (server, alice_initial, _) = start_with_two_users_on(fill).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // The fixture's four documents come first: the lit ones are JD-5 on.
+    for n in 5..5 + starred {
+        let reply = server
+            .post_form(
+                &format!("/admin/documents/JD-{n}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(reply.status, 303, "{}", reply.body);
+    }
+    // One document opened, so Recently viewed shows too.
+    server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let panel = |name: &str| {
+        segment(
+            &page.body,
+            &format!("aria-labelledby=\"{name}-heading\""),
+            "</section>",
+        )
+        .to_owned()
+    };
+    let out = (panel("attention"), panel("starred"), page.body.clone());
+    server.stop().await?;
+    Ok(out)
+}
+
+/// How many rows the body of the table in `panel` has.
+fn body_rows(panel: &str) -> usize {
+    segment(panel, "<tbody>", "</tbody>")
+        .matches("<tr>")
+        .count()
+}
+
+#[tokio::test]
+async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
+    // Six of each: five rows and View more... in the footer (JD-88
+    // AMD01-REQ-04); every header sorts as the Projects table's do (REQ-02).
+    let (attention, starred, page) = overview_with(6, 6).await?;
+    assert_eq!(body_rows(&attention), 5, "{attention}");
+    assert!(
+        attention.contains("<tfoot>")
+            && attention.contains("href=\"/admin/board?attention=1\">View more"),
+        "{attention}"
+    );
+    assert_eq!(body_rows(&starred), 5, "{starred}");
+    assert!(
+        starred.contains("<tfoot>")
+            && starred.contains("href=\"/admin/documents?starred=1\">View more"),
+        "{starred}"
+    );
+    for panel in [&attention, &starred] {
+        assert!(panel.contains("<table data-sortable>"), "{panel}");
+        assert!(
+            !panel.contains("<th scope=\"col\">"),
+            "every header sorts: {panel}"
+        );
+    }
+    // Starred and Recently viewed have no Last updated column (REQ-06).
+    assert!(!starred.contains("Last updated"), "{starred}");
+    assert!(!page.contains("Rebuild it"), "the index is current");
+    // Five of each: no footer.
+    let (attention, starred, _) = overview_with(5, 5).await?;
+    assert_eq!(body_rows(&attention), 5, "{attention}");
+    assert!(!attention.contains("<tfoot>"), "{attention}");
+    assert_eq!(body_rows(&starred), 5, "{starred}");
+    assert!(!starred.contains("<tfoot>"), "{starred}");
+    // Nothing lit and nothing starred or viewed: no panel at all (REQ-03).
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    for heading in ["attention-heading", "starred-heading", "viewed-heading"] {
+        assert!(!page.body.contains(heading), "{heading}: {}", page.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_overview_panels_are_colour_coded_and_paired() -> TestResult<()> {
+    // Each panel has its class (yellow, blue, green borders in app.css),
+    // and Starred and Recently viewed share a row (JD-88 AMD01-REQ-05,
+    // REQ-06).
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let reply = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    for (class, heading) in [
+        ("ov-panel ov-attention", "attention-heading"),
+        ("ov-panel ov-starred", "starred-heading"),
+        ("ov-panel ov-viewed", "viewed-heading"),
+    ] {
+        assert!(
+            page.body.contains(&format!(
+                "<section class=\"{class}\" aria-labelledby=\"{heading}\">"
+            )),
+            "{class}: {}",
+            page.body
+        );
+    }
+    let pair = segment(
+        &page.body,
+        "<div class=\"ov-pair\">",
+        "<section aria-labelledby=\"projects-heading\">",
+    );
+    assert!(
+        pair.contains("starred-heading") && pair.contains("viewed-heading"),
+        "{}",
+        page.body
+    );
+    assert!(!pair.contains("attention-heading"), "{pair}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_overview_panel_titles_carry_their_emoji() -> TestResult<()> {
+    // JD-88 AMD02-REQ-01: an emoji after each title, hidden from screen
+    // readers so each heading's name is its words.
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let reply = server
+        .post_form(
+            "/admin/documents/JD-3/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    for heading in [
+        "<h2 id=\"attention-heading\">Needs attention <span aria-hidden=\"true\">⚠️</span></h2>",
+        "<h2 id=\"starred-heading\">Starred <span aria-hidden=\"true\">⭐</span></h2>",
+        "<h2 id=\"viewed-heading\">Recently viewed <span aria-hidden=\"true\">👁️</span></h2>",
+    ] {
+        assert!(page.body.contains(heading), "{heading}: {}", page.body);
+    }
+    server.stop().await
+}
+
+/// The rows of `panel`'s hidden padding body.
+fn padding_rows(panel: &str) -> usize {
+    segment(
+        panel,
+        "<tbody class=\"ov-filler\" aria-hidden=\"true\">",
+        "</tbody>",
+    )
+    .matches("<tr>")
+    .count()
+}
+
+#[tokio::test]
+async fn starred_and_recently_viewed_keep_five_rows() -> TestResult<()> {
+    // JD-88 AMD02-REQ-02: two stars and one view, padded to five each in
+    // a body hidden from screen readers and left alone by the sort.
+    let (server, alice_initial, _) = start_with_two_users_on(attention_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for id in ["JD-1", "JD-3"] {
+        let reply = server
+            .post_form(
+                &format!("/admin/documents/{id}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(reply.status, 303, "{}", reply.body);
+    }
+    server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let panel = |name: &str| {
+        segment(
+            &page.body,
+            &format!("aria-labelledby=\"{name}-heading\""),
+            "</section>",
+        )
+        .to_owned()
+    };
+    let (starred, viewed) = (panel("starred"), panel("viewed"));
+    assert_eq!(
+        (body_rows(&starred), padding_rows(&starred)),
+        (2, 3),
+        "{starred}"
+    );
+    assert_eq!(
+        (body_rows(&viewed), padding_rows(&viewed)),
+        (1, 4),
+        "{viewed}"
+    );
+    // No View more... on Starred: no footer on either.
+    assert!(
+        !starred.contains("<tfoot") && !viewed.contains("<tfoot"),
+        "{viewed}"
+    );
+    server.stop().await?;
+
+    // Six stars: Starred has View more..., and Recently viewed an empty
+    // footer of the same height; five real rows need no padding.
+    let (_, starred, page) = overview_with(6, 6).await?;
+    assert_eq!(padding_rows(&starred), 0, "{starred}");
+    assert!(starred.contains("View more"), "{starred}");
+    let viewed = segment(&page, "aria-labelledby=\"viewed-heading\"", "</section>");
+    assert!(viewed.contains("<tfoot aria-hidden=\"true\">"), "{viewed}");
+    Ok(())
 }

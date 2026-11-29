@@ -501,6 +501,24 @@ fn list_prints_a_projects_documents() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8(long.stdout).unwrap(), text);
+    // Every document in the JSON says whether it is multi-file, a
+    // single-file one with `false` and no `files` (JD-88 REQ-08).
+    let every = cmd(root.path())
+        .args(["list", "--project", "p", "--json"])
+        .output()
+        .unwrap();
+    let every: serde_json::Value = serde_json::from_slice(&every.stdout).unwrap();
+    let single: Vec<_> = every["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["id"] != "P-2")
+        .collect();
+    assert!(!single.is_empty(), "{every}");
+    for doc in single {
+        assert_eq!(doc["multifile"], false, "{doc}");
+        assert_eq!(doc.get("files"), None, "{doc}");
+    }
 }
 
 #[test]

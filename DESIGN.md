@@ -29,3 +29,5 @@ Design rules for the admin web interface (`src/web/`, `templates/`). Plans and c
 - **Both themes** through the `light-dark()` design tokens at the top of `app.css`, with at least 4.5:1 contrast in each.
 - **Phone width:** every page is usable at 390 px wide with no sideways scroll; popovers become bottom sheets on narrow screens.
 - **Announcements:** changes a script makes (results updated, a filter cleared) are announced through the page's live region.
+- **Personal parts are a signed-in user's only:** stars (☆ and ★), the Only starred switches and the Overview's Starred and Recently viewed panels show only in a signed-in user's session, never in an admin token's (JD-83 Q-04), and an address naming them is refused there. Each user's marks are their own: no other user, and no agent, sees them.
+- **Status icons are emoji with a name:** 🏗️ (being built) and 🗃️ (a multi-file document) are each `role="img"` with an `aria-label` and a `title` saying what they mean, so nothing is carried by the emoji alone.

@@ -3,12 +3,19 @@
 //! not part of a document, so no revision, history commit or search entry
 //! is written, and they are never shown to another user or to agents.
 
-use super::documents::{live_row, parse_id};
-use super::{Error, Store};
+use super::documents::{document_info, live_row, parse_id};
+use super::{DocumentInfo, Error, Store};
 use crate::db;
 
 /// The mark a user's star is.
 pub const STARRED: &str = "starred";
+
+/// The mark a document the user opened carries, its time when they last
+/// opened it (JD-88 REQ-03).
+pub const VIEWED: &str = "viewed";
+
+/// How many recently viewed documents a user keeps (JD-83 Q-03).
+pub const RECENT_VIEWS: u64 = 5;
 
 impl Store {
     /// Sets (`on`) or clears `mark` on the live document `id` for the user
@@ -43,6 +50,50 @@ impl Store {
         ids: &[String],
     ) -> Result<Vec<String>, Error> {
         Ok(db::marked_among(&self.conn, user_id, mark, ids)?)
+    }
+
+    /// Records that `user_id` opened the live document `id` now: it
+    /// becomes their most recently viewed, and only their
+    /// [`RECENT_VIEWS`] latest are kept. No revision, commit or audit row
+    /// is written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a bad ID, [`Error::NotFound`] and
+    /// [`Error::Archived`] for a document that is not live, and database
+    /// errors.
+    pub fn record_view(&self, user_id: &str, id: &str) -> Result<(), Error> {
+        let row = live_row(&self.conn, &parse_id(id)?)?;
+        db::record_latest(
+            &self.conn,
+            user_id,
+            &row.id,
+            VIEWED,
+            &self.now(),
+            RECENT_VIEWS,
+        )?;
+        Ok(())
+    }
+
+    /// The live documents `user_id` has put `mark` on, most recently
+    /// marked first, at most `limit`. Archived ones are left out (their
+    /// marks are kept for a restore).
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn marked_by(
+        &self,
+        user_id: &str,
+        mark: &str,
+        limit: u64,
+    ) -> Result<Vec<DocumentInfo>, Error> {
+        let mut docs = Vec::new();
+        for id in db::marked_by(&self.conn, user_id, mark, limit)? {
+            let row = live_row(&self.conn, &parse_id(&id)?)?;
+            docs.push(document_info(&self.conn, &row)?);
+        }
+        Ok(docs)
     }
 
     /// Whether `user_id` has put `mark` on the document `id`, archived or
