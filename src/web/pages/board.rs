@@ -155,6 +155,8 @@ struct Card {
     building: Option<Building>,
     /// The key of the row the card sits in.
     row: String,
+    /// A multi-file document: 🗃️ beside its ID (JD-88 REQ-07).
+    multifile: bool,
 }
 
 /// `GET /admin/board`: `project`, `type` and `status` (any number each;
@@ -539,6 +541,7 @@ fn card(
         attention,
         building,
         row,
+        multifile: d.multifile,
     }
 }
 

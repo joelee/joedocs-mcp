@@ -8246,3 +8246,37 @@ async fn the_documents_page_filters_to_the_users_stars() -> TestResult<()> {
     assert_eq!(refused.status, 400, "{}", refused.body);
     server.stop().await
 }
+
+/// The part of `body` from `start` to the next `end`, or "" when `start`
+/// is missing.
+fn segment<'a>(body: &'a str, start: &str, end: &str) -> &'a str {
+    body.find(start).map_or("", |at| {
+        let rest = &body[at..];
+        &rest[..rest.find(end).unwrap_or(rest.len())]
+    })
+}
+
+#[tokio::test]
+async fn a_multi_file_document_is_marked_beside_its_id() -> TestResult<()> {
+    let server = start_full(|_| {}, structure_fixture).await?;
+    let cookie = server.login().await?;
+    let mark = "role=\"img\" aria-label=\"Multi-file document\"";
+    // The Board's cards (JD-88 REQ-07): JD-3 is multi-file, JD-1 is not.
+    let board = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(board.status, 200, "{}", board.body);
+    let multi = segment(&board.body, "id=\"card-JD-3\"", "</article>");
+    let single = segment(&board.body, "id=\"card-JD-1\"", "</article>");
+    assert!(!multi.is_empty() && !single.is_empty(), "{}", board.body);
+    assert!(multi.contains(mark), "{multi}");
+    assert!(multi.contains("&#128451;&#65039;"), "{multi}");
+    assert!(!single.contains(mark), "{single}");
+    // The Documents rows.
+    let list = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(list.status, 200, "{}", list.body);
+    let multi = segment(&list.body, "<code>JD-3</code>", "</tr>");
+    let single = segment(&list.body, "<code>JD-1</code>", "</tr>");
+    assert!(!multi.is_empty() && !single.is_empty(), "{}", list.body);
+    assert!(multi.contains(mark), "{multi}");
+    assert!(!single.contains(mark), "{single}");
+    server.stop().await
+}
