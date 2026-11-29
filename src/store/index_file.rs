@@ -104,18 +104,35 @@ pub(super) fn retire_all(conn: &Connection, home: &Path) {
     }
 }
 
+/// The temporary file the notice is written to in `dir`: a dot name, so
+/// `check` and Obsidian skip it if a crash leaves it, with this process's
+/// ID, as `backup` names its own (JD-84 amendment 01).
+pub(super) fn temp_name(dir: &Path) -> std::path::PathBuf {
+    dir.join(format!(".{FILE_NAME}.{}.tmp", std::process::id()))
+}
+
 /// Writes [`RETIRED`] to `path` through a temporary file renamed into
-/// place.
+/// place. The temporary file is created new, so a file or link already at
+/// its name is never opened or removed; on failure only the file made here
+/// is removed.
 fn write_retired(path: &Path) -> Result<(), Error> {
+    use std::io::Write as _;
     let dir = path.parent().unwrap_or(path);
-    // A dot name, so `check` and Obsidian skip it if a crash leaves it.
-    let temp = dir.join(format!(".{FILE_NAME}.tmp"));
-    fs::write(&temp, RETIRED).map_err(Error::io("write", &temp))?;
-    if let Err(error) = fs::rename(&temp, path) {
+    let temp = temp_name(dir);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(Error::io("write", &temp))?;
+    let written = file
+        .write_all(RETIRED.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(Error::io("write", &temp))
+        .and_then(|()| fs::rename(&temp, path).map_err(Error::io("write", path)));
+    if written.is_err() {
         let _ = fs::remove_file(&temp);
-        return Err(Error::io("write", path)(error));
     }
-    Ok(())
+    written
 }
 
 impl Store {

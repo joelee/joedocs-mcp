@@ -1432,16 +1432,56 @@ fn captured_logs(f: impl FnOnce()) -> String {
 #[cfg(unix)]
 #[test]
 fn a_failed_notice_write_warns() {
-    use std::os::unix::fs::PermissionsExt as _;
+    // The temporary file cannot be made: a directory is at its name. No
+    // permission change, so this holds when the tests run as root too.
     let fx = fixture();
     let dir = fx.paths.home.join("joedocs");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("INDEX.md"), "old\n").unwrap();
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let temp = index_file::temp_name(&dir);
+    fs::create_dir(&temp).unwrap();
     let logs = captured_logs(|| fx.store.retire_index_files());
-    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(logs.contains("WARN"), "{logs}");
     assert!(logs.contains("joedocs/INDEX.md"), "{logs}");
+    assert_eq!(fs::read_to_string(dir.join("INDEX.md")).unwrap(), "old\n");
+    assert!(temp.is_dir(), "what was there is left alone");
+}
+
+#[test]
+fn the_notice_never_writes_through_a_file_or_link_beside_it() {
+    let fx = fixture();
+    let dir = fx.paths.home.join("joedocs");
+    fs::create_dir_all(&dir).unwrap();
+    let index = dir.join("INDEX.md");
+    // The name 0.6.0's first build wrote to: a file, then a link to a file
+    // outside the folder.
+    let old_temp = dir.join(".INDEX.md.tmp");
+    let outside = fx.paths.home.join("outside.txt");
+    fs::write(&outside, "outside\n").unwrap();
+
+    fs::write(&index, "old\n").unwrap();
+    fs::write(&old_temp, "mine\n").unwrap();
+    fx.store.retire_index_files();
+    assert_eq!(fs::read_to_string(&index).unwrap(), index_file::RETIRED);
+    assert_eq!(fs::read_to_string(&old_temp).unwrap(), "mine\n");
+
+    fs::remove_file(&old_temp).unwrap();
+    std::os::unix::fs::symlink(&outside, &old_temp).unwrap();
+    fs::write(&index, "old\n").unwrap();
+    fx.store.retire_index_files();
+    assert_eq!(fs::read_to_string(&index).unwrap(), index_file::RETIRED);
+    assert!(
+        fs::symlink_metadata(&old_temp)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(&old_temp).unwrap(), outside);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "outside\n");
+    assert!(
+        !index_file::temp_name(&dir).exists(),
+        "no temporary file left"
+    );
 }
 
 #[test]
