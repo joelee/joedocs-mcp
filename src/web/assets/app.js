@@ -197,7 +197,11 @@
   // view" (Board) and "Reset filters" (Documents) forget the view. A view
   // is remembered only from a page with its filter form (`form`), so an
   // error page at the same address, such as a 400 refusal, leaves the
-  // remembered view alone (JD-74).
+  // remembered view alone (JD-74). A view's `personal` keys belong to a
+  // signed-in user (Documents' "Only starred", JD-84): they are saved only
+  // from a form that has their control, and a menu link restores them only
+  // when it is marked `data-stars`, so an admin token's session sharing the
+  // browser is never led to an address it would be refused.
   const VIEWS = {
     board: {
       path: "/admin/board",
@@ -207,7 +211,8 @@
     documents: {
       path: "/admin/documents",
       form: "#documents-filters",
-      keys: ["project", "type", "status", "filters", "sort", "dir", "limit"],
+      keys: ["project", "type", "status", "filters", "starred", "sort", "dir", "limit"],
+      personal: ["starred"],
     },
   };
   const viewKey = (view) => `joedocs-${view}-view`;
@@ -221,7 +226,9 @@
   // The view's own keys of a query string, without empty values, copied
   // as written: a comma-separated list (`status=draft,done`, JD-71) keeps
   // its commas, which the server splits before decoding.
-  const viewQuery = (view, search) => {
+  // Without `personal`, the view's personal keys are left out too.
+  const viewQuery = (view, search, personal = true) => {
+    const skip = personal ? [] : VIEWS[view].personal || [];
     const out = [];
     for (const pair of search.replace(/^\?/, "").split("&")) {
       const at = pair.indexOf("=");
@@ -234,7 +241,7 @@
       } catch {
         continue;
       }
-      if (VIEWS[view].keys.includes(key)) {
+      if (VIEWS[view].keys.includes(key) && !skip.includes(key)) {
         out.push(pair);
       }
     }
@@ -294,11 +301,16 @@
       form.requestSubmit();
     }
   });
+  // Whether this page's filter form for `view` has its personal controls.
+  const personalHere = (view) => {
+    const { form, personal = [] } = VIEWS[view];
+    return personal.every((key) => document.querySelector(`${form} [name="${key}"]`));
+  };
   const rememberLinks = () => {
     for (const link of document.querySelectorAll("a[data-remember]")) {
       const view = VIEWS[link.dataset.remember];
       if (view) {
-        const query = storedView(link.dataset.remember);
+        const query = viewQuery(link.dataset.remember, storedView(link.dataset.remember), link.hasAttribute("data-stars"));
         link.href = query ? `${view.path}?${query}` : view.path;
       }
     }
@@ -318,7 +330,7 @@
   // A view's own page opened with a view in its address remembers it.
   for (const [view, { path, form }] of Object.entries(VIEWS)) {
     const own = location.pathname === path && document.querySelector(form);
-    const query = own ? viewQuery(view, location.search) : "";
+    const query = own ? viewQuery(view, location.search, personalHere(view)) : "";
     if (query) {
       saveView(view, query);
     }
@@ -939,7 +951,7 @@
         form.joedocsFilters?.refresh();
       }
       if (form instanceof HTMLFormElement && form.joedocsFilters) {
-        saveView("documents", viewQuery("documents", filterAddress(form)));
+        saveView("documents", viewQuery("documents", filterAddress(form), personalHere("documents")));
       }
     }
     drawDiagrams(region);

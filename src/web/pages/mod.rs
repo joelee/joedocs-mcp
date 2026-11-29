@@ -121,6 +121,9 @@ pub(crate) struct NavItem {
     pub(crate) current: bool,
     /// The remembered view the link leads back to (`data-remember`).
     pub(crate) remember: Option<&'static str>,
+    /// The Documents link of a session with stars (`data-stars`): only then
+    /// does the remembered view keep "Only starred" (JD-84 amendment 01).
+    pub(crate) stars: bool,
 }
 
 /// What the layout around every signed-in page shows: the session menu,
@@ -148,6 +151,7 @@ impl<'a> Chrome<'a> {
                     label: s.label(),
                     current: *s == section,
                     remember: s.remembers(),
+                    stars: *s == Section::Documents && session.admin.user().is_some(),
                 })
                 .collect(),
         }

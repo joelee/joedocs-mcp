@@ -7645,12 +7645,19 @@ async fn documents_have_the_boards_filters_bar_and_view_menu() -> TestResult<()>
 /// The web fixture's documents, and users `alice` and `bob`; returns their
 /// one-time passwords.
 async fn start_with_two_users() -> TestResult<(Server, String, String)> {
+    start_with_two_users_on(fixture).await
+}
+
+/// As [`start_with_two_users`], on a store `fill` sets up.
+async fn start_with_two_users_on(
+    fill: fn(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String, String)> {
     let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(
         |_| {},
         move |store| {
-            fixture(store)?;
+            fill(store)?;
             for name in ["alice", "bob"] {
                 let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
                 let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
@@ -7788,6 +7795,67 @@ async fn a_user_stars_a_document_privately() -> TestResult<()> {
         .map(|(_, _, outcome)| outcome.as_str())
         .collect();
     assert_eq!(stars, ["forbidden", "not_found"], "{rows:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn bad_starred_addresses_are_refused_on_every_library() -> TestResult<()> {
+    // An empty library, then the populated one: the same refusals
+    // (JD-84 amendment 01, D-A03).
+    let (empty, alice_initial, _) = start_with_two_users_on(|_| Ok(())).await?;
+    let (alice, _, _) = signed_in_as(&empty, "alice", &alice_initial).await?;
+    let token = empty.login().await?;
+    for (address, cookie) in [
+        ("/admin/documents?starred=1", &token),
+        ("/admin/documents?starred=", &token),
+        ("/admin/documents?starred=2", &alice),
+        ("/admin/documents?starred=", &alice),
+    ] {
+        let reply = empty.get(address, Some(cookie)).await?;
+        assert_eq!(reply.status, 400, "{address}: {}", reply.body);
+    }
+    let fine = empty
+        .get("/admin/documents?starred=1", Some(&alice))
+        .await?;
+    assert_eq!(fine.status, 200, "{}", fine.body);
+    empty.stop().await?;
+
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let token = server.login().await?;
+    for cookie in [&alice, &token] {
+        let reply = server
+            .get("/admin/documents?starred=", Some(cookie))
+            .await?;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        // Other keys still read an empty value as no filter.
+        let reply = server
+            .get("/admin/documents?project=&sort=", Some(cookie))
+            .await?;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+    }
+    let fine = server
+        .get("/admin/documents?starred=1", Some(&alice))
+        .await?;
+    assert_eq!(fine.status, 200, "{}", fine.body);
+    // The Documents menu link says whether the session has stars, so the
+    // script restores a remembered "Only starred" only where it is allowed.
+    let board = server.get("/admin/board", Some(&alice)).await?;
+    assert!(
+        board
+            .body
+            .contains("href=\"/admin/documents\" data-remember=\"documents\" data-stars>"),
+        "{}",
+        board.body
+    );
+    let board = server.get("/admin/board", Some(&token)).await?;
+    assert!(
+        board
+            .body
+            .contains("href=\"/admin/documents\" data-remember=\"documents\">"),
+        "{}",
+        board.body
+    );
     server.stop().await
 }
 

@@ -415,13 +415,14 @@ pub(crate) fn list(
     session: &Session,
 ) -> Result<Response, WebError> {
     let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
-    if projects.is_empty() {
-        return Ok(empty(session));
-    }
     let settings = store.settings();
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     let user = session.admin.user();
+    // Checked first, so an empty library refuses what a full one does.
     check_address(request, &names, settings, user.is_some())?;
+    if projects.is_empty() {
+        return Ok(empty(session));
+    }
     let order = Order::parse(request.query("sort"), request.query("dir"))?;
     let filters = Filters {
         projects: filters::named(request, "project", &names),
@@ -520,7 +521,7 @@ fn check_address(
     signed_in: bool,
 ) -> Result<(), WebError> {
     let starred: &[&str] = if signed_in { &["1"] } else { &[] };
-    let unknown = filters::unknown_values(
+    let mut unknown = filters::unknown_values(
         request,
         &[
             ("project", names),
@@ -529,6 +530,11 @@ fn check_address(
         ],
         &[("starred", starred)],
     );
+    // `starred` names its one value exactly: present but empty is refused
+    // too (JD-84 amendment 01, D-A03). Other keys read empty as no filter.
+    if request.query("starred") == Some("") {
+        unknown.push("starred: (empty)".to_owned());
+    }
     if unknown.is_empty() {
         return Ok(());
     }
