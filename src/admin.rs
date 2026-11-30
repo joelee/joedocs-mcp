@@ -896,6 +896,24 @@ pub(crate) fn report_check(
             writeln!(out, "  {path}")?;
         }
     }
+    if !report.project_files.is_empty() {
+        writeln!(
+            out,
+            "Project files (AGENTS.md, ABOUT.md) that are missing, differ from the history or were not written through JoeDocs (writes to them are refused):"
+        )?;
+        for problem in &report.project_files {
+            writeln!(out, "  {problem}")?;
+        }
+        writeln!(
+            out,
+            "  To discard a change, restore the committed file:\n    \
+             git --git-dir '{}' --work-tree '{}' restore --source=HEAD -- '<path>'\n  \
+             and move a file that was never committed out of the vault. \
+             To keep it, copy the file aside, restore it, then send the content with update_project.",
+            paths.git_dir().display(),
+            paths.home.display()
+        )?;
+    }
     if !report.unknown_history.is_empty() {
         writeln!(
             out,

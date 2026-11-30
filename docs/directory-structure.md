@@ -137,6 +137,7 @@
 │       ├── summary.rs      Counts and state for joedocs status
 │       ├── check.rs        Drift report for joedocs check
 │       ├── index_file.rs   INDEX.md, no longer maintained: retires the files left in a vault
+│       ├── project_files.rs A project's own AGENTS.md and ABOUT.md: their revisions from the history, writes and checks (JD-89)
 │       ├── registry.rs     Projects and API keys
 │       ├── search.rs       Store::search
 │       ├── reindex.rs      Rebuilding the index from the history

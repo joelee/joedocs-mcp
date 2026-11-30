@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+use super::project_files::is_project_file;
 use super::reindex::{drifted, newer_history};
 use super::{Error, Store, index_file};
 use crate::db;
@@ -23,6 +24,10 @@ pub struct CheckReport {
     /// version does not know), as `<commit>: <why>`; `reindex` refuses
     /// them (JD-84 REQ-02).
     pub unknown_history: Vec<String>,
+    /// Problems with projects' own files (`AGENTS.md`, `ABOUT.md`): missing,
+    /// differing from the history, never committed, or a revision out of
+    /// sequence, as `<path>: <why>` (JD-89).
+    pub project_files: Vec<String>,
 }
 
 impl CheckReport {
@@ -33,6 +38,7 @@ impl CheckReport {
             + self.drifted.len()
             + self.unknown_files.len()
             + self.unknown_history.len()
+            + self.project_files.len()
     }
 }
 
@@ -75,9 +81,14 @@ impl Store {
             drifted,
             unknown_files: files
                 .into_iter()
-                .filter(|f| !known.contains(f) && !is_index_file(f, &projects))
+                .filter(|f| {
+                    !known.contains(f)
+                        && !is_index_file(f, &projects)
+                        && !is_project_file(f, &projects)
+                })
                 .collect(),
             unknown_history,
+            project_files: self.project_file_problems()?,
         })
     }
 }

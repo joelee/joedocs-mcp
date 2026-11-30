@@ -994,6 +994,51 @@ fn index_files_are_retired_and_the_old_key_warns() {
 }
 
 #[test]
+fn check_reports_project_files_that_differ_from_the_history() {
+    use joedocs::store::{Actor, ProjectFile, ProjectWrite};
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    store
+        .write_project_file(
+            &Actor::new("laptop", "test"),
+            &ProjectWrite {
+                project: "joedocs",
+                file: ProjectFile::Agents,
+                content: "Rules\n",
+                expected_revision: 0,
+                summary: None,
+            },
+        )
+        .unwrap();
+    drop(store);
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+
+    std::fs::write(vault(root.path()).join("joedocs/AGENTS.md"), "Edited\n").unwrap();
+    std::fs::write(vault(root.path()).join("joedocs/ABOUT.md"), "By hand\n").unwrap();
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Project files (AGENTS.md, ABOUT.md) that are missing, differ from the history or were not written through JoeDocs",
+        ))
+        .stdout(predicate::str::contains(
+            "  joedocs/ABOUT.md: not written through JoeDocs (not in the history)\n  joedocs/AGENTS.md: differs from the history\n",
+        ))
+        .stdout(predicate::str::contains("send the content with update_project"))
+        .stdout(predicate::str::contains("belong to no document").not());
+}
+
+#[test]
 fn check_and_status_report_configuration_warnings() {
     let root = TempDir::new().unwrap();
     cmd(root.path()).arg("init").assert().success();
