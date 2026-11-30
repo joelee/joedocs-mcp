@@ -137,6 +137,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "edit_document",
             "get_document",
             "get_document_history",
+            "get_project",
             "list_document_files",
             "list_documents",
             "list_projects",
@@ -147,6 +148,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "restore_document_version",
             "search_documents",
             "update_document",
+            "update_project",
             "write_document_files",
         ]
     );
@@ -161,6 +163,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "diff_document",
             "get_document",
             "get_document_history",
+            "get_project",
             "list_document_files",
             "list_documents",
             "list_projects",
@@ -258,7 +261,7 @@ async fn every_tool_round_trips() {
     let projects = ok(&client, "list_projects", json!({})).await.unwrap();
     assert_eq!(
         projects["projects"],
-        json!([{"name": "joedocs", "key": "JD", "title": "JoeDocs", "permission": "write", "documents": 0}])
+        json!([{"name": "joedocs", "key": "JD", "title": "JoeDocs", "permission": "write", "documents": 0, "revision": 0}])
     );
     assert_eq!(projects["default_type"], "home");
 
@@ -1187,6 +1190,183 @@ async fn grants_limit_what_a_key_can_see_and_change() {
     assert!(
         audit.contains(&"archive_document SC-1 not_found".to_owned()),
         "{audit:?}"
+    );
+    server.stop().await.unwrap();
+}
+
+/// `update_project` with these arguments.
+fn project_write(file: &str, content: &str, expected: u64) -> Value {
+    json!({"project": "joedocs", "file": file, "content": content, "expected_revision": expected})
+}
+
+/// The writes of [`project_files_round_trip`]: revisions 1 and 2, and a
+/// stale write between them.
+async fn project_writes(writer: &Client) -> TestResult<()> {
+    let projects = ok(writer, "list_projects", json!({})).await?;
+    assert_eq!(projects["projects"][0]["revision"], 0);
+    let empty = ok(writer, "get_project", json!({"project": "joedocs"})).await?;
+    assert_eq!(
+        empty,
+        json!({"name": "joedocs", "key": "JD", "title": "JoeDocs", "permission": "write",
+               "documents": 0, "revision": 0})
+    );
+    let first = ok(
+        writer,
+        "update_project",
+        project_write("AGENTS", "# Rules\n", 0),
+    )
+    .await?;
+    assert_eq!(
+        first,
+        json!({"project": "joedocs", "file": "AGENTS", "revision": 1,
+               "updated": "2026-10-26T07:33:20Z"})
+    );
+    let stale = error(
+        writer,
+        "update_project",
+        project_write("ABOUT", "About\n", 0),
+    )
+    .await?;
+    assert_eq!(
+        (
+            &stale["code"],
+            &stale["project"],
+            &stale["current_revision"]
+        ),
+        (&json!("conflict"), &json!("joedocs"), &json!(1))
+    );
+    let mut about = project_write("ABOUT", "About\n", 1);
+    about["summary"] = json!("Say who we are");
+    ok(writer, "update_project", about).await?;
+    Ok(())
+}
+
+/// The reads of [`project_files_round_trip`], by a read-only key.
+async fn project_reads(reader: &Client) -> TestResult<()> {
+    let latest = ok(reader, "get_project", json!({"project": "joedocs"})).await?;
+    assert_eq!(latest["permission"], "read");
+    assert_eq!(latest["revision"], 2);
+    assert_eq!(latest["agents_md"], "# Rules\n");
+    assert_eq!(latest["about_md"], "About\n");
+    assert_eq!(latest["updated_by"], "laptop");
+    assert_eq!(latest["updated"], "2026-10-26T07:33:20Z");
+    let earlier = ok(
+        reader,
+        "get_project",
+        json!({"project": "joedocs", "version": 1}),
+    )
+    .await?;
+    assert_eq!(earlier["revision"], 1);
+    assert_eq!(earlier["agents_md"], "# Rules\n");
+    assert!(earlier.get("about_md").is_none(), "{earlier}");
+    let past = error(
+        reader,
+        "get_project",
+        json!({"project": "joedocs", "version": 3}),
+    )
+    .await?;
+    assert_eq!(
+        (&past["code"], &past["field"]),
+        (&json!("invalid_argument"), &json!("version"))
+    );
+    let projects = ok(reader, "list_projects", json!({})).await?;
+    assert_eq!(projects["projects"][0]["revision"], 2);
+    Ok(())
+}
+
+/// The refusals of [`project_files_round_trip`], each audited.
+async fn project_refusals(writer: &Client, reader: &Client, root: &Path) -> TestResult<()> {
+    for (args, code, field) in [
+        (
+            project_write("README", "x", 2),
+            "invalid_argument",
+            Some("file"),
+        ),
+        (
+            project_write("AGENTS", "", 2),
+            "invalid_argument",
+            Some("content"),
+        ),
+        (
+            project_write("AGENTS", "# Rules\n", 2),
+            "invalid_argument",
+            Some("content"),
+        ),
+        (
+            project_write("AGENTS", &"x".repeat(1_048_577), 2),
+            "too_large",
+            None,
+        ),
+    ] {
+        let refused = error(writer, "update_project", args).await?;
+        assert_eq!(refused["code"], code, "{refused}");
+        if let Some(field) = field {
+            assert_eq!(refused["field"], field, "{refused}");
+        }
+    }
+    let denied = error(
+        reader,
+        "update_project",
+        project_write("AGENTS", "New\n", 2),
+    )
+    .await?;
+    assert_eq!(denied["code"], "permission_denied");
+    for (tool, args) in [
+        ("get_project", json!({"project": "secret"})),
+        (
+            "update_project",
+            json!({"project": "secret", "file": "AGENTS", "content": "x", "expected_revision": 0}),
+        ),
+        ("get_project", json!({"project": "nowhere"})),
+    ] {
+        let hidden = error(writer, tool, args).await?;
+        assert_eq!(hidden["code"], "not_found", "{tool}");
+    }
+    std::fs::write(root.join("vault/joedocs/AGENTS.md"), "Edited\n")?;
+    let changed = error(
+        writer,
+        "update_project",
+        project_write("AGENTS", "New\n", 2),
+    )
+    .await?;
+    assert_eq!(
+        (&changed["code"], &changed["project"]),
+        (&json!("integrity"), &json!("joedocs"))
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_files_round_trip() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    let reader = server.client(&server.reader).await.unwrap();
+    project_writes(&writer).await.unwrap();
+    project_reads(&reader).await.unwrap();
+    project_refusals(&writer, &reader, &server.root)
+        .await
+        .unwrap();
+    writer.cancel().await.unwrap();
+    reader.cancel().await.unwrap();
+    let audit = audit_log(&server.root).unwrap();
+    let audited: Vec<&String> = audit
+        .iter()
+        .filter(|r| r.starts_with("update_project"))
+        .collect();
+    assert_eq!(
+        audited,
+        [
+            "update_project - ok",
+            "update_project - conflict",
+            "update_project - ok",
+            "update_project - invalid_argument",
+            "update_project - invalid_argument",
+            "update_project - invalid_argument",
+            "update_project - too_large",
+            "update_project - permission_denied",
+            "update_project - not_found",
+            "update_project - integrity",
+        ]
     );
     server.stop().await.unwrap();
 }
