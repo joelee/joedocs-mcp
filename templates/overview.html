@@ -5,6 +5,8 @@
   <p class="lede">JoeDocs {{ report.version }} on {{ report.host }}</p>
 </div>
 
+{% for notice in notices %}{% include "agents_notice.html" %}{% endfor %}
+
 <section class="cards" aria-label="Server state">
   <article class="card">
     <h2>Health</h2>
@@ -137,7 +139,7 @@
       <tbody>
         {% for project in report.store.projects %}
         <tr>
-          <td><a href="/admin/documents?project={{ project.name }}">{{ project.name }}</a></td>
+          <td><a href="/admin/projects/{{ project.name }}">{{ project.name }}</a></td>
           <td><code>{{ project.key }}</code></td>
           <td class="num">{{ project.live }}</td>
           <td class="num">{% if project.archived > 0 %}<a href="/admin/archive?project={{ project.name }}">{{ project.archived }}</a>{% else %}0{% endif %}</td>

@@ -30,8 +30,8 @@
       <p>The index is rebuilt from the history; documents and their history are not changed. Other requests wait until it finishes.</p>
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
       <div class="dialog-actions">
-        <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-        <button type="submit">Rebuild index</button>
+        <button type="button" class="secondary" commandfor="reindex-dialog" command="close">Cancel</button>
+        <button type="submit" autofocus>Rebuild index</button>
       </div>
     </form>
   </dialog>

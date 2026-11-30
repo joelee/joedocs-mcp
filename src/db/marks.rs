@@ -140,6 +140,26 @@ pub fn marked_by(
     ids.collect()
 }
 
+/// How many live documents of `project` `user_id` has put `mark` on.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn count_marked_in(
+    conn: &Connection,
+    user_id: &str,
+    mark: &str,
+    project: &str,
+) -> rusqlite::Result<u64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM user_marks m JOIN documents d ON d.id = m.document_id
+             JOIN projects p ON p.id = d.project_id
+             WHERE m.user_id = ?1 AND m.mark = ?2 AND d.archived_at IS NULL AND p.name = ?3",
+        params![user_id, mark, project],
+        |row| row.get(0),
+    )
+}
+
 /// Clears every mark of `user_id`, as removing the user does.
 ///
 /// # Errors

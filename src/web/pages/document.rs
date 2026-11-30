@@ -325,6 +325,22 @@ fn fetch(
     .map_err(|e| refused(&e))
 }
 
+/// One of `project`'s own files (`AGENTS.md`, `ABOUT.md`) rendered as a
+/// document body is, its wiki links resolved in the project (JD-89 REQ-06).
+pub(crate) fn render_project_file(
+    store: &Store,
+    state: &WebState,
+    project: &str,
+    markdown: &str,
+) -> markdown::Rendered {
+    let resolver = StoreResolver {
+        store,
+        project,
+        folder: None,
+    };
+    render_body(store, state, markdown, &resolver)
+}
+
 /// `markdown` rendered, with its `PlantUML` sources saved for the image
 /// cache when the server draws them.
 fn render_body(
@@ -401,7 +417,7 @@ pub(crate) fn print(
 
 /// `response` with the policy a page that loads Pele needs: the usual one
 /// plus `style-src-attr 'unsafe-inline'` (Pele styles the SVG it draws).
-fn with_pele_policy(mut response: Response, state: &WebState) -> Response {
+pub(crate) fn with_pele_policy(mut response: Response, state: &WebState) -> Response {
     let policy = format!(
         "{}{}",
         state.csp.to_str().unwrap_or("default-src 'none'"),

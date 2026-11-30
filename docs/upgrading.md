@@ -66,6 +66,7 @@ For a system unit, run `tar` with `sudo` so it can read the service account's fi
 | Install | Upgrade |
 | --- | --- |
 | `cargo install`, systemd user unit | `cargo install joedocs --locked` |
+| `cargo binstall` (0.5.7 or later), systemd user unit | `cargo binstall joedocs --disable-strategies compile`: the release archive into `~/.cargo/bin`, where `cargo install` puts it, so the unit needs nothing (Linux x86_64 and aarch64, Apple silicon Macs; `--disable-strategies compile` makes it stop rather than build from source when no archive fits). Moving from `cargo install` works the same way. cargo-binstall itself installs with `cargo install cargo-binstall --locked`, whose newest release needs Rust 1.100; on Rust 1.99 use `cargo install cargo-binstall --version 1.27.0 --locked` |
 | Prebuilt binary (0.4.3 or later) | Download and check the new archive as in the [install guide](deployment.md#1-install), then install it over the old file (`install -m 0755 joedocs <the old path>`). Rerun `joedocs systemd install` only if the path changed, for example when moving from `~/.cargo/bin` to `~/.local/bin`. |
 | `cargo install`, systemd system unit | `sudo cargo install joedocs --locked --root /usr/local` (or wherever the unit's `ExecStart` points) |
 | Homebrew | `brew update && brew upgrade joedocs` |
@@ -104,6 +105,13 @@ If the upgrade added a migration (see the notes), the old version refuses the da
 Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
+
+### 0.6.1 to 0.6.2
+
+- **No migration:** the database stays at version 9, and a project's own files (`AGENTS.md`, `ABOUT.md`) live in the vault and its history, so going back to 0.6.1 needs only the older binary (no backup restore). 0.6.1 does not know the files: its `joedocs check` lists them as unknown files and exits `1` while they are there, its `reindex` skips their commits, and nothing else changes. 0.6.2 uses them again when you upgrade.
+- **MCP:** two new tools, `get_project` and `update_project`, and `list_projects` gives each project's `revision`. Clients that list tools see them after reconnecting.
+- **Reinstall the agent skills** from `docs/skills` (or update the plugin), so they read and follow each project's `AGENTS.md`, and to get `joedocs-idea-critic`.
+- **The web interface:** a Project page for each project, which project names now open (also from a document's breadcrumb, which used to open the project's document list); the `AGENTS.md` notice on the Board, the Overview and the Project page; in every dialog, Enter now carries out its action instead of cancelling.
 
 ### 0.6.0 to 0.6.1
 

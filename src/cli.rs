@@ -436,6 +436,9 @@ impl Command {
             Self::Project {
                 command: ProjectCommand::List,
             } => "project list",
+            Self::Project {
+                command: ProjectCommand::Title { .. },
+            } => "project title",
             Self::Key {
                 command: KeyCommand::Create { .. },
             } => "key create",
@@ -533,6 +536,13 @@ pub enum ProjectCommand {
     },
     /// List projects.
     List,
+    /// Change a project's title (its name and key never change).
+    Title {
+        /// Project name.
+        name: String,
+        /// The new title.
+        title: String,
+    },
 }
 
 /// `systemd` subcommands.

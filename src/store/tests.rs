@@ -15,6 +15,9 @@ use crate::history::{Commit, GitCli, Logged};
 #[path = "sign_in_tests.rs"]
 mod sign_in;
 
+#[path = "project_files_tests.rs"]
+mod project_files;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,
@@ -45,6 +48,9 @@ impl History for Flaky {
     }
     fn log(&self) -> Result<Vec<Logged>, HistoryError> {
         self.git.log()
+    }
+    fn log_paths(&self, paths: &[String]) -> Result<Vec<Logged>, HistoryError> {
+        self.git.log_paths(paths)
     }
     fn diff(
         &self,

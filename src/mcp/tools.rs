@@ -21,8 +21,9 @@ use super::{Caller, Shared, ToolError};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
 use crate::store::{
-    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, NewDocument, NewFile, Replacement,
-    RevisionInfo, SearchHit, SearchRequest, Sort, Store, Update, WriteFiles,
+    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, NewDocument, NewFile, ProjectFile,
+    ProjectWrite, Replacement, RevisionInfo, SearchHit, SearchRequest, Sort, Store, Update,
+    WriteFiles,
 };
 
 /// A tool's result. Tool signatures spell this out, because rmcp's macro
@@ -45,6 +46,9 @@ fenced code blocks are kept as written.
 get_document again, merge, and retry.
 - For small changes prefer edit_document (exact old/new replacements) or append_to_document \
 over resending the whole body with update_document.
+- get_project returns a project's AGENTS.md (instructions for agents) and ABOUT.md; \
+update_project changes one, with expected_revision (the project's revision; 0 before either \
+file exists). list_projects shows each project's revision, 0 when it has neither file.
 - get_document_history lists revisions; diff_document shows what changed between two, e.g. \
 since the revision you last read. restore_document_version brings back an earlier revision as \
 a new one.
@@ -375,6 +379,38 @@ pub struct GetDocumentParams {
     pub file: Option<String>,
 }
 
+/// Arguments of `get_project`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetProjectParams {
+    /// Project name, from `list_projects`.
+    pub project: String,
+    /// The project revision to read; omit for the latest.
+    #[serde(default)]
+    pub version: Option<u64>,
+}
+
+/// Arguments of `update_project`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateProjectParams {
+    /// Project name, from `list_projects`.
+    pub project: String,
+    /// The file to write: "AGENTS" (AGENTS.md, instructions for agents) or
+    /// "ABOUT" (ABOUT.md, about the project).
+    pub file: String,
+    /// The file's complete new Markdown content, stored exactly as given
+    /// (no front matter is added).
+    pub content: String,
+    /// The project revision you last read (from `get_project` or
+    /// `list_projects`), 0 before either file exists; the write is refused
+    /// if it is stale.
+    pub expected_revision: u64,
+    /// One-line description of the change, for the history.
+    #[serde(default)]
+    pub summary: Option<String>,
+}
+
 /// Arguments of `new_document_file`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -587,6 +623,53 @@ pub struct ProjectOut {
     pub permission: String,
     /// Number of live documents.
     pub documents: u64,
+    /// The revision of the project's own files (AGENTS.md, ABOUT.md), 0
+    /// before either exists; read them with `get_project`.
+    pub revision: u64,
+}
+
+/// Result of `get_project`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ProjectDetailsOut {
+    /// Project name.
+    pub name: String,
+    /// Document ID prefix.
+    pub key: String,
+    /// Title.
+    pub title: String,
+    /// "read" or "write".
+    pub permission: String,
+    /// Number of live documents.
+    pub documents: u64,
+    /// The project revision shown (the latest unless `version` was given).
+    pub revision: u64,
+    /// When that revision was written; absent at revision 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    /// The key that wrote it; absent at revision 0.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_by: Option<String>,
+    /// AGENTS.md at that revision: instructions for agents working on the
+    /// project. Absent when it did not exist then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_md: Option<String>,
+    /// ABOUT.md at that revision: about the project. Absent when it did not
+    /// exist then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub about_md: Option<String>,
+}
+
+/// Result of `update_project`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ProjectWrittenOut {
+    /// Project name.
+    pub project: String,
+    /// The file written: "AGENTS" or "ABOUT".
+    pub file: String,
+    /// The new project revision.
+    pub revision: u64,
+    /// When it was written.
+    pub updated: String,
 }
 
 /// Result of `list_projects`.
@@ -1066,6 +1149,12 @@ trait AuditId {
     fn audit_id(&self) -> Option<String>;
 }
 
+impl AuditId for ProjectWrittenOut {
+    fn audit_id(&self) -> Option<String> {
+        None
+    }
+}
+
 impl AuditId for ChangedOut {
     fn audit_id(&self) -> Option<String> {
         Some(self.document_id.clone())
@@ -1097,12 +1186,14 @@ impl JoeDocsServer {
     ) -> Result<Json<ProjectsOut>, CallToolResult> {
         let settings = self.shared.settings.clone();
         self.read(&ctx, move |store, caller| {
+            let revisions = store.project_revisions()?;
             let projects = store
                 .projects()?
                 .into_iter()
                 .filter_map(|p| {
                     caller.permission(&p.name).map(|permission| ProjectOut {
                         permission: permission.to_string(),
+                        revision: revisions.get(&p.name).copied().unwrap_or(0),
                         name: p.name,
                         key: p.key,
                         title: p.title,
@@ -1116,6 +1207,83 @@ impl JoeDocsServer {
                 statuses: settings.statuses,
                 default_type: settings.default_type,
                 default_status: settings.default_status,
+            })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read a project's details and its own files: AGENTS.md (instructions for agents working on the project, to follow) and ABOUT.md (about the project, background). A file that does not exist is left out. Pass version to read an earlier project revision.",
+        annotations(read_only_hint = true)
+    )]
+    async fn get_project(
+        &self,
+        Parameters(params): Parameters<GetProjectParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<ProjectDetailsOut>, CallToolResult> {
+        self.read(&ctx, move |store, caller| {
+            require_project(caller, &params.project, Permission::Read)?;
+            let permission = caller
+                .permission(&params.project)
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            let files = store.project_files(&params.project, params.version)?;
+            let (updated, updated_by) = files
+                .change
+                .map(|change| (change.at, change.author))
+                .unzip();
+            Ok(ProjectDetailsOut {
+                name: files.project.name,
+                key: files.project.key,
+                title: files.project.title,
+                permission,
+                documents: files.project.documents,
+                revision: files.revision,
+                updated,
+                updated_by,
+                agents_md: files.agents,
+                about_md: files.about,
+            })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Write one of a project's own files: AGENTS (AGENTS.md, instructions for agents) or ABOUT (ABOUT.md, about the project), with its complete new content. Needs the project revision you last read as expected_revision (0 before either file exists). Every change to AGENTS.md is shown to the project's users until one of them marks it reviewed.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn update_project(
+        &self,
+        Parameters(params): Parameters<UpdateProjectParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<ProjectWrittenOut>, CallToolResult> {
+        self.write(&ctx, "update_project", None, move |store, caller, actor| {
+            require_project(caller, &params.project, Permission::Write)?;
+            let file = ProjectFile::from_param(&params.file).ok_or_else(|| {
+                store::Error::invalid(
+                    "file",
+                    format!("\"{}\" must be AGENTS or ABOUT", params.file),
+                )
+            })?;
+            let written = store.write_project_file(
+                actor,
+                &ProjectWrite {
+                    project: &params.project,
+                    file,
+                    content: &params.content,
+                    expected_revision: params.expected_revision,
+                    summary: params.summary.as_deref(),
+                },
+            )?;
+            Ok(ProjectWrittenOut {
+                project: written.project,
+                file: written.file.param().to_owned(),
+                revision: written.revision,
+                updated: written.updated,
             })
         })
         .await

@@ -1,0 +1,32 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/admin/projects">Projects</a> / <a href="/admin/projects/{{ project }}">{{ project }}</a> / History</p>
+  <h1>{{ project_title }}</h1>
+  <p class="doc-meta"><span>{{ rows.len() }} {% if rows.len() == 1 %}revision{% else %}revisions{% endif %} of <code>AGENTS.md</code> and <code>ABOUT.md</code></span></p>
+</div>
+
+{% if rows.is_empty() %}
+<p class="empty">Neither file has been written yet.</p>
+{% else %}
+<div class="table-wrap">
+  <table class="history">
+    <thead>
+      <tr><th scope="col" class="num">Revision</th><th scope="col">When (UTC)</th><th scope="col">File</th><th scope="col">By</th><th scope="col">Summary</th><th scope="col">Changes</th></tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr data-revision="{{ row.revision }}">
+        <td class="num">{{ row.revision }}</td>
+        <td class="nowrap"><time datetime="{{ row.at }}">{{ row.at }}</time></td>
+        <td><code>{{ row.file }}</code></td>
+        <td>{{ row.author }} <span class="hint">{{ row.client }}</span></td>
+        <td>{{ row.summary }}</td>
+        <td><a href="{{ row.diff }}">Diff</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

@@ -225,7 +225,7 @@ pub(crate) fn diff(
 /// The lines of a unified diff, each with the class that marks it. Inside a
 /// hunk the line counts of its `@@` header say which lines are content, so
 /// a removed line that reads `-- x` is not taken for a `--- ` file header.
-fn classify(diff: &str) -> Vec<DiffLine> {
+pub(crate) fn classify(diff: &str) -> Vec<DiffLine> {
     let (mut old_left, mut new_left) = (0_u64, 0_u64);
     diff.lines()
         .map(|line| {

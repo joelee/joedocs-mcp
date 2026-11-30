@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="page-head doc-head">
-  <p class="crumbs"><a href="/admin/documents?project={{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a>{% if let Some(file) = file %} / {{ file }}{% endif %}</p>
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a>{% if let Some(file) = file %} / {{ file }}{% endif %}</p>
   <h1>{{ document.title }}</h1>
   <p class="doc-meta"><span>{{ total }} {% if total == 1 %}revision{% else %}revisions{% endif %}{% if file.is_some() %} changed this file{% endif %}</span></p>
 </div>
@@ -39,8 +39,8 @@
               <input type="hidden" name="file" value="{% if let Some(then) = row.file %}{{ then }}{% else %}{{ name }}{% endif %}">
               <input type="hidden" name="version" value="{{ row.revision }}">
               <div class="dialog-actions">
-                <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-                <button type="submit">Restore revision {{ row.revision }}</button>
+                <button type="button" class="secondary" commandfor="restore-{{ row.revision }}" command="close">Cancel</button>
+                <button type="submit" autofocus>Restore revision {{ row.revision }}</button>
               </div>
             </form>
           </dialog>{% else %}<span class="hint">latest</span>{% endif %}</td>{% endif %}

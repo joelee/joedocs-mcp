@@ -111,7 +111,7 @@
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it), and vendor/ (htmx, Pele and their licences)
 │   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML (tests in markdown_tests.rs)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
-│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects, keys, users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents
+│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys, users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
 │   │   ├── query.rs        Query grammar and FTS5 expressions
@@ -137,6 +137,7 @@
 │       ├── summary.rs      Counts and state for joedocs status
 │       ├── check.rs        Drift report for joedocs check
 │       ├── index_file.rs   INDEX.md, no longer maintained: retires the files left in a vault
+│       ├── project_files.rs A project's own AGENTS.md and ABOUT.md: their revisions from the history, writes and checks (JD-89)
 │       ├── registry.rs     Projects and API keys
 │       ├── search.rs       Store::search
 │       ├── reindex.rs      Rebuilding the index from the history

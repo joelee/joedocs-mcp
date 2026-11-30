@@ -922,6 +922,70 @@ async fn the_ungrant_route_needs_a_list_of_projects() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn the_title_route_changes_a_projects_title() -> TestResult<()> {
+    let server = start(true).await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let added = server
+        .send(
+            "POST",
+            "/admin/v1/projects",
+            &auth,
+            r#"{"name":"p","key":"P"}"#,
+        )
+        .await?;
+    assert_eq!(added.status, 200, "{:?}", added.json);
+    let changed = server
+        .send(
+            "POST",
+            "/admin/v1/projects/p/title",
+            &auth,
+            r#"{"title":"Pea"}"#,
+        )
+        .await?;
+    assert_eq!(changed.status, 200, "{:?}", changed.json);
+    assert_eq!(
+        changed.json["output"],
+        "Changed the title of project p to: Pea\n"
+    );
+    for (path, body, status) in [
+        ("/admin/v1/projects/p/title", "", 400),
+        ("/admin/v1/projects/p/title", r#"{"title":""}"#, 400),
+        ("/admin/v1/projects/p/title", r#"{"title":1}"#, 400),
+        ("/admin/v1/projects/nowhere/title", r#"{"title":"X"}"#, 404),
+    ] {
+        let refused = server.send("POST", path, &auth, body).await?;
+        assert_eq!(refused.status, status, "{path} {body}: {:?}", refused.json);
+    }
+    let listed = server.send("GET", "/admin/v1/projects", &auth, "").await?;
+    assert!(
+        listed.json["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Pea"),
+        "{:?}",
+        listed.json
+    );
+    let audit = server.audit()?;
+    let outcomes: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool == "admin:projects.title")
+        .map(|(_, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            "ok",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "not_found"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
 async fn empty_query_values_are_values_not_omissions() -> TestResult<()> {
     let server = start(true).await?;
     let session = server.login().await?;

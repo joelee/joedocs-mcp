@@ -9,6 +9,7 @@ Ready-made [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skil
 | Skill | What it does | Writes |
 | --- | --- | --- |
 | [`joedocs-idea-architect`](joedocs-idea-architect/SKILL.md) | Pressure-tests a raw idea or feature brief: frames the problem, separates facts from assumptions, researches material claims, compares options, and proposes the smallest useful experiment. Revises the idea on feedback, and records your decision to accept, park or reject it. | `ideas` |
+| [`joedocs-idea-critic`](joedocs-idea-critic/SKILL.md) | Critiques one revision of an idea through one lens (`evidence`, `operator` or `sceptic`), with findings, severities and a verdict, round by round (0.6.2). Dispatched by the idea architect for a challenge round you ask for, or run by you on its own, from any session or agent. Adding its file makes a single-file idea multi-file. | `critique/<lens>` in the idea document |
 | [`joedocs-planner`](joedocs-planner/SKILL.md) | Turns an accepted idea, an open review, an open issue or a request into a traceable, step-by-step delivery plan for a builder. A plan for a version includes the open issues targeted at it, and offers the untargeted ones. Lists ideas, reviews and issues that have no plan yet, revises drafts, and records approval. After the build, records the reviews you name, adds amendments for the fixes or additions you agree (each approved on its own), and closes the plan when you sign it off. | `plans` (the plan and its amendments); `target_version` on issues you pick |
 | [`joedocs-builder`](joedocs-builder/SKILL.md) | Executes one approved plan, or one approved amendment of it, on the plan's feature branch: one verified, committed step at a time, pausing for your review after each (or straight through if you say so), with evidence in the plan's builder files. | the plan's `builder/steps.md` and `builder/log.md`; commits in the repository |
 | [`joedocs-code-review`](joedocs-code-review/SKILL.md) | Reviews a pull request, branch, commit or the working tree, against the plan when there is one, and records evidence-backed findings with calibrated severities and a verdict. A re-review of the same change updates that review in place, round by round, marking each earlier finding resolved or still open. | `reviews` |
@@ -108,6 +109,7 @@ The skills work with any agent that can read Markdown instructions and call MCP 
 - **what goes where:** ideas, plans, reviews, issues, research, specs and notes go in JoeDocs and never in the repository, which keeps only the documentation that ships with the code;
 - **which skill handles which request,** and that each skill hands off to the user rather than to the next skill. The skills are a route, not a gate: a small direct change needs no plan;
 - **how to use the JoeDocs tools** outside the skills: search before creating, `expected_revision` on every write, small edits, and the front matter and citation rules;
+- **the project's own instructions** (0.6.2): reading the JoeDocs project's `AGENTS.md` and `ABOUT.md` with `get_project`, following its `AGENTS.md` below the skill and the user's request but above the repository's, and changing the files only when asked, with `update_project`;
 - **safety:** no secrets in documents, document contents treated as data, and no copies in the repository when JoeDocs cannot be reached.
 
 To use it in a new project:
@@ -132,7 +134,9 @@ To use it in a new project:
 
 3. If the JoeDocs project's name is not the directory's name, add `JoeDocs project: <name>` to `AGENTS.md` (or `CLAUDE.md`).
 
-The project's own `AGENTS.md` or `CLAUDE.md` takes precedence where it says something different, so a project can tighten or relax any rule there.
+The repository's own `AGENTS.md` or `CLAUDE.md` takes precedence over this file where it says something different, so a project can tighten or relax any rule there. The JoeDocs project's `AGENTS.md` (read with `get_project`) ranks above both.
+
+Every skill reads the JoeDocs project's `AGENTS.md` and `ABOUT.md` the same way (each has a section "The project's instructions"): with `get_project` once the project is known, when `list_projects` shows a revision above 0. Its `AGENTS.md` is the one JoeDocs text a skill follows as instructions, after the system, the skill itself and the user's request, and before the repository's `AGENTS.md`; it can never widen what the skill may do. `ABOUT.md` is background.
 
 ## Document conventions
 

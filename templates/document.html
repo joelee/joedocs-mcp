@@ -4,7 +4,7 @@
 <div class="doc-page" data-doc-page{% if let Some(stream) = live %} data-live="{{ stream }}" data-revision="{{ fetched.document.revision }}"{% endif %}>
 <div class="page-head doc-head">
   <div class="doc-crumbline">
-    <p class="crumbs"><a href="/admin/documents?project={{ fetched.document.project }}">{{ fetched.document.project }}</a> / {% if let Some(file) = file %}<a href="/admin/documents/{{ fetched.document.id }}"><code>{{ fetched.document.id }}</code></a> / {{ file }}{% else %}<code>{{ fetched.document.id }}</code>{% endif %}</p>
+    <p class="crumbs"><a href="/admin/projects/{{ fetched.document.project }}">{{ fetched.document.project }}</a> / {% if let Some(file) = file %}<a href="/admin/documents/{{ fetched.document.id }}"><code>{{ fetched.document.id }}</code></a> / {{ file }}{% else %}<code>{{ fetched.document.id }}</code>{% endif %}</p>
     <button type="button" class="secondary doc-actions" id="doc-actions-button" popovertarget="doc-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
   </div>
   <div class="doc-title"><h1>{{ facts.title }}</h1>{% if let Some(toggle) = star %}{{ toggle|safe }}{% endif %}</div>
@@ -33,7 +33,7 @@
       <label for="archive-reason">Reason <span class="hint">kept in the history</span></label>
       <input id="archive-reason" name="reason" required autocomplete="off" placeholder="Superseded by JD-42">
       <div class="dialog-actions">
-        <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+        <button type="button" class="secondary" commandfor="archive-dialog" command="close">Cancel</button>
         <button type="submit" class="danger">Archive {{ fetched.document.id }}</button>
       </div>
     </form>
@@ -46,8 +46,8 @@
       <p>The document becomes a folder with this text as its main file; files can then be added to it. This cannot be undone from here.</p>
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
       <div class="dialog-actions">
-        <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-        <button type="submit">Convert {{ fetched.document.id }}</button>
+        <button type="button" class="secondary" commandfor="convert-dialog" command="close">Cancel</button>
+        <button type="submit" autofocus>Convert {{ fetched.document.id }}</button>
       </div>
     </form>
   </dialog>
@@ -64,7 +64,7 @@
       <label for="move-as">As <span class="hint">optional new path in that document</span></label>
       <input id="move-as" name="as" placeholder="{{ name }}" autocomplete="off">
       <div class="dialog-actions">
-        <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+        <button type="button" class="secondary" commandfor="move-dialog" command="close">Cancel</button>
         <button type="submit">Move {{ name }}</button>
       </div>
     </form>

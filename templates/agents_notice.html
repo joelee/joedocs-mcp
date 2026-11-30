@@ -1,0 +1,7 @@
+<div class="notice warn agents-notice" role="status"><p><code>AGENTS.md</code>{% if !notice.here %} of <a href="/admin/projects/{{ notice.project }}">{{ notice.project }}</a>{% endif %} changed by {{ notice.changed_by }} at <time datetime="{{ notice.changed_at }}">{{ notice.changed_at }}</time>. Agents follow it, so review the change: <a href="{{ notice.diff_href }}">See what changed</a>.</p>{% if let Some((revision, csrf)) = notice.review %}
+  <form method="post" action="/admin/projects/{{ notice.project }}/agents-reviewed" class="inline">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <button type="submit">Mark reviewed</button>
+  </form>{% else if notice.here %}<p class="hint">A signed-in user marks it reviewed; an admin token's session cannot.</p>{% else %}<p><a href="/admin/projects/{{ notice.project }}">Mark it reviewed on the project's page</a></p>{% endif %}
+</div>

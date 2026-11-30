@@ -63,6 +63,7 @@ async fn main() -> Result<()> {
     archived(&client).await?;
     sandbox(&client).await?;
     research(&client).await?;
+    project_files(&client).await?;
 
     client.cancel().await?;
     say("sample data written")?;
@@ -416,5 +417,45 @@ async fn sandbox(client: &Client) -> Result<()> {
         .await?;
     }
     say("sandbox documents")?;
+    Ok(())
+}
+
+/// `demo`'s own `AGENTS.md` and `ABOUT.md` (JD-89): two revisions of
+/// `AGENTS.md`, a wiki link and a diagram, so the Project page, its
+/// history and diffs, and the `AGENTS.md` notice on the Board and the
+/// Overview have something to show.
+async fn project_files(client: &Client) -> Result<()> {
+    let writes = [
+        (
+            "AGENTS",
+            "# Working on demo\n\nRead [[Sample plans 002]] before changing anything.\n\n- Plans go in `plans`, ideas in `ideas`.\n- Every change needs a review.\n",
+            "Write the first instructions",
+        ),
+        (
+            "ABOUT",
+            "# About demo\n\nSample data for trying the web interface.\n\n```mermaid\nflowchart LR\n  I[Idea] --> P[Plan] --> B[Build] --> R[Review]\n```\n",
+            "Say what the project is",
+        ),
+        (
+            "AGENTS",
+            "# Working on demo\n\nRead [[Sample plans 002]] before changing anything.\n\n- Plans go in `plans`, ideas in `ideas`.\n- Every change needs a review, and a plan for anything larger than a fix.\n",
+            "Ask for a plan for larger changes",
+        ),
+    ];
+    for (expected, (file, content, summary)) in writes.into_iter().enumerate() {
+        call(
+            client,
+            "update_project",
+            json!({
+                "project": "demo",
+                "file": file,
+                "content": content,
+                "expected_revision": expected,
+                "summary": summary,
+            }),
+        )
+        .await?;
+    }
+    say("demo's AGENTS.md and ABOUT.md")?;
     Ok(())
 }

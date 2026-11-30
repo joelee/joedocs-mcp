@@ -125,6 +125,23 @@ pub trait History: Send {
     /// Returns an error when the history cannot be read.
     fn log(&self) -> Result<Vec<Logged>, HistoryError>;
 
+    /// The commits that changed any of `paths` (exact vault paths), oldest
+    /// first, each with all of its changed paths. Empty when `paths` is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the history cannot be read.
+    fn log_paths(&self, paths: &[String]) -> Result<Vec<Logged>, HistoryError> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .log()?
+            .into_iter()
+            .filter(|commit| commit.changes.iter().any(|(_, path)| paths.contains(path)))
+            .collect())
+    }
+
     /// The unified diff hunks (from the first `@@` line on) between two
     /// files, each given as `(commit, path)`, with `context` lines around
     /// each change. Empty when they are the same.
@@ -408,6 +425,27 @@ impl History for GitCli {
         parse_log(&String::from_utf8_lossy(&output.stdout))
     }
 
+    fn log_paths(&self, paths: &[String]) -> Result<Vec<Logged>, HistoryError> {
+        if paths.is_empty() || self.head()?.is_none() {
+            return Ok(Vec::new());
+        }
+        // `--full-diff` lists every path a matching commit changed, not
+        // only the matching ones; the pathspecs are literal (see `command`).
+        let mut args = vec![
+            "log",
+            "--reverse",
+            "--no-renames",
+            "--name-status",
+            "--full-diff",
+            "-z",
+            LOG_FORMAT,
+            "--",
+        ];
+        args.extend(paths.iter().map(String::as_str));
+        let output = self.checked(&args, None)?;
+        parse_log(&String::from_utf8_lossy(&output.stdout))
+    }
+
     fn diff(
         &self,
         from: (&str, &str),
@@ -586,6 +624,73 @@ mod tests {
         assert_eq!(
             log.trim(),
             "laptop <laptop@joedocs.invalid> 2026-10-26T07:33:20Z|laptop|1"
+        );
+    }
+
+    /// The trait's default `log_paths`, over a real history.
+    struct Whole<'a>(&'a GitCli);
+    impl History for Whole<'_> {
+        fn exists(&self) -> bool {
+            self.0.exists()
+        }
+        fn init(&self) -> Result<(), HistoryError> {
+            self.0.init()
+        }
+        fn head(&self) -> Result<Option<String>, HistoryError> {
+            self.0.head()
+        }
+        fn commit(&self, commit: &Commit) -> Result<String, HistoryError> {
+            self.0.commit(commit)
+        }
+        fn show(&self, id: &str, path: &str) -> Result<Vec<u8>, HistoryError> {
+            self.0.show(id, path)
+        }
+        fn log(&self) -> Result<Vec<Logged>, HistoryError> {
+            self.0.log()
+        }
+        fn diff(
+            &self,
+            from: (&str, &str),
+            to: (&str, &str),
+            context: u32,
+        ) -> Result<String, HistoryError> {
+            self.0.diff(from, to, context)
+        }
+    }
+
+    #[test]
+    fn a_path_limited_log_lists_whole_matching_commits() {
+        let repo = repo();
+        for (paths, message) in [
+            (&["a.md"][..], "one"),
+            (&["b.md"][..], "two"),
+            (&["a.md", "c.md"][..], "three"),
+        ] {
+            for path in paths {
+                fs::write(repo.home.join(path), message).unwrap();
+            }
+            repo.git.commit(&commit(paths, message)).unwrap();
+        }
+        let log = repo.git.log_paths(&["a.md".to_owned()]).unwrap();
+        let subjects: Vec<&str> = log.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!(subjects, ["one", "three"]);
+        assert_eq!(
+            log[1].changes,
+            [
+                (Change::Modified, "a.md".to_owned()),
+                (Change::Added, "c.md".to_owned())
+            ]
+        );
+        // The default implementation, over the whole log, agrees.
+        assert_eq!(
+            Whole(&repo.git).log_paths(&["a.md".to_owned()]).unwrap(),
+            log
+        );
+        assert_eq!(repo.git.log_paths(&[]).unwrap(), Vec::<Logged>::new());
+        // Literal: a pattern matches nothing.
+        assert_eq!(
+            repo.git.log_paths(&["*.md".to_owned()]).unwrap(),
+            Vec::<Logged>::new()
         );
     }
 

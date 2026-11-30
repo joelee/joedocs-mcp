@@ -96,6 +96,16 @@ impl Store {
         Ok(docs)
     }
 
+    /// How many live documents of `project` `user_id` has put `mark` on
+    /// (the Project page's Starred count).
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn count_marked_in(&self, user_id: &str, mark: &str, project: &str) -> Result<u64, Error> {
+        Ok(db::count_marked_in(&self.conn, user_id, mark, project)?)
+    }
+
     /// Whether `user_id` has put `mark` on the document `id`, archived or
     /// not.
     ///

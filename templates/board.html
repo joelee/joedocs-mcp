@@ -87,6 +87,8 @@
 
 {% if debug %}<pre class="board-debug" data-board-debug aria-hidden="true"></pre>{% endif %}
 
+{{ notices|safe }}
+
 <section id="board" class="board" aria-label="Board" data-board data-refresh-ms="{{ refresh_ms }}" data-preview-ms="{{ preview_ms }}">
 {{ grid|safe }}
 </section>

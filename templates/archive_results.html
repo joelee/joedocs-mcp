@@ -24,8 +24,8 @@
               <p>{{ item.document.title }} goes back to {{ item.document.project }} as a new revision, with its history intact.</p>
               <input type="hidden" name="csrf" value="{{ csrf }}">
               <div class="dialog-actions">
-                <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-                <button type="submit">Restore {{ item.document.id }}</button>
+                <button type="button" class="secondary" commandfor="restore-{{ item.document.id }}" command="close">Cancel</button>
+                <button type="submit" autofocus>Restore {{ item.document.id }}</button>
               </div>
             </form>
           </dialog>

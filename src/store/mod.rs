@@ -34,6 +34,7 @@ mod journal;
 mod links;
 mod marks;
 mod principal;
+mod project_files;
 mod registry;
 mod reindex;
 mod relink;
@@ -68,6 +69,10 @@ pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
 pub use principal::Admin;
+pub use project_files::{
+    AgentsNotice, ProjectDiff, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite,
+    ProjectWritten,
+};
 pub use registry::CreatedKey;
 pub use reindex::Reindexed;
 pub use relink::{Relinked, RenameOptions, Renamed};
@@ -155,6 +160,28 @@ pub enum Error {
         file_revision: u64,
         /// Current document revision.
         current: u64,
+    },
+    /// A project's files changed since the client read them.
+    #[error(
+        "project {project} is at revision {current}, not {expected}; read it again with get_project and reapply the change"
+    )]
+    ProjectConflict {
+        /// Project name.
+        project: String,
+        /// Revision the client expected.
+        expected: u64,
+        /// Current project revision.
+        current: u64,
+    },
+    /// A project's file on disk is not the one the store last committed.
+    #[error(
+        "project {project}: {path} was changed, added or removed outside JoeDocs, so it will not be overwritten"
+    )]
+    ProjectIntegrity {
+        /// Project name.
+        project: String,
+        /// Vault-relative path.
+        path: String,
     },
     /// The file on disk is not the one the store last wrote.
     #[error(
@@ -271,6 +298,7 @@ impl Error {
                 | Self::UserNotFound(_)
                 | Self::AlreadyExists(_)
                 | Self::Conflict { .. }
+                | Self::ProjectConflict { .. }
                 | Self::TooLarge { .. }
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
@@ -433,6 +461,8 @@ pub struct Store {
     clock: Arc<dyn Clock>,
     /// Failed sign-ins of names that are not users, in memory only.
     unknown_names: std::sync::Mutex<throttle::UnknownNames>,
+    /// The project-file revisions, read from the history (JD-89).
+    project_log: std::sync::Mutex<project_files::ProjectLog>,
 }
 
 impl std::fmt::Debug for Store {
@@ -585,6 +615,7 @@ impl Store {
             history,
             clock,
             unknown_names: std::sync::Mutex::new(unknown_names),
+            project_log: std::sync::Mutex::default(),
         })
     }
 

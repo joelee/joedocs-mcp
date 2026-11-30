@@ -22,7 +22,7 @@
     <tbody>
       {% for project in projects %}
       <tr data-project="{{ project.name }}">
-        <td><a href="/admin/documents?project={{ project.name }}">{{ project.name }}</a></td>
+        <td><a href="/admin/projects/{{ project.name }}">{{ project.name }}</a></td>
         <td><code>{{ project.key }}</code></td>
         <td>{{ project.title }}</td>
         <td class="num">{{ project.live }}</td>
@@ -45,7 +45,7 @@
     <label for="p-title">Title <span class="hint">optional; the name if empty</span></label>
     <input id="p-title" name="title" value="{{ form.title }}" autocomplete="off">
     <div class="dialog-actions">
-      <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+      <button type="button" class="secondary" commandfor="add-project" command="close">Cancel</button>
       <button type="submit">Add project</button>
     </div>
   </form>
