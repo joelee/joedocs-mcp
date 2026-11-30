@@ -1,12 +1,16 @@
 {% extends "layout.html" %}
 {% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
-<div class="page-head page-head-actions">
-  <div>
+<div class="page-head">
+  <div class="doc-crumbline">
     <p class="crumbs"><a href="/admin/projects">Projects</a> / {{ files.project.name }}</p>
-    <h1>{{ files.project.title }}</h1>
+    <button type="button" class="secondary doc-actions" id="project-actions-button" popovertarget="project-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
   </div>
-  <button type="button" commandfor="project-title" command="show-modal">Change title</button>
+  <h1>{{ files.project.title }}</h1>
+  <div class="pop-menu" id="project-actions" popover role="menu" aria-label="Project actions" data-menu>
+    <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
+    <button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
+  </div>
 </div>
 
 {% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
@@ -48,30 +52,6 @@
   {% endif %}
 </section>
 {% endfor %}
-
-<section aria-labelledby="attention-heading">
-  <h2 id="attention-heading">Needs attention</h2>
-  {% if attention.is_empty() %}
-  <p class="empty">No document of this project needs attention.</p>
-  {% else %}
-  <div class="table-wrap">
-    <table data-sortable>
-      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Reason</th><th scope="col" data-sort>Last updated</th></tr></thead>
-      <tbody>
-        {% for doc in attention %}
-        <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a></td>
-          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
-          <td>{{ doc.reason }}</td>
-          <td class="nowrap"><time datetime="{{ doc.updated }}">{{ doc.updated }}</time></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% endif %}
-  <p><a href="/admin/documents?project={{ files.project.name }}">All documents of {{ files.project.name }}</a></p>
-</section>
 
 <dialog id="project-title" aria-labelledby="project-title-heading"{% if open %} open{% endif %}>
   <form method="post" action="/admin/projects/{{ files.project.name }}/title" class="stack">

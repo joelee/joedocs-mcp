@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="page-head doc-head">
-  <p class="crumbs"><a href="/admin/documents?project={{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a>{% if let Some(file) = file %} / {{ file }}{% endif %} / <a href="{{ history_href }}">History</a></p>
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a>{% if let Some(file) = file %} / {{ file }}{% endif %} / <a href="{{ history_href }}">History</a></p>
   <h1>{{ document.title }}</h1>
   <p class="doc-meta"><span>Revision {{ from }} to revision {{ to }}</span></p>
 </div>

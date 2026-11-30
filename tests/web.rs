@@ -1010,6 +1010,17 @@ async fn the_actions_menu_is_a_popover_and_the_crumb_links_the_main_file() -> Te
     );
     // On the main file the ID is not a link.
     assert!(line.contains("/ <code>JD-3</code>"), "{line}");
+    // The project's name opens the project's page (JD-89 STEP-09), on
+    // the document's page, its history and its diffs.
+    let crumb = "<p class=\"crumbs\"><a href=\"/admin/projects/joedocs\">joedocs</a>";
+    assert!(line.contains(crumb), "{line}");
+    for path in [
+        "/admin/documents/JD-1/history",
+        "/admin/documents/JD-1/diff?from=1",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert!(page.body.contains(crumb), "{path}: {}", page.body);
+    }
 
     let file = server
         .get("/admin/documents/JD-3?file=items%2Fone", Some(&cookie))
@@ -8955,19 +8966,26 @@ async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<
         "</section>",
     );
     assert!(about.contains("No ABOUT.md yet"), "{about}");
-    let attention = segment(
-        &page.body,
-        "aria-labelledby=\"attention-heading\"",
-        "</section>",
-    );
-    assert!(
-        attention.contains("JD-1") && attention.contains("Decide the rollout"),
-        "{attention}"
-    );
+    // The Actions menu, as on a document's page (JD-89 STEP-09): the
+    // project's documents and Change title. No document list below.
     assert!(
         page.body
-            .contains("href=\"/admin/documents?project=joedocs\"")
+            .contains("popovertarget=\"project-actions\" aria-haspopup=\"menu\""),
+        "{}",
+        page.body
     );
+    let menu = segment(&page.body, "id=\"project-actions\" popover", "</div>");
+    assert!(
+        menu.contains(
+            "<a role=\"menuitem\" href=\"/admin/documents?project=joedocs\">View document list</a>"
+        ),
+        "{menu}"
+    );
+    assert!(
+        menu.contains("role=\"menuitem\" commandfor=\"project-title\" command=\"show-modal\">Change title</button>"),
+        "{menu}"
+    );
+    assert!(!page.body.contains("attention-heading"), "{}", page.body);
     assert!(
         page.body
             .contains("href=\"/admin/projects/joedocs/history\"")

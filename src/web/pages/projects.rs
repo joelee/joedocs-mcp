@@ -2,8 +2,8 @@
 //! archived document counts, and adding one with the rules and messages of
 //! `joedocs project add`. And each project's own page (JD-89): its details
 //! and keys, its `AGENTS.md` and `ABOUT.md` with their history and diffs,
-//! the `AGENTS.md` notice and its Reviewed action, its documents that need
-//! attention, and its title.
+//! the `AGENTS.md` notice and its Reviewed action, and its Actions menu
+//! (its document list, and its title).
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -153,14 +153,6 @@ pub(crate) struct FilePanel {
     pub(crate) html: Option<String>,
 }
 
-/// One document that needs attention.
-pub(crate) struct AttentionLine {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) reason: String,
-    pub(crate) updated: String,
-}
-
 /// The `AGENTS.md` notice, as shown.
 pub(crate) struct NoticeView {
     pub(crate) project: String,
@@ -232,7 +224,6 @@ struct ProjectPage<'a> {
     keys: Vec<(String, String)>,
     notice: Option<NoticeView>,
     panels: Vec<FilePanel>,
-    attention: Vec<AttentionLine>,
     needs_pele: bool,
     message: Option<String>,
     error: Option<String>,
@@ -330,19 +321,6 @@ fn project_page(
         }
     })
     .collect();
-    let attention = super::board::needing_attention(
-        store,
-        std::slice::from_ref(name),
-        &state.options.board.closed_statuses,
-    )?
-    .into_iter()
-    .map(|(info, reason)| AttentionLine {
-        id: info.id,
-        title: info.title,
-        reason,
-        updated: info.updated,
-    })
-    .collect();
     let open = error.is_some();
     let page = ProjectPage {
         title: &files.project.title,
@@ -353,7 +331,6 @@ fn project_page(
         keys,
         notice,
         panels,
-        attention,
         needs_pele,
         message,
         error,
