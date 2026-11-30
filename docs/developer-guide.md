@@ -34,7 +34,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just secrets` | Scan git history for secrets: gitleaks' built-in rules plus a `.gitleaks.toml` rule for JoeDocs API keys (checked by `tests/secrets.rs`). |
 | `just msrv` | Check the declared MSRV builds (library profile). |
 | `just docker-test [port]` | Build a throwaway Compose stack, run the deployment tests against it before and after a restart, then remove it (default port 18750). |
-| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.0), then remove what it made. CI runs it after `docker-test`. |
+| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.1), then remove what it made. CI runs it after `docker-test`. |
 | `just ci` | Everything above, in CI order. |
 
 ## Testing
@@ -228,7 +228,7 @@ Pushing a signed tag runs [`.github/workflows/release.yml`](../.github/workflows
 
 No production release while a RustSec advisory is active: `just advisories` (`cargo deny check advisories`) must pass with `ignore = []` in `deny.toml`. If it reports an advisory, of any kind (`unmaintained` included), do not release, and do not ignore the advisory or narrow the check: file an issue, and wait for or make a fixed dependency (see `AGENTS.md`, Security). Meanwhile the work can go out as a pre-release (below). The release workflow enforces this: for a `vX.Y.Z` tag its advisory check fails before anything is published.
 
-1. On a release branch, move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, add the compare links at the bottom, and set `version` in `Cargo.toml`.
+1. On a release branch, move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, add the compare links at the bottom, and set `version` in `Cargo.toml`. On the same branch, move `just docker-first-run-test`'s default release to the newest published one (`justfile`, `scripts/docker-first-run-test.sh` and its line in the recipe table above), so the `release` target is tested against a real archive; there is no separate pull request for it after a release.
 2. Check what would be published and that it builds on its own:
 
    ```bash
