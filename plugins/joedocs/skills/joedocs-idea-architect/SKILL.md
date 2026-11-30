@@ -333,14 +333,25 @@ subagents:
    critiques only after its own findings, and never writes to the repository.
    When `joedocs-idea-critic` is not installed, use subagents in the same
    three roles that report back to you instead of writing.
-3. Read every `critique/<lens>` file (`list_document_files`, then
-   `get_document` with `file`) at the revision they name in `idea_revision`,
-   and any critique the user ran on its own.
+3. Read every `critique/<lens>` file as it was written: `list_document_files`
+   gives each file's `revision`, the document revision at which the critic
+   wrote it (its written revision); then `get_document` with `file` and
+   **no** `version`, which returns the latest round. Never read a critique at
+   its `idea_revision`: that is the idea revision the critic read, from
+   before the critique was written, so it returns no file or an earlier
+   round. Check that each critique's `idea_revision` is the revision you
+   froze and that its `round` is the one the critic's hand-back named. A
+   critique of another idea revision (the critic failed, or read another
+   one) is not this round's: weigh it as a critique of an older revision
+   (see Feedback revision) and tell the user. Take in, the same way, any
+   critique round the user ran on its own that the body's Critiques read
+   table does not list.
 4. Judge every finding on evidence, not by majority, and publish the synthesis
    as the next revision of the main file with `revision_kind: challenge`,
    attributing accepted, rejected, partially accepted and unresolved
-   findings by their IDs (`critique/sceptic R1-MAJ-01`). Never change a
-   critique file.
+   findings by their IDs (`critique/sceptic R1-MAJ-01`), and add a row to
+   the body's Critiques read table for each critique round you took in.
+   Never change a critique file.
 
 ## The attention key
 
@@ -542,6 +553,16 @@ relationships, states or workflow clearer.
 |---|---|---|---|
 
 For the first revision: `Not applicable: initial draft`.
+
+### Critiques read
+
+Every critique round taken in, one row each, kept across revisions so a
+later revision can tell which rounds are new. `None` while the idea has no
+critiques.
+
+| File | Round | Written revision | Idea revision | Origin | Taken in at |
+|---|---:|---|---|---|---|
+| `critique/sceptic` | 1 | r3 | r1 | dispatched / independent | r4 |
 
 ## 17. Decision log
 
