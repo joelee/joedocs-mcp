@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **The idea architect takes in every critique round, once, as written** (JD-93). A challenge round read each `critique/<lens>` file at the idea revision the critic read, from before the critique was written, so it got no critique or an earlier round. It now reads each round at the revision the critic wrote it: the latest round directly, a round a critic handed back at the revision the hand-back names, and earlier rounds not yet answered from the critique file's history. It checks which idea revision each round critiques; converting the idea to multi-file does not make a critique look older. Every later revision of an idea, not only a challenge round, also takes in critique rounds not yet answered, including ones you ran with `joedocs-idea-critic` on its own, without starting another critic. A finding about an older idea revision is checked against the current wording first. Each round taken in is listed under Critiques read in the idea. Reinstall the skills to pick this up.
+
 ## [0.6.2] - 2026-11-30
 
 Project instructions: each project's own `AGENTS.md` and `ABOUT.md`, read and written over MCP and followed by the agent skills, a Project page in the web interface, a notice whenever a project's `AGENTS.md` changes, and an idea critic skill. Dialogs now accept on Enter. No migration: the database stays at version 9, and going back to 0.6.1 needs only the older binary. See [upgrading](docs/upgrading.md#061-to-062).

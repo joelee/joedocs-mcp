@@ -315,7 +315,55 @@ revision onwards:
 - map each feedback item to `accepted`, `partially-accepted`, `not-accepted` or
   `needs-evidence`, explaining non-acceptance with evidence;
 - keep important dissent and residual risk;
-- recalculate counts, recommendation, confidence and evidence status.
+- recalculate counts, recommendation, confidence and evidence status;
+- take in every critique round not yet answered, whether a challenge round
+  dispatched it or the user ran it on its own, as Reading critique rounds
+  (below) says: give its findings dispositions in this revision and add its
+  row to the body's Critiques read table. Never dispatch a critic to get a
+  round that is already in its file;
+- for a critique round whose `idea_revision` is older than the main file's
+  current revision (its newest change that is not a `convert`; see Reading
+  critique rounds), compare each finding's affected claim with the current
+  wording first, and record whether it still applies, applies in part or
+  no longer applies, with the reason. Never adopt or reject such a finding
+  without that check.
+
+A decision revision (accept, park or reject) first lists to the user any
+critique round the Critiques read table does not list, so the decision is
+made with it in view.
+
+**Reading critique rounds.** A `critique/<lens>` file holds every round its
+critic wrote, in place, but its front matter describes only the latest round.
+A round's written revision is the document revision at which the critic wrote
+it.
+
+1. Find the files with `list_document_files`. The `revision` it lists for a
+   file only hints that the file changed: never record it as a round's
+   written revision.
+2. The latest round: `get_document` with `file` and no `version`. Its written
+   revision is the `revision` in the front matter of what that call returned,
+   read together with its contents.
+3. A round a dispatched critic handed back: `get_document` with `file` and
+   `version` set to the written document revision its hand-back names. That
+   returns exactly that round, even if a later one has been written since;
+   take in the later one as a round of its own.
+4. Earlier rounds: when the latest `round` is above 1 and a lower round of
+   that file is not in Critiques read (or the idea has no table yet), call
+   `get_document_history` with `file: critique/<lens>`, read each write it
+   lists with `get_document(file, version: <that revision>)`, and take each
+   missing round's row (written revision, `idea_revision`, `origin`) and its
+   findings from the version that wrote it. A round written more than once
+   (a retried write) takes its latest write.
+5. Critiques read has one row per file and round: a round already listed is
+   never added again, and its findings get no second disposition.
+6. Never read a critique at its `idea_revision`: that is the idea revision
+   the critic read, from before the critique was written, so it returns no
+   file or an earlier round.
+
+The main file's current revision, for the older-revision check, is its newest
+entry in `get_document_history` with the main file whose action is not
+`convert`: converting the idea to multi-file (which the first critique does)
+leaves the main file's body and keys as they were.
 
 **Challenge revision**, only when the user explicitly asks for independent
 subagents:
@@ -333,14 +381,21 @@ subagents:
    critiques only after its own findings, and never writes to the repository.
    When `joedocs-idea-critic` is not installed, use subagents in the same
    three roles that report back to you instead of writing.
-3. Read every `critique/<lens>` file (`list_document_files`, then
-   `get_document` with `file`) at the revision they name in `idea_revision`,
-   and any critique the user ran on its own.
+3. Read each round the critics handed back at the written revision its
+   hand-back names, and every other round the body's Critiques read table
+   does not list (a later round, or one the user ran on its own), as Reading
+   critique rounds says; never at a critique's `idea_revision`. Check that
+   each handed-back round's `idea_revision` is the revision you froze and
+   that its `round` is the one the hand-back named. A critique of another
+   idea revision (the critic failed, or read another one) is not this
+   round's: weigh it as a critique of an older revision (see Feedback
+   revision) and tell the user.
 4. Judge every finding on evidence, not by majority, and publish the synthesis
    as the next revision of the main file with `revision_kind: challenge`,
    attributing accepted, rejected, partially accepted and unresolved
-   findings by their IDs (`critique/sceptic R1-MAJ-01`). Never change a
-   critique file.
+   findings by their IDs (`critique/sceptic R1-MAJ-01`), and add a row to
+   the body's Critiques read table for each critique round you took in.
+   Never change a critique file.
 
 ## The attention key
 
@@ -543,6 +598,16 @@ relationships, states or workflow clearer.
 
 For the first revision: `Not applicable: initial draft`.
 
+### Critiques read
+
+Every critique round taken in, one row each, kept across revisions so a
+later revision can tell which rounds are new. `None` while the idea has no
+critiques.
+
+| File | Round | Written revision | Idea revision | Origin | Taken in at |
+|---|---:|---|---|---|---|
+| `critique/sceptic` | 1 | r3 | r1 | dispatched / independent | r4 |
+
 ## 17. Decision log
 
 | Date | Decision or change | Rationale | Owner |
@@ -593,8 +658,9 @@ considered; findings meet the discipline and severities are calibrated;
 research is not called validation; open questions are explicit; the experiment
 is specific, safe, measurable and decision-oriented; front matter counts match
 the body; the recommendation follows the rules; earlier findings and feedback
-have dispositions; no secrets or needless proprietary detail. Fix the draft if
-any check fails.
+have dispositions; every critique round in the idea's `critique/` files is in
+Critiques read, its findings with dispositions; no secrets or needless
+proprietary detail. Fix the draft if any check fails.
 
 ## Responses
 
