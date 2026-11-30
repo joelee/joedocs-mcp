@@ -313,3 +313,109 @@ fn a_folder_with_no_registered_project_is_ignored() {
         1
     );
 }
+
+// ------------------------------------------------ the AGENTS.md notice (STEP-04)
+
+#[test]
+fn an_agents_change_opens_a_notice_until_it_is_reviewed() {
+    let mut fx = fixture();
+    fx.store.add_project("other", "OT", None).unwrap();
+    assert_eq!(fx.store.agents_notices(None).unwrap(), []);
+    assert_eq!(fx.store.agents_notice("joedocs").unwrap(), None);
+
+    write(&mut fx, ProjectFile::About, "About\n", 0).unwrap();
+    assert_eq!(
+        fx.store.agents_notices(None).unwrap(),
+        [],
+        "ABOUT.md opens none"
+    );
+
+    write(&mut fx, ProjectFile::Agents, "Rules\n", 1).unwrap();
+    let notice = fx.store.agents_notice("joedocs").unwrap().unwrap();
+    assert_eq!(
+        notice,
+        AgentsNotice {
+            project: "joedocs".into(),
+            changed_by: "laptop".into(),
+            changed_at: "2026-10-26T07:33:20Z".into(),
+            revision: 2,
+            reviewed: 0,
+        }
+    );
+    assert_eq!(
+        fx.store.agents_notices(None).unwrap(),
+        std::slice::from_ref(&notice)
+    );
+    assert_eq!(
+        fx.store
+            .agents_notices(Some(&["other".to_owned()]))
+            .unwrap(),
+        []
+    );
+
+    // A review of what the user saw; an ABOUT.md change after it reopens nothing.
+    fx.store.mark_agents_reviewed("joedocs", 2).unwrap();
+    assert_eq!(fx.store.agents_notice("joedocs").unwrap(), None);
+    write(&mut fx, ProjectFile::About, "More\n", 2).unwrap();
+    assert_eq!(fx.store.agents_notice("joedocs").unwrap(), None);
+
+    // The next AGENTS.md change reopens it, its diff from the reviewed revision.
+    write(&mut fx, ProjectFile::Agents, "New rules\n", 3).unwrap();
+    let reopened = fx.store.agents_notice("joedocs").unwrap().unwrap();
+    assert_eq!((reopened.revision, reopened.reviewed), (4, 2));
+}
+
+#[test]
+fn a_review_of_an_older_revision_leaves_a_newer_change_open() {
+    let mut fx = fixture();
+    write(&mut fx, ProjectFile::Agents, "Rules\n", 0).unwrap();
+    write(&mut fx, ProjectFile::Agents, "Changed while you read\n", 1).unwrap();
+    // The page showed revision 1; revision 2 came before the click.
+    fx.store.mark_agents_reviewed("joedocs", 1).unwrap();
+    let open = fx.store.agents_notice("joedocs").unwrap().unwrap();
+    assert_eq!((open.revision, open.reviewed), (2, 1));
+    assert!(matches!(
+        fx.store.mark_agents_reviewed("joedocs", 3),
+        Err(Error::Invalid {
+            field: "revision",
+            ..
+        })
+    ));
+    assert!(matches!(
+        fx.store.mark_agents_reviewed("nowhere", 1),
+        Err(Error::ProjectNotFound(_))
+    ));
+    // Reviewing an earlier revision than one already reviewed never reopens.
+    fx.store.mark_agents_reviewed("joedocs", 2).unwrap();
+    fx.store.mark_agents_reviewed("joedocs", 1).unwrap();
+    assert_eq!(fx.store.agents_notice("joedocs").unwrap(), None);
+}
+
+#[test]
+fn the_reviewed_state_survives_reindex_restore_and_other_changes() {
+    let mut fx = fixture();
+    write(&mut fx, ProjectFile::Agents, "Rules\n", 0).unwrap();
+    fx.store.mark_agents_reviewed("joedocs", 1).unwrap();
+    fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fx.store.set_project_title("joedocs", "Renamed").unwrap();
+    fx.store.reindex().unwrap();
+    assert_eq!(fx.store.agents_notice("joedocs").unwrap(), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("backup.tgz");
+    crate::backup::create(&fx.store, &archive).unwrap();
+    let paths = Paths {
+        home: dir.path().join("home"),
+        state_dir: dir.path().join("state"),
+    };
+    let extracted = crate::backup::extract(&archive, &paths.state_dir, &paths.home).unwrap();
+    let restored = Store::open(
+        paths.clone(),
+        Settings::from_config(&Config::default()),
+        Box::new(git_for(&paths)),
+        Arc::clone(&fx.clock) as Arc<dyn Clock>,
+    )
+    .unwrap();
+    let _ = extracted.commit();
+    assert_eq!(restored.agents_notice("joedocs").unwrap(), None);
+}

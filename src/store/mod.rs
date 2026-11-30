@@ -69,7 +69,9 @@ pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
 pub use principal::Admin;
-pub use project_files::{ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite, ProjectWritten};
+pub use project_files::{
+    AgentsNotice, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite, ProjectWritten,
+};
 pub use registry::CreatedKey;
 pub use reindex::Reindexed;
 pub use relink::{Relinked, RenameOptions, Renamed};

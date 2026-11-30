@@ -138,6 +138,24 @@ pub struct ProjectWritten {
     pub updated: String,
 }
 
+/// An open notice that a project's `AGENTS.md` changed after a signed-in
+/// user last marked it reviewed (JD-89 REQ-05). Kept by the server, not in
+/// the file, so no write can clear it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentsNotice {
+    /// Project name.
+    pub project: String,
+    /// The key that last changed `AGENTS.md`.
+    pub changed_by: String,
+    /// When, as RFC 3339 text.
+    pub changed_at: String,
+    /// The project revision of that change.
+    pub revision: u64,
+    /// The project revision last marked reviewed, 0 when never: the diff
+    /// to review runs from here to `revision`.
+    pub reviewed: u64,
+}
+
 /// The project-file revisions of every registered project, read once per
 /// history head and project list.
 #[derive(Debug, Default)]
@@ -302,6 +320,88 @@ impl Store {
             revision,
             updated: now,
         })
+    }
+
+    /// The open `AGENTS.md` notices of `projects` (every project when
+    /// `None`), by project name.
+    ///
+    /// # Errors
+    ///
+    /// Returns history and database errors.
+    pub fn agents_notices(&self, projects: Option<&[String]>) -> Result<Vec<AgentsNotice>, Error> {
+        let log = self.project_log()?;
+        let mut notices = Vec::new();
+        for (project, revisions) in log.iter() {
+            if projects.is_some_and(|wanted| !wanted.contains(project)) {
+                continue;
+            }
+            if let Some(notice) = self.notice_of(project, revisions)? {
+                notices.push(notice);
+            }
+        }
+        Ok(notices)
+    }
+
+    /// `project`'s open `AGENTS.md` notice, if it has one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], and history and database errors.
+    pub fn agents_notice(&self, project: &str) -> Result<Option<AgentsNotice>, Error> {
+        let project = self.named_project(project)?;
+        let log = self.project_log()?;
+        let revisions = log.get(&project.name).map_or(&[][..], Vec::as_slice);
+        self.notice_of(&project.name, revisions)
+    }
+
+    /// Records that a signed-in user reviewed `project`'s `AGENTS.md` as it
+    /// was at project `revision` (the revision their page showed, so a
+    /// change made after it stays open). An earlier revision than the one
+    /// already recorded changes nothing. The caller checks who may do this:
+    /// only a signed-in user's Reviewed on the Project page (JD-89 D-05).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] for a revision
+    /// past the latest, and history and database errors.
+    pub fn mark_agents_reviewed(&mut self, project: &str, revision: u64) -> Result<(), Error> {
+        let project = self.named_project(project)?;
+        let latest = self
+            .project_log()?
+            .get(&project.name)
+            .map_or(0, |r| r.len() as u64);
+        if revision > latest {
+            return Err(Error::invalid(
+                "revision",
+                format!("project {} has revisions 0 to {latest}", project.name),
+            ));
+        }
+        if revision > db::agents_reviewed(&self.conn, &project.name)? {
+            db::set_agents_reviewed(&self.conn, &project.name, revision)?;
+        }
+        Ok(())
+    }
+
+    fn notice_of(
+        &self,
+        project: &str,
+        revisions: &[ProjectRevision],
+    ) -> Result<Option<AgentsNotice>, Error> {
+        let Some(last) = revisions
+            .iter()
+            .rev()
+            .find(|r| r.file == ProjectFile::Agents)
+        else {
+            return Ok(None);
+        };
+        let reviewed = db::agents_reviewed(&self.conn, project)?;
+        Ok((last.revision > reviewed).then(|| AgentsNotice {
+            project: project.to_owned(),
+            changed_by: last.author.clone(),
+            changed_at: last.at.clone(),
+            revision: last.revision,
+            reviewed,
+        }))
     }
 
     /// The problems `check` reports for project files: a file missing from

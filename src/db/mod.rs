@@ -367,6 +367,39 @@ pub fn history_head(conn: &Connection) -> rusqlite::Result<Option<String>> {
     meta(conn, HISTORY_HEAD)
 }
 
+/// The `meta` key prefix of a project's reviewed `AGENTS.md` revision
+/// (JD-89 D-04): kept beside the history head, never touched by `reindex`.
+const AGENTS_REVIEWED: &str = "agents_reviewed:";
+
+/// The project revision a signed-in user last marked `project`'s
+/// `AGENTS.md` reviewed at, 0 when never.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn agents_reviewed(conn: &Connection, project: &str) -> rusqlite::Result<u64> {
+    Ok(meta(conn, &format!("{AGENTS_REVIEWED}{project}"))?
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0))
+}
+
+/// Records that `project`'s `AGENTS.md` was reviewed at `revision`.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn set_agents_reviewed(
+    conn: &Connection,
+    project: &str,
+    revision: u64,
+) -> rusqlite::Result<()> {
+    set_meta(
+        conn,
+        &format!("{AGENTS_REVIEWED}{project}"),
+        &revision.to_string(),
+    )
+}
+
 /// Records the history commit the index now reflects.
 ///
 /// # Errors
