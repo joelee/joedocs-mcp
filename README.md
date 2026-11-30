@@ -64,6 +64,7 @@ One server holds the documents. Each agent connects with its own API key, scoped
 - **Safe concurrent editing.** Updates carry the revision they were based on, so an agent on one machine never silently overwrites an agent on another. Small changes use exact search-and-replace edits instead of resending the whole document.
 - **Search.** Full-text search with phrases, exclusions, prefixes and `OR`, ranked with titles first, plus filters on any front matter key (`{"tags": {"contains": "security"}, "status": "approved"}`), in one project or across all of them.
 - **Scoped API keys.** Each key gets `read` or `write` access to specific projects. Tokens are shown once and stored hashed, and can be rotated or revoked at once.
+- **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`.
 - **Multi-file documents.** A document can be a folder of files under one ID, such as a roadmap and its backlog items, each with its own front matter, searched and filtered on its own, and changed by different agents without conflicts between files.
 - **Obsidian-friendly.** Titles are file names, so `[[wiki links]]` work; renamed documents keep their old titles as `aliases`; Mermaid and PlantUML blocks are stored as written.
 - **Admin web interface.** Optional pages under `/admin/` for the server's administrators: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with Obsidian-style rendering (callouts, wiki links, Mermaid diagrams), follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
@@ -91,7 +92,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.6.1 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.6.2 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -107,7 +108,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.6.1
+  joeworks/joedocs:0.6.2
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -171,6 +172,7 @@ To use one server from several machines, run it on a server and publish it over 
 | | Tools |
 | --- | --- |
 | Discover | `list_projects`, `list_documents`, `search_documents` |
+| Projects | `get_project` (a project's details and its `AGENTS.md` and `ABOUT.md`), `update_project` |
 | Read | `get_document` (any revision), `get_document_history`, `diff_document` |
 | Write | `new_document`, `update_document`, `edit_document`, `append_to_document`, `change_document_front_matter` |
 | Organise | `rename_document`, `move_document`, `restore_document_version`, `archive_document` |
@@ -206,7 +208,7 @@ flowchart LR
     B["joedocs-builder<br/>feature/jd-31-..."] -- "steps committed" --> R
 ```
 
-- **joedocs-idea-architect** pressure-tests a raw idea and records it for you to accept, park or reject.
+- **joedocs-idea-architect** pressure-tests a raw idea and records it for you to accept, park or reject; **joedocs-idea-critic** gives it an independent critique through one lens.
 - **joedocs-planner** turns an accepted idea, an open review, an open issue or a request into a traceable, step-by-step delivery plan; a plan for a version picks up the issues targeted at it.
 - **joedocs-builder** executes an approved plan one reviewed, committed step at a time, logging evidence in the plan.
 - **joedocs-code-review** reviews the result against the plan and records findings that feed the next plan.
@@ -214,9 +216,8 @@ flowchart LR
 
 ## Roadmap
 
-The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`, and 0.6.1, the Overview's first panels, have shipped):
+The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`; 0.6.1, the Overview's first panels; and 0.6.2, project instructions, have shipped):
 
-- **0.6.2, project instructions:** each project gets an `AGENTS.md` (instructions for agents) and an `ABOUT.md`, read and written over MCP and followed by the agent skills, with a notice on the Board whenever a project's `AGENTS.md` changes. A Project page in the web interface shows a project's details, these files and its documents that need attention. Also an idea critic skill.
 - **0.6.3, a customisable Overview:** panels each user can show or hide and drag into place, kept per user (an idea to explore first).
 - **0.6.x, more web interface work:** full filters on Search and Archive, hiding projects from the Board per user, a stylesheet of your own on top of the bundled one, and automated Chrome and Firefox tests of the page scripts.
 - **0.7.0, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.

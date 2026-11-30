@@ -106,6 +106,13 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.1 to 0.6.2
+
+- **No migration:** the database stays at version 9, and a project's own files (`AGENTS.md`, `ABOUT.md`) live in the vault and its history, so going back to 0.6.1 needs only the older binary (no backup restore). 0.6.1 does not know the files: its `joedocs check` lists them as unknown files and exits `1` while they are there, its `reindex` skips their commits, and nothing else changes. 0.6.2 uses them again when you upgrade.
+- **MCP:** two new tools, `get_project` and `update_project`, and `list_projects` gives each project's `revision`. Clients that list tools see them after reconnecting.
+- **Reinstall the agent skills** from `docs/skills` (or update the plugin), so they read and follow each project's `AGENTS.md`, and to get `joedocs-idea-critic`.
+- **The web interface:** a Project page for each project, which project names now open (also from a document's breadcrumb, which used to open the project's document list); the `AGENTS.md` notice on the Board, the Overview and the Project page; in every dialog, Enter now carries out its action instead of cancelling.
+
 ### 0.6.0 to 0.6.1
 
 - **No migration:** the database stays at version 9, so going back to 0.6.0 needs only the older binary (no backup restore). A signed-in user's recently viewed documents are kept as marks in the table 0.6.0 added for stars; 0.6.0 reads only stars from it and ignores them.

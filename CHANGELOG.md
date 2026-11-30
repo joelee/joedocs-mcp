@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-11-30
+
+Project instructions: each project's own `AGENTS.md` and `ABOUT.md`, read and written over MCP and followed by the agent skills, a Project page in the web interface, a notice whenever a project's `AGENTS.md` changes, and an idea critic skill. Dialogs now accept on Enter. No migration: the database stays at version 9, and going back to 0.6.1 needs only the older binary. See [upgrading](docs/upgrading.md#061-to-062).
+
+### Added
+
+- **A project's own files.** Each project folder can hold `AGENTS.md` (instructions for agents working on the project) and `ABOUT.md` (about the project). They are not documents: no ID, type or front matter, stored exactly as written, with one history commit per change and one revision number for the pair. **`get_project`** (`project`, `version`) returns the project's details and both files at a revision; **`update_project`** (`project`, `file` `AGENTS` or `ABOUT`, `content`, `expected_revision`, `summary`) writes one. A stale `expected_revision` is refused with `conflict` naming the project and its `current_revision`, a file changed by hand with `integrity`, and content over the size limit with `too_large`. `list_projects` gives each project's `revision`, and `joedocs check` reports problems with the files under "Project files".
+- **The `AGENTS.md` notice.** Whenever a project's `AGENTS.md` changes, a notice at the top of the Board, the Overview and the Project page says who changed it and when, with a link to the change. A signed-in user's **Mark reviewed** on the Project page closes it for that revision; a later change opens it again. An admin token's session sees the notice without the button, and its request is refused (`403 user_required`).
+- **The Project page** (`/admin/projects/{name}`): the project's details; its documents, with how many are live, archived and need attention and, for a signed-in user, how many they starred, each linking its list; the API keys granted it; `ABOUT.md` and `AGENTS.md` rendered as documents are (wiki links, Mermaid, PlantUML); and an Actions menu with View board, View document list and Change title. Its **History** lists each revision of the two files, with a **diff** of one file between two revisions.
+- **Changing a project's title:** `joedocs project title NAME TITLE`, the admin API's `POST /admin/v1/projects/{name}/title`, and Change title on the Project page. The name and key never change.
+- **The `joedocs-idea-critic` skill:** an independent critique of one idea revision through one lens (evidence, operator or sceptic), with findings, severities and a verdict in the idea's `critique/<lens>` file, round by round. The idea architect's challenge round, when you ask for one, dispatches one critic per lens.
+
+### Changed
+
+- **Project names open the Project page:** on the Overview and Projects pages, and in the breadcrumb of a document's page, its History and its diffs, which used to open the project's document list.
+- **The agent skills follow the project's `AGENTS.md`:** each reads the project's files once the project is known, and follows `AGENTS.md` after the system instructions, the skill and the user's request, and before the repository's `AGENTS.md`. It never widens a skill's permissions. Reinstall the skills to get this.
+
+### Fixed
+
+- **Enter in a dialog accepts, Escape cancels.** Enter in a dialog's text field used to press Cancel, the form's first button; it now carries out the dialog's action. A dialog with no field opens with focus on its action, and a dialog shown again after a refused form (a blank title, a name in use) closes with Escape like the others.
+
 ## [0.6.1] - 2026-11-29
 
 The Overview page's first panels, Only starred on the Board, a mark for multi-file documents, an explicit `"multifile": false` in every document result, and the running version in `serve`'s log. No migration: the database stays at version 9, and going back to 0.6.0 needs only the older binary. See [upgrading](docs/upgrading.md#060-to-061).
@@ -534,7 +555,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.1...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...HEAD
+[0.6.2]: https://github.com/joelee/joedocs-mcp/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/joelee/joedocs-mcp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/joelee/joedocs-mcp/compare/v0.5.7...v0.6.0
 [0.5.7]: https://github.com/joelee/joedocs-mcp/compare/v0.5.6...v0.5.7
