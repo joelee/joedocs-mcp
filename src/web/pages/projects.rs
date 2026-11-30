@@ -13,7 +13,7 @@ use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
-use crate::store::{AgentsNotice, ProjectFile, ProjectFiles, Store};
+use crate::store::{AgentsNotice, ProjectFile, ProjectFiles, STARRED, Store};
 
 /// One project in the table.
 pub(crate) struct ProjectLine {
@@ -221,6 +221,11 @@ struct ProjectPage<'a> {
     chrome: Chrome<'a>,
     files: &'a ProjectFiles,
     archived: u64,
+    /// Its live documents that need attention (as the Board lights them).
+    attention: usize,
+    /// The signed-in user's starred documents of it; `None` for an admin
+    /// token's session, which has no stars.
+    starred: Option<u64>,
     keys: Vec<(String, String)>,
     notice: Option<NoticeView>,
     panels: Vec<FilePanel>,
@@ -302,10 +307,22 @@ fn project_page(
         .agents_notice(name)
         .map_err(stored)?
         .map(|n| NoticeView::on_project_page(&n, session));
+    let attention = super::board::needing_attention(
+        store,
+        std::slice::from_ref(name),
+        &state.options.board.closed_statuses,
+    )?
+    .len();
+    let starred = session
+        .admin
+        .user()
+        .map(|user| store.count_marked_in(&user.id, STARRED, name))
+        .transpose()
+        .map_err(stored)?;
     let mut needs_pele = false;
     let panels = [
-        (ProjectFile::Agents, "agents", files.agents.as_deref()),
         (ProjectFile::About, "about", files.about.as_deref()),
+        (ProjectFile::Agents, "agents", files.agents.as_deref()),
     ]
     .into_iter()
     .map(|(file, slug, text)| {
@@ -328,6 +345,8 @@ fn project_page(
         chrome: Chrome::new(session, Section::Projects, ""),
         files,
         archived,
+        attention,
+        starred,
         keys,
         notice,
         panels,

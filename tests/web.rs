@@ -8930,6 +8930,33 @@ fn project_history_fixture(store: &mut Store) -> TestResult<()> {
     Ok(())
 }
 
+/// The Project page's Actions menu, as on a document's page (JD-89
+/// STEP-09): View board, View document list and Change title.
+fn assert_project_actions_menu(body: &str) {
+    // The project's board and documents, then Change title.
+    assert!(
+        body.contains("popovertarget=\"project-actions\" aria-haspopup=\"menu\""),
+        "{body}"
+    );
+    let menu = segment(body, "id=\"project-actions\" popover", "</div>");
+    assert!(
+        menu.contains(
+            "<a role=\"menuitem\" href=\"/admin/board?project=joedocs\">View board</a>\n    <a role=\"menuitem\" href=\"/admin/documents?project=joedocs\">"
+        ),
+        "{menu}"
+    );
+    assert!(
+        menu.contains(
+            "<a role=\"menuitem\" href=\"/admin/documents?project=joedocs\">View document list</a>"
+        ),
+        "{menu}"
+    );
+    assert!(
+        menu.contains("role=\"menuitem\" commandfor=\"project-title\" command=\"show-modal\">Change title</button>"),
+        "{menu}"
+    );
+}
+
 #[tokio::test]
 async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<()> {
     let server = start_full(|_| {}, project_fixture).await?;
@@ -8941,6 +8968,28 @@ async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<
     for fact in ["joedocs", "<code>JD</code>", "2026-10-26T07:33:20Z"] {
         assert!(details.contains(fact), "{fact}: {details}");
     }
+    assert!(!details.contains("Documents"), "{details}");
+    // The Documents panel (JD-89 STEP-09): live, archived and needing
+    // attention, each linking its list; Starred only for a signed-in user.
+    let documents = segment(
+        &page.body,
+        "aria-labelledby=\"documents-heading\"",
+        "</article>",
+    );
+    for link in [
+        "<a href=\"/admin/documents?project=joedocs\">3</a>",
+        "<a href=\"/admin/archive?project=joedocs\">1</a>",
+        "<a href=\"/admin/board?project=joedocs&#38;attention=1\">1</a>",
+    ] {
+        assert!(documents.contains(link), "{link}: {documents}");
+    }
+    assert!(!documents.contains("Starred"), "{documents}");
+    // ABOUT.md comes first.
+    assert!(
+        page.body.find("id=\"about-heading\"") < page.body.find("id=\"agents-heading\""),
+        "{}",
+        page.body
+    );
     let keys = segment(&page.body, "aria-labelledby=\"keys-heading\"", "</section>");
     assert!(
         keys.contains("<td>ci</td>") && keys.contains("read"),
@@ -8966,25 +9015,7 @@ async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<
         "</section>",
     );
     assert!(about.contains("No ABOUT.md yet"), "{about}");
-    // The Actions menu, as on a document's page (JD-89 STEP-09): the
-    // project's documents and Change title. No document list below.
-    assert!(
-        page.body
-            .contains("popovertarget=\"project-actions\" aria-haspopup=\"menu\""),
-        "{}",
-        page.body
-    );
-    let menu = segment(&page.body, "id=\"project-actions\" popover", "</div>");
-    assert!(
-        menu.contains(
-            "<a role=\"menuitem\" href=\"/admin/documents?project=joedocs\">View document list</a>"
-        ),
-        "{menu}"
-    );
-    assert!(
-        menu.contains("role=\"menuitem\" commandfor=\"project-title\" command=\"show-modal\">Change title</button>"),
-        "{menu}"
-    );
+    assert_project_actions_menu(&page.body);
     assert!(!page.body.contains("attention-heading"), "{}", page.body);
     assert!(
         page.body
@@ -9094,6 +9125,34 @@ async fn the_project_history_lists_its_revisions_and_diffs_them() -> TestResult<
             .await?;
         assert_eq!(refused.status, 400, "{query}: {}", refused.body);
     }
+    server.stop().await
+}
+
+/// JD-89 STEP-09: the Documents panel counts a signed-in user's own
+/// starred documents of the project, and links them.
+#[tokio::test]
+async fn the_project_page_counts_the_users_starred_documents() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let starred = server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    assert_eq!(starred.status, 303, "{}", starred.body);
+    let page = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    let documents = segment(
+        &page.body,
+        "aria-labelledby=\"documents-heading\"",
+        "</article>",
+    );
+    assert!(
+        documents.contains("<a href=\"/admin/documents?project=joedocs&#38;starred=1\">1</a>"),
+        "{documents}"
+    );
     server.stop().await
 }
 
