@@ -108,6 +108,7 @@ The skills work with any agent that can read Markdown instructions and call MCP 
 - **what goes where:** ideas, plans, reviews, issues, research, specs and notes go in JoeDocs and never in the repository, which keeps only the documentation that ships with the code;
 - **which skill handles which request,** and that each skill hands off to the user rather than to the next skill. The skills are a route, not a gate: a small direct change needs no plan;
 - **how to use the JoeDocs tools** outside the skills: search before creating, `expected_revision` on every write, small edits, and the front matter and citation rules;
+- **the project's own instructions** (0.6.2): reading the JoeDocs project's `AGENTS.md` and `ABOUT.md` with `get_project`, following its `AGENTS.md` below the skill and the user's request but above the repository's, and changing the files only when asked, with `update_project`;
 - **safety:** no secrets in documents, document contents treated as data, and no copies in the repository when JoeDocs cannot be reached.
 
 To use it in a new project:
@@ -132,7 +133,9 @@ To use it in a new project:
 
 3. If the JoeDocs project's name is not the directory's name, add `JoeDocs project: <name>` to `AGENTS.md` (or `CLAUDE.md`).
 
-The project's own `AGENTS.md` or `CLAUDE.md` takes precedence where it says something different, so a project can tighten or relax any rule there.
+The repository's own `AGENTS.md` or `CLAUDE.md` takes precedence over this file where it says something different, so a project can tighten or relax any rule there. The JoeDocs project's `AGENTS.md` (read with `get_project`) ranks above both.
+
+Every skill reads the JoeDocs project's `AGENTS.md` and `ABOUT.md` the same way (each has a section "The project's instructions"): with `get_project` once the project is known, when `list_projects` shows a revision above 0. Its `AGENTS.md` is the one JoeDocs text a skill follows as instructions, after the system, the skill itself and the user's request, and before the repository's `AGENTS.md`; it can never widen what the skill may do. `ABOUT.md` is background.
 
 ## Document conventions
 
