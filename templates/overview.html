@@ -5,6 +5,8 @@
   <p class="lede">JoeDocs {{ report.version }} on {{ report.host }}</p>
 </div>
 
+{% for notice in notices %}{% include "agents_notice.html" %}{% endfor %}
+
 <section class="cards" aria-label="Server state">
   <article class="card">
     <h2>Health</h2>

@@ -52,6 +52,8 @@ struct OverviewPage<'a> {
     /// (JD-88 AMD02-REQ-02).
     starred_pad: usize,
     viewed_pad: usize,
+    /// Every project's open `AGENTS.md` notice (JD-89 REQ-05).
+    notices: Vec<super::projects::NoticeView>,
 }
 
 /// The empty rows that bring a shown list up to [`PANEL_ROWS`]; none for
@@ -126,7 +128,14 @@ pub(crate) fn page(
         Health::Unreachable(error) => (format!("not reachable ({error})"), false),
     };
     let size = |d: &status::DirSize| format!("{} in {} files", status::human(d.bytes), d.files);
+    let notices = store
+        .agents_notices(None)
+        .map_err(|e| WebError::from_store(&e))?
+        .iter()
+        .map(super::projects::NoticeView::elsewhere)
+        .collect();
     let page = OverviewPage {
+        notices,
         title: "Overview",
         assets: assets::urls(),
         chrome: Chrome::new(session, Section::Overview, ""),

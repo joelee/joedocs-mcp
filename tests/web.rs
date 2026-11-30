@@ -9191,3 +9191,72 @@ async fn only_a_signed_in_user_marks_agents_reviewed() -> TestResult<()> {
     );
     server.stop().await
 }
+
+// --- JD-89 STEP-06: the AGENTS.md notice on the Board and the Overview ------------
+
+/// The AGENTS.md notices on a page, each as its markup.
+fn agents_notices(body: &str) -> Vec<&str> {
+    body.split("class=\"notice warn agents-notice\"")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</div>").unwrap_or(rest.len())])
+        .collect()
+}
+
+#[tokio::test]
+async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_on(project_two_users).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let diff = "href=\"/admin/projects/joedocs/diff?file=AGENTS&#38;from=0&#38;to=1\"";
+    for path in ["/admin/board", "/admin/board?fragment=1", "/admin/"] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let notices = agents_notices(&page.body);
+        assert_eq!(notices.len(), 1, "{path}: {}", page.body);
+        assert!(
+            notices[0].contains(
+                "of <a href=\"/admin/projects/joedocs\">joedocs</a> changed by laptop-key"
+            ),
+            "{path}: {}",
+            notices[0]
+        );
+        assert!(notices[0].contains(diff), "{path}: {}", notices[0]);
+        // Reviewed is on the project's page only.
+        assert!(!notices[0].contains("<form"), "{path}: {}", notices[0]);
+    }
+    // The fragment is still the grid first, the notices after it.
+    let fragment = server.get("/admin/board?fragment=1", Some(&alice)).await?;
+    assert!(
+        fragment
+            .body
+            .trim_start()
+            .starts_with("<div class=\"board-grid"),
+        "{}",
+        fragment.body
+    );
+    assert!(
+        fragment.body.contains("data-board-notices"),
+        "{}",
+        fragment.body
+    );
+    // A project out of the Board's view shows none; the Overview shows all.
+    let other = server
+        .get("/admin/board?project=notes", Some(&alice))
+        .await?;
+    assert_eq!(agents_notices(&other.body).len(), 0, "{}", other.body);
+    assert!(other.body.contains("data-board-notices"), "{}", other.body);
+
+    let reviewed = server
+        .post_form(
+            "/admin/projects/joedocs/agents-reviewed",
+            &alice,
+            Some(&csrf),
+            &[("revision", "1")],
+        )
+        .await?;
+    assert_eq!(reviewed.status, 303, "{}", reviewed.body);
+    for path in ["/admin/board", "/admin/"] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(agents_notices(&page.body).len(), 0, "{path}: {}", page.body);
+    }
+    server.stop().await
+}

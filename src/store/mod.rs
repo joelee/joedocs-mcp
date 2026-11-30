@@ -70,7 +70,8 @@ pub use folders::ArchivedFile;
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
 pub use principal::Admin;
 pub use project_files::{
-    AgentsNotice, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite, ProjectWritten,
+    AgentsNotice, ProjectDiff, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite,
+    ProjectWritten,
 };
 pub use registry::CreatedKey;
 pub use reindex::Reindexed;

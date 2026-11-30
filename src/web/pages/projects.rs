@@ -163,17 +163,38 @@ pub(crate) struct AttentionLine {
 
 /// The `AGENTS.md` notice, as shown.
 pub(crate) struct NoticeView {
+    pub(crate) project: String,
     pub(crate) changed_by: String,
     pub(crate) changed_at: String,
     pub(crate) diff_href: String,
-    /// The revision the Reviewed form sends; `None` for an admin token's
-    /// session, which has no Reviewed button.
-    pub(crate) review: Option<u64>,
+    /// On the Project page: the revision and CSRF token the Reviewed form
+    /// sends, for a signed-in user's session only.
+    pub(crate) review: Option<(u64, String)>,
+    /// Whether it is shown on the project's own page (so it does not name
+    /// the project again).
+    pub(crate) here: bool,
 }
 
 impl NoticeView {
-    pub(crate) fn of(notice: &AgentsNotice, signed_in_user: bool) -> Self {
+    /// The notice on the project's own page, with Reviewed for a
+    /// signed-in user.
+    pub(crate) fn on_project_page(notice: &AgentsNotice, session: &Session) -> Self {
         Self {
+            review: session
+                .admin
+                .user()
+                .is_some()
+                .then(|| (notice.revision, session.csrf.clone())),
+            here: true,
+            ..Self::elsewhere(notice)
+        }
+    }
+
+    /// The notice on the Board or the Overview: it names the project and
+    /// links its page, where it is reviewed.
+    pub(crate) fn elsewhere(notice: &AgentsNotice) -> Self {
+        Self {
+            project: notice.project.clone(),
             changed_by: notice.changed_by.clone(),
             changed_at: notice.changed_at.clone(),
             diff_href: diff_href(
@@ -182,7 +203,8 @@ impl NoticeView {
                 notice.reviewed,
                 notice.revision,
             ),
-            review: signed_in_user.then_some(notice.revision),
+            review: None,
+            here: false,
         }
     }
 }
@@ -288,7 +310,7 @@ fn project_page(
     let notice = store
         .agents_notice(name)
         .map_err(stored)?
-        .map(|n| NoticeView::of(&n, session.admin.user().is_some()));
+        .map(|n| NoticeView::on_project_page(&n, session));
     let mut needs_pele = false;
     let panels = [
         (ProjectFile::Agents, "agents", files.agents.as_deref()),

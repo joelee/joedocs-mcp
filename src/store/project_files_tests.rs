@@ -419,3 +419,13 @@ fn the_reviewed_state_survives_reindex_restore_and_other_changes() {
     let _ = extracted.commit();
     assert_eq!(restored.agents_notice("joedocs").unwrap(), None);
 }
+
+#[test]
+fn a_project_file_write_moves_the_change_marker() {
+    let mut fx = fixture();
+    let before = fx.store.change_marker().unwrap();
+    write(&mut fx, ProjectFile::Agents, "Rules\n", 0).unwrap();
+    let after = fx.store.change_marker().unwrap();
+    assert_ne!(after, before);
+    assert_eq!(after, git_for(&fx.paths).head().unwrap());
+}

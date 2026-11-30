@@ -55,6 +55,36 @@ struct BoardPage<'a> {
     /// `?debug=1`: show the page script's counters (developer use).
     debug: bool,
     grid: BoardGrid,
+    notices: BoardNotices,
+}
+
+/// The `AGENTS.md` notices of the projects in view (JD-89 REQ-05), above
+/// the grid, and sent with it to the page script so a refresh updates them.
+#[derive(Template)]
+#[template(path = "board_notices.html")]
+struct BoardNotices {
+    notices: Vec<super::projects::NoticeView>,
+}
+
+impl BoardNotices {
+    fn of(store: &Store, projects: &[String]) -> Result<Self, WebError> {
+        Ok(Self {
+            notices: store
+                .agents_notices(Some(projects))
+                .map_err(|e| WebError::from_store(&e))?
+                .iter()
+                .map(super::projects::NoticeView::elsewhere)
+                .collect(),
+        })
+    }
+}
+
+/// What `?fragment=1` sends: the grid first, then the notices.
+#[derive(Template)]
+#[template(source = "{{ grid|safe }}\n{{ notices|safe }}", ext = "html")]
+struct BoardFragment {
+    grid: BoardGrid,
+    notices: BoardNotices,
 }
 
 /// The filter panel's choices (JD-71).
@@ -242,8 +272,9 @@ pub(crate) fn page(
         user,
         &view,
     )?;
+    let notices = BoardNotices::of(store, &projects)?;
     if request.query("fragment") == Some("1") {
-        return Ok(render(StatusCode::OK, &grid));
+        return Ok(render(StatusCode::OK, &BoardFragment { grid, notices }));
     }
     let status_default: Vec<String> = settings
         .statuses
@@ -282,6 +313,7 @@ pub(crate) fn page(
         preview_ms: board.preview_ms,
         debug: request.query("debug") == Some("1"),
         grid,
+        notices,
     };
     Ok(render(StatusCode::OK, &page))
 }

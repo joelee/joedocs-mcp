@@ -368,6 +368,13 @@
     if (!current || !next) {
       return Promise.resolve();
     }
+    // The AGENTS.md notices of the projects in view come after the grid
+    // (JD-89 REQ-05): they are replaced as they are, with no transition.
+    const notices = template.content.querySelector("[data-board-notices]");
+    const shown = document.querySelector("[data-board-notices]");
+    if (notices && shown) {
+      shown.replaceWith(notices);
+    }
     fillAgo(next);
     const old = new Map([...current.querySelectorAll(".bcard")].map((c) => [c.dataset.id, c]));
     const plan = [];

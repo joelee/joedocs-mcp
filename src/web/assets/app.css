@@ -303,6 +303,8 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
 .project-file { margin-top: var(--space-6); }
+.board-notices:empty { display: none; }
+.board-notices .agents-notice:last-child { margin-bottom: var(--space-4); }
 
 dialog {
   border: 1px solid var(--border); border-radius: var(--radius-lg);
