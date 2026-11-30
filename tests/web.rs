@@ -9337,3 +9337,44 @@ async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() ->
     }
     server.stop().await
 }
+
+/// Every dialog (JD-89 STEP-09, the maintainer's rule): Enter accepts the
+/// highlighted button and Escape cancels. So Cancel is not a submit
+/// button (Enter in a field sends the form with its one submit button,
+/// not Cancel); it closes its own dialog by an invoker command; and a
+/// dialog with no field opens with focus on that submit button.
+#[test]
+fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<()> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let mut dialogs = 0;
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let text = std::fs::read_to_string(&path)?;
+        let name = path.display();
+        assert!(!text.contains("formmethod=\"dialog\""), "{name}");
+        for block in text.split("<dialog id=\"").skip(1) {
+            dialogs += 1;
+            let id = block.split('"').next().ok_or("no id")?;
+            let body = block.split("</dialog>").next().ok_or("no end")?;
+            let cancel = format!(
+                "<button type=\"button\" class=\"secondary\" commandfor=\"{id}\" command=\"close\">Cancel</button>"
+            );
+            assert!(body.contains(&cancel), "{name} {id}: {body}");
+            assert_eq!(
+                body.matches("type=\"submit\"").count(),
+                1,
+                "{name} {id}: one submit button"
+            );
+            let has_field = body.contains("<select")
+                || body.contains("<textarea")
+                || body
+                    .split("<input")
+                    .skip(1)
+                    .any(|input| !input.starts_with(" type=\"hidden\""));
+            let focused = body.contains("<button type=\"submit\" autofocus");
+            assert_eq!(focused, !has_field, "{name} {id}: autofocus");
+        }
+    }
+    assert_eq!(dialogs, 14, "every dialog is checked");
+    Ok(())
+}

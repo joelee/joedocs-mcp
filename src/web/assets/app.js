@@ -12,6 +12,14 @@
   // Whether buttons open dialogs by themselves (invoker commands).
   const NATIVE_COMMANDS = "command" in HTMLButtonElement.prototype;
 
+  // A dialog the server sends open (a form it refused, with its message)
+  // becomes a modal one, as its button opens it: focus moves into it, the
+  // page behind is inert, and Escape cancels (JD-89).
+  for (const dialog of document.querySelectorAll("dialog[open]")) {
+    dialog.close();
+    dialog.showModal();
+  }
+
   // localStorage holds the theme choice and the remembered Board and
   // Documents views; sessionStorage holds the Files panel's folds (below).
   // Either can be unavailable (private windows, blocked storage); the page
@@ -429,17 +437,25 @@
       }
       return;
     }
-    // Dialogs open with the browser's own invoker commands
-    // (`commandfor`, `command="show-modal"`) and close with
-    // `formmethod="dialog"`, so they work without this script. It only
-    // closes a menu the opener sits in, and opens the dialog itself in a
-    // browser without invoker commands.
+    // Dialogs open and close with the browser's own invoker commands
+    // (`commandfor`, `command="show-modal"` and, on Cancel,
+    // `command="close"`). Cancel is not a submit button, so Enter in a
+    // field sends the form with its one submit button, and Escape cancels
+    // (JD-89). This only closes a menu the opener sits in, and opens or
+    // closes the dialog itself in a browser without invoker commands.
     const opener = target.closest("[commandfor][command=show-modal]");
     if (opener) {
       opener.closest("details")?.removeAttribute("open");
       const dialog = document.getElementById(opener.getAttribute("commandfor"));
       if (!NATIVE_COMMANDS && dialog instanceof HTMLDialogElement && !dialog.open) {
         dialog.showModal();
+      }
+    }
+    const closer = target.closest("[commandfor][command=close]");
+    if (closer && !NATIVE_COMMANDS) {
+      const dialog = document.getElementById(closer.getAttribute("commandfor"));
+      if (dialog instanceof HTMLDialogElement) {
+        dialog.close();
       }
     }
   });
@@ -797,7 +813,7 @@
 
   // A form marked `data-busy` shows it is working: the button that sent it
   // is disabled and says so until the next page arrives. A submission that
-  // only closes a dialog (Cancel, `formmethod="dialog"`) is not work.
+  // only closes a dialog (`method="dialog"`) is not work.
   document.addEventListener("submit", (event) => {
     const form = event.target instanceof HTMLFormElement ? event.target : null;
     if (!form || !form.dataset.busy) {

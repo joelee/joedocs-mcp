@@ -47,8 +47,8 @@
               <p>{{ body }}</p>
               <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
               <div class="dialog-actions">
-                <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-                <button type="submit">{{ label }}</button>
+                <button type="button" class="secondary" commandfor="{{ action }}-{{ user.name }}" command="close">Cancel</button>
+                <button type="submit" autofocus>{{ label }}</button>
               </div>
             </form>
           </dialog>
@@ -71,7 +71,7 @@
     <input id="u-name" name="name" value="{{ name }}" required autocomplete="off" autocapitalize="none" spellcheck="false">
     <p class="hint">A one-time password is shown once, on the next page; it works for 72 hours.</p>
     <div class="dialog-actions">
-      <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+      <button type="button" class="secondary" commandfor="create-user" command="close">Cancel</button>
       <button type="submit">Create user</button>
     </div>
   </form>

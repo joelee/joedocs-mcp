@@ -62,8 +62,8 @@
               <p>A new token is shown once. The old token stops working at once, so every client using it needs the new one.</p>
               <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
               <div class="dialog-actions">
-                <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-                <button type="submit">Rotate {{ key.name }}</button>
+                <button type="button" class="secondary" commandfor="rotate-{{ key.name }}" command="close">Cancel</button>
+                <button type="submit" autofocus>Rotate {{ key.name }}</button>
               </div>
             </form>
           </dialog>
@@ -73,8 +73,8 @@
               <p>Its token stops working at once. Revoking cannot be undone; create a new key instead.</p>
               <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
               <div class="dialog-actions">
-                <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-                <button type="submit" class="danger">Revoke {{ key.name }}</button>
+                <button type="button" class="secondary" commandfor="revoke-{{ key.name }}" command="close">Cancel</button>
+                <button type="submit" autofocus class="danger">Revoke {{ key.name }}</button>
               </div>
             </form>
           </dialog>
@@ -108,7 +108,7 @@
     </fieldset>
     <p class="hint">The token is shown once, on the next page.</p>
     <div class="dialog-actions">
-      <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+      <button type="button" class="secondary" commandfor="create-key" command="close">Cancel</button>
       <button type="submit">Create key</button>
     </div>
   </form>

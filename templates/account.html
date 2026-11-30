@@ -48,8 +48,8 @@
                 <p>Its sign-in ends at once; it must sign in with the password again.</p>
                 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
                 <div class="dialog-actions">
-                  <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-                  <button type="submit" class="danger">Revoke {{ device.name }}</button>
+                  <button type="button" class="secondary" commandfor="revoke-device-{{ loop.index }}" command="close">Cancel</button>
+                  <button type="submit" autofocus class="danger">Revoke {{ device.name }}</button>
                 </div>
               </form>
             </dialog>

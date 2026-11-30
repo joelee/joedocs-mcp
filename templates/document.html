@@ -33,7 +33,7 @@
       <label for="archive-reason">Reason <span class="hint">kept in the history</span></label>
       <input id="archive-reason" name="reason" required autocomplete="off" placeholder="Superseded by JD-42">
       <div class="dialog-actions">
-        <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+        <button type="button" class="secondary" commandfor="archive-dialog" command="close">Cancel</button>
         <button type="submit" class="danger">Archive {{ fetched.document.id }}</button>
       </div>
     </form>
@@ -46,8 +46,8 @@
       <p>The document becomes a folder with this text as its main file; files can then be added to it. This cannot be undone from here.</p>
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
       <div class="dialog-actions">
-        <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
-        <button type="submit">Convert {{ fetched.document.id }}</button>
+        <button type="button" class="secondary" commandfor="convert-dialog" command="close">Cancel</button>
+        <button type="submit" autofocus>Convert {{ fetched.document.id }}</button>
       </div>
     </form>
   </dialog>
@@ -64,7 +64,7 @@
       <label for="move-as">As <span class="hint">optional new path in that document</span></label>
       <input id="move-as" name="as" placeholder="{{ name }}" autocomplete="off">
       <div class="dialog-actions">
-        <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+        <button type="button" class="secondary" commandfor="move-dialog" command="close">Cancel</button>
         <button type="submit">Move {{ name }}</button>
       </div>
     </form>
