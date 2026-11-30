@@ -17,6 +17,7 @@ allowed-tools: >-
   mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project, mcp__plugin_joedocs_joedocs__list_documents,
   mcp__plugin_joedocs_joedocs__search_documents, mcp__plugin_joedocs_joedocs__get_document,
   mcp__plugin_joedocs_joedocs__get_document_history, mcp__plugin_joedocs_joedocs__diff_document,
+  mcp__plugin_joedocs_joedocs__list_document_files,
   mcp__plugin_joedocs_joedocs__new_document, mcp__plugin_joedocs_joedocs__update_document
 ---
 
@@ -319,17 +320,27 @@ revision onwards:
 **Challenge revision**, only when the user explicitly asks for independent
 subagents:
 
-1. Freeze the current revision as the common target and give every challenger
-   the document ID and revision to read.
-2. Use bounded, independent roles that fit the request, for example an
-   **Evidence researcher** (material claims and source quality), an
-   **Operator** (feasibility, ownership, maintenance, delivery), and a
-   **Sceptic** (counterexamples, hidden assumptions, better alternatives).
-3. Tell them not to read each other's work, and not to write to JoeDocs or the
-   repository; they report back to you.
+1. Freeze the current revision as the common target: the document revision
+   at which the main file last changed.
+2. Dispatch one `joedocs-idea-critic` per lens that fits the request, each a
+   subagent, with `Idea: <ID>`, `Revision: r<N>` and its lens: `evidence`
+   (material claims and source quality), `operator` (feasibility, ownership,
+   maintenance, delivery) and `sceptic` (counterexamples, hidden
+   assumptions, better alternatives). Each writes only its own file,
+   `critique/<lens>`, in the idea document (the first one makes a
+   single-file idea multi-file, in a revision of its own that leaves the
+   main file's body and keys as they were), reads the other
+   critiques only after its own findings, and never writes to the repository.
+   When `joedocs-idea-critic` is not installed, use subagents in the same
+   three roles that report back to you instead of writing.
+3. Read every `critique/<lens>` file (`list_document_files`, then
+   `get_document` with `file`) at the revision they name in `idea_revision`,
+   and any critique the user ran on its own.
 4. Judge every finding on evidence, not by majority, and publish the synthesis
-   with `revision_kind: challenge`, attributing accepted, rejected, partially
-   accepted and unresolved findings.
+   as the next revision of the main file with `revision_kind: challenge`,
+   attributing accepted, rejected, partially accepted and unresolved
+   findings by their IDs (`critique/sceptic R1-MAJ-01`). Never change a
+   critique file.
 
 ## The attention key
 

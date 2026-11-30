@@ -65,6 +65,7 @@ When a request matches a skill, load that skill and follow it. A skill's rules a
 | The user wants to | Skill |
 | --- | --- |
 | explore, sharpen or challenge an idea or feature brief; revise it; accept, park or reject it | `joedocs-idea-architect` |
+| critique an idea through one lens (`evidence`, `operator`, `sceptic`), on its own or for the architect's challenge round | `joedocs-idea-critic` |
 | plan a change or a release; turn an idea, review or issue into a plan; list what has no plan yet; revise or approve a plan | `joedocs-planner` |
 | build, implement or execute an approved plan; continue a build; run the remaining steps | `joedocs-builder` |
 | review a pull request, branch, commit or the working tree; re-review after fixes | `joedocs-code-review` |
