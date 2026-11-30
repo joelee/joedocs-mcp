@@ -1,0 +1,89 @@
+{% extends "layout.html" %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head page-head-actions">
+  <div>
+    <p class="crumbs"><a href="/admin/projects">Projects</a> / {{ files.project.name }}</p>
+    <h1>{{ files.project.title }}</h1>
+  </div>
+  <button type="button" commandfor="project-title" command="show-modal">Change title</button>
+</div>
+
+{% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
+{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+{% if let Some(notice) = notice %}{% include "agents_notice.html" %}{% endif %}
+
+<section class="cards" aria-label="Project">
+  <article class="card">
+    <h2>Details</h2>
+    <dl class="facts">
+      <dt>Name</dt><dd>{{ files.project.name }}</dd>
+      <dt>Key</dt><dd><code>{{ files.project.key }}</code></dd>
+      <dt>Created</dt><dd><time datetime="{{ files.project.created_at }}">{{ files.project.created_at }}</time></dd>
+      <dt>Documents</dt><dd><a href="/admin/documents?project={{ files.project.name }}">{{ files.project.documents }} live</a>{% if archived > 0 %}, <a href="/admin/archive?project={{ files.project.name }}">{{ archived }} archived</a>{% endif %}</dd>
+      <dt>Revision</dt><dd>{{ files.revision }} <span class="hint">of AGENTS.md and ABOUT.md</span>{% if files.revision > 0 %} · <a href="/admin/projects/{{ files.project.name }}/history">History</a>{% endif %}</dd>
+    </dl>
+  </article>
+  <article class="card" aria-labelledby="keys-heading">
+    <h2 id="keys-heading">API keys</h2>
+    {% if keys.is_empty() %}
+    <p class="empty">No API key is granted this project.</p>
+    {% else %}
+    <table>
+      <thead><tr><th scope="col">Key</th><th scope="col">Permission</th></tr></thead>
+      <tbody>{% for (name, permission) in keys %}<tr><td>{{ name }}</td><td>{{ permission }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
+    <p><a href="/admin/keys">Manage API keys</a></p>
+  </article>
+</section>
+
+{% for panel in panels %}
+<section class="project-file" aria-labelledby="{{ panel.slug }}-heading">
+  <h2 id="{{ panel.slug }}-heading"><code>{{ panel.name }}</code></h2>
+  {% if let Some(html) = panel.html %}
+  <article class="doc-body"><div class="markdown">{{ html|safe }}</div></article>
+  {% else %}
+  <p class="empty">No {{ panel.name }} yet. Agents write it with <code>update_project</code>{% if panel.slug == "agents" %}: instructions for agents working on this project{% else %}: about this project{% endif %}.</p>
+  {% endif %}
+</section>
+{% endfor %}
+
+<section aria-labelledby="attention-heading">
+  <h2 id="attention-heading">Needs attention</h2>
+  {% if attention.is_empty() %}
+  <p class="empty">No document of this project needs attention.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Reason</th><th scope="col" data-sort>Last updated</th></tr></thead>
+      <tbody>
+        {% for doc in attention %}
+        <tr>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a></td>
+          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
+          <td>{{ doc.reason }}</td>
+          <td class="nowrap"><time datetime="{{ doc.updated }}">{{ doc.updated }}</time></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+  <p><a href="/admin/documents?project={{ files.project.name }}">All documents of {{ files.project.name }}</a></p>
+</section>
+
+<dialog id="project-title" aria-labelledby="project-title-heading"{% if open %} open{% endif %}>
+  <form method="post" action="/admin/projects/{{ files.project.name }}/title" class="stack">
+    <h2 id="project-title-heading">Change the title</h2>
+    <p class="hint">The name ({{ files.project.name }}) and key ({{ files.project.key }}) never change.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="pt-title">Title</label>
+    <input id="pt-title" name="title" value="{{ title_value }}" required autocomplete="off">
+    <div class="dialog-actions">
+      <button type="submit" class="secondary" formmethod="dialog" formnovalidate>Cancel</button>
+      <button type="submit">Change title</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}

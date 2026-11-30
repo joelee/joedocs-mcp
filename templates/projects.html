@@ -22,7 +22,7 @@
     <tbody>
       {% for project in projects %}
       <tr data-project="{{ project.name }}">
-        <td><a href="/admin/documents?project={{ project.name }}">{{ project.name }}</a></td>
+        <td><a href="/admin/projects/{{ project.name }}">{{ project.name }}</a></td>
         <td><code>{{ project.key }}</code></td>
         <td>{{ project.title }}</td>
         <td class="num">{{ project.live }}</td>

@@ -1,0 +1,22 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/admin/projects">Projects</a> / <a href="/admin/projects/{{ project }}">{{ project }}</a> / <a href="/admin/projects/{{ project }}/history">History</a></p>
+  <h1>{{ project_title }}</h1>
+  <p class="doc-meta"><span><code>{{ file.file_name() }}</code>, revision {{ from }} to revision {{ to }}</span></p>
+</div>
+
+<form class="filters" method="get" action="/admin/projects/{{ project }}/diff">
+  <div><label for="pd-file">File</label><select id="pd-file" name="file"><option value="AGENTS"{% if file.param() == "AGENTS" %} selected{% endif %}>AGENTS.md</option><option value="ABOUT"{% if file.param() == "ABOUT" %} selected{% endif %}>ABOUT.md</option></select></div>
+  <div><label for="pd-from">From revision</label><input id="pd-from" name="from" type="number" min="0" value="{{ from }}" required></div>
+  <div><label for="pd-to">To revision</label><input id="pd-to" name="to" type="number" min="0" value="{{ to }}"></div>
+  <div><label for="pd-context">Context lines</label><input id="pd-context" name="context" type="number" min="0" max="100" value="{{ context }}"></div>
+  <div><button type="submit">Compare</button></div>
+</form>
+
+{% if lines.is_empty() %}
+<p class="empty">No changes to {{ file.file_name() }} between revision {{ from }} and revision {{ to }}.</p>
+{% else %}
+<pre class="diff" aria-label="Changes"><code>{% for line in lines %}<span class="diff-line {{ line.class }}">{{ line.text }}</span>{% endfor %}</code></pre>
+{% endif %}
+{% endblock %}

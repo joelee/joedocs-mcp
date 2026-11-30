@@ -52,6 +52,11 @@
 //! | `GET /admin/search` | `admin:documents.search` |
 //! | `GET /admin/projects` | `admin:projects.list` |
 //! | `POST /admin/projects` | `admin:projects.add` |
+//! | `GET /admin/projects/{name}` | `admin:projects.get` |
+//! | `GET /admin/projects/{name}/history` | `admin:projects.history` |
+//! | `GET /admin/projects/{name}/diff` | `admin:projects.diff` |
+//! | `POST /admin/projects/{name}/title` | `admin:projects.title` |
+//! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
 //! | `GET /admin/keys` | `admin:keys.list` |
 //! | `POST /admin/keys` | `admin:keys.create` |
 //! | `POST /admin/keys/{name}/grant` | `admin:keys.grant` |
@@ -239,6 +244,13 @@ pub(crate) enum Route {
     Search,
     ProjectsList,
     ProjectsAdd,
+    /// `GET /admin/projects/{name}` (JD-89).
+    Project(String),
+    ProjectHistory(String),
+    ProjectDiff(String),
+    ProjectTitle(String),
+    /// `POST /admin/projects/{name}/agents-reviewed`: a signed-in user only.
+    AgentsReviewed(String),
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -329,6 +341,9 @@ impl Route {
             ("/admin/search", _) if get => Self::Search,
             ("/admin/projects", _) if get => Self::ProjectsList,
             ("/admin/projects", _) if post => Self::ProjectsAdd,
+            (_, ["projects", name, rest @ ..]) if !name.is_empty() => {
+                Self::project(get, post, name, rest)
+            }
             ("/admin/keys", _) if get => Self::KeysList,
             ("/admin/keys", _) if post => Self::KeysCreate,
             ("/admin/audit", _) if get => Self::Audit,
@@ -365,6 +380,20 @@ impl Route {
         }
     }
 
+    /// A project's page and its sub-pages (JD-89):
+    /// `/admin/projects/{name}[/history|/diff|/title|/agents-reviewed]`.
+    fn project(get: bool, post: bool, name: &str, rest: &[&str]) -> Self {
+        let name = percent_decode(name);
+        match (rest, get, post) {
+            ([], true, _) => Self::Project(name),
+            (["history"], true, _) => Self::ProjectHistory(name),
+            (["diff"], true, _) => Self::ProjectDiff(name),
+            (["title"], _, true) => Self::ProjectTitle(name),
+            (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
+            _ => Self::Unknown,
+        }
+    }
+
     /// The audit log's tool name: the matching admin API operation, or
     /// `admin:web.<page>` for a page the API does not have.
     fn operation(&self) -> &'static str {
@@ -395,6 +424,11 @@ impl Route {
             Self::Search => "admin:documents.search",
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
+            Self::Project(_) => "admin:projects.get",
+            Self::ProjectHistory(_) => "admin:projects.history",
+            Self::ProjectDiff(_) => "admin:projects.diff",
+            Self::ProjectTitle(_) => "admin:projects.title",
+            Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",

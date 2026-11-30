@@ -1,15 +1,19 @@
 //! The Projects page: every project with its key, title and live and
 //! archived document counts, and adding one with the rules and messages of
-//! `joedocs project add`.
+//! `joedocs project add`. And each project's own page (JD-89): its details
+//! and keys, its `AGENTS.md` and `ABOUT.md` with their history and diffs,
+//! the `AGENTS.md` notice and its Reviewed action, its documents that need
+//! attention, and its title.
 
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
-use super::super::{Session, WebError, WebRequest, redirect, render};
+use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
+use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
-use crate::store::Store;
+use crate::store::{AgentsNotice, ProjectFile, ProjectFiles, Store};
 
 /// One project in the table.
 pub(crate) struct ProjectLine {
@@ -138,4 +142,386 @@ fn page(
         form,
     };
     Ok(render(status, &page))
+}
+
+/// One of the project's own files on its page.
+pub(crate) struct FilePanel {
+    /// `agents` or `about`, for the section's IDs.
+    pub(crate) slug: &'static str,
+    pub(crate) name: &'static str,
+    /// Rendered HTML; `None` before the file exists.
+    pub(crate) html: Option<String>,
+}
+
+/// One document that needs attention.
+pub(crate) struct AttentionLine {
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) reason: String,
+    pub(crate) updated: String,
+}
+
+/// The `AGENTS.md` notice, as shown.
+pub(crate) struct NoticeView {
+    pub(crate) changed_by: String,
+    pub(crate) changed_at: String,
+    pub(crate) diff_href: String,
+    /// The revision the Reviewed form sends; `None` for an admin token's
+    /// session, which has no Reviewed button.
+    pub(crate) review: Option<u64>,
+}
+
+impl NoticeView {
+    pub(crate) fn of(notice: &AgentsNotice, signed_in_user: bool) -> Self {
+        Self {
+            changed_by: notice.changed_by.clone(),
+            changed_at: notice.changed_at.clone(),
+            diff_href: diff_href(
+                &notice.project,
+                ProjectFile::Agents,
+                notice.reviewed,
+                notice.revision,
+            ),
+            review: signed_in_user.then_some(notice.revision),
+        }
+    }
+}
+
+/// The diff of `file` between two project revisions.
+pub(crate) fn diff_href(project: &str, file: ProjectFile, from: u64, to: u64) -> String {
+    link(
+        &format!("/admin/projects/{project}/diff"),
+        &[
+            ("file", Some(file.param())),
+            ("from", Some(&from.to_string())),
+            ("to", Some(&to.to_string())),
+        ],
+    )
+}
+
+#[derive(Template)]
+#[template(path = "project.html")]
+struct ProjectPage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    files: &'a ProjectFiles,
+    archived: u64,
+    keys: Vec<(String, String)>,
+    notice: Option<NoticeView>,
+    panels: Vec<FilePanel>,
+    attention: Vec<AttentionLine>,
+    needs_pele: bool,
+    message: Option<String>,
+    error: Option<String>,
+    title_value: String,
+    open: bool,
+}
+
+/// `GET /admin/projects/{name}`, with the outcome of the last action when
+/// the URL names it (`titled` or `reviewed`).
+pub(crate) fn project(
+    store: &Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let files = store
+        .project_files(name, None)
+        .map_err(|e| WebError::from_store(&e))?;
+    let message = if request.query("titled").is_some() {
+        Some(format!(
+            "Changed the title of project {} to: {}",
+            files.project.name, files.project.title
+        ))
+    } else {
+        request
+            .query("reviewed")
+            .map(|_| "Marked AGENTS.md reviewed.".to_owned())
+    };
+    project_page(
+        store,
+        state,
+        session,
+        StatusCode::OK,
+        &files,
+        message,
+        None,
+        None,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the page, its status and the outcome of a form, as the Projects page has"
+)]
+fn project_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    status: StatusCode,
+    files: &ProjectFiles,
+    message: Option<String>,
+    error: Option<String>,
+    title_value: Option<String>,
+) -> Result<Response, WebError> {
+    let name = &files.project.name;
+    let stored = |e: crate::store::Error| WebError::from_store(&e);
+    let archived = store
+        .summary()
+        .map_err(stored)?
+        .projects
+        .iter()
+        .find(|c| &c.name == name)
+        .map_or(0, |c| c.archived);
+    let keys = store
+        .keys()
+        .map_err(stored)?
+        .into_iter()
+        .filter(|key| key.revoked_at.is_none())
+        .filter_map(|key| {
+            let grant = key.grants.iter().find(|g| &g.project == name)?;
+            Some((key.name.clone(), grant.permission.to_string()))
+        })
+        .collect();
+    let notice = store
+        .agents_notice(name)
+        .map_err(stored)?
+        .map(|n| NoticeView::of(&n, session.admin.user().is_some()));
+    let mut needs_pele = false;
+    let panels = [
+        (ProjectFile::Agents, "agents", files.agents.as_deref()),
+        (ProjectFile::About, "about", files.about.as_deref()),
+    ]
+    .into_iter()
+    .map(|(file, slug, text)| {
+        let html = text.map(|text| {
+            let rendered = super::document::render_project_file(store, state, name, text);
+            needs_pele |= rendered.needs_pele;
+            rendered.html
+        });
+        FilePanel {
+            slug,
+            name: file.file_name(),
+            html,
+        }
+    })
+    .collect();
+    let attention = super::board::needing_attention(
+        store,
+        std::slice::from_ref(name),
+        &state.options.board.closed_statuses,
+    )?
+    .into_iter()
+    .map(|(info, reason)| AttentionLine {
+        id: info.id,
+        title: info.title,
+        reason,
+        updated: info.updated,
+    })
+    .collect();
+    let open = error.is_some();
+    let page = ProjectPage {
+        title: &files.project.title,
+        assets: assets::urls(),
+        chrome: Chrome::new(session, Section::Projects, ""),
+        files,
+        archived,
+        keys,
+        notice,
+        panels,
+        attention,
+        needs_pele,
+        message,
+        error,
+        title_value: title_value.unwrap_or_else(|| files.project.title.clone()),
+        open,
+    };
+    let response = render(status, &page);
+    Ok(if needs_pele {
+        super::document::with_pele_policy(response, state)
+    } else {
+        response
+    })
+}
+
+/// `POST /admin/projects/{name}/title`: `title`, as `joedocs project title`.
+pub(crate) fn title(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let wanted = request.form("title").unwrap_or("").to_owned();
+    match store.set_project_title(name, &wanted) {
+        Ok(project) => Ok(redirect(&format!(
+            "/admin/projects/{}?titled=1",
+            project.name
+        ))),
+        Err(error) => {
+            let refused = WebError::from_store(&error);
+            if matches!(error, crate::store::Error::ProjectNotFound(_)) {
+                return Err(refused);
+            }
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let shown = project_page(
+                store,
+                state,
+                session,
+                refused.status,
+                &files,
+                None,
+                Some(refused.message.clone()),
+                Some(wanted),
+            )?;
+            Err(refused.with_page(shown))
+        }
+    }
+}
+
+/// `POST /admin/projects/{name}/agents-reviewed`: `revision`, the project
+/// revision the page showed. A signed-in user's only (JD-89 D-05).
+pub(crate) fn reviewed(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    if session.admin.user().is_none() {
+        return Err(super::users::user_required());
+    }
+    let revision = request
+        .form("revision")
+        .and_then(|r| r.parse::<u64>().ok())
+        .ok_or_else(|| {
+            WebError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "`revision` must be the project revision the page showed",
+            )
+        })?;
+    store
+        .mark_agents_reviewed(name, revision)
+        .map_err(|e| WebError::from_store(&e))?;
+    Ok(redirect(&format!("/admin/projects/{name}?reviewed=1")))
+}
+
+/// One revision of a project's files in its History.
+pub(crate) struct HistoryLine {
+    pub(crate) revision: u64,
+    pub(crate) at: String,
+    pub(crate) file: &'static str,
+    pub(crate) author: String,
+    pub(crate) client: String,
+    pub(crate) summary: String,
+    pub(crate) diff: String,
+}
+
+#[derive(Template)]
+#[template(path = "project_history.html")]
+struct HistoryPage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    project: &'a str,
+    project_title: &'a str,
+    rows: Vec<HistoryLine>,
+}
+
+/// `GET /admin/projects/{name}/history`: every revision, newest first.
+pub(crate) fn history(store: &Store, session: &Session, name: &str) -> Result<Response, WebError> {
+    let files = store
+        .project_files(name, None)
+        .map_err(|e| WebError::from_store(&e))?;
+    let revisions = store
+        .project_history(name)
+        .map_err(|e| WebError::from_store(&e))?;
+    let rows = revisions
+        .into_iter()
+        .rev()
+        .map(|r| HistoryLine {
+            diff: diff_href(name, r.file, r.revision - 1, r.revision),
+            revision: r.revision,
+            at: r.at,
+            file: r.file.file_name(),
+            author: r.author,
+            client: r.client,
+            summary: r.summary,
+        })
+        .collect();
+    let page = HistoryPage {
+        title: &files.project.title,
+        assets: assets::urls(),
+        chrome: Chrome::new(session, Section::Projects, ""),
+        project: &files.project.name,
+        project_title: &files.project.title,
+        rows,
+    };
+    Ok(render(StatusCode::OK, &page))
+}
+
+#[derive(Template)]
+#[template(path = "project_diff.html")]
+struct DiffPage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    project: &'a str,
+    project_title: &'a str,
+    file: ProjectFile,
+    from: u64,
+    to: u64,
+    context: u32,
+    lines: Vec<DiffLine>,
+}
+
+/// `GET /admin/projects/{name}/diff?file=AGENTS|ABOUT&from=N[&to=M][&context=C]`.
+pub(crate) fn diff(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let invalid =
+        |message: String| WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    let file = request
+        .query("file")
+        .and_then(ProjectFile::from_param)
+        .ok_or_else(|| invalid("`file` must be AGENTS or ABOUT".to_owned()))?;
+    if request.query("from").is_none_or(str::is_empty) {
+        return Err(invalid(
+            "`from` is required: the older revision to compare".to_owned(),
+        ));
+    }
+    let from = super::documents::number(request, "from", 0)?;
+    let to = match request.query("to").filter(|t| !t.is_empty()) {
+        None => None,
+        Some(_) => Some(super::documents::number(request, "to", 0)?),
+    };
+    let context =
+        u32::try_from(super::documents::number(request, "context", 3)?).unwrap_or(u32::MAX);
+    let project = store
+        .project_files(name, None)
+        .map_err(|e| WebError::from_store(&e))?
+        .project;
+    let found = store
+        .project_file_diff(name, file, from, to, context)
+        .map_err(|e| WebError::from_store(&e))?;
+    let page = DiffPage {
+        title: &project.title,
+        assets: assets::urls(),
+        chrome: Chrome::new(session, Section::Projects, ""),
+        project: &project.name,
+        project_title: &project.title,
+        file,
+        from: found.from,
+        to: found.to,
+        context,
+        lines: classify(&found.diff),
+    };
+    Ok(render(StatusCode::OK, &page))
 }

@@ -682,9 +682,8 @@ async fn the_overview_shows_the_server_its_projects_and_recent_activity() -> Tes
         page.body
     );
     assert!(
-        page.body
-            .contains("href=\"/admin/documents?project=joedocs\""),
-        "a project links to its documents"
+        page.body.contains("href=\"/admin/projects/joedocs\""),
+        "a project links to its page (JD-89 REQ-08)"
     );
     assert!(
         page.body.contains("href=\"/admin/documents/JD-1\""),
@@ -8868,4 +8867,327 @@ async fn starred_and_recently_viewed_keep_five_rows() -> TestResult<()> {
     let viewed = segment(&page, "aria-labelledby=\"viewed-heading\"", "</section>");
     assert!(viewed.contains("<tfoot aria-hidden=\"true\">"), "{viewed}");
     Ok(())
+}
+
+// --- JD-89 STEP-05: the Project page ----------------------------------------------
+
+/// [`attention_fixture`], plus `AGENTS.md` for `joedocs` (a wiki link and a
+/// Mermaid diagram) and a read key `ci` on it.
+fn project_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, ProjectFile, ProjectWrite};
+    attention_fixture(store)?;
+    store.write_project_file(
+        &Actor::new("laptop-key", "claude-code"),
+        &ProjectWrite {
+            project: "joedocs",
+            file: ProjectFile::Agents,
+            content: "# Rules\n\nFollow [[Rollout plan]].\n\n```mermaid\ngraph TD\n  A --> B\n```\n",
+            expected_revision: 0,
+            summary: None,
+        },
+    )?;
+    store.create_key("ci", &["joedocs:read".parse()?], &joedocs::auth::OsRandom)?;
+    Ok(())
+}
+
+/// [`project_fixture`] with two more revisions: `ABOUT.md` (2) and a new
+/// `AGENTS.md` (3).
+fn project_history_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, ProjectFile, ProjectWrite};
+    project_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    for (file, content, expected, summary) in [
+        (ProjectFile::About, "About JoeDocs.\n", 1, "Say what it is"),
+        (
+            ProjectFile::Agents,
+            "# Rules\n\nBe brief.\n",
+            2,
+            "Shorter rules",
+        ),
+    ] {
+        store.write_project_file(
+            &actor,
+            &ProjectWrite {
+                project: "joedocs",
+                file,
+                content,
+                expected_revision: expected,
+                summary: Some(summary),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("<h1>JoeDocs</h1>"), "{}", page.body);
+    let details = segment(&page.body, "<dl class=\"facts\"", "</dl>");
+    for fact in ["joedocs", "<code>JD</code>", "2026-10-26T07:33:20Z"] {
+        assert!(details.contains(fact), "{fact}: {details}");
+    }
+    let keys = segment(&page.body, "aria-labelledby=\"keys-heading\"", "</section>");
+    assert!(
+        keys.contains("<td>ci</td>") && keys.contains("read"),
+        "{keys}"
+    );
+    let agents = segment(
+        &page.body,
+        "aria-labelledby=\"agents-heading\"",
+        "</section>",
+    );
+    assert!(
+        agents.contains("href=\"/admin/documents/JD-1\""),
+        "{agents}"
+    );
+    assert!(agents.contains("data-diagram=\"mermaid\""), "{agents}");
+    assert!(
+        page.body.contains("/pele.global.js\""),
+        "Pele loads for the diagram"
+    );
+    let about = segment(
+        &page.body,
+        "aria-labelledby=\"about-heading\"",
+        "</section>",
+    );
+    assert!(about.contains("No ABOUT.md yet"), "{about}");
+    let attention = segment(
+        &page.body,
+        "aria-labelledby=\"attention-heading\"",
+        "</section>",
+    );
+    assert!(
+        attention.contains("JD-1") && attention.contains("Decide the rollout"),
+        "{attention}"
+    );
+    assert!(
+        page.body
+            .contains("href=\"/admin/documents?project=joedocs\"")
+    );
+    assert!(
+        page.body
+            .contains("href=\"/admin/projects/joedocs/history\"")
+    );
+    // The notice, without Reviewed for an admin token's session.
+    let notice = segment(&page.body, "class=\"notice warn agents-notice\"", "</div>");
+    assert!(
+        notice.contains("AGENTS.md</code> changed by laptop-key"),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("href=\"/admin/projects/joedocs/diff?file=AGENTS&#38;from=0&#38;to=1\""),
+        "{notice}"
+    );
+    assert!(!notice.contains("agents-reviewed"), "{notice}");
+
+    let missing = server.get("/admin/projects/nowhere", Some(&cookie)).await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    // Every project name links its page.
+    for path in ["/admin/", "/admin/projects"] {
+        let listing = server.get(path, Some(&cookie)).await?;
+        assert!(
+            listing
+                .body
+                .contains("<a href=\"/admin/projects/joedocs\">joedocs</a>"),
+            "{path}: {}",
+            listing.body
+        );
+    }
+    let empty = server.get("/admin/projects/notes", Some(&cookie)).await?;
+    assert!(empty.body.contains("No AGENTS.md yet"), "{}", empty.body);
+    assert!(!empty.body.contains("agents-notice"), "{}", empty.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_project_history_lists_its_revisions_and_diffs_them() -> TestResult<()> {
+    let server = start_full(|_| {}, project_history_fixture).await?;
+    let cookie = server.login().await?;
+    let history = server
+        .get("/admin/projects/joedocs/history", Some(&cookie))
+        .await?;
+    assert_eq!(history.status, 200, "{}", history.body);
+    assert_eq!(rows(&history.body), [3, 2, 1], "{}", history.body);
+    let newest = segment(&history.body, "data-revision=\"3\"", "</tr>");
+    assert!(
+        newest.contains("AGENTS.md") && newest.contains("Shorter rules"),
+        "{newest}"
+    );
+    assert!(
+        newest.contains("href=\"/admin/projects/joedocs/diff?file=AGENTS&#38;from=2&#38;to=3\""),
+        "{newest}"
+    );
+
+    let diff = server
+        .get(
+            "/admin/projects/joedocs/diff?file=AGENTS&from=1&to=3",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(diff.status, 200, "{}", diff.body);
+    assert!(
+        diff.body
+            .contains("<span class=\"diff-line diff-add\">+Be brief.</span>"),
+        "{}",
+        diff.body
+    );
+    assert!(
+        diff.body
+            .contains("<span class=\"diff-line diff-del\">-Follow [[Rollout plan]].</span>"),
+        "{}",
+        diff.body
+    );
+    // From revision 0, before the file: all of it is added.
+    let whole = server
+        .get(
+            "/admin/projects/joedocs/diff?file=ABOUT&from=0&to=3",
+            Some(&cookie),
+        )
+        .await?;
+    assert!(
+        whole
+            .body
+            .contains("<span class=\"diff-line diff-add\">+About JoeDocs.</span>"),
+        "{}",
+        whole.body
+    );
+    let same = server
+        .get(
+            "/admin/projects/joedocs/diff?file=ABOUT&from=2&to=3",
+            Some(&cookie),
+        )
+        .await?;
+    assert!(same.body.contains("No changes"), "{}", same.body);
+    for query in [
+        "file=README&from=1",
+        "file=AGENTS",
+        "file=AGENTS&from=1&to=9",
+        "file=AGENTS&from=x",
+    ] {
+        let refused = server
+            .get(
+                &format!("/admin/projects/joedocs/diff?{query}"),
+                Some(&cookie),
+            )
+            .await?;
+        assert_eq!(refused.status, 400, "{query}: {}", refused.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_project_page_changes_the_title() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let path = "/admin/projects/joedocs/title";
+    let changed = server
+        .post_form(path, &cookie, Some(&csrf), &[("title", "JoeDocs server")])
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    assert_eq!(
+        changed.header("location"),
+        Some("/admin/projects/joedocs?titled=1")
+    );
+    let page = server
+        .get("/admin/projects/joedocs?titled=1", Some(&cookie))
+        .await?;
+    assert!(
+        page.body.contains("<h1>JoeDocs server</h1>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("Changed the title of project joedocs to: JoeDocs server"),
+        "{}",
+        page.body
+    );
+    let bad = server
+        .post_form(path, &cookie, Some(&csrf), &[("title", " ")])
+        .await?;
+    assert_eq!(bad.status, 400, "{}", bad.body);
+    assert!(
+        bad.body.contains("invalid title: must not be empty"),
+        "{}",
+        bad.body
+    );
+    let forged = server
+        .post_form(path, &cookie, None, &[("title", "Forged")])
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let titles: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:projects.title")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(titles, ["ok", "invalid_argument", "forbidden"]);
+    server.stop().await
+}
+
+fn project_two_users(store: &mut Store) -> TestResult<()> {
+    project_fixture(store)
+}
+
+#[tokio::test]
+async fn only_a_signed_in_user_marks_agents_reviewed() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_on(project_two_users).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    let notice = segment(&page.body, "class=\"notice warn agents-notice\"", "</div>");
+    assert!(
+        notice.contains("action=\"/admin/projects/joedocs/agents-reviewed\"")
+            && notice.contains("name=\"revision\" value=\"1\""),
+        "{notice}"
+    );
+    let path = "/admin/projects/joedocs/agents-reviewed";
+    let forged = server
+        .post_form(path, &alice, None, &[("revision", "1")])
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    // An admin token's session is refused.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let refused = server
+        .post_form(path, &token, Some(&token_csrf), &[("revision", "1")])
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("signed-in user"), "{}", refused.body);
+    let bad = server
+        .post_form(path, &alice, Some(&csrf), &[("revision", "9")])
+        .await?;
+    assert_eq!(bad.status, 400, "{}", bad.body);
+    let reviewed = server
+        .post_form(path, &alice, Some(&csrf), &[("revision", "1")])
+        .await?;
+    assert_eq!(reviewed.status, 303, "{}", reviewed.body);
+    assert_eq!(
+        reviewed.header("location"),
+        Some("/admin/projects/joedocs?reviewed=1")
+    );
+    let after = server
+        .get("/admin/projects/joedocs?reviewed=1", Some(&alice))
+        .await?;
+    assert!(!after.body.contains("agents-notice"), "{}", after.body);
+    assert!(
+        after.body.contains("Marked AGENTS.md reviewed"),
+        "{}",
+        after.body
+    );
+    let outcomes: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:projects.agents_reviewed")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(
+        outcomes,
+        ["forbidden", "user_required", "invalid_argument", "ok"]
+    );
+    server.stop().await
 }

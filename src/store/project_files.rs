@@ -156,6 +156,21 @@ pub struct AgentsNotice {
     pub reviewed: u64,
 }
 
+/// A diff of one of a project's files between two project revisions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectDiff {
+    /// Project name.
+    pub project: String,
+    /// The file.
+    pub file: ProjectFile,
+    /// The older project revision.
+    pub from: u64,
+    /// The newer project revision.
+    pub to: u64,
+    /// Unified diff hunks (from the first `@@`), empty when unchanged.
+    pub diff: String,
+}
+
 /// The project-file revisions of every registered project, read once per
 /// history head and project list.
 #[derive(Debug, Default)]
@@ -319,6 +334,84 @@ impl Store {
             file,
             revision,
             updated: now,
+        })
+    }
+
+    /// The unified diff of one of `project`'s files between project
+    /// revisions `from` and `to` (the latest when `None`), as hunks, with
+    /// `context` lines around each change. A file that did not exist at
+    /// `from` (revision 0, or before it was written) diffs as all added;
+    /// empty when it did not change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] for a
+    /// revision past the latest, `from` after `to`, a file that did not
+    /// exist at `to`, or too many context lines, and history errors.
+    pub fn project_file_diff(
+        &self,
+        project: &str,
+        file: ProjectFile,
+        from: u64,
+        to: Option<u64>,
+        context: u32,
+    ) -> Result<ProjectDiff, Error> {
+        if context > super::revisions::MAX_DIFF_CONTEXT {
+            return Err(Error::invalid(
+                "context",
+                format!("must be 0 to {}", super::revisions::MAX_DIFF_CONTEXT),
+            ));
+        }
+        let project = self.named_project(project)?;
+        let log = self.project_log()?;
+        let revisions = log.get(&project.name).map_or(&[][..], Vec::as_slice);
+        let latest = revisions.len() as u64;
+        let to = to.unwrap_or(latest);
+        for (field, revision) in [("from", from), ("to", to)] {
+            if revision > latest {
+                return Err(Error::invalid(
+                    field,
+                    format!("project {} has revisions 0 to {latest}", project.name),
+                ));
+            }
+        }
+        if from > to {
+            return Err(Error::invalid(
+                "from",
+                format!("must not be after revision {to}"),
+            ));
+        }
+        let at = |revision: u64| {
+            revisions
+                .iter()
+                .take(usize::try_from(revision).unwrap_or(usize::MAX))
+                .rev()
+                .find(|r| r.file == file)
+        };
+        let Some(new) = at(to) else {
+            return Err(Error::invalid(
+                "to",
+                format!(
+                    "{} did not exist at revision {to} of project {}",
+                    file.file_name(),
+                    project.name
+                ),
+            ));
+        };
+        let path = file.vault_path(&project.name);
+        let diff = match at(from) {
+            Some(old) if old.commit == new.commit => String::new(),
+            Some(old) => self
+                .history
+                .diff((&old.commit, &path), (&new.commit, &path), context)?,
+            None => all_added(&committed(self.history.as_ref(), &project.name, new)?),
+        };
+        Ok(ProjectDiff {
+            project: project.name,
+            file,
+            from,
+            to,
+            diff,
         })
     }
 
@@ -556,6 +649,18 @@ fn project_change(commit: &Logged, projects: &HashSet<String>) -> Option<(String
     projects
         .contains(project)
         .then(|| (project.to_owned(), file))
+}
+
+/// `text` as one hunk of added lines, for a file that did not exist before.
+fn all_added(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut hunk = format!("@@ -0,0 +1,{} @@\n", lines.len());
+    for line in lines {
+        hunk.push('+');
+        hunk.push_str(line);
+        hunk.push('\n');
+    }
+    hunk
 }
 
 /// The file as `revision` committed it.
