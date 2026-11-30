@@ -53,6 +53,19 @@ pub fn insert_project(
     Ok(conn.last_insert_rowid())
 }
 
+/// Sets the title of the project with row ID `id`.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn set_project_title(conn: &Connection, id: i64, title: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE projects SET title = ?2 WHERE id = ?1",
+        params![id, title],
+    )?;
+    Ok(())
+}
+
 /// Every project, by name.
 ///
 /// # Errors

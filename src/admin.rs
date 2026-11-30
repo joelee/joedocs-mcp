@@ -963,6 +963,14 @@ pub fn project(
                 .collect();
             write_table(out, &["NAME", "KEY", "DOCUMENTS", "TITLE"], &rows)?;
         }
+        ProjectCommand::Title { name, title } => {
+            let project = store.set_project_title(name, title)?;
+            writeln!(
+                out,
+                "Changed the title of project {} to: {}",
+                project.name, project.title
+            )?;
+        }
     }
     Ok(())
 }

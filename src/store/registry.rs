@@ -66,6 +66,24 @@ impl Store {
         Ok(project)
     }
 
+    /// Changes the title of the project named `name` (a database change
+    /// only: the title is in no document and no history commit; JD-89
+    /// REQ-09). The name and key never change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`] when no project has this name,
+    /// [`Error::Invalid`] for a bad title, and database errors.
+    pub fn set_project_title(&mut self, name: &str, title: &str) -> Result<ProjectRow, Error> {
+        let title = check_title(title).map_err(|m| Error::invalid("title", m))?;
+        let project = db::find_project(&self.conn, name)?
+            .filter(|project| project.name == name)
+            .ok_or_else(|| Error::ProjectNotFound(name.to_owned()))?;
+        db::set_project_title(&self.conn, project.id, &title)?;
+        db::find_project_by_id(&self.conn, project.id)?
+            .ok_or_else(|| Error::ProjectNotFound(name.to_owned()))
+    }
+
     /// Every project, by name.
     ///
     /// # Errors

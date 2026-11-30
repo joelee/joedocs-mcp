@@ -478,6 +478,7 @@ enum Route {
     Status,
     ProjectsList,
     ProjectsAdd,
+    ProjectsTitle(String),
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -526,6 +527,7 @@ impl Route {
             ["status"] if get => Self::Status,
             ["projects"] if get => Self::ProjectsList,
             ["projects"] if post => Self::ProjectsAdd,
+            ["projects", name, "title"] if post => Self::ProjectsTitle((*name).to_owned()),
             ["keys"] if get => Self::KeysList,
             ["keys"] if post => Self::KeysCreate,
             ["keys", name, "grants"] if post => Self::KeysGrant((*name).to_owned()),
@@ -565,6 +567,7 @@ impl Route {
             Self::Status => "admin:status",
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
+            Self::ProjectsTitle(_) => "admin:projects.title",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",
@@ -672,6 +675,7 @@ async fn route_call(
         Route::Status => status(state, call).await,
         Route::ProjectsList => projects_list(state, call).await,
         Route::ProjectsAdd => projects_add(state, call, body).await,
+        Route::ProjectsTitle(name) => projects_title(state, call, name, body).await,
         Route::KeysList => keys_list(state, call).await,
         Route::KeysCreate => keys_create(state, call, body).await,
         Route::KeysGrant(name) => keys_grant(state, call, name, body).await,
@@ -1105,6 +1109,18 @@ async fn keys_create(state: Arc<ApiState>, call: Call, body: Bytes) -> Response 
             grants: grants(&body)?,
         };
         text(|out| crate::admin::key(store, &command, &OsRandom, out))
+    })
+    .await
+}
+
+/// `POST /admin/v1/projects/{name}/title` with `{"title": "..."}`.
+async fn projects_title(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
+    authorized(state, call, move |store, _, _| {
+        let command = crate::cli::ProjectCommand::Title {
+            name,
+            title: field(&body_json(&body)?, "title")?,
+        };
+        text(|out| crate::admin::project(store, &command, out))
     })
     .await
 }

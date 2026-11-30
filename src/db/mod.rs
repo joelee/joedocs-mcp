@@ -41,7 +41,7 @@ pub use marks::{
 };
 pub use projects::{
     ProjectRow, allocate_seq, find_project, find_project_by_id, insert_project, list_projects,
-    raise_next_seq,
+    raise_next_seq, set_project_title,
 };
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};

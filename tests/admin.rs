@@ -994,6 +994,54 @@ fn index_files_are_retired_and_the_old_key_warns() {
 }
 
 #[test]
+fn a_project_title_changes_without_a_history_commit() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let commits = || {
+        std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(root.path().join("state/history.git"))
+            .args(["rev-list", "--all", "--count"])
+            .output()
+            .unwrap()
+            .stdout
+    };
+    let before = commits();
+    cmd(root.path())
+        .args(["project", "title", "joedocs", "  JoeDocs   server "])
+        .assert()
+        .success()
+        .stdout("Changed the title of project joedocs to: JoeDocs   server\n");
+    cmd(root.path())
+        .args(["project", "list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "joedocs  JD   0          JoeDocs   server",
+        ));
+    cmd(root.path())
+        .args(["project", "title", "joedocs", " "])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("invalid title: must not be empty"));
+    cmd(root.path())
+        .args(["project", "title", "JD", "Other"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("project JD does not exist"));
+    cmd(root.path())
+        .args(["project", "title", "nowhere", "Other"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("project nowhere does not exist"));
+    assert_eq!(commits(), before);
+}
+
+#[test]
 fn check_reports_project_files_that_differ_from_the_history() {
     use joedocs::store::{Actor, ProjectFile, ProjectWrite};
     let root = TempDir::new().unwrap();

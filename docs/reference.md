@@ -14,6 +14,7 @@ joedocs [--config PATH] [--log-level LEVEL] [--server URL] [--user NAME] <COMMAN
 | `serve` | Run the MCP server on `server.bind` until Ctrl-C or SIGTERM. Rebuilds the index first if it is behind the history, and marks any `INDEX.md` left from before 0.6.0 as [no longer maintained](#indexmd). It prints the MCP endpoint, then the admin API when `admin.enabled`, then `JoeDocs web interface: http://<bind>/admin/` when `admin.web_ui` is also on. |
 | `project add NAME --key KEY [--title TITLE]` | Register a project. `NAME` is a slug (its folder); `KEY` is 1 to 10 upper-case letters and digits, the prefix of its document IDs (`JD` gives `JD-42`). Neither can change later. |
 | `project list` | List projects. |
+| `project title NAME TITLE` | Change a project's title (0.6.2), with the same rules as `--title` above. It is a database change only, recorded in the audit log when made through the admin API or the web interface, and no history commit; the name and key never change. |
 | `key create NAME [--grant PROJECT:PERMISSION]...` | Create an API key and print its token once, alone on the last line. `PERMISSION` is `read` or `write`. `NAME` is recorded as the author of every change made with the key. |
 | `key list` | List keys and their grants (never the tokens). |
 | `key grant NAME PROJECT:PERMISSION...` | Add grants to a key, or change their permission. |
@@ -176,6 +177,7 @@ Replies to requests with an admin token carry `Deprecation: @1794441600` and `Li
 | `POST /admin/v1/users/{name}/disable`, `enable`, `unlock`, `reset-password`, `reset-totp` | `users.disable`, `users.enable`, `users.unlock`, `users.reset_password`, `users.reset_totp` | users only | `{"output"}`; the resets end with the one-time password. The last user who can sign in cannot be disabled or reset here (`400`) |
 | `GET /admin/v1/projects` | `projects.list` | | `{"output"}` |
 | `POST /admin/v1/projects` | `projects.add` | `{"name", "key", "title"?}` | `{"output"}` |
+| `POST /admin/v1/projects/{name}/title` | `projects.title` | `{"title"}` | `{"output"}` |
 | `GET /admin/v1/keys` | `keys.list` | | `{"output"}` |
 | `POST /admin/v1/keys` | `keys.create` | `{"name", "grants": ["project:read"]}` | `{"output"}`, ending with the token |
 | `POST /admin/v1/keys/{name}/grants` | `keys.grant` | `{"grants": [...]}` | `{"output"}` |
