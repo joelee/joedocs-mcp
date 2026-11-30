@@ -315,7 +315,24 @@ revision onwards:
 - map each feedback item to `accepted`, `partially-accepted`, `not-accepted` or
   `needs-evidence`, explaining non-acceptance with evidence;
 - keep important dissent and residual risk;
-- recalculate counts, recommendation, confidence and evidence status.
+- recalculate counts, recommendation, confidence and evidence status;
+- take in every critique round not yet answered, whether a challenge round
+  dispatched it or the user ran it on its own: `list_document_files`, and
+  for each `critique/<lens>` compare its written revision (the file's
+  `revision`) and its `round` with the body's Critiques read table. Read
+  each round the table does not list with `get_document` and `file`, with
+  no `version`, give its findings dispositions in this revision, and add
+  its row (origin `dispatched` or `independent`). Never dispatch a critic
+  to get a round that is already in its file;
+- for a critique round whose `idea_revision` is older than the main file's
+  current revision, compare each finding's affected claim with the current
+  wording first, and record whether it still applies, applies in part or
+  no longer applies, with the reason. Never adopt or reject such a finding
+  without that check.
+
+A decision revision (accept, park or reject) first lists to the user any
+critique round the Critiques read table does not list, so the decision is
+made with it in view.
 
 **Challenge revision**, only when the user explicitly asks for independent
 subagents:
@@ -614,8 +631,9 @@ considered; findings meet the discipline and severities are calibrated;
 research is not called validation; open questions are explicit; the experiment
 is specific, safe, measurable and decision-oriented; front matter counts match
 the body; the recommendation follows the rules; earlier findings and feedback
-have dispositions; no secrets or needless proprietary detail. Fix the draft if
-any check fails.
+have dispositions; every critique round in the idea's `critique/` files is in
+Critiques read, its findings with dispositions; no secrets or needless
+proprietary detail. Fix the draft if any check fails.
 
 ## Responses
 
