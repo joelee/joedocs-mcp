@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Dependencies:** `pin-project-lite` 0.2.19, used through `tokio`, `axum` and `rmcp`. Its author yanked 0.2.16 to 0.2.18 on 2026-12-02, when 0.2.19 fixed the macro accepting code that pin-project rejects, so `cargo deny check advisories` failed on 0.2.17. Nothing in JoeDocs uses the macro directly.
+
 ### Fixed
 
 - **The idea architect takes in every critique round, once, as written** (JD-93). A challenge round read each `critique/<lens>` file at the idea revision the critic read, from before the critique was written, so it got no critique or an earlier round. It now reads each round at the revision the critic wrote it: the latest round directly, a round a critic handed back at the revision the hand-back names, and earlier rounds not yet answered from the critique file's history. It checks which idea revision each round critiques; converting the idea to multi-file does not make a critique look older. Every later revision of an idea, not only a challenge round, also takes in critique rounds not yet answered, including ones you ran with `joedocs-idea-critic` on its own, without starting another critic. A finding about an older idea revision is checked against the current wording first. Each round taken in is listed under Critiques read in the idea. Reinstall the skills to pick this up.
