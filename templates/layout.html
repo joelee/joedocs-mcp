@@ -11,18 +11,24 @@
     <button type="button" class="icon-button" data-theme-toggle aria-label="Switch between light and dark themes" title="Light or dark">
       <svg class="icon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5a6.5 6.5 0 0 1 0 13z" fill="currentColor"/></svg>
     </button>
-    <details class="session-menu">
-      <summary><span class="visually-hidden">Session: </span>{{ chrome.admin }}</summary>
-      <div class="menu">
-        <p>Signed in as <strong>{{ chrome.admin }}</strong></p>
-        <p class="hint">Session ends {{ chrome.expires_at }}</p>
-        <p><a href="/admin/account">Your account</a></p>
-        <form method="post" action="/admin/logout">
-          <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-          <button type="submit" class="secondary">Sign out</button>
-        </form>
-      </div>
-    </details>
+    <button type="button" class="session-button" id="session-button" popovertarget="session-menu" aria-haspopup="menu" data-menu-button{% if let Some(set) = chrome.set_name %} aria-label="{{ chrome.admin }}, project set {{ set }}" title="Signed in as {{ chrome.admin }}. Project set: {{ set }}"{% endif %}><span class="session-user">{{ chrome.admin }}</span>{% if let Some(set) = chrome.set_name %}<span class="session-set">· {{ set }}</span>{% endif %}<span class="caret" aria-hidden="true"></span></button>
+    <div class="pop-menu session-pop" id="session-menu" popover role="menu" aria-label="{{ chrome.admin }}'s menu" data-menu>
+      <p class="menu-note" role="none">Signed in as <strong>{{ chrome.admin }}</strong></p>
+      <p class="menu-note hint" role="none">Session ends {{ chrome.expires_at }}</p>
+      <a role="menuitem" href="/admin/account">Your account</a>
+      {% if !chrome.sets.is_empty() %}
+      <form method="post" action="/admin/account/project-set" class="menu-group" role="group" aria-labelledby="set-group-label" data-set-switch>
+        <p class="menu-group-label" id="set-group-label" role="none">Project set</p>
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <input type="hidden" name="back" value="{{ chrome.path }}">
+        {% for choice in chrome.sets %}<button type="submit" name="set" value="{{ choice.value }}" role="menuitemradio" aria-checked="{{ choice.checked }}">{{ choice.name }}</button>{% endfor %}
+      </form>
+      {% endif %}
+      <form method="post" action="/admin/logout" role="none">
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <button type="submit" role="menuitem">Sign out</button>
+      </form>
+    </div>
   </header>
   <nav class="sidenav" aria-label="Main">
     <details class="nav-menu" open>
@@ -34,7 +40,7 @@
       </ul>
     </details>
   </nav>
-  <main id="main" tabindex="-1">
+  <main id="main" tabindex="-1"{% if let Some(token) = chrome.set_token %} data-project-set="{{ token }}"{% endif %}>
     {% block content %}{% endblock %}
   </main>
 </div>

@@ -18,6 +18,9 @@ mod sign_in;
 #[path = "project_files_tests.rs"]
 mod project_files;
 
+#[path = "settings_tests.rs"]
+mod settings;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,
@@ -1645,30 +1648,30 @@ fn views_keep_a_users_five_latest_live_documents_and_go_with_the_user() {
         fx.store.record_view(&alice.id, id).unwrap();
     }
     assert_eq!(
-        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        ids(fx.store.marked_by(&alice.id, VIEWED, None, 10).unwrap()),
         ["JD-6", "JD-5", "JD-4", "JD-3", "JD-2"]
     );
     // Opened again: first, no duplicate.
     fx.clock.advance(1);
     fx.store.record_view(&alice.id, "JD-3").unwrap();
     assert_eq!(
-        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        ids(fx.store.marked_by(&alice.id, VIEWED, None, 10).unwrap()),
         ["JD-3", "JD-6", "JD-5", "JD-4", "JD-2"]
     );
     // Another user's are their own; a view is not a star.
     fx.store.record_view(&bob.id, "JD-7").unwrap();
     assert_eq!(
-        ids(fx.store.marked_by(&bob.id, VIEWED, 10).unwrap()),
+        ids(fx.store.marked_by(&bob.id, VIEWED, None, 10).unwrap()),
         ["JD-7"]
     );
     assert_eq!(
-        ids(fx.store.marked_by(&alice.id, STARRED, 10).unwrap()),
+        ids(fx.store.marked_by(&alice.id, STARRED, None, 10).unwrap()),
         Vec::<String>::new()
     );
     // An archived document is left out, and no view of it is recorded.
     fx.store.archive(&actor(), "JD-6", "for now").unwrap();
     assert_eq!(
-        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        ids(fx.store.marked_by(&alice.id, VIEWED, None, 10).unwrap()),
         ["JD-3", "JD-5", "JD-4", "JD-2"]
     );
     assert!(matches!(
@@ -1687,11 +1690,11 @@ fn views_keep_a_users_five_latest_live_documents_and_go_with_the_user() {
     // Removing the user removes them.
     fx.store.remove_user("alice").unwrap();
     assert_eq!(
-        ids(fx.store.marked_by(&alice.id, VIEWED, 10).unwrap()),
+        ids(fx.store.marked_by(&alice.id, VIEWED, None, 10).unwrap()),
         Vec::<String>::new()
     );
     assert_eq!(
-        ids(fx.store.marked_by(&bob.id, VIEWED, 10).unwrap()),
+        ids(fx.store.marked_by(&bob.id, VIEWED, None, 10).unwrap()),
         ["JD-7"]
     );
 }

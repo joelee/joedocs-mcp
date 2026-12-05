@@ -120,6 +120,7 @@ fn request(projects: &[&str], query: &str, filters: &Value) -> SearchRequest {
     SearchRequest {
         projects: projects.iter().map(|p| (*p).to_owned()).collect(),
         doc_type: None,
+        doc_types: Vec::new(),
         query: query.to_owned(),
         filters: filters.as_object().cloned().unwrap_or_else(Map::new),
         start: 1,

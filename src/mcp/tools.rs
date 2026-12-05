@@ -1360,6 +1360,7 @@ impl JoeDocsServer {
             let results = store.search(&SearchRequest {
                 projects,
                 doc_type: Some(params.doc_type),
+                doc_types: Vec::new(),
                 query: params.query.unwrap_or_default(),
                 filters: params.filters.unwrap_or_default(),
                 start: params.start,

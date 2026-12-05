@@ -119,8 +119,10 @@ pub fn record_latest(
 }
 
 /// The live documents `user_id` has put `mark` on, most recently marked
-/// first (by document ID within the same time), at most `limit`. Marks on
-/// archived or unknown documents are left out, and kept.
+/// first (by document ID within the same time), at most `limit`, of the
+/// `projects` named, or of every project for `None`; the limit applies
+/// after the project condition (JD-100 REQ-12). Marks on archived or
+/// unknown documents are left out, and kept.
 ///
 /// # Errors
 ///
@@ -129,14 +131,26 @@ pub fn marked_by(
     conn: &Connection,
     user_id: &str,
     mark: &str,
+    projects: Option<&[String]>,
     limit: u64,
 ) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare(
+    let within = match projects {
+        None => String::new(),
+        Some([]) => return Ok(Vec::new()),
+        Some(names) => format!(" AND p.name IN ({})", vec!["?"; names.len()].join(", ")),
+    };
+    let mut stmt = conn.prepare(&format!(
         "SELECT m.document_id FROM user_marks m JOIN documents d ON d.id = m.document_id
-             WHERE m.user_id = ?1 AND m.mark = ?2 AND d.archived_at IS NULL
-             ORDER BY m.set_at DESC, m.document_id LIMIT ?3",
-    )?;
-    let ids = stmt.query_map(params![user_id, mark, limit], |row| row.get(0))?;
+             JOIN projects p ON p.id = d.project_id
+             WHERE m.user_id = ? AND m.mark = ? AND d.archived_at IS NULL{within}
+             ORDER BY m.set_at DESC, m.document_id LIMIT ?"
+    ))?;
+    let limit = limit.to_string();
+    let values = [user_id, mark]
+        .into_iter()
+        .chain(projects.unwrap_or_default().iter().map(String::as_str))
+        .chain([limit.as_str()]);
+    let ids = stmt.query_map(rusqlite::params_from_iter(values), |row| row.get(0))?;
     ids.collect()
 }
 
@@ -319,12 +333,50 @@ mod tests {
         }
         // Newest first; the archived and the unknown document left out.
         assert_eq!(
-            marked_by(&conn, "alice", "starred", 10).unwrap(),
+            marked_by(&conn, "alice", "starred", None, 10).unwrap(),
             ["P-3", "P-1"]
         );
-        assert_eq!(marked_by(&conn, "alice", "starred", 1).unwrap(), ["P-3"]);
         assert_eq!(
-            marked_by(&conn, "alice", "viewed", 10).unwrap(),
+            marked_by(&conn, "alice", "starred", None, 1).unwrap(),
+            ["P-3"]
+        );
+        assert_eq!(
+            marked_by(&conn, "alice", "viewed", None, 10).unwrap(),
+            Vec::<String>::new()
+        );
+    }
+    #[test]
+    fn marked_documents_of_some_projects_are_limited_after_the_project_condition() {
+        let conn = with_users(&["alice"]);
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, key, title, next_seq, created_at)
+                 VALUES (1, 'in', 'I', 'I', 9, 't'), (2, 'out', 'O', 'O', 9, 't');",
+        )
+        .unwrap();
+        for (id, project, n) in [("I-1", 1, 1), ("I-2", 1, 2), ("O-1", 2, 1), ("O-2", 2, 2)] {
+            conn.execute(
+                "INSERT INTO documents (id, project_id, seq, type, title, status, path, revision,
+                     created_at, created_by, updated_at, updated_by, client, content_sha256)
+                 VALUES (?1, ?2, ?3, 'notes', ?1, 'draft', ?1, 1, 't', 'k', 't', 'k', 'c', x'00')",
+                params![id, project, n],
+            )
+            .unwrap();
+        }
+        // The stars outside are newer than those inside.
+        for (id, at) in [("I-1", "t1"), ("I-2", "t2"), ("O-1", "t3"), ("O-2", "t4")] {
+            set_mark(&conn, "alice", id, "starred", at).unwrap();
+        }
+        let inside = ["in".to_owned()];
+        assert_eq!(
+            marked_by(&conn, "alice", "starred", Some(&inside), 2).unwrap(),
+            ["I-2", "I-1"]
+        );
+        assert_eq!(
+            marked_by(&conn, "alice", "starred", None, 2).unwrap(),
+            ["O-2", "O-1"]
+        );
+        assert_eq!(
+            marked_by(&conn, "alice", "starred", Some(&[]), 2).unwrap(),
             Vec::<String>::new()
         );
     }

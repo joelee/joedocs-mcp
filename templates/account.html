@@ -1,69 +1,164 @@
 {% extends "layout.html" %}
+{% import "filter_parts.html" as parts %}
+{% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>Your account</h1>
-  <p class="lede">Signed in as <strong>{{ user }}</strong>{% if let Some(at) = enrolled %}, with an authenticator set up on <time datetime="{{ at }}">{{ at }}</time>{% endif %}.</p>
+  <dl class="facts account-summary">
+    <dt>Signed in as</dt><dd><strong>{{ user }}</strong></dd>
+    <dt>Authenticator</dt><dd>{% if let Some(at) = enrolled %}set up on <time datetime="{{ at }}">{{ at }}</time>{% else %}not set up{% endif %}</dd>
+    <dt>Session ends</dt><dd><time datetime="{{ chrome.expires_at }}">{{ chrome.expires_at }}</time></dd>
+  </dl>
 </div>
 
 {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
-{% if let Some(message) = error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
 
-<section aria-labelledby="password-heading">
-  <h2 id="password-heading">Change your password</h2>
-  <p class="hint">Your other devices and sessions end; this one stays signed in.</p>
-  <form method="post" action="/admin/account/password" class="stack narrow" data-busy="Changing…">
+<nav class="tabs" aria-label="Account">
+  <a href="/admin/account"{% if !security %} aria-current="page"{% endif %}>Project Sets</a>
+  <a href="/admin/account?tab=security"{% if security %} aria-current="page"{% endif %}>Security</a>
+</nav>
+
+{% if security %}
+<div class="account-grid">
+  <section class="card" aria-labelledby="password-heading">
+    <h2 id="password-heading">Password</h2>
+    <p>Changing it ends your other devices and sessions; this one stays signed in.</p>
+    <p><button type="button" commandfor="password-dialog" command="show-modal">Change password</button></p>
+  </section>
+  <section class="card" aria-labelledby="authenticator-heading">
+    <h2 id="authenticator-heading">Authenticator</h2>
+    <p>{% if let Some(at) = enrolled %}Set up on <time datetime="{{ at }}">{{ at }}</time>.{% else %}Not set up.{% endif %}</p>
+    <p class="hint">Lost it? Another admin can reset it on the <a href="/admin/users">Users</a> page, or on the server with <code>joedocs user reset-totp {{ user }}</code>; you then set up a new one at your next sign-in.</p>
+  </section>
+  <section class="card account-wide" aria-labelledby="devices-heading">
+    <h2 id="devices-heading">Devices</h2>
+    <p class="hint">Machines signed in with <code>joedocs auth login</code>. A device not used for {{ device_days }} days must sign in with the password again.</p>
+    {% if devices.is_empty() %}
+    <p class="empty">No devices.</p>
+    {% else %}
+    <div class="table-wrap">
+      <table data-sortable>
+        <thead><tr><th scope="col" data-sort>Device</th><th scope="col" data-sort>Created (UTC)</th><th scope="col" data-sort>Last used (UTC)</th><th scope="col">Actions</th></tr></thead>
+        <tbody>
+          {% for device in devices %}
+          <tr>
+            <td><strong>{{ device.name }}</strong></td>
+            <td class="nowrap" data-sort-value="{{ device.created }}">{{ device.created }}</td>
+            <td class="nowrap" data-sort-value="{% if let Some(at) = device.last_used %}{{ at }}{% endif %}">{% if let Some(at) = device.last_used %}{{ at }}{% else %}<span class="hint">never</span>{% endif %}</td>
+            <td>
+              <button type="button" class="danger" commandfor="revoke-device-{{ loop.index }}" command="show-modal">Revoke</button>
+              <dialog id="revoke-device-{{ loop.index }}" aria-labelledby="revoke-device-{{ loop.index }}-heading">
+                <form method="post" action="/admin/account/devices/{{ device.path }}/revoke" class="stack">
+                  <h2 id="revoke-device-{{ loop.index }}-heading">Revoke the device {{ device.name }}?</h2>
+                  <p>Its sign-in ends at once; it must sign in with the password again.</p>
+                  <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+                  <div class="dialog-actions">
+                    <button type="button" class="secondary" commandfor="revoke-device-{{ loop.index }}" command="close">Cancel</button>
+                    <button type="submit" autofocus class="danger">Revoke {{ device.name }}</button>
+                  </div>
+                </form>
+              </dialog>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </section>
+</div>
+
+<dialog id="password-dialog" aria-labelledby="password-dialog-heading"{% if error.is_some() %} open{% endif %}>
+  <form method="post" action="/admin/account/password" class="stack" data-busy="Changing…">
+    <h2 id="password-dialog-heading">Change your password</h2>
+    {% if let Some(message) = error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
+    <p class="hint">Your other devices and sessions end; this one stays signed in.</p>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
     <label for="a-current">Current password</label>
     <input id="a-current" name="password" type="password" autocomplete="current-password" required>
     <label for="a-code">Code from your authenticator</label>
     <input id="a-code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
-    <label for="a-new">New password <span class="hint">12 or more characters</span></label>
-    <input id="a-new" name="new_password" type="password" autocomplete="new-password" minlength="12" required>
+    <label for="a-new">New password</label>
+    <input id="a-new" name="new_password" type="password" autocomplete="new-password" minlength="12" required aria-describedby="a-new-hint">
+    <p class="hint" id="a-new-hint">12 or more characters.</p>
     <label for="a-again">Repeat the new password</label>
     <input id="a-again" name="new_password_again" type="password" autocomplete="new-password" minlength="12" required>
-    <div><button type="submit">Change password</button></div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="password-dialog" command="close">Cancel</button>
+      <button type="submit">Change password</button>
+    </div>
   </form>
-</section>
+</dialog>
+{% else %}
+{% if let Some(message) = page_error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
+<div class="account-grid">
+  <section class="card account-wide" aria-labelledby="sets-heading">
+    <h2 id="sets-heading">Project sets</h2>
+    <p>A set shows only its projects on the Board, Overview, Documents, Search and Archive. Choose the active one in the menu under your name.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Set</th><th scope="col" class="num">Projects</th><th scope="col">Active</th><th scope="col">Actions</th></tr></thead>
+        <tbody data-sets>
+          <tr>
+            <th scope="row"><strong>{{ all_name }}</strong> <span class="hint">built in</span></th>
+            <td class="num">{{ all_count }}</td>
+            <td>{% if all_active %}<span class="badge badge-ok">Active</span>{% else %}<span class="visually-hidden">Not active</span>{% endif %}</td>
+            <td><span class="hint">Cannot be changed</span></td>
+          </tr>
+          {% for set in sets %}
+          <tr>
+            <th scope="row"><strong class="account-set-name">{{ set.name }}</strong><br><span class="hint">{{ set.projects }}</span></th>
+            <td class="num">{{ set.count }}</td>
+            <td>{% if set.active %}<span class="badge badge-ok">Active</span>{% else %}<span class="visually-hidden">Not active</span>{% endif %}</td>
+            <td class="nowrap">
+              <button type="button" class="secondary" commandfor="{{ set.dialog }}" command="show-modal" aria-label="Edit {{ set.name }}">Edit</button>
+              <button type="button" class="danger" commandfor="set-delete-{{ loop.index }}" command="show-modal" aria-label="Delete {{ set.name }}">Delete</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="hint account-unused">{{ unused }}</p>
+    <p><button type="button" commandfor="set-new" command="show-modal">New set</button></p>
+    <h3 class="account-protects-heading">What a set protects</h3>
+    <p>A project set changes what the Board, Overview, Documents, Search and Archive show you. It is a view, not a permission. It does not stop you, an agent, an API key or the command line from opening anything: a document opened by its own address, or by its ID typed into Search, always opens, as does a project's own page, and the Projects, API keys, Users, Audit and Maintenance pages still list every project. The active set's name shows beside your name on every page, and all your set names show in the menu under it. If you change your set in another tab or on another device, pages already open ask to be reloaded. Your browser's address suggestions and history are outside JoeDocs. To give someone access to some projects only, wait for user roles (planned for 0.7.1).</p>
+  </section>
+</div>
 
-<section aria-labelledby="devices-heading">
-  <h2 id="devices-heading">Your devices</h2>
-  <p class="hint">Machines signed in with <code>joedocs auth login</code>. A device not used for {{ device_days }} days must sign in with the password again.</p>
-  {% if devices.is_empty() %}
-  <p class="empty">No devices.</p>
-  {% else %}
-  <div class="table-wrap">
-    <table data-sortable>
-      <thead><tr><th scope="col" data-sort>Device</th><th scope="col" data-sort>Created (UTC)</th><th scope="col" data-sort>Last used (UTC)</th><th scope="col">Actions</th></tr></thead>
-      <tbody>
-        {% for device in devices %}
-        <tr>
-          <td><strong>{{ device.name }}</strong></td>
-          <td class="nowrap" data-sort-value="{{ device.created }}">{{ device.created }}</td>
-          <td class="nowrap" data-sort-value="{% if let Some(at) = device.last_used %}{{ at }}{% endif %}">{% if let Some(at) = device.last_used %}{{ at }}{% else %}<span class="hint">never</span>{% endif %}</td>
-          <td>
-            <button type="button" class="danger" commandfor="revoke-device-{{ loop.index }}" command="show-modal">Revoke</button>
-            <dialog id="revoke-device-{{ loop.index }}" aria-labelledby="revoke-device-{{ loop.index }}-heading">
-              <form method="post" action="/admin/account/devices/{{ device.path }}/revoke" class="stack">
-                <h2 id="revoke-device-{{ loop.index }}-heading">Revoke the device {{ device.name }}?</h2>
-                <p>Its sign-in ends at once; it must sign in with the password again.</p>
-                <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-                <div class="dialog-actions">
-                  <button type="button" class="secondary" commandfor="revoke-device-{{ loop.index }}" command="close">Cancel</button>
-                  <button type="submit" autofocus class="danger">Revoke {{ device.name }}</button>
-                </div>
-              </form>
-            </dialog>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-  {% endif %}
-</section>
+{% for editor in editors %}
+<dialog id="{{ editor.dialog }}" class="set-editor" aria-labelledby="{{ editor.dialog }}-heading"{% if editor.error.is_some() %} open{% endif %}>
+  <form method="post" action="{{ editor.action }}" class="stack" data-filter-form>
+    <h2 id="{{ editor.dialog }}-heading">{{ editor.heading }}</h2>
+    {% if let Some(message) = editor.error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="{{ editor.name_id }}">Name</label>
+    <input id="{{ editor.name_id }}" name="name" value="{{ editor.name }}" maxlength="40" required autocomplete="off" aria-describedby="{{ editor.name_id }}-hint">
+    <p class="hint" id="{{ editor.name_id }}-hint">1 to 40 characters. While the set is active, its name shows beside your name on every page, and all your set names show in your menu: name it as you would want the people you share your screen with to read it. A role or a day works as well as a client's name.</p>
+    <div class="frow set-projects" role="group" aria-labelledby="{{ editor.prefix }}-project-label" data-filter-group="project" data-filter-label="Projects" data-filter-default="">
+      <span class="flabel" id="{{ editor.prefix }}-project-label">Projects</span>
+      <div class="fbody">{% call parts::picker(editor.prefix, "project", "projects", editor.choices.as_slice(), editor.named, "Choose projects", "") %}{% endcall %}</div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="{{ editor.dialog }}" command="close">Cancel</button>
+      <button type="submit">Save set</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
 
-<section aria-labelledby="authenticator-heading">
-  <h2 id="authenticator-heading">Your authenticator</h2>
-  <p>Lost it? Another admin can reset it on the <a href="/admin/users">Users</a> page, or on the server with <code>joedocs user reset-totp {{ user }}</code>; you then set up a new one at your next sign-in.</p>
-</section>
+{% for set in sets %}
+<dialog id="set-delete-{{ loop.index }}" aria-labelledby="set-delete-{{ loop.index }}-heading">
+  <form method="post" action="/admin/account/sets/{{ set.path }}/delete" class="stack">
+    <h2 id="set-delete-{{ loop.index }}-heading">Delete the set {{ set.name }}?</h2>
+    <p>{% if set.active %}It is your active set: pages show every project again, and pages already open ask to be reloaded. Its projects are not changed.{% else %}Its projects are not changed; only the set goes.{% endif %}</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="set-delete-{{ loop.index }}" command="close">Cancel</button>
+      <button type="submit" autofocus class="danger">Delete {{ set.name }}</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
+{% endif %}
 {% endblock %}

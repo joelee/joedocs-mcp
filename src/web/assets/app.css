@@ -145,25 +145,49 @@ main:focus { outline: none; }
 
 main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem; }
 
-.session-menu { position: relative; }
-.session-menu summary {
-  cursor: pointer; list-style: none;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border); border-radius: var(--radius);
+.session-button {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  min-width: 0; max-width: min(20rem, 55vw);
+  background: var(--surface); color: var(--text); border-color: var(--border);
+  font-weight: 400;
 }
-.session-menu summary::-webkit-details-marker { display: none; }
-.session-menu .menu {
-  position: absolute; right: 0; top: calc(100% + var(--space-1));
-  min-width: 16rem; padding: var(--space-4);
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius-lg); box-shadow: var(--shadow);
+.session-button:hover { background: var(--surface-2); }
+.session-user { flex: none; font-weight: 600; }
+.session-set { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.session-button .caret { flex: none; }
+.session-pop { min-width: 16rem; max-width: calc(100vw - 1rem); }
+.menu-note { margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-sm); }
+.menu-note:first-child { padding-top: var(--space-2); }
+.menu-note + [role=menuitem] { margin-top: var(--space-1); border-top: 1px solid var(--border); border-radius: 0; }
+.menu-group { margin: var(--space-1) 0; padding: var(--space-1) 0; border-block: 1px solid var(--border); }
+.menu-group-label { margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+/* The project set choices look like the menu's other items, with a tick on
+   the active one. */
+.pop-menu [role=menuitemradio] {
+  display: flex; gap: var(--space-2); align-items: baseline; width: 100%;
+  text-align: left; padding: var(--space-2) var(--space-3);
+  border: 0; border-radius: var(--radius); background: none; color: var(--text);
+  font: inherit; cursor: pointer; overflow-wrap: anywhere;
 }
+.pop-menu [role=menuitemradio]::before { content: ""; flex: none; width: 1em; }
+.pop-menu [role=menuitemradio][aria-checked="true"] { font-weight: 600; }
+.pop-menu [role=menuitemradio][aria-checked="true"]::before { content: "\2713"; content: "\2713" / ""; color: var(--accent); }
+.pop-menu [role=menuitemradio]:hover, .pop-menu [role=menuitemradio]:focus-visible { background: var(--accent-soft); outline: none; }
 
 @media (max-width: 720px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "nav" "main"; }
   .topbar { flex-wrap: wrap; }
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }
-  .session-menu .menu { min-width: 0; width: min(16rem, calc(100vw - 2rem)); }
+  .session-button { max-width: calc(100vw - 12.5rem); }
+  /* The username menu is a bottom sheet: the width of the window at its
+     foot, scrolling inside itself. app.js places menus with left and top;
+     the sheet overrides them, and .pop-menu's inset, set later. */
+  .pop-menu.session-pop {
+    left: 0 !important; right: 0; top: auto !important; bottom: 0;
+    width: 100%; max-width: none; max-height: 70vh; overflow-y: auto;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    padding-bottom: var(--space-4);
+  }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
   .nav-menu { position: static; max-height: none; overflow-y: visible; }
   .nav-toggle {
@@ -370,7 +394,11 @@ pre.report-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .quick-filters { margin-bottom: var(--space-3); }
 
 /* Search */
-.search-form .search-words { flex: 2 1 16rem; }
+/* The words above the filter parts (JD-100 REQ-14), and the front matter
+   fields in their row. */
+.search-form .search-words { display: grid; gap: var(--space-1); margin-bottom: var(--space-3); }
+.search-matter .fbody { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: end; }
+.search-matter .fbody > div { display: grid; gap: var(--space-1); }
 .search-form .search-json { flex: 2 1 18rem; }
 .search-form .search-words input, .search-form .search-json input { width: 100%; }
 .search-json input { font-family: var(--mono); font-size: var(--text-sm); }
@@ -400,6 +428,23 @@ code.nowrap, .nowrap { white-space: nowrap; }
   border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
 .tabs a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+
+/* The Account page: cards in two tabs, Project Sets and Security, one
+   address each (JD-100 D-04). The cards' headings use .card h2. */
+.account-summary { margin-bottom: 0; }
+.account-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+@media (min-width: 60rem) {
+  .account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .account-wide { grid-column: 1 / -1; }
+}
+.account-grid > .card { margin-bottom: 0; min-width: 0; }
+.account-protects-heading { font-size: var(--text-sm); margin: var(--space-4) 0 var(--space-2); }
+.account-set-name { overflow-wrap: anywhere; }
+.account-grid tbody th { font-weight: 400; }
+.account-unused { margin-top: var(--space-2); }
+.set-projects { display: grid; gap: var(--space-1); }
+.set-projects .flabel { font-weight: 600; font-size: var(--text-sm); }
+.set-editor { width: min(32rem, calc(100vw - 2rem)); }
 
 .doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-6); align-items: start; }
 @media (max-width: 1000px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }

@@ -63,6 +63,7 @@
     {% endif %}
   </div>
   {% if panel.closed %}<input type="hidden" name="filters" value="closed" data-filters-closed>{% endif %}
+  {% if let Some(token) = chrome.set_token %}<input type="hidden" name="set" value="{{ token }}">{% endif %}
   <div class="filters-apply"><button type="submit">Show</button></div>
 </form>
 

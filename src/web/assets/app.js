@@ -199,7 +199,8 @@
   );
 
   // Remembered views: the Board and Documents keep their last filters and
-  // order as a query string in localStorage (`joedocs-<view>-view`), and
+  // order as a query string in localStorage (`joedocs-<view>-view`, or
+  // `joedocs-<view>-view-<set ID>` under a project set), and
   // the menu links marked `data-remember` lead back to it. An address with
   // a query shows what it says; a bare one shows the defaults. "Reset
   // view" (Board) and "Reset filters" (Documents) forget the view. A view
@@ -224,7 +225,13 @@
       personal: ["starred"],
     },
   };
-  const viewKey = (view) => `joedocs-${view}-view`;
+  // Each project set keeps its own views (JD-100 REQ-19): the key carries
+  // the set's ID from the page's token (`<id>.<fingerprint>`, never its
+  // name), so a view never crosses sets and editing a set's projects keeps
+  // its view. All Projects, a user with no sets and an admin token's
+  // session keep the key from before sets, so no view is lost.
+  const setId = (document.querySelector("main")?.dataset.projectSet || "all").split(".")[0];
+  const viewKey = (view) => (setId === "all" ? `joedocs-${view}-view` : `joedocs-${view}-view-${setId}`);
   const storedView = (view) => {
     try {
       return localStorage.getItem(viewKey(view)) || "";
@@ -464,8 +471,9 @@
   // (`popovertarget`) toggles it, and the browser closes it on a click
   // outside it or Escape and gives focus back. Here it opens below its
   // button, inside the window, with focus on its first item; the arrow
-  // keys move between items, and choosing one closes it.
-  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem]")];
+  // keys move between items (the project set choices, `menuitemradio`,
+  // among them), and choosing one closes it.
+  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem], [role=menuitemradio]")];
   const placeMenu = (menu) => {
     const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
     if (!opener) {
@@ -510,8 +518,68 @@
     items[next]?.focus();
   });
   document.addEventListener("click", (event) => {
-    const item = event.target instanceof Element ? event.target.closest("[data-menu] [role=menuitem]") : null;
+    const item =
+      event.target instanceof Element
+        ? event.target.closest("[data-menu] :is([role=menuitem], [role=menuitemradio])")
+        : null;
     item?.closest("[data-menu]")?.hidePopover();
+  });
+
+  // The project set switch in the username menu (JD-100 D-08): the chosen
+  // set's name is kept for this tab, and the page the switch returns to
+  // announces it once. The button beside the username shows it anyway.
+  const SWITCHED = "joedocs:set-switched";
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches("[data-set-switch]")) {
+      return;
+    }
+    // The neutral page's button says what it does; it names its set in
+    // `data-set-name`. It also returns to the whole address, query kept,
+    // taken from the window here so the page's HTML never holds it.
+    const name = event.submitter?.dataset.setName || event.submitter?.textContent?.trim();
+    const open = form.querySelector("[data-open-here]");
+    if (open instanceof HTMLInputElement) {
+      open.value = location.pathname + location.search;
+    }
+    try {
+      if (name) {
+        sessionStorage.setItem(SWITCHED, name);
+      }
+    } catch {
+      // Without storage the switch is not announced; the button shows it.
+    }
+  });
+  try {
+    const switched = sessionStorage.getItem(SWITCHED);
+    if (switched) {
+      sessionStorage.removeItem(SWITCHED);
+      // After a moment, so a screen reader has found the live region.
+      setTimeout(() => announce(`Showing ${switched}`), 500);
+    }
+  } catch {
+    // Storage is off: nothing to announce.
+  }
+
+  // The reload notice (JD-100 REQ-09): a later request of a page shown
+  // under another project set gets it in place of its content. It is
+  // announced, focus goes to its Reload button when focus was lost, and
+  // the button reloads the page under the set active now.
+  document.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("[data-reload]")) {
+      location.reload();
+    }
+  });
+  document.addEventListener("htmx:after:swap", (event) => {
+    const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
+    const notice = target instanceof Element ? target.querySelector("[data-set-changed]") : null;
+    if (!notice) {
+      return;
+    }
+    announce(notice.querySelector("p")?.textContent || "Your project set changed.");
+    if (!document.activeElement || document.activeElement === document.body) {
+      notice.querySelector("[data-reload]")?.focus({ preventScroll: true });
+    }
   });
 
   // The diagram viewer (JD-84 REQ-09): a drawn Mermaid diagram or a
@@ -942,6 +1010,11 @@
       const toggle = document.querySelector(".star-form .star-toggle");
       toggle?.focus({ preventScroll: true });
       announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
+      return;
+    }
+    // The reload notice in place of the content: its own handler above
+    // announced it and placed focus, so nothing here may say otherwise.
+    if (region.querySelector("[data-set-changed]")) {
       return;
     }
     const lost = !document.activeElement || document.activeElement === document.body;

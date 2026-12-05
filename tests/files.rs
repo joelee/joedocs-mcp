@@ -1418,6 +1418,7 @@ fn search(
         .search(&joedocs::store::SearchRequest {
             projects: vec!["joedocs".into()],
             doc_type: None,
+            doc_types: Vec::new(),
             query: query.into(),
             filters,
             start: 1,
@@ -1449,6 +1450,7 @@ fn search_finds_sub_files_with_their_own_front_matter() {
         .search(&joedocs::store::SearchRequest {
             projects: vec!["joedocs".into()],
             doc_type: None,
+            doc_types: Vec::new(),
             query: "item".into(),
             filters: serde_json::Map::new(),
             start: 1,
@@ -2372,6 +2374,7 @@ fn search_hits_carry_the_file_count() {
     let request = joedocs::store::SearchRequest {
         projects: vec!["joedocs".into()],
         doc_type: None,
+        doc_types: Vec::new(),
         query: "roadmap OR item OR plan".into(),
         filters: serde_json::Map::new(),
         start: 1,
