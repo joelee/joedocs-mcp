@@ -15,6 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The API keys table lists and creates keys only: each key's name links its page, where its grants, Rename, Rotate and Revoke now are, in place of the Manage controls in its row. A project's page links each of its keys there too (JD-102).
 - The diagram viewer closes on a click or tap outside the picture, as on Escape and Close, and gives focus back to the diagram's Expand button. A drag that ends outside, a pinch and the toolbar's buttons leave it open (JD-102).
+- **Skills:** `joedocs-planner` records `signed_off_via: "${api_key_name}"` when you sign a plan off, so the plan names the key that closed it (and removes it again on a server before 0.6.4, which stores the text as written). `joedocs-idea-architect` follows the history's `next_start` when it recovers an earlier critique round, and says so when a round is in none of the pages, rather than stopping at the first page (JD-95 R2-LOW-01).
 - A front matter string with `${` that is not a variable (an unknown name, capitals, spaces, or no closing `}`) is refused with `invalid_argument` (field `front_matter`, or `files` in `write_document_files`), naming the key. Write `$${` for a literal `${`. Values stored before 0.6.4 are not changed (JD-102).
 
 ### Fixed
