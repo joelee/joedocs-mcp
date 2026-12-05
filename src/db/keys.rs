@@ -205,10 +205,142 @@ pub fn revoke_key(conn: &Connection, key_id: &str, at: &str) -> rusqlite::Result
     Ok(())
 }
 
+/// A name a key has given up (migration 11, JD-102).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PastName {
+    /// The name.
+    pub name: String,
+    /// When the key stopped using it.
+    pub retired_at: String,
+}
+
+/// Gives the key `key_id` the name `name` (a rename; the caller records
+/// the old name with [`insert_past_name`]).
+///
+/// # Errors
+///
+/// Returns an error when the name is taken or the statement fails.
+pub fn set_key_name(conn: &Connection, key_id: &str, name: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE api_keys SET name = ?2 WHERE id = ?1",
+        params![key_id, name],
+    )?;
+    Ok(())
+}
+
+/// Records that the key `key_id` gave up `name` at `at`.
+///
+/// # Errors
+///
+/// Returns an error when the name was already recorded or the statement
+/// fails.
+pub fn insert_past_name(
+    conn: &Connection,
+    key_id: &str,
+    name: &str,
+    at: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO key_names (name, api_key_id, retired_at) VALUES (?1, ?2, ?3)",
+        params![name, key_id, at],
+    )?;
+    Ok(())
+}
+
+/// The names the key `key_id` has given up, newest first.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn past_names(conn: &Connection, key_id: &str) -> rusqlite::Result<Vec<PastName>> {
+    let mut stmt = conn.prepare(
+        "SELECT name, retired_at FROM key_names WHERE api_key_id = ?1
+         ORDER BY retired_at DESC, rowid DESC",
+    )?;
+    stmt.query_map([key_id], |row| {
+        Ok(PastName {
+            name: row.get(0)?,
+            retired_at: row.get(1)?,
+        })
+    })?
+    .collect()
+}
+
+/// Whether any key holds `name` now or has held it (names are never used
+/// again, D-01).
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn key_name_taken(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM api_keys WHERE name = ?1)
+             OR EXISTS (SELECT 1 FROM key_names WHERE name = ?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+/// The key that once had the name `name`, with its grants.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn find_key_by_past_name(conn: &Connection, name: &str) -> rusqlite::Result<Option<KeyRow>> {
+    let id: Option<String> = conn
+        .query_row(
+            "SELECT api_key_id FROM key_names WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => find_key_by_id(conn, &id),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::{insert_project, open_in_memory};
+
+    #[test]
+    fn past_names_are_kept_once_newest_first_and_stay_taken() {
+        let conn = open_in_memory().unwrap();
+        insert_key(&conn, "k1", "laptop", &[1; 32], "t0").unwrap();
+        set_key_name(&conn, "k1", "laptop-2").unwrap();
+        insert_past_name(&conn, "k1", "laptop", "t1").unwrap();
+        set_key_name(&conn, "k1", "laptop-3").unwrap();
+        insert_past_name(&conn, "k1", "laptop-2", "t2").unwrap();
+        assert!(insert_past_name(&conn, "k1", "laptop", "t3").is_err());
+
+        let names: Vec<_> = past_names(&conn, "k1")
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.name, p.retired_at))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("laptop-2".to_owned(), "t2".to_owned()),
+                ("laptop".to_owned(), "t1".to_owned()),
+            ]
+        );
+        for taken in ["laptop", "laptop-2", "laptop-3"] {
+            assert!(key_name_taken(&conn, taken).unwrap(), "{taken}");
+        }
+        assert!(!key_name_taken(&conn, "desktop").unwrap());
+        assert_eq!(
+            find_key_by_past_name(&conn, "laptop")
+                .unwrap()
+                .unwrap()
+                .name,
+            "laptop-3"
+        );
+        assert_eq!(find_key_by_past_name(&conn, "laptop-3").unwrap(), None);
+        assert_eq!(find_key_by_name(&conn, "laptop").unwrap(), None);
+    }
 
     #[test]
     fn keys_carry_their_grants_and_can_be_revoked() {
