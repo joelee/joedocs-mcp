@@ -17,6 +17,7 @@ use super::super::{Session, WebError, WebRequest, redirect, render};
 use super::document::href;
 use super::documents::number;
 use super::filters::{self, Group};
+use super::view::{self, SetCheck};
 use super::{Chrome, Section};
 use crate::browse::{self, SearchSpec};
 use crate::cli::{DEFAULT_SEARCH_LIMIT, SearchArgs};
@@ -48,6 +49,9 @@ struct Results {
     archived: Option<String>,
     /// Whether anything was asked for.
     searched: bool,
+    /// The active project set has no projects: nothing is found, and the
+    /// results say why.
+    empty_set: bool,
     error: Option<String>,
     hits: Vec<Hit>,
     total: u64,
@@ -84,6 +88,9 @@ struct Asked<'a> {
     statuses: Vec<String>,
     filter: Vec<&'a str>,
     filters: &'a str,
+    /// The page's project set token, kept by every link the results build
+    /// (JD-100 REQ-09); `None` for an admin token's session.
+    set: Option<String>,
 }
 
 impl<'a> Asked<'a> {
@@ -101,6 +108,7 @@ impl<'a> Asked<'a> {
                 .filter(|f| !f.is_empty())
                 .collect(),
             filters: text("filters"),
+            set: None,
         }
     }
 
@@ -162,6 +170,9 @@ impl<'a> Asked<'a> {
         if limit != DEFAULT_SEARCH_LIMIT {
             pairs.push(format!("limit={limit}"));
         }
+        if let Some(set) = &self.set {
+            pairs.push(pair("set", set));
+        }
         format!("/admin/search?{}", pairs.join("&"))
     }
 
@@ -191,14 +202,35 @@ pub(crate) fn page(
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
+    let fragment = request.wants_fragment();
+    // A later request of a page shown under another project set, or before
+    // it changed, gets the reload notice (JD-100 REQ-09).
+    if fragment && view::check(request, session)? == SetCheck::Changed {
+        return Ok(view::changed());
+    }
     let settings = store.settings();
     let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    // A project outside the set gets the neutral page (REQ-10).
+    if let Some(page) = view::outside(request, session, &projects, Section::Search) {
+        return Ok(if fragment { view::changed() } else { page });
+    }
     let project_names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
-    check_address(request, &project_names, settings)?;
-    let asked = Asked::from(request, &project_names, settings);
+    check_address(
+        request,
+        &project_names,
+        settings,
+        session.admin.user().is_some(),
+    )?;
+    // From here the page searches only the session's projects (REQ-15);
+    // the exact-ID path below does not look at them (JD-97 answer 23).
+    let projects = session.view.scope(projects);
+    let project_names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    let empty_set = session.view.active().is_some() && projects.is_empty();
+    let mut asked = Asked::from(request, &project_names, settings);
+    asked.set = view::page_token(session);
     let named = named_document(store, asked.query);
     if let Named::Live(document) = &named
-        && !request.wants_fragment()
+        && !fragment
     {
         return Ok(redirect(&format!("/admin/documents/{}", document.id)));
     }
@@ -232,7 +264,8 @@ pub(crate) fn page(
         Named::Archived(id) => results.archived = Some(id),
         Named::Nothing => {}
     }
-    if request.wants_fragment() {
+    results.empty_set = empty_set;
+    if fragment {
         return answer(refused, render(status, &results));
     }
     let page = SearchPage {
@@ -263,13 +296,15 @@ fn answer(refused: Option<WebError>, response: Response) -> Result<Response, Web
 }
 
 /// Refuses an address naming a project, type or status that does not
-/// exist, as Documents does (JD-100 REQ-14).
+/// exist, as Documents does (JD-100 REQ-14), or for an admin token's
+/// session, which has no project set, any `set`.
 fn check_address(
     request: &WebRequest,
     names: &[String],
     settings: &Settings,
+    signed_in: bool,
 ) -> Result<(), WebError> {
-    let unknown = filters::unknown_values(
+    let mut unknown = filters::unknown_values(
         request,
         &[
             ("project", names),
@@ -278,6 +313,9 @@ fn check_address(
         ],
         &[],
     );
+    if !signed_in && let Some(set) = request.query("set") {
+        unknown.push(format!("set: {set}"));
+    }
     if unknown.is_empty() {
         return Ok(());
     }
@@ -309,6 +347,13 @@ fn run(
     } else {
         asked.projects.clone()
     };
+    // No projects in view finds nothing, never every project.
+    if in_view.is_empty() {
+        return Ok(Results {
+            searched: true,
+            ..Results::idle()
+        });
+    }
     let found = SearchSpec::from_args(&asked.args(start, limit)).and_then(|spec| {
         browse::search_results_in(store, &spec, in_view, asked.types.clone(), &asked.statuses)
     });
@@ -337,6 +382,7 @@ impl Results {
             id_match: None,
             archived: None,
             searched: false,
+            empty_set: false,
             error: None,
             hits: Vec::new(),
             total: 0,

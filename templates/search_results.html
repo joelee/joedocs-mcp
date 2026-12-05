@@ -13,6 +13,8 @@
 <p class="notice error" role="alert">{{ message }}</p>
 {% else if !searched %}
 <p class="empty">Type words to find, or pick a project, type, status or front matter filter.</p>
+{% else if hits.is_empty() && empty_set %}
+<p class="empty">This set has no projects. <a href="/admin/account">Edit it on the Account page.</a></p>
 {% else if hits.is_empty() %}
 <p class="empty">Nothing matches. Try fewer words, <code>word*</code>, or another filter.</p>
 {% else %}

@@ -10964,3 +10964,168 @@ async fn search_has_the_filter_parts_and_chips() -> TestResult<()> {
     assert!(!body.contains("data-view-menu"));
     server.stop().await
 }
+
+// --- JD-100 STEP-11: Search under a set ------------------------------------------
+
+#[tokio::test]
+async fn search_under_a_set_finds_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // S1 to S3: the picker, hits, count and paging; every document's body
+    // holds "one". The top bar's search box asks this same address.
+    let page = server
+        .get("/admin/search?q=one&limit=2", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "Search")?;
+    assert!(page.body.contains("1 to 2 of 3 matches"), "{}", page.body);
+    assert!(page.body.contains("value=\"aa-inside\""));
+    let token = page_set(&page.body)?;
+    assert!(page.body.contains(&format!(
+        "<input type=\"hidden\" name=\"set\" value=\"{token}\">"
+    )));
+    assert!(
+        page.body.contains(&format!(
+            "href=\"/admin/search?q=one&#38;start=3&#38;limit=2&#38;set={token}\""
+        )),
+        "{}",
+        page.body
+    );
+    // S4: the fragment, with the page's token; filters alone too.
+    for path in [
+        format!("/admin/search?q=one&set={token}"),
+        format!("/admin/search?type=plans&set={token}"),
+        format!("/admin/search?q=one&project=aa-inside&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        assert_no_leak(&reply.body, &path)?;
+        assert_eq!(
+            sorted_hits(&reply.body),
+            ["AAI-1", "AAI-2", "AAI-3"],
+            "{path}"
+        );
+    }
+    // The neutral page, and the 400 page for no project at all.
+    let neutral = server
+        .get("/admin/search?q=one&project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/search?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_under_a_set_keeps_the_exact_id_path() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // S5: a live document outside the set opens, as its own address does.
+    let full = server.get("/admin/search?q=ZZO-1", Some(&cookie)).await?;
+    assert_eq!(full.status, 303, "{}", full.body);
+    assert_eq!(full.header("location"), Some("/admin/documents/ZZO-1"));
+    // S6: typed into the live search, it is listed.
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let listed = server
+        .send(
+            "GET",
+            &format!("/admin/search?q=ZZO-1&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(listed.status, 200);
+    assert!(
+        listed
+            .body
+            .contains("class=\"id-match-link\" href=\"/admin/documents/ZZO-1\""),
+        "{}",
+        listed.body
+    );
+    // S7: an archived one is said to be archived.
+    let archived = server
+        .send(
+            "GET",
+            &format!("/admin/search?q=ZZO-4&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert!(archived.body.contains("ZZO-4"), "{}", archived.body);
+    assert!(
+        archived.body.contains("/admin/archive"),
+        "{}",
+        archived.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let bare = server
+        .send("GET", "/admin/search?q=one", &htmx(&cookie), "")
+        .await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/search")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    for path in [
+        format!("/admin/search?q=one&set={token}"),
+        format!("/admin/search?q=AAI-1&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}");
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{path}: {}",
+            reply.body
+        );
+        assert!(!reply.body.contains(IN_TITLE) && !reply.body.contains(OUT_TITLE));
+    }
+    // Under All Projects, every project, as before.
+    let all = server
+        .send("GET", "/admin/search?q=one&set=all", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(page_hits(&all.body).len(), 6, "{}", all.body);
+    // An admin token's session: every project, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/search?q=one", Some(&admin)).await?;
+    assert_eq!(page_hits(&page.body).len(), 6);
+    assert!(!page.body.contains("name=\"set\""));
+    let refused = server
+        .send("GET", "/admin/search?q=one&set=all", &htmx(&admin), "")
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_under_an_empty_set_finds_nothing() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search?q=one", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Search")?;
+    assert_eq!(page_hits(&page.body), Vec::<String>::new());
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
