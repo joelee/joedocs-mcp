@@ -18,6 +18,9 @@ mod sign_in;
 #[path = "project_files_tests.rs"]
 mod project_files;
 
+#[path = "settings_tests.rs"]
+mod settings;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,

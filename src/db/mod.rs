@@ -13,6 +13,7 @@ mod keys;
 mod marks;
 mod projects;
 mod search;
+mod settings;
 mod users;
 
 use std::path::Path;
@@ -50,6 +51,11 @@ pub use search::{
     SearchQuery, SearchRow, clear_documents, file_fts_rowid, files_mentioning, fts_rowid,
     index_document, index_file, search_documents, unindex_document, unindex_file,
 };
+pub use settings::{
+    MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,
+    create_project_set, delete_project_set, is_set_id, set_active_project_set, update_project_set,
+    web_ui_config,
+};
 pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,
     devices_of, end_setup, find_device, find_user_by_id, find_user_by_name, find_user_session,
@@ -72,6 +78,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0007_users.sql"),
     include_str!("migrations/0008_sign_in_lock.sql"),
     include_str!("migrations/0009_user_marks.sql"),
+    include_str!("migrations/0010_web_ui_config.sql"),
 ];
 
 /// The schema version this build expects.
@@ -571,7 +578,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -620,7 +627,14 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
+        // 0010 (0.6.3, JD-100): an existing user's settings are `{}`.
+        assert_eq!(
+            web_ui_config(&conn, &list_users(&conn).unwrap()[0].id)
+                .unwrap()
+                .as_deref(),
+            Some("{}")
+        );
         // 0009 (0.6.0, JD-84): users' marks on documents, empty.
         let marks: i64 = conn
             .query_row("SELECT count(*) FROM user_marks", [], |row| row.get(0))
