@@ -2227,10 +2227,10 @@ fn admin_audit_rows_name_tokens_in_the_key_columns_and_leave_the_user_columns_em
         .unwrap();
     let who = super::Admin::Token(created.row.clone());
     fx.store
-        .audit_admin(Some(&who), "joedocs/0.5.1", "admin:status", "ok")
+        .audit_admin(Some(&who), "joedocs/0.5.1", "admin:status", "ok", None)
         .unwrap();
     fx.store
-        .audit_admin(None, "curl", "admin:status", "unauthorized")
+        .audit_admin(None, "curl", "admin:status", "unauthorized", None)
         .unwrap();
     let mut stmt = fx
         .store
@@ -2305,4 +2305,152 @@ fn one_time_passwords_lapse_after_72_hours_and_removed_names_stay_taken() {
         Err(super::Error::UserNotFound(_))
     ));
     assert!(fx.store.disable_user("alice").unwrap_err().is_user_error());
+}
+
+#[test]
+fn renaming_a_key_keeps_its_id_grants_and_token_and_never_frees_a_name() {
+    let mut fx = fixture();
+    let grants = ["joedocs:write".parse().unwrap()];
+    let created = fx
+        .store
+        .create_key("laptop", &grants, &CountingRandom(3))
+        .unwrap();
+    let key = fx.store.authenticate(&created.token).unwrap().unwrap();
+    let first = fx
+        .store
+        .create(&Actor::new(key.name.clone(), "c"), new_doc("Before"))
+        .unwrap();
+
+    fx.clock.advance(60);
+    let renamed = fx.store.rename_key("laptop", "laptop-2").unwrap();
+    assert_eq!(renamed.id, created.key.id);
+    assert_eq!(renamed.name, "laptop-2");
+    assert_eq!(renamed.grants, created.key.grants);
+    let key = fx.store.authenticate(&created.token).unwrap().unwrap();
+    assert_eq!(key.name, "laptop-2", "the same token, the new name");
+
+    // Writes from now on carry the new name; what was written keeps the old.
+    let id = first.id.clone();
+    let later = fx
+        .store
+        .update(
+            &Actor::new(key.name.clone(), "c"),
+            update(&id, "Later\n", first.revision),
+        )
+        .unwrap();
+    assert_eq!(fx.store.get(&id, None).unwrap().revision.author, "laptop-2");
+    assert_eq!(later.front_matter["updated_by"], "laptop-2");
+    let old = fx.store.get(&id, Some(1)).unwrap();
+    assert_eq!(old.revision.author, "laptop");
+    assert!(
+        old.markdown.contains("created_by: laptop\n"),
+        "{}",
+        old.markdown
+    );
+
+    let past = fx.store.key_names(&created.key.id).unwrap();
+    assert_eq!(past.len(), 1);
+    assert_eq!(past[0].name, "laptop");
+
+    // A name any key holds or has held is never used again.
+    fx.store
+        .create_key("desk", &[], &CountingRandom(5))
+        .unwrap();
+    fx.store.revoke("desk").unwrap();
+    for taken in ["laptop", "laptop-2", "desk"] {
+        let err = fx
+            .store
+            .create_key(taken, &[], &CountingRandom(7))
+            .unwrap_err();
+        assert!(matches!(err, Error::AlreadyExists(_)), "{taken}: {err}");
+    }
+    for taken in ["laptop", "desk"] {
+        let err = fx.store.rename_key("laptop-2", taken).unwrap_err();
+        assert!(matches!(err, Error::AlreadyExists(_)), "{taken}: {err}");
+    }
+
+    // Refusals.
+    for (old, new, says) in [
+        ("laptop-2", "laptop-2", "already"),
+        ("laptop-2", "Bad Name", "lower-case"),
+        ("desk", "desk-2", "is revoked"),
+    ] {
+        let err = fx.store.rename_key(old, new).unwrap_err();
+        assert!(
+            matches!(err, Error::Invalid { .. }),
+            "{old} -> {new}: {err}"
+        );
+        assert!(err.to_string().contains(says), "{err}");
+    }
+    assert!(matches!(
+        fx.store.rename_key("nobody", "somebody"),
+        Err(Error::KeyNotFound(_))
+    ));
+    assert!(
+        matches!(
+            fx.store.rename_key("laptop", "laptop-3"),
+            Err(Error::KeyNotFound(_))
+        ),
+        "a past name is not the key's name"
+    );
+}
+
+#[test]
+fn a_keys_audit_lists_its_own_calls_and_the_admin_actions_on_it() {
+    let mut fx = fixture();
+    let created = fx
+        .store
+        .create_key("laptop", &[], &CountingRandom(3))
+        .unwrap();
+    let other = fx
+        .store
+        .create_key("desk", &[], &CountingRandom(4))
+        .unwrap();
+    let ops = fx
+        .store
+        .create_admin_token("ops", &crate::auth::CountingRandom(1))
+        .unwrap();
+    let who = super::Admin::Token(ops.row.clone());
+    fx.store
+        .audit(
+            &created.key.id,
+            &Actor::new("laptop", "c"),
+            "new_document",
+            None,
+            "ok",
+        )
+        .unwrap();
+    fx.clock.advance(1);
+    fx.store
+        .audit(
+            &other.key.id,
+            &Actor::new("desk", "c"),
+            "new_document",
+            None,
+            "ok",
+        )
+        .unwrap();
+    fx.clock.advance(1);
+    fx.store
+        .audit_admin(
+            Some(&who),
+            "web",
+            "admin:keys.rotate",
+            "ok",
+            Some(&created.key.id),
+        )
+        .unwrap();
+    fx.clock.advance(1);
+    fx.store
+        .audit_admin(Some(&who), "web", "admin:status", "ok", None)
+        .unwrap();
+    let tools: Vec<String> = fx
+        .store
+        .key_audit(&created.key.id, 20)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.tool)
+        .collect();
+    assert_eq!(tools, ["admin:keys.rotate", "new_document"]);
+    assert_eq!(fx.store.key_audit(&created.key.id, 1).unwrap().len(), 1);
 }

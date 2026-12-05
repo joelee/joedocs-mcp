@@ -106,20 +106,11 @@ impl Store {
         grants: &[Grant],
         random: &dyn RandomSource,
     ) -> Result<CreatedKey, Error> {
-        if !is_slug(name) {
-            return Err(Error::invalid(
-                "name",
-                format!(
-                    "\"{name}\" must be lower-case letters, digits and '-', starting with a letter or digit"
-                ),
-            ));
-        }
+        check_key_name(name)?;
         let new = auth::generate(random)?;
         let now = self.now();
         let tx = self.conn.transaction()?;
-        if db::find_key_by_name(&tx, name)?.is_some() {
-            return Err(Error::AlreadyExists(format!("API key {name}")));
-        }
+        refuse_taken_key_name(&tx, name)?;
         db::insert_key(&tx, &new.id, name, &new.secret_sha256, &now)?;
         apply_grants(&tx, &new.id, grants)?;
         let key =
@@ -249,6 +240,72 @@ impl Store {
         tx.commit()?;
         Ok(key)
     }
+
+    /// Renames the key `name` to `new_name` (JD-102). Only the name
+    /// changes: the ID, token, grants and times stay, and what was written
+    /// under the old name (front matter, history commits, the index, the
+    /// audit log) keeps it. The old name is recorded, so no key can take
+    /// it again (D-01).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::KeyNotFound`], [`Error::Invalid`] for a bad name,
+    /// the same name or a revoked key, [`Error::AlreadyExists`] for a name
+    /// any key holds or has held, and database errors.
+    pub fn rename_key(&mut self, name: &str, new_name: &str) -> Result<KeyRow, Error> {
+        check_key_name(new_name)?;
+        let now = self.now();
+        let tx = self.conn.transaction()?;
+        let key =
+            db::find_key_by_name(&tx, name)?.ok_or_else(|| Error::KeyNotFound(name.to_owned()))?;
+        if key.revoked_at.is_some() {
+            return Err(Error::invalid(
+                "name",
+                format!("API key {name} is revoked; create a new key instead"),
+            ));
+        }
+        if new_name == name {
+            return Err(Error::invalid(
+                "name",
+                format!("API key {name} is already called {new_name}"),
+            ));
+        }
+        refuse_taken_key_name(&tx, new_name)?;
+        db::set_key_name(&tx, &key.id, new_name)?;
+        db::insert_past_name(&tx, &key.id, name, &now)?;
+        let key =
+            db::find_key_by_id(&tx, &key.id)?.ok_or_else(|| Error::KeyNotFound(name.to_owned()))?;
+        tx.commit()?;
+        Ok(key)
+    }
+
+    /// The names the key with this ID has given up, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn key_names(&self, key_id: &str) -> Result<Vec<db::PastName>, Error> {
+        Ok(db::past_names(&self.conn, key_id)?)
+    }
+
+    /// The key that once had the name `name`, if one did.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn key_by_past_name(&self, name: &str) -> Result<Option<KeyRow>, Error> {
+        Ok(db::find_key_by_past_name(&self.conn, name)?)
+    }
+
+    /// The newest `limit` audit entries of the key with this ID: its own
+    /// calls and the admin actions done to it (D-02).
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn key_audit(&self, key_id: &str, limit: u64) -> Result<Vec<db::AuditRow>, Error> {
+        Ok(db::key_audit(&self.conn, key_id, limit)?)
+    }
 }
 
 impl Store {
@@ -345,6 +402,7 @@ impl Store {
         client: &str,
         tool: &str,
         outcome: &str,
+        target_key_id: Option<&str>,
     ) -> Result<(), Error> {
         let at = self.now();
         let (id, name) = who.map_or(("unknown", "unknown"), |w| (w.id(), w.name()));
@@ -362,10 +420,37 @@ impl Store {
             },
             who.and_then(super::Admin::user)
                 .map(|u| (u.id.as_str(), u.name.as_str())),
-            None,
+            target_key_id,
         )?;
         Ok(())
     }
+}
+
+/// A key name follows the project name rules.
+fn check_key_name(name: &str) -> Result<(), Error> {
+    if is_slug(name) {
+        return Ok(());
+    }
+    Err(Error::invalid(
+        "name",
+        format!(
+            "\"{name}\" must be lower-case letters, digits and '-', starting with a letter or digit"
+        ),
+    ))
+}
+
+/// Refuses a name any key holds or has held: names are never used again
+/// (JD-102 D-01).
+fn refuse_taken_key_name(conn: &Connection, name: &str) -> Result<(), Error> {
+    if db::key_name_taken(conn, name)? {
+        let held = if db::find_key_by_name(conn, name)?.is_some() {
+            ""
+        } else {
+            " (a key had this name before; names are never used again)"
+        };
+        return Err(Error::AlreadyExists(format!("API key {name}{held}")));
+    }
+    Ok(())
 }
 
 fn apply_grants(conn: &Connection, key_id: &str, grants: &[Grant]) -> Result<(), Error> {

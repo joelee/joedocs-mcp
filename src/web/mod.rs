@@ -1204,7 +1204,7 @@ fn secured(mut response: Response, csp: &HeaderValue) -> Response {
 
 /// Writes the audit row for a page request.
 fn write_audit(store: &Store, who: Option<&Admin>, tool: &str, outcome: &str) {
-    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome) {
+    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, None) {
         tracing::error!(%error, "cannot write the web interface audit entry");
     }
 }

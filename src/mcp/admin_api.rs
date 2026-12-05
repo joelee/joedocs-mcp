@@ -376,7 +376,7 @@ fn mark_deprecated(response: &mut Response) {
 
 /// Writes the audit row for `call`.
 fn write_audit(store: &Store, who: Option<&Admin>, call: &Call, outcome: &str) {
-    if let Err(error) = store.audit_admin(who, &call.client, call.operation, outcome) {
+    if let Err(error) = store.audit_admin(who, &call.client, call.operation, outcome, None) {
         tracing::error!(%error, "cannot write the admin audit entry");
     }
 }
