@@ -16,6 +16,7 @@ mod projects;
 mod search;
 pub(crate) mod setup;
 pub(crate) mod users;
+pub(crate) mod view;
 
 use askama::Template;
 use axum::http::StatusCode;

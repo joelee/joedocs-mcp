@@ -588,6 +588,10 @@ pub(crate) struct Session {
     pub(crate) csrf: String,
     /// The session token itself, to end it.
     pub(crate) token: SecretString,
+    /// The user's project sets and the projects the session views
+    /// (JD-100 REQ-03); every project for an admin token.
+    #[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-03 on")]
+    pub(crate) view: pages::view::SessionView,
 }
 
 /// A refused or failed request: its status, its audit outcome, and the page
@@ -1077,12 +1081,20 @@ fn open_session(
                 .map(|web| (Admin::Token(web.admin), web.expires_at))
         });
     match (checked, cookie) {
-        (Ok((admin, expires_at)), Some(token)) => Ok(Session {
-            csrf: session::csrf_token(&token),
-            admin,
-            expires_at,
-            token,
-        }),
+        (Ok((admin, expires_at)), Some(token)) => {
+            let view = match &admin {
+                Admin::User(user) => pages::view::SessionView::of_user(store, &user.id)
+                    .map_err(|error| WebError::from_store(&error))?,
+                Admin::Token(_) => pages::view::SessionView::all(),
+            };
+            Ok(Session {
+                csrf: session::csrf_token(&token),
+                admin,
+                expires_at,
+                token,
+                view,
+            })
+        }
         (Err(error), cookie) => {
             let next = if request.method == Method::GET {
                 request.here()
