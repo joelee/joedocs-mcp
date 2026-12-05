@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - The API keys table lists and creates keys only: each key's name links its page, where its grants, Rename, Rotate and Revoke now are, in place of the Manage controls in its row. A project's page links each of its keys there too (JD-102).
+- The diagram viewer closes on a click or tap outside the picture, as on Escape and Close, and gives focus back to the diagram's Expand button. A drag that ends outside, a pinch and the toolbar's buttons leave it open (JD-102).
 - A front matter string with `${` that is not a variable (an unknown name, capitals, spaces, or no closing `}`) is refused with `invalid_argument` (field `front_matter`, or `files` in `write_document_files`), naming the key. Write `$${` for a literal `${`. Values stored before 0.6.4 are not changed (JD-102).
 
 ### Fixed
