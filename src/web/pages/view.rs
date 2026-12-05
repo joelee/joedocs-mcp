@@ -14,10 +14,6 @@ use crate::auth::hex;
 use crate::store::{self, ProjectRow, ProjectSet, ProjectSets, Store};
 
 /// The page token under All Projects (D-06).
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-03 on")
-)]
 pub(crate) const ALL_TOKEN: &str = "all";
 
 /// A session's project sets and the projects it views.
@@ -27,7 +23,6 @@ pub(crate) struct SessionView {
     sets: ProjectSets,
 }
 
-#[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-03 on")]
 impl SessionView {
     /// The view of a session with no sets: an admin token's, or a user's
     /// whose settings hold none.
@@ -61,6 +56,10 @@ impl SessionView {
     /// The projects this session views, from `all` (every project, as
     /// `Store::projects` lists them): all of them under All Projects, else
     /// the active set's, in the same order.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-06 on")
+    )]
     pub(crate) fn scope(&self, all: Vec<ProjectRow>) -> Vec<ProjectRow> {
         match self.active() {
             None => all,
@@ -76,6 +75,7 @@ impl SessionView {
     /// # Errors
     ///
     /// Returns database errors.
+    #[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-06 on")]
     pub(crate) fn projects(&self, store: &Store) -> Result<Vec<ProjectRow>, store::Error> {
         Ok(self.scope(store.projects()?))
     }
@@ -83,6 +83,10 @@ impl SessionView {
     /// The page's set token, sent back with every later request (D-06):
     /// `all`, or the set's ID and a fingerprint of its projects. Never the
     /// set's name.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-06 on")
+    )]
     pub(crate) fn token(&self) -> String {
         self.active().map_or_else(|| ALL_TOKEN.to_owned(), token_of)
     }

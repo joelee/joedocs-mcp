@@ -9378,3 +9378,260 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
     assert_eq!(dialogs, 14, "every dialog is checked");
     Ok(())
 }
+
+// --- Project sets (JD-100) ----------------------------------------------------
+
+/// A project set to make for `alice` before the server starts: its name
+/// and projects.
+type SetSpec = (&'static str, &'static [&'static str]);
+
+/// The web fixture's documents (projects `joedocs` and `notes`), and the
+/// user `alice` with `sets`, the one named `active` active; returns her
+/// one-time password.
+async fn start_with_sets(
+    sets: &'static [SetSpec],
+    active: Option<&'static str>,
+) -> TestResult<(Server, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            fixture(store)?;
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            let user = store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
+            for (name, projects) in sets {
+                let projects: Vec<String> = projects.iter().map(|p| (*p).to_owned()).collect();
+                let id = store.create_project_set(
+                    &user.row.id,
+                    name,
+                    &projects,
+                    &joedocs::auth::OsRandom,
+                )?;
+                if active == Some(*name) {
+                    store.set_active_project_set(&user.row.id, Some(&id))?;
+                }
+            }
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    Ok((server, password))
+}
+
+/// The username menu of `body`: the popover's markup.
+fn session_menu(body: &str) -> &str {
+    let start = body.find("id=\"session-menu\"").unwrap_or(body.len());
+    let end = body[start..]
+        .find("</div>")
+        .map_or(body.len(), |e| start + e);
+    &body[start..end]
+}
+
+/// The set choices in the username menu: `(value, name, checked)`.
+fn set_choices(body: &str) -> Vec<(String, String, bool)> {
+    let menu = session_menu(body);
+    let mut out = Vec::new();
+    for (at, _) in menu.match_indices("role=\"menuitemradio\"") {
+        let open = menu[..at].rfind('<').unwrap_or(0);
+        let close = menu[at..].find('>').map_or(menu.len(), |e| at + e);
+        let tag = &tags(&menu[open..=close.min(menu.len() - 1)])[0];
+        let text_end = menu[close..].find('<').map_or(menu.len(), |e| close + e);
+        out.push((
+            tag.get("value").unwrap_or("").to_owned(),
+            menu[close + 1..text_end].to_owned(),
+            tag.get("aria-checked") == Some("true"),
+        ));
+    }
+    out
+}
+
+/// The username button of `body`.
+fn session_button(body: &str) -> Option<Tag> {
+    tags(body)
+        .into_iter()
+        .find(|t| t.get("popovertarget") == Some("session-menu"))
+}
+
+#[tokio::test]
+async fn the_username_menu_is_a_popover_that_switches_project_sets() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"]), ("Home", &["notes"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    // JD-98: a popover, not a <details> that stays open.
+    assert!(
+        !page.body.contains("class=\"session-menu\""),
+        "{}",
+        page.body
+    );
+    let button = session_button(&page.body).ok_or("no username button")?;
+    assert_eq!(button.name, "button");
+    assert_eq!(button.get("aria-haspopup"), Some("menu"));
+    assert_eq!(button.get("aria-label"), Some("alice, project set Work"));
+    assert!(
+        page.body
+            .contains("<span class=\"session-set\">· Work</span>")
+    );
+    let menu = session_menu(&page.body);
+    assert!(
+        menu.contains(" popover") && menu.contains("role=\"menu\""),
+        "{menu}"
+    );
+    assert!(menu.contains("data-menu"), "{menu}");
+    let order = [
+        "Signed in as",
+        "Session ends",
+        "Your account",
+        "Project set",
+        "Sign out",
+    ]
+    .map(|text| menu.find(text));
+    assert!(order.iter().all(Option::is_some), "{order:?} in {menu}");
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?} in {menu}");
+    assert!(
+        menu.contains("action=\"/admin/account/project-set\""),
+        "{menu}"
+    );
+    assert!(menu.contains("name=\"back\" value=\"/admin/\""), "{menu}");
+    let choices = set_choices(&page.body);
+    let names: Vec<(&str, bool)> = choices.iter().map(|(_, n, c)| (n.as_str(), *c)).collect();
+    assert_eq!(
+        names,
+        [("All Projects", false), ("Home", false), ("Work", true)]
+    );
+    assert_eq!(choices[0].0, "all");
+    let home = choices[1].0.clone();
+
+    // Switching saves, returns to the page's own path without its query,
+    // and writes no audit row.
+    let audited = server.audit()?.len();
+    let switched = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", &home), ("back", "/admin/documents?project=notes")],
+        )
+        .await?;
+    assert_eq!(switched.status, 303, "{}", switched.body);
+    assert_eq!(switched.header("location"), Some("/admin/documents"));
+    assert_eq!(server.audit()?.len(), audited);
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    let checked: Vec<String> = set_choices(&page.body)
+        .into_iter()
+        .filter(|(_, _, c)| *c)
+        .map(|(_, n, _)| n)
+        .collect();
+    assert_eq!(checked, ["Home"]);
+    assert!(
+        page.body
+            .contains("name=\"back\" value=\"/admin/documents\"")
+    );
+
+    // All Projects: the button says so, for a user with sets.
+    let all = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/board")],
+        )
+        .await?;
+    assert_eq!(all.header("location"), Some("/admin/board"));
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(
+        session_button(&page.body)
+            .ok_or("no button")?
+            .get("aria-label"),
+        Some("alice, project set All Projects")
+    );
+    assert!(
+        page.body
+            .contains("<span class=\"session-set\">· All Projects</span>")
+    );
+
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_project_set_switch_returns_only_to_admin_pages() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    // A return path outside /admin/ goes to /admin/.
+    for back in [
+        "https://example.net/",
+        "//example.net/admin/",
+        "/elsewhere",
+        "",
+    ] {
+        let reply = server
+            .post_form(
+                "/admin/account/project-set",
+                &cookie,
+                Some(&csrf),
+                &[("set", "all"), ("back", back)],
+            )
+            .await?;
+        assert_eq!(reply.header("location"), Some("/admin/"), "{back}");
+    }
+
+    // A set that is not hers is refused, and audited.
+    let refused = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "s000000000000"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let last = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (last.0.as_str(), last.2.as_str()),
+        ("admin:me.project_set", "invalid_argument")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn without_sets_the_username_menu_has_no_switch() -> TestResult<()> {
+    let (server, initial) = start_with_sets(&[], None).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let button = session_button(&page.body).ok_or("no username button")?;
+    assert_eq!(button.get("aria-label"), None);
+    assert!(!page.body.contains("session-set"), "{}", page.body);
+    assert!(!page.body.contains("menuitemradio"), "{}", page.body);
+    assert!(!session_menu(&page.body).contains("Project set"));
+
+    // An admin token's session: no sets, no name, and the route refuses it.
+    let admin = server.login().await?;
+    let page = server.get("/admin/", Some(&admin)).await?;
+    assert!(session_button(&page.body).is_some(), "{}", page.body);
+    assert!(!page.body.contains("menuitemradio"), "{}", page.body);
+    assert!(!page.body.contains("session-set"), "{}", page.body);
+    let csrf = server.csrf(&admin).await?;
+    let refused = server
+        .post_form(
+            "/admin/account/project-set",
+            &admin,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let last = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (last.0.as_str(), last.2.as_str()),
+        ("admin:me.project_set", "user_required")
+    );
+    server.stop().await
+}

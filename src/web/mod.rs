@@ -29,6 +29,7 @@
 //! | `GET /admin/account` | `admin:me.status` |
 //! | `POST /admin/account/password` | `admin:me.password` |
 //! | `POST /admin/account/devices/{name}/revoke` | `admin:devices.revoke` |
+//! | `POST /admin/account/project-set` | `admin:me.project_set`, only when refused |
 //! | `GET /admin/users` | `admin:users.list` |
 //! | `POST /admin/users` | `admin:users.create` |
 //! | `POST /admin/users/{name}/disable` | `admin:users.disable` |
@@ -224,6 +225,9 @@ pub(crate) enum Route {
     Setup,
     Account,
     AccountPassword,
+    /// `POST /admin/account/project-set` (JD-100): a signed-in user's
+    /// switch of their active project set; never audited when it succeeds.
+    ProjectSetSwitch,
     DeviceRevoke(String),
     UsersList,
     UsersCreate,
@@ -300,6 +304,7 @@ impl Route {
             ("/admin/setup", _) if post => Self::Setup,
             ("/admin/account", _) if get => Self::Account,
             ("/admin/account/password", _) if post => Self::AccountPassword,
+            ("/admin/account/project-set", _) if post => Self::ProjectSetSwitch,
             (_, ["account", "devices", name, "revoke"]) if post && !name.is_empty() => {
                 Self::DeviceRevoke(percent_decode(name))
             }
@@ -406,6 +411,7 @@ impl Route {
             Self::Setup => "admin:auth.setup",
             Self::Account => "admin:me.status",
             Self::AccountPassword => "admin:me.password",
+            Self::ProjectSetSwitch => "admin:me.project_set",
             Self::DeviceRevoke(_) => "admin:devices.revoke",
             Self::UsersList => "admin:users.list",
             Self::UsersCreate => "admin:users.create",
@@ -449,6 +455,13 @@ impl Route {
             Self::Backup => "admin:backup",
             Self::Unknown => "admin:web.unknown",
         }
+    }
+
+    /// Whether only a refused request is audited: a star, and a user's
+    /// own project sets, are private to the user, and every admin reads
+    /// the audit log (JD-84 D-04; JD-100 D-14).
+    fn audited_only_when_refused(&self) -> bool {
+        matches!(self, Self::Star(_) | Self::ProjectSetSwitch)
     }
 
     fn access(&self) -> Access {
@@ -590,8 +603,10 @@ pub(crate) struct Session {
     pub(crate) token: SecretString,
     /// The user's project sets and the projects the session views
     /// (JD-100 REQ-03); every project for an admin token.
-    #[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-03 on")]
     pub(crate) view: pages::view::SessionView,
+    /// The request's path, without its query: where the project set
+    /// switch returns to.
+    pub(crate) path: String,
 }
 
 /// A refused or failed request: its status, its audit outcome, and the page
@@ -815,8 +830,9 @@ async fn run(
         // A star is visible to its user only (JD-83 Q-01), and every admin
         // reads the audit log, so a star or unstar that succeeds is not
         // written there. A refused request still is, naming no document
-        // (JD-84 D-04, narrowed by amendment 01 D-A01).
-        if !(matches!(route, Route::Star(_)) && outcome == "ok") {
+        // (JD-84 D-04, narrowed by amendment 01 D-A01). A user's project
+        // sets are the same (JD-100 D-14).
+        if !(route.audited_only_when_refused() && outcome == "ok") {
             write_audit(&store, who.as_ref(), route.operation(), outcome);
         }
         result.unwrap_or_else(WebError::into_response)
@@ -1093,6 +1109,7 @@ fn open_session(
                 expires_at,
                 token,
                 view,
+                path: request.path.clone(),
             })
         }
         (Err(error), cookie) => {

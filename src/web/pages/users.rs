@@ -205,6 +205,47 @@ fn account_page(
     ))
 }
 
+/// `POST /admin/account/project-set` (JD-100 REQ-05): makes the set the
+/// form names (`set`: its ID, or `all` for All Projects) the user's active
+/// one, then returns to the page's own path (`back`) without its query.
+pub(crate) fn switch_project_set(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    let user = user_of(session)?;
+    let set = match request.form("set") {
+        Some(super::view::ALL_TOKEN) => None,
+        Some(id) if !id.is_empty() => Some(id),
+        _ => {
+            return Err(WebError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "choose a project set",
+            ));
+        }
+    };
+    store
+        .set_active_project_set(&user.id, set)
+        .map_err(|e| WebError::from_store(&e))?;
+    Ok(redirect(&return_path(request.form("back"))))
+}
+
+/// Where a form sent from a page goes back to: the path it names, without
+/// its query or fragment, when it is a page under `/admin/`; else
+/// `/admin/`. Never another site.
+pub(crate) fn return_path(back: Option<&str>) -> String {
+    let path = back.unwrap_or("").split(['?', '#']).next().unwrap_or("");
+    let safe = path.starts_with("/admin/")
+        && !path.contains("//")
+        && path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+    if safe {
+        path.to_owned()
+    } else {
+        "/admin/".to_owned()
+    }
+}
+
 /// `POST /admin/account/devices/{name}/revoke`.
 pub(crate) fn revoke_device(
     store: &mut Store,

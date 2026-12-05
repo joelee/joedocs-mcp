@@ -127,7 +127,15 @@ pub(crate) struct NavItem {
     pub(crate) stars: bool,
 }
 
-/// What the layout around every signed-in page shows: the session menu,
+/// One choice in the username menu's project set switch.
+pub(crate) struct SetChoice<'a> {
+    /// What the form sends: the set's ID, or `all`.
+    pub(crate) value: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) checked: bool,
+}
+
+/// What the layout around every signed-in page shows: the username menu,
 /// the search box and the navigation.
 pub(crate) struct Chrome<'a> {
     pub(crate) admin: &'a str,
@@ -135,16 +143,44 @@ pub(crate) struct Chrome<'a> {
     pub(crate) csrf: &'a str,
     pub(crate) query: &'a str,
     pub(crate) nav: Vec<NavItem>,
+    /// The name beside the username (JD-100 REQ-06): the active set's, or
+    /// All Projects for a user with sets; none without sets.
+    pub(crate) set_name: Option<&'a str>,
+    /// The switch's choices, All Projects first; empty without sets.
+    pub(crate) sets: Vec<SetChoice<'a>>,
+    /// The page's path, for the switch to return to.
+    pub(crate) path: &'a str,
 }
 
 impl<'a> Chrome<'a> {
     /// The layout for `session`, with `section` marked as the current page.
     pub(crate) fn new(session: &'a Session, section: Section, query: &'a str) -> Self {
+        let view = &session.view;
+        let active = view.active().map(|set| set.id.as_str());
+        let sets = if view.sets().is_empty() {
+            Vec::new()
+        } else {
+            std::iter::once(SetChoice {
+                value: view::ALL_TOKEN,
+                name: crate::store::ALL_PROJECTS,
+                checked: active.is_none(),
+            })
+            .chain(view.sets().iter().map(|set| SetChoice {
+                value: &set.id,
+                name: &set.name,
+                checked: active == Some(set.id.as_str()),
+            }))
+            .collect()
+        };
+        let set_name = sets.iter().find(|c| c.checked).map(|c| c.name);
         Self {
             admin: session.admin.name(),
             expires_at: &session.expires_at,
             csrf: &session.csrf,
             query,
+            set_name,
+            sets,
+            path: &session.path,
             nav: Section::ALL
                 .iter()
                 .map(|s| NavItem {
@@ -256,6 +292,7 @@ pub(crate) fn page(
         Route::FileRestore(id) => document::restore_file(store, request, session, id),
         Route::Maintenance => maintenance::page(store, session),
         Route::Account => users::account(store, state, request, session),
+        Route::ProjectSetSwitch => users::switch_project_set(store, request, session),
         Route::DeviceRevoke(name) => users::revoke_device(store, session, name),
         Route::UsersList => users::users(store, request, session),
         Route::UserAction(name, action) => users::act(store, session, name, *action),

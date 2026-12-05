@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **The username menu closes when you click elsewhere** (JD-98). It was a `<details>` that stayed open until its button was clicked again; it is now a popover, as the Actions menus are: it closes on a click outside it, on Escape and once you choose an item, gives focus back to its button, and its items are reached with the arrow keys. At 390 px it opens as a sheet at the foot of the window.
 - **The idea architect takes in every critique round, once, as written** (JD-93). A challenge round read each `critique/<lens>` file at the idea revision the critic read, from before the critique was written, so it got no critique or an earlier round. It now reads each round at the revision the critic wrote it: the latest round directly, a round a critic handed back at the revision the hand-back names, and earlier rounds not yet answered from the critique file's history. It checks which idea revision each round critiques; converting the idea to multi-file does not make a critique look older. Every later revision of an idea, not only a challenge round, also takes in critique rounds not yet answered, including ones you ran with `joedocs-idea-critic` on its own, without starting another critic. A finding about an older idea revision is checked against the current wording first. Each round taken in is listed under Critiques read in the idea. Reinstall the skills to pick this up.
 
 ## [0.6.2] - 2026-11-30

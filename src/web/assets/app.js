@@ -464,8 +464,9 @@
   // (`popovertarget`) toggles it, and the browser closes it on a click
   // outside it or Escape and gives focus back. Here it opens below its
   // button, inside the window, with focus on its first item; the arrow
-  // keys move between items, and choosing one closes it.
-  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem]")];
+  // keys move between items (the project set choices, `menuitemradio`,
+  // among them), and choosing one closes it.
+  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem], [role=menuitemradio]")];
   const placeMenu = (menu) => {
     const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
     if (!opener) {
@@ -510,9 +511,41 @@
     items[next]?.focus();
   });
   document.addEventListener("click", (event) => {
-    const item = event.target instanceof Element ? event.target.closest("[data-menu] [role=menuitem]") : null;
+    const item =
+      event.target instanceof Element
+        ? event.target.closest("[data-menu] :is([role=menuitem], [role=menuitemradio])")
+        : null;
     item?.closest("[data-menu]")?.hidePopover();
   });
+
+  // The project set switch in the username menu (JD-100 D-08): the chosen
+  // set's name is kept for this tab, and the page the switch returns to
+  // announces it once. The button beside the username shows it anyway.
+  const SWITCHED = "joedocs:set-switched";
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches("[data-set-switch]")) {
+      return;
+    }
+    const name = event.submitter?.textContent?.trim();
+    try {
+      if (name) {
+        sessionStorage.setItem(SWITCHED, name);
+      }
+    } catch {
+      // Without storage the switch is not announced; the button shows it.
+    }
+  });
+  try {
+    const switched = sessionStorage.getItem(SWITCHED);
+    if (switched) {
+      sessionStorage.removeItem(SWITCHED);
+      // After a moment, so a screen reader has found the live region.
+      setTimeout(() => announce(`Showing ${switched}`), 500);
+    }
+  } catch {
+    // Storage is off: nothing to announce.
+  }
 
   // The diagram viewer (JD-84 REQ-09): a drawn Mermaid diagram or a
   // PlantUML image opens full-window, from its Expand button or a click,

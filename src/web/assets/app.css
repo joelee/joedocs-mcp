@@ -145,25 +145,49 @@ main:focus { outline: none; }
 
 main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem; }
 
-.session-menu { position: relative; }
-.session-menu summary {
-  cursor: pointer; list-style: none;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border); border-radius: var(--radius);
+.session-button {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  min-width: 0; max-width: min(20rem, 55vw);
+  background: var(--surface); color: var(--text); border-color: var(--border);
+  font-weight: 400;
 }
-.session-menu summary::-webkit-details-marker { display: none; }
-.session-menu .menu {
-  position: absolute; right: 0; top: calc(100% + var(--space-1));
-  min-width: 16rem; padding: var(--space-4);
-  background: var(--surface); border: 1px solid var(--border);
-  border-radius: var(--radius-lg); box-shadow: var(--shadow);
+.session-button:hover { background: var(--surface-2); }
+.session-user { flex: none; font-weight: 600; }
+.session-set { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.session-button .caret { flex: none; }
+.session-pop { min-width: 16rem; max-width: calc(100vw - 1rem); }
+.menu-note { margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-sm); }
+.menu-note:first-child { padding-top: var(--space-2); }
+.menu-note + [role=menuitem] { margin-top: var(--space-1); border-top: 1px solid var(--border); border-radius: 0; }
+.menu-group { margin: var(--space-1) 0; padding: var(--space-1) 0; border-block: 1px solid var(--border); }
+.menu-group-label { margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+/* The project set choices look like the menu's other items, with a tick on
+   the active one. */
+.pop-menu [role=menuitemradio] {
+  display: flex; gap: var(--space-2); align-items: baseline; width: 100%;
+  text-align: left; padding: var(--space-2) var(--space-3);
+  border: 0; border-radius: var(--radius); background: none; color: var(--text);
+  font: inherit; cursor: pointer; overflow-wrap: anywhere;
 }
+.pop-menu [role=menuitemradio]::before { content: ""; flex: none; width: 1em; }
+.pop-menu [role=menuitemradio][aria-checked="true"] { font-weight: 600; }
+.pop-menu [role=menuitemradio][aria-checked="true"]::before { content: "\2713"; content: "\2713" / ""; color: var(--accent); }
+.pop-menu [role=menuitemradio]:hover, .pop-menu [role=menuitemradio]:focus-visible { background: var(--accent-soft); outline: none; }
 
 @media (max-width: 720px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "nav" "main"; }
   .topbar { flex-wrap: wrap; }
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }
-  .session-menu .menu { min-width: 0; width: min(16rem, calc(100vw - 2rem)); }
+  .session-button { max-width: calc(100vw - 12.5rem); }
+  /* The username menu is a bottom sheet: the width of the window at its
+     foot, scrolling inside itself. app.js places menus with left and top;
+     the sheet overrides them, and .pop-menu's inset, set later. */
+  .pop-menu.session-pop {
+    left: 0 !important; right: 0; top: auto !important; bottom: 0;
+    width: 100%; max-width: none; max-height: 70vh; overflow-y: auto;
+    border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+    padding-bottom: var(--space-4);
+  }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
   .nav-menu { position: static; max-height: none; overflow-y: visible; }
   .nav-toggle {
