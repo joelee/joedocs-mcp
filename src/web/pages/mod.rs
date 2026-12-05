@@ -149,6 +149,9 @@ pub(crate) struct Chrome<'a> {
     /// The switch's choices, All Projects first; empty without sets.
     pub(crate) sets: Vec<SetChoice<'a>>,
     /// The page's path, for the switch to return to.
+    /// The page's set token (D-06) for scripts, on `<main>`; none for an
+    /// admin token's session (JD-100 REQ-09).
+    pub(crate) set_token: Option<String>,
     pub(crate) path: &'a str,
 }
 
@@ -181,6 +184,7 @@ impl<'a> Chrome<'a> {
             set_name,
             sets,
             path: &session.path,
+            set_token: view::page_token(session),
             nav: Section::ALL
                 .iter()
                 .map(|s| NavItem {

@@ -8,10 +8,16 @@
 //! projects that still exist, possibly none: an empty set is never read as
 //! "no filter".
 
+use askama::Template;
+use axum::http::StatusCode;
+use axum::response::Response;
 use sha2::{Digest as _, Sha256};
 
+use super::super::assets::{self, Urls};
+use super::super::{Session, WebError, WebRequest, render};
+use super::{Chrome, Section};
 use crate::auth::hex;
-use crate::store::{self, ProjectRow, ProjectSet, ProjectSets, Store};
+use crate::store::{self, ALL_PROJECTS, ProjectRow, ProjectSet, ProjectSets, Store};
 
 /// The page token under All Projects (D-06).
 pub(crate) const ALL_TOKEN: &str = "all";
@@ -83,13 +89,125 @@ impl SessionView {
     /// The page's set token, sent back with every later request (D-06):
     /// `all`, or the set's ID and a fingerprint of its projects. Never the
     /// set's name.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-06 on")
-    )]
     pub(crate) fn token(&self) -> String {
         self.active().map_or_else(|| ALL_TOKEN.to_owned(), token_of)
     }
+}
+
+/// The set token a signed-in user's page carries, for scripts in the
+/// layout and as `set` in every fragment link the server builds; `None`
+/// for an admin token's session, which has no sets (JD-100 REQ-09).
+pub(crate) fn page_token(session: &Session) -> Option<String> {
+    session.admin.user().map(|_| session.view.token())
+}
+
+/// What a later request's `set` says, against the session's set now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SetCheck {
+    /// The page was shown under the set that is active now: answer.
+    Current,
+    /// The set changed, or the request named none: the reload notice.
+    Changed,
+}
+
+/// An admin token's session sent `set`, a key it never has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Refused;
+
+/// `sent`, the token a later request carries, against `current`, the
+/// session's token now (`None` for an admin token's session).
+fn compare(sent: Option<&str>, current: Option<&str>) -> Result<SetCheck, Refused> {
+    match (sent, current) {
+        (Some(_), None) => Err(Refused),
+        (None, None) => Ok(SetCheck::Current),
+        (Some(sent), Some(current)) if sent == current => Ok(SetCheck::Current),
+        (_, Some(_)) => Ok(SetCheck::Changed),
+    }
+}
+
+/// Checks a later request of a page (a fragment, a card preview) against
+/// the set it was shown under: its `set` against the session's token now.
+///
+/// # Errors
+///
+/// `400 invalid_argument` for an admin token's session that sends `set`,
+/// as for `starred`.
+#[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-07 on")]
+pub(crate) fn check(request: &WebRequest, session: &Session) -> Result<SetCheck, WebError> {
+    compare(request.query("set"), page_token(session).as_deref()).map_err(|Refused| {
+        WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "The address names something it does not know (set).",
+        )
+    })
+}
+
+/// The reload notice's fragment.
+#[derive(Template)]
+#[template(path = "set_changed.html")]
+struct ChangedNotice;
+
+#[cfg(test)]
+fn changed_html() -> Result<String, askama::Error> {
+    ChangedNotice.render()
+}
+
+/// The reload notice, in place of a fragment's content (status 200, so
+/// htmx swaps it in).
+#[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-07 on")]
+pub(crate) fn changed() -> Response {
+    render(StatusCode::OK, &ChangedNotice)
+}
+
+/// The neutral page.
+#[derive(Template)]
+#[template(path = "outside_set.html")]
+struct OutsidePage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    all_name: &'a str,
+}
+
+fn outside_page(session: &Session, section: Section) -> OutsidePage<'_> {
+    OutsidePage {
+        title: "Outside your project set",
+        assets: assets::urls(),
+        chrome: Chrome::new(session, section, ""),
+        all_name: ALL_PROJECTS,
+    }
+}
+
+#[cfg(test)]
+fn neutral_html(session: &Session, section: Section) -> Result<String, askama::Error> {
+    outside_page(session, section).render()
+}
+
+/// Whether `asked` names a project that exists (in `all`) but is outside
+/// the session's set. A name that is no project is not: it keeps the
+/// page's own `400`.
+fn names_outside(view: &SessionView, all: &[ProjectRow], asked: &[String]) -> bool {
+    let Some(set) = view.active() else {
+        return false;
+    };
+    asked
+        .iter()
+        .any(|name| all.iter().any(|p| &p.name == name) && !set.projects.contains(name))
+}
+
+/// The neutral page (JD-100 REQ-10, status 200) when the address's
+/// `project` names a project outside the session's set; `None` to go on.
+/// A page calls it before refusing unknown values.
+#[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-07 on")]
+pub(crate) fn outside(
+    request: &WebRequest,
+    session: &Session,
+    all: &[ProjectRow],
+    section: Section,
+) -> Option<Response> {
+    names_outside(&session.view, all, &request.query_list("project"))
+        .then(|| render(StatusCode::OK, &outside_page(session, section)))
 }
 
 /// `<id>.<f>`: `f` is the first 16 hex characters of the SHA-256 of the
@@ -186,6 +304,133 @@ mod tests {
         let view = active(set("s000000000001", &["beta", "alpha"]));
         let digest = hex(&Sha256::digest(b"alpha\nbeta"));
         assert_eq!(view.token(), format!("s000000000001.{}", &digest[..16]));
+    }
+
+    fn user_row() -> crate::db::UserRow {
+        crate::db::UserRow {
+            id: "u1".into(),
+            name: "alice".into(),
+            must_change_password: false,
+            initial_password_until: None,
+            totp_enrolled_at: None,
+            created_at: "t".into(),
+            updated_at: "t".into(),
+            last_login_at: None,
+            disabled_at: None,
+            removed_at: None,
+        }
+    }
+
+    fn session(admin: crate::store::Admin, view: SessionView, path: &str) -> Session {
+        Session {
+            admin,
+            expires_at: "2026-12-05T12:00:00Z".into(),
+            csrf: "c".into(),
+            token: secrecy::SecretString::from("t".to_owned()),
+            view,
+            path: path.into(),
+        }
+    }
+
+    fn user_session(view: SessionView) -> Session {
+        session(
+            crate::store::Admin::User(user_row()),
+            view,
+            "/admin/documents",
+        )
+    }
+
+    fn token_session() -> Session {
+        let token = crate::db::AdminTokenRow {
+            id: "a1".into(),
+            name: "ops".into(),
+            created_at: "t".into(),
+            last_used_at: None,
+            revoked_at: None,
+            failed_logins: 0,
+            locked_until: None,
+        };
+        session(
+            crate::store::Admin::Token(token),
+            SessionView::all(),
+            "/admin/",
+        )
+    }
+
+    #[test]
+    fn a_later_request_passes_only_with_the_token_its_page_was_shown_with() {
+        let shown = active(set("s000000000001", &["alpha", "gamma"]));
+        let token = shown.token();
+        assert_eq!(compare(Some(&token), Some(&token)), Ok(SetCheck::Current));
+        assert_eq!(compare(Some("all"), Some("all")), Ok(SetCheck::Current));
+        // Another set, a changed fingerprint, a deleted set, no key.
+        let other = active(set("s000000000002", &["alpha", "gamma"])).token();
+        let changed = active(set("s000000000001", &["alpha"])).token();
+        assert_eq!(compare(Some(&token), Some(&other)), Ok(SetCheck::Changed));
+        assert_eq!(compare(Some(&token), Some(&changed)), Ok(SetCheck::Changed));
+        assert_eq!(compare(Some(&token), Some("all")), Ok(SetCheck::Changed));
+        assert_eq!(compare(Some("all"), Some(&token)), Ok(SetCheck::Changed));
+        assert_eq!(compare(None, Some(&token)), Ok(SetCheck::Changed));
+        assert_eq!(compare(None, Some("all")), Ok(SetCheck::Changed));
+        // An admin token's session has no set: sending one is refused.
+        assert_eq!(compare(None, None), Ok(SetCheck::Current));
+        assert_eq!(compare(Some("all"), None), Err(Refused));
+    }
+
+    #[test]
+    fn only_a_signed_in_users_pages_carry_a_token() {
+        let view = active(set("s000000000001", &["alpha"]));
+        let token = view.token();
+        assert_eq!(page_token(&user_session(view)), Some(token));
+        assert_eq!(
+            page_token(&user_session(SessionView::all())),
+            Some("all".into())
+        );
+        assert_eq!(page_token(&token_session()), None);
+    }
+
+    #[test]
+    fn the_neutral_page_never_names_the_project_and_switches_to_all_projects() {
+        let view = active(set("s000000000001", &["alpha"]));
+        let session = user_session(view);
+        let page = neutral_html(&session, super::super::Section::Documents).unwrap();
+        // It is asked about a project outside the set, but never says which.
+        assert!(!page.contains("gamma"), "{page}");
+        assert!(page.contains("<title>Outside your project set"), "{page}");
+        assert!(page.contains("action=\"/admin/account/project-set\""));
+        assert!(page.contains("name=\"set\" value=\"all\""));
+        assert!(page.contains("name=\"back\" value=\"/admin/documents\""));
+        // The address to open, with its query, is filled in by the script
+        // from the window's own address, so the HTML never holds it.
+        assert!(page.contains("name=\"open\" value=\"\" data-open-here"));
+        assert!(page.contains(">Switch to All Projects and open it</button>"));
+    }
+
+    #[test]
+    fn the_reload_notice_has_a_reload_button_and_no_content() {
+        let notice = changed_html().unwrap();
+        assert!(notice.contains("data-set-changed"), "{notice}");
+        assert!(notice.contains("Your project set changed: reload to continue."));
+        assert!(notice.contains("<button type=\"button\" data-reload>Reload</button>"));
+    }
+
+    #[test]
+    fn a_project_outside_the_set_is_told_from_one_that_does_not_exist() {
+        let all = every();
+        let view = active(set("s000000000001", &["alpha"]));
+        let asked = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        assert!(names_outside(&view, &all, &asked(&["gamma"])));
+        assert!(names_outside(&view, &all, &asked(&["alpha", "gamma"])));
+        assert!(!names_outside(&view, &all, &asked(&["alpha"])));
+        // A name that is no project is the page's own 400, not this.
+        assert!(!names_outside(&view, &all, &asked(&["nowhere"])));
+        assert!(!names_outside(&view, &all, &asked(&[])));
+        // Under All Projects nothing is outside.
+        assert!(!names_outside(
+            &SessionView::all(),
+            &all,
+            &asked(&["gamma"])
+        ));
     }
 
     #[test]

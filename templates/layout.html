@@ -40,7 +40,7 @@
       </ul>
     </details>
   </nav>
-  <main id="main" tabindex="-1">
+  <main id="main" tabindex="-1"{% if let Some(token) = chrome.set_token %} data-project-set="{{ token }}"{% endif %}>
     {% block content %}{% endblock %}
   </main>
 </div>

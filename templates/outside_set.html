@@ -1,0 +1,17 @@
+{% extends "layout.html" %}
+{% block content %}
+{# The neutral page (JD-100 REQ-10): an address naming a project outside
+   the active set. It never names the project, here or in the title; the
+   script fills `open` from the window's own address when it is sent. #}
+<div class="page-head">
+  <h1>Outside your project set</h1>
+</div>
+<p>This address names a project outside your active project set, so this page does not show it. The set is a view of your choice, not a permission: switching shows every project again.</p>
+<form method="post" action="/admin/account/project-set" data-set-switch>
+  <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+  <input type="hidden" name="set" value="all">
+  <input type="hidden" name="back" value="{{ chrome.path }}">
+  <input type="hidden" name="open" value="" data-open-here>
+  <button type="submit" data-set-name="{{ all_name }}">Switch to All Projects and open it</button>
+</form>
+{% endblock %}

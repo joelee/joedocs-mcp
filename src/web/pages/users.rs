@@ -539,7 +539,11 @@ pub(crate) fn switch_project_set(
     store
         .set_active_project_set(&user.id, set)
         .map_err(|e| WebError::from_store(&e))?;
-    Ok(redirect(&return_path(request.form("back"))))
+    let to = match request.form("open").filter(|open| !open.is_empty()) {
+        Some(open) => return_address(open),
+        None => return_path(request.form("back")),
+    };
+    Ok(redirect(&to))
 }
 
 /// Where a form sent from a page goes back to: the path it names, without
@@ -547,14 +551,32 @@ pub(crate) fn switch_project_set(
 /// `/admin/`. Never another site.
 pub(crate) fn return_path(back: Option<&str>) -> String {
     let path = back.unwrap_or("").split(['?', '#']).next().unwrap_or("");
-    let safe = path.starts_with("/admin/")
-        && !path.contains("//")
-        && path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
-    if safe {
+    if is_admin_address(path) {
         path.to_owned()
     } else {
         "/admin/".to_owned()
     }
+}
+
+/// Where the neutral page's switch goes (`open`, JD-100 REQ-10): the
+/// address it was shown at, query kept and fragment dropped, when it is a
+/// page under `/admin/`; else `/admin/`.
+pub(crate) fn return_address(open: &str) -> String {
+    let address = open.split('#').next().unwrap_or("");
+    let path = address.split('?').next().unwrap_or("");
+    if is_admin_address(path) && is_admin_address(address) {
+        address.to_owned()
+    } else {
+        "/admin/".to_owned()
+    }
+}
+
+/// Whether `address` is plainly a page of this site under `/admin/`: no
+/// scheme or host, no `//`, only printable ASCII and no backslash.
+fn is_admin_address(address: &str) -> bool {
+    address.starts_with("/admin/")
+        && !address.contains("//")
+        && address.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
 }
 
 /// `POST /admin/account/devices/{name}/revoke`.
@@ -1059,6 +1081,33 @@ mod tests {
     use crate::clock::Clock as _;
     use crate::mcp::{ServerOptions, Shared};
     use crate::store::{SignInRequest, SignedIn, Store};
+
+    #[test]
+    fn the_neutral_pages_switch_returns_to_the_whole_address() {
+        use super::{return_address, return_path};
+        // `back` keeps the path only; `open` keeps the query too.
+        assert_eq!(
+            return_path(Some("/admin/documents?project=a")),
+            "/admin/documents"
+        );
+        assert_eq!(
+            return_address("/admin/documents?project=acme-web&type=plans#top"),
+            "/admin/documents?project=acme-web&type=plans"
+        );
+        assert_eq!(return_address("/admin/board"), "/admin/board");
+        // Never another site, nor anything not plainly an admin page.
+        for bad in [
+            "https://example.com/admin/",
+            "//example.com/admin/",
+            "/admin//x",
+            "/admin/x?a=b c",
+            "/admin/x?a=\\b",
+            "/elsewhere?project=a",
+            "",
+        ] {
+            assert_eq!(return_address(bad), "/admin/", "{bad:?}");
+        }
+    }
 
     /// A store with `alice` set up and signed in on the web; her session
     /// cookie value.

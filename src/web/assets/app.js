@@ -527,7 +527,14 @@
     if (!(form instanceof HTMLFormElement) || !form.matches("[data-set-switch]")) {
       return;
     }
-    const name = event.submitter?.textContent?.trim();
+    // The neutral page's button says what it does; it names its set in
+    // `data-set-name`. It also returns to the whole address, query kept,
+    // taken from the window here so the page's HTML never holds it.
+    const name = event.submitter?.dataset.setName || event.submitter?.textContent?.trim();
+    const open = form.querySelector("[data-open-here]");
+    if (open instanceof HTMLInputElement) {
+      open.value = location.pathname + location.search;
+    }
     try {
       if (name) {
         sessionStorage.setItem(SWITCHED, name);
@@ -546,6 +553,27 @@
   } catch {
     // Storage is off: nothing to announce.
   }
+
+  // The reload notice (JD-100 REQ-09): a later request of a page shown
+  // under another project set gets it in place of its content. It is
+  // announced, focus goes to its Reload button when focus was lost, and
+  // the button reloads the page under the set active now.
+  document.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("[data-reload]")) {
+      location.reload();
+    }
+  });
+  document.addEventListener("htmx:after:swap", (event) => {
+    const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
+    const notice = target instanceof Element ? target.querySelector("[data-set-changed]") : null;
+    if (!notice) {
+      return;
+    }
+    announce(notice.querySelector("p")?.textContent || "Your project set changed.");
+    if (!document.activeElement || document.activeElement === document.body) {
+      notice.querySelector("[data-reload]")?.focus({ preventScroll: true });
+    }
+  });
 
   // The diagram viewer (JD-84 REQ-09): a drawn Mermaid diagram or a
   // PlantUML image opens full-window, from its Expand button or a click,
