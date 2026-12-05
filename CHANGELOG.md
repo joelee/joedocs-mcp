@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Security
+
+- Document writes go through a temporary file with a random name, created new (`O_CREAT|O_EXCL`), so a file or symbolic link already at the old fixed name (`.<name>.joedocs-tmp`) is never written through, and a failed write removes only the file it made (JD-85, JD-102).
+
 ## [0.6.3] - 2026-12-05
 
 Project sets and full filters: named sets of projects, each user's own, that the Board, Overview, Documents, Search and Archive show while one is active, switched from the username menu, which now closes like the other menus; Search and Archive filter by several projects, types and statuses with chips; and the Account page in two tabs of cards. Migration 0010 adds a column to the users table (database version 10), so going back to 0.6.2 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#062-to-063).
