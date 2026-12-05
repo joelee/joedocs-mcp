@@ -154,6 +154,35 @@
     announce(open ? "Every section expanded" : "Every section collapsed");
   });
 
+  // The document page's right panel is sticky above 1000 px (JD-101). Its
+  // `top` keeps a panel shorter than the window under the top bar, and lets
+  // a taller one scroll with the page until its last line shows, then stay.
+  // Measured again whenever the panel (a fold, the Files list), the top bar
+  // or the window changes size.
+  const side = document.querySelector(".doc-side");
+  if (side instanceof HTMLElement) {
+    const wide = matchMedia("(min-width: 1001px)");
+    const topbar = document.querySelector(".topbar");
+    const gap = 16;
+    const placeSide = () => {
+      if (!wide.matches) {
+        side.style.removeProperty("--doc-side-top");
+        return;
+      }
+      const under = (topbar ? topbar.getBoundingClientRect().height : 0) + gap;
+      const top = Math.min(under, window.innerHeight - side.offsetHeight - gap);
+      side.style.setProperty("--doc-side-top", `${Math.round(top)}px`);
+    };
+    const watch = new ResizeObserver(placeSide);
+    watch.observe(side);
+    if (topbar) {
+      watch.observe(topbar);
+    }
+    window.addEventListener("resize", placeSide);
+    wide.addEventListener("change", placeSide);
+    placeSide();
+  }
+
   // The Files panel of a multi-file document: each directory folds. What
   // was opened or closed is kept for the tab (sessionStorage), per
   // document, as `{ "<dir path>": true | false }`; a directory holding the

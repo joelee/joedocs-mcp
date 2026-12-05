@@ -451,6 +451,10 @@ code.nowrap, .nowrap { white-space: nowrap; }
 
 .doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-6); align-items: start; }
 @media (max-width: 1000px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }
+/* The right panel stays in view (JD-101): app.js sets --doc-side-top so a
+   panel taller than the window scrolls until its last line shows; without
+   it, a shorter panel stays under the top bar. */
+@media (min-width: 1001px) { .doc-side { position: sticky; top: var(--doc-side-top, calc(var(--topbar-h) + var(--space-4))); } }
 .doc-body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); min-width: 0; }
 .doc-side section { margin-bottom: var(--space-6); }
 /* A line above each section after the first (Files, On this page,

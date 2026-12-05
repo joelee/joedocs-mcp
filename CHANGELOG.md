@@ -16,6 +16,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - The API keys table lists and creates keys only: each key's name links its page, where its grants, Rename, Rotate and Revoke now are, in place of the Manage controls in its row. A project's page links each of its keys there too (JD-102).
 - A front matter string with `${` that is not a variable (an unknown name, capitals, spaces, or no closing `}`) is refused with `invalid_argument` (field `front_matter`, or `files` in `write_document_files`), naming the key. Write `$${` for a literal `${`. Values stored before 0.6.4 are not changed (JD-102).
 
+### Fixed
+
+- **A document page's right panel stays in view** (JD-101). Over 1000 px wide it scrolled away with a long document, leaving an empty column; now a panel shorter than the window stays under the top bar, and a taller one scrolls with the page until its last line shows, then stays there, measured again when a section folds or the window changes size. At 1000 px and below, where the panel sits under the document, nothing changes.
+
 ### Security
 
 - Document writes go through a temporary file with a random name, created new (`O_CREAT|O_EXCL`), so a file or symbolic link already at the old fixed name (`.<name>.joedocs-tmp`) is never written through, and a failed write removes only the file it made (JD-85, JD-102).
