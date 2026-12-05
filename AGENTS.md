@@ -117,6 +117,7 @@ To add a config key: add the field with a default to the schema in `src/config/m
 - Do not overwrite user work. If the tree has unrelated changes, leave them alone.
 - Update documentation in the same change that makes it true.
 - Run `just ci` before handing work back and report any gate you could not run.
+- **Hand web interface work back on the scratch server.** When a change adds or changes a web interface feature, start `just scratch-server` in the background before handing back, on the kept store (never `fresh` without asking: it wipes the user's `dev` sign-in), and give the user its address and what to try. Make sure its data shows the feature: when the sample data does not, add some over MCP with a temporary write key (its token only in a 0600 file, the key revoked and the file deleted afterwards), or extend `examples/scratch_seed.rs` when every new scratch store should have it.
 
 ### Testing
 
