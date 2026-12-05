@@ -19,11 +19,12 @@ use super::super::assets::{self, Urls};
 use super::super::{
     Session, WebError, WebRequest, WebState, redirect, render, signed_in, write_audit,
 };
+use super::filters::{self, Choice};
 use super::{Chrome, Section, link};
 use crate::auth::OsRandom;
 use crate::db::UserRow;
 use crate::password;
-use crate::store::{Admin, AdminRefusal, Error, Store, UserState};
+use crate::store::{ALL_PROJECTS, Admin, AdminRefusal, Error, ProjectRow, Store, UserState};
 
 /// One device on the Account page.
 pub(crate) struct DeviceLine {
@@ -45,9 +46,73 @@ struct AccountPage<'a> {
     devices: Vec<DeviceLine>,
     device_days: u32,
     notice: Option<String>,
+    /// A refused password change, shown in its dialog.
     error: Option<String>,
+    /// A refusal with no dialog of its own, shown at the top of the tab.
+    page_error: Option<String>,
     /// The Security tab (`?tab=security`); else the Project Sets tab.
     security: bool,
+    /// All Projects' name and how many projects it has: every one.
+    all_name: &'a str,
+    all_count: usize,
+    /// Whether All Projects is active (no set is).
+    all_active: bool,
+    sets: Vec<SetLine>,
+    /// The New set editor, then one per set, in the table's order.
+    editors: Vec<SetEditor>,
+    /// The line under the table on the projects in no set.
+    unused: String,
+}
+
+/// One of the user's project sets in the Account page's table.
+pub(crate) struct SetLine {
+    pub(crate) id: String,
+    /// The ID, percent-encoded for the forms' paths.
+    pub(crate) path: String,
+    pub(crate) name: String,
+    /// Its projects, joined with commas, or "no projects".
+    pub(crate) projects: String,
+    pub(crate) count: usize,
+    pub(crate) active: bool,
+    /// The editor dialog that edits it.
+    pub(crate) dialog: String,
+}
+
+/// A set's editor dialog (JD-100 REQ-08): New set, or Edit for one set,
+/// with the values its form shows and the message when a save of it was
+/// refused (it is then sent open).
+pub(crate) struct SetEditor {
+    /// The dialog's `id`: `set-new` or `set-edit-<n>`.
+    pub(crate) dialog: String,
+    /// The prefix of its picker's element IDs: `sn` or `se<n>`.
+    pub(crate) prefix: String,
+    /// The name field's `id`: `set-name-new` or `set-name-<n>`.
+    pub(crate) name_id: String,
+    pub(crate) action: String,
+    pub(crate) heading: String,
+    pub(crate) name: String,
+    pub(crate) choices: Vec<Choice>,
+    pub(crate) named: bool,
+    pub(crate) error: Option<String>,
+}
+
+/// What the Account page shows after the request that renders it.
+enum Outcome {
+    /// Nothing refused, with the outcome of the last action, if any.
+    Shown(Option<String>),
+    /// A refused password change: the Security tab, its dialog open.
+    PasswordRefused(StatusCode, String),
+    /// A refused set save or delete: the Project Sets tab, with the
+    /// set's editor open on the values sent when there is one.
+    SetRefused(StatusCode, String, Option<SetForm>),
+}
+
+/// The values a set editor sent: the set's ID (`None` for a new set),
+/// its name and its projects.
+struct SetForm {
+    id: Option<String>,
+    name: String,
+    projects: Vec<String>,
 }
 
 /// One user on the Users page, with the confirm dialogs of its actions as
@@ -167,31 +232,80 @@ pub(crate) fn account(
     let user = user_of(session)?;
     let notice = if request.query("changed").is_some() {
         Some("Your password is changed; your other devices and sessions have ended.".to_owned())
+    } else if let Some(name) = request.query("revoked") {
+        Some(format!("Revoked the device {name} and ended its sessions."))
+    } else if let Some(name) = request.query("created") {
+        Some(format!(
+            "Saved the new set {name}. Choose it in the menu under your name."
+        ))
+    } else if let Some(name) = request.query("saved") {
+        Some(format!("Saved the set {name}."))
     } else {
-        request
-            .query("revoked")
-            .map(|name| format!("Revoked the device {name} and ended its sessions."))
+        request.query("deleted").map(|name| {
+            if request.query("active").is_some() {
+                format!("Deleted the set {name}. Pages show every project again.")
+            } else {
+                format!("Deleted the set {name}.")
+            }
+        })
     };
     let security = request.query("tab") == Some("security");
-    account_page(store, state, session, user, security, notice, None)
+    account_page(
+        store,
+        state,
+        session,
+        user,
+        security,
+        Outcome::Shown(notice),
+    )
 }
 
-/// The Account page. A refused password change (`error`, with its status)
-/// is always on the Security tab, its dialog open.
+/// The Account page. A refused password change is always on the Security
+/// tab, and a refused set save on the Project Sets tab.
 fn account_page(
     store: &Store,
     state: &WebState,
     session: &Session,
     user: &UserRow,
     security: bool,
-    notice: Option<String>,
-    error: Option<(StatusCode, String)>,
+    outcome: Outcome,
 ) -> Result<Response, WebError> {
-    let (status, error) = match error {
-        Some((status, message)) => (status, Some(message)),
-        None => (StatusCode::OK, None),
+    let (status, notice, error, page_error, refused, security) = match outcome {
+        Outcome::Shown(notice) => (StatusCode::OK, notice, None, None, None, security),
+        Outcome::PasswordRefused(status, message) => {
+            (status, None, Some(message), None, None, true)
+        }
+        Outcome::SetRefused(status, message, form) => {
+            (status, None, None, Some(message), form, false)
+        }
     };
-    let security = security || error.is_some();
+    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let (sets, mut editors) = set_lines(session, &projects);
+    // A refused editor is sent open on the values sent; a refusal for a
+    // set the user does not have is shown at the top of the tab.
+    let page_error = match (page_error, refused) {
+        (Some(message), Some(form)) => {
+            // Editor 0 is New set; editor n + 1 edits set n.
+            let index = match form.id.as_deref() {
+                None => Some(0),
+                Some(id) => sets.iter().position(|set| set.id == id).map(|n| n + 1),
+            };
+            match index.and_then(|n| editors.get_mut(n)) {
+                Some(editor) => {
+                    let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+                    let group = filters::group(&projects, &names, &form.projects, true);
+                    editor.name = form.name;
+                    editor.choices = group.choices;
+                    editor.named = group.named;
+                    editor.error = Some(message);
+                    None
+                }
+                None => Some(message),
+            }
+        }
+        (message, _) => message,
+    };
+    let unused = unused_line(session, &projects);
     let devices = store
         .devices_of(user)
         .map_err(|e| WebError::from_store(&e))?
@@ -216,9 +330,190 @@ fn account_page(
             device_days: state.device_days,
             notice,
             error,
+            page_error,
             security,
+            all_name: ALL_PROJECTS,
+            all_count: projects.len(),
+            all_active: session.view.active().is_none(),
+            sets,
+            editors,
+            unused,
         },
     ))
+}
+
+/// The table's lines for the session's sets, and the editors: New set,
+/// then one per set.
+fn set_lines(session: &Session, projects: &[ProjectRow]) -> (Vec<SetLine>, Vec<SetEditor>) {
+    let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    let editor = |dialog: String,
+                  prefix: String,
+                  name_id: String,
+                  action: String,
+                  heading: String,
+                  name: &str,
+                  picked: &[String]| {
+        let group = filters::group(projects, &names, picked, true);
+        SetEditor {
+            dialog,
+            prefix,
+            name_id,
+            action,
+            heading,
+            name: name.to_owned(),
+            choices: group.choices,
+            named: group.named,
+            error: None,
+        }
+    };
+    let mut editors = vec![editor(
+        "set-new".to_owned(),
+        "sn".to_owned(),
+        "set-name-new".to_owned(),
+        "/admin/account/sets".to_owned(),
+        "New set".to_owned(),
+        "",
+        &[],
+    )];
+    let active = session.view.active().map(|set| set.id.as_str());
+    let mut lines = Vec::new();
+    for (index, set) in session.view.sets().iter().enumerate() {
+        let n = index + 1;
+        let path: String = form_urlencoded::byte_serialize(set.id.as_bytes()).collect();
+        editors.push(editor(
+            format!("set-edit-{n}"),
+            format!("se{n}"),
+            format!("set-name-{n}"),
+            format!("/admin/account/sets/{path}"),
+            format!("Edit {}", set.name),
+            &set.name,
+            &set.projects,
+        ));
+        lines.push(SetLine {
+            id: set.id.clone(),
+            path,
+            name: set.name.clone(),
+            projects: if set.projects.is_empty() {
+                "no projects".to_owned()
+            } else {
+                set.projects.join(", ")
+            },
+            count: set.projects.len(),
+            active: active == Some(set.id.as_str()),
+            dialog: format!("set-edit-{n}"),
+        });
+    }
+    (lines, editors)
+}
+
+/// The line under the sets table: the projects in no set, when there are
+/// sets.
+fn unused_line(session: &Session, projects: &[ProjectRow]) -> String {
+    let sets = session.view.sets();
+    if sets.is_empty() {
+        return "You have no sets yet: every page shows every project.".to_owned();
+    }
+    let unused: Vec<&str> = projects
+        .iter()
+        .map(|p| p.name.as_str())
+        .filter(|name| {
+            !sets
+                .iter()
+                .any(|set| set.projects.iter().any(|p| p == name))
+        })
+        .collect();
+    if unused.is_empty() {
+        "Every project is in at least one set.".to_owned()
+    } else {
+        format!("In no set: {}.", unused.join(", "))
+    }
+}
+
+/// `POST /admin/account/sets` and `POST /admin/account/sets/{id}` (JD-100
+/// REQ-08): saves a new set, or the set `id`, from the editor's `name` and
+/// `project` fields, then returns to the Project Sets tab with a notice. A
+/// refusal changes nothing and sends the tab back with the editor open.
+pub(crate) fn save_project_set(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    id: Option<&str>,
+) -> Result<Response, WebError> {
+    let user = user_of(session)?;
+    let name = request.form("name").unwrap_or("").trim().to_owned();
+    let projects: Vec<String> = request
+        .form_all("project")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let saved = match id {
+        None => store
+            .create_project_set(&user.id, &name, &projects, &OsRandom)
+            .map(|_| "created"),
+        Some(id) => store
+            .update_project_set(&user.id, id, &name, &projects)
+            .map(|()| "saved"),
+    };
+    match saved {
+        Ok(key) => Ok(redirect(&link("/admin/account", &[(key, Some(&name))]))),
+        Err(error) => {
+            let refusal = WebError::from_store(&error);
+            let form = SetForm {
+                id: id.map(str::to_owned),
+                name,
+                projects,
+            };
+            let page = account_page(
+                store,
+                state,
+                session,
+                user,
+                false,
+                Outcome::SetRefused(refusal.status, refusal.message.clone(), Some(form)),
+            )?;
+            Err(refusal.with_page(page))
+        }
+    }
+}
+
+/// `POST /admin/account/sets/{id}/delete`: deletes the user's set `id`;
+/// when it was active, All Projects is active now, and the notice says so.
+pub(crate) fn delete_project_set(
+    store: &mut Store,
+    state: &WebState,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let user = user_of(session)?;
+    let name = session
+        .view
+        .sets()
+        .iter()
+        .find(|set| set.id == id)
+        .map(|set| set.name.clone())
+        .unwrap_or_default();
+    match store.delete_project_set(&user.id, id) {
+        Ok(was_active) => Ok(redirect(&link(
+            "/admin/account",
+            &[
+                ("deleted", Some(&name)),
+                ("active", was_active.then_some("1")),
+            ],
+        ))),
+        Err(error) => {
+            let refusal = WebError::from_store(&error);
+            let page = account_page(
+                store,
+                state,
+                session,
+                user,
+                false,
+                Outcome::SetRefused(refusal.status, refusal.message.clone(), None),
+            )?;
+            Err(refusal.with_page(page))
+        }
+    }
 }
 
 /// `POST /admin/account/project-set` (JD-100 REQ-05): makes the set the
@@ -578,8 +873,7 @@ pub(crate) async fn change_password(state: Arc<WebState>, request: WebRequest) -
                     session,
                     user,
                     true,
-                    None,
-                    Some((StatusCode::BAD_REQUEST, problem.clone())),
+                    Outcome::PasswordRefused(StatusCode::BAD_REQUEST, problem.clone()),
                 )?;
                 return Err(
                     WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", problem)
@@ -605,8 +899,7 @@ pub(crate) async fn change_password(state: Arc<WebState>, request: WebRequest) -
                     session,
                     user,
                     true,
-                    None,
-                    Some((StatusCode::UNAUTHORIZED, message.to_owned())),
+                    Outcome::PasswordRefused(StatusCode::UNAUTHORIZED, message.to_owned()),
                 );
                 let refusal =
                     WebError::from_store(&Error::AdminRefused(AdminRefusal::Unauthorized));

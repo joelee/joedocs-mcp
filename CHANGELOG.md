@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Project sets** (JD-97): a named list of projects, yours alone, that the Board, Overview, Documents, Search and Archive show while it is active. Make, edit, rename and delete them on Your account's Project Sets tab, and switch between them, or back to All Projects, in the menu under your name, which shows the active set's name beside your user name in every browser you are signed in to. Up to 20 sets, names of 1 to 40 characters. A set is a view, not a permission: a document's own address, a project's page, and the Projects, API keys, Users, Audit and Maintenance pages still show everything. Saves are not audited; a refused one is. Migration 0010 adds the `users.web_ui_config` column that holds them; going back to 0.6.2 needs the backup taken before the upgrade.
+
 ### Changed
 
 - **The Account page is cards in two tabs** (JD-97): a summary of who is signed in, the authenticator and when the session ends, then **Project Sets** (`/admin/account`) and **Security** (`/admin/account?tab=security`), each a grid of cards. Security holds the password, authenticator and devices cards; the password form now opens in a dialog from its card. A password change or a revoked device returns to the Security tab.

@@ -30,6 +30,9 @@
 //! | `POST /admin/account/password` | `admin:me.password` |
 //! | `POST /admin/account/devices/{name}/revoke` | `admin:devices.revoke` |
 //! | `POST /admin/account/project-set` | `admin:me.project_set`, only when refused |
+//! | `POST /admin/account/sets` | `admin:me.sets.create`, only when refused |
+//! | `POST /admin/account/sets/{id}` | `admin:me.sets.update`, only when refused |
+//! | `POST /admin/account/sets/{id}/delete` | `admin:me.sets.delete`, only when refused |
 //! | `GET /admin/users` | `admin:users.list` |
 //! | `POST /admin/users` | `admin:users.create` |
 //! | `POST /admin/users/{name}/disable` | `admin:users.disable` |
@@ -228,6 +231,12 @@ pub(crate) enum Route {
     /// `POST /admin/account/project-set` (JD-100): a signed-in user's
     /// switch of their active project set; never audited when it succeeds.
     ProjectSetSwitch,
+    /// `POST /admin/account/sets` (JD-100 D-14): a new project set.
+    SetCreate,
+    /// `POST /admin/account/sets/{id}`: a set's new name and projects.
+    SetUpdate(String),
+    /// `POST /admin/account/sets/{id}/delete`.
+    SetDelete(String),
     DeviceRevoke(String),
     UsersList,
     UsersCreate,
@@ -305,6 +314,13 @@ impl Route {
             ("/admin/account", _) if get => Self::Account,
             ("/admin/account/password", _) if post => Self::AccountPassword,
             ("/admin/account/project-set", _) if post => Self::ProjectSetSwitch,
+            ("/admin/account/sets", _) if post => Self::SetCreate,
+            (_, ["account", "sets", id]) if post && !id.is_empty() => {
+                Self::SetUpdate(percent_decode(id))
+            }
+            (_, ["account", "sets", id, "delete"]) if post && !id.is_empty() => {
+                Self::SetDelete(percent_decode(id))
+            }
             (_, ["account", "devices", name, "revoke"]) if post && !name.is_empty() => {
                 Self::DeviceRevoke(percent_decode(name))
             }
@@ -412,6 +428,9 @@ impl Route {
             Self::Account => "admin:me.status",
             Self::AccountPassword => "admin:me.password",
             Self::ProjectSetSwitch => "admin:me.project_set",
+            Self::SetCreate => "admin:me.sets.create",
+            Self::SetUpdate(_) => "admin:me.sets.update",
+            Self::SetDelete(_) => "admin:me.sets.delete",
             Self::DeviceRevoke(_) => "admin:devices.revoke",
             Self::UsersList => "admin:users.list",
             Self::UsersCreate => "admin:users.create",
@@ -461,7 +480,14 @@ impl Route {
     /// own project sets, are private to the user, and every admin reads
     /// the audit log (JD-84 D-04; JD-100 D-14).
     fn audited_only_when_refused(&self) -> bool {
-        matches!(self, Self::Star(_) | Self::ProjectSetSwitch)
+        matches!(
+            self,
+            Self::Star(_)
+                | Self::ProjectSetSwitch
+                | Self::SetCreate
+                | Self::SetUpdate(_)
+                | Self::SetDelete(_)
+        )
     }
 
     fn access(&self) -> Access {
@@ -517,6 +543,15 @@ impl WebRequest {
     /// The first form field `key`.
     pub(crate) fn form(&self, key: &str) -> Option<&str> {
         first(&self.form, key)
+    }
+
+    /// Every form field `key`, in order.
+    pub(crate) fn form_all(&self, key: &str) -> Vec<&str> {
+        self.form
+            .iter()
+            .filter(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+            .collect()
     }
 
     /// Every query parameter `key`, in order.

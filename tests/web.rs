@@ -9381,7 +9381,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 15, "every dialog is checked");
+    assert_eq!(dialogs, 17, "every dialog is checked");
     Ok(())
 }
 
@@ -9792,5 +9792,363 @@ async fn account_security_actions_return_to_the_security_tab() -> TestResult<()>
         refused.body
     );
     assert!(has_card(&refused.body, "Devices"));
+    server.stop().await
+}
+
+/// The Project sets table's rows, each as its text with the tags taken
+/// out and the spaces collapsed.
+fn set_rows(body: &str) -> TestResult<Vec<String>> {
+    let start = body.find("<tbody data-sets>").ok_or("no sets table")?;
+    let table = &body[start..];
+    let table = &table[..table.find("</tbody>").ok_or("no end")?];
+    Ok(table
+        .split("<tr")
+        .skip(1)
+        .map(|row| {
+            let mut text = String::new();
+            let mut in_tag = true;
+            for c in row.chars() {
+                match c {
+                    '<' => in_tag = true,
+                    '>' => {
+                        in_tag = false;
+                        text.push(' ');
+                    }
+                    c if !in_tag => text.push(c),
+                    _ => {}
+                }
+            }
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .collect())
+}
+
+/// The IDs of the sets whose editor forms the page has, in order.
+fn set_ids(body: &str) -> Vec<String> {
+    body.split("action=\"/admin/account/sets/")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|id| !id.ends_with("/delete"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_project_sets_card_lists_the_sets_and_their_editors() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/account", Some(&cookie)).await?;
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    assert_eq!(
+        set_rows(&page.body)?,
+        [
+            "All Projects built in 2 Not active Cannot be changed",
+            "Work joedocs 1 Active Edit Delete",
+        ]
+    );
+    assert!(page.body.contains("In no set: notes."), "{}", page.body);
+    // The editors: a new one and one per set, the name's hint tied to it.
+    assert!(page.body.contains("<dialog id=\"set-new\""));
+    assert!(page.body.contains("id=\"set-name-new\" name=\"name\""));
+    assert!(page.body.contains("aria-describedby=\"set-name-new-hint\""));
+    assert!(page.body.contains("id=\"set-name-new-hint\""));
+    assert!(
+        page.body
+            .contains("commandfor=\"set-new\" command=\"show-modal\"")
+    );
+    assert_eq!(set_ids(&page.body).len(), 1);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn project_sets_are_made_edited_and_deleted() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/account", Some(&cookie)).await?;
+    let work = set_ids(&page.body)[0].clone();
+
+    // New set.
+    let made = server
+        .post_form(
+            "/admin/account/sets",
+            &cookie,
+            Some(&csrf),
+            &[("name", " Notes only "), ("project", "notes")],
+        )
+        .await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let back = made.header("location").ok_or("no location")?.to_owned();
+    assert!(back.starts_with("/admin/account?"), "{back}");
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body
+            .contains("<p class=\"notice ok\" role=\"status\">Saved the new set Notes only."),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        set_rows(&page.body)?,
+        [
+            "All Projects built in 2 Not active Cannot be changed",
+            "Notes only notes 1 Not active Edit Delete",
+            "Work joedocs 1 Active Edit Delete",
+        ]
+    );
+    assert!(page.body.contains("Every project is in at least one set."));
+
+    // Edit: a new name and both projects.
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{work}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Everything"),
+                ("project", "notes"),
+                ("project", "joedocs"),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    let back = edited.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body.contains("Saved the set Everything."),
+        "{}",
+        page.body
+    );
+    assert!(
+        set_rows(&page.body)?
+            .contains(&"Everything joedocs, notes 2 Active Edit Delete".to_owned()),
+        "{:?}",
+        set_rows(&page.body)
+    );
+    // The button shows the new name.
+    let button = session_button(&page.body).ok_or("no button")?;
+    assert_eq!(
+        button.get("aria-label"),
+        Some("alice, project set Everything")
+    );
+
+    // Delete the active set: All Projects is active again.
+    let deleted = server
+        .post_form(
+            &format!("/admin/account/sets/{work}/delete"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(deleted.status, 303, "{}", deleted.body);
+    let back = deleted.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body
+            .contains("Deleted the set Everything. Pages show every project again."),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        set_rows(&page.body)?,
+        [
+            "All Projects built in 2 Active Cannot be changed",
+            "Notes only notes 1 Not active Edit Delete",
+        ]
+    );
+    // Saves are not audited.
+    let audit = server.audit()?;
+    assert!(
+        !audit.iter().any(|(t, _, _)| t.starts_with("admin:me.sets")),
+        "{audit:?}"
+    );
+    server.stop().await
+}
+
+/// A refused set save: the path, the form, the status and words of the
+/// message.
+type RefusedSave = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    u16,
+    &'static str,
+);
+
+#[tokio::test]
+async fn a_refused_project_set_save_changes_nothing_and_says_why() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, None).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let before = server.get("/admin/account", Some(&cookie)).await?;
+    let rows = set_rows(&before.body)?;
+    let work = set_ids(&before.body)[0].clone();
+    let cases: &[RefusedSave] = &[
+        (
+            "/admin/account/sets",
+            &[("name", "all projects")],
+            400,
+            "is built in",
+        ),
+        (
+            "/admin/account/sets",
+            &[("name", "WORK")],
+            409,
+            "a project set named",
+        ),
+        (
+            "/admin/account/sets",
+            &[("name", "")],
+            400,
+            "give the set a name",
+        ),
+        (
+            "/admin/account/sets",
+            &[("name", "Lost"), ("project", "nowhere")],
+            404,
+            "nowhere",
+        ),
+        (
+            "/admin/account/sets/s0123456789ab",
+            &[("name", "Other")],
+            400,
+            "no such project set",
+        ),
+        (
+            "/admin/account/sets/s0123456789ab/delete",
+            &[],
+            400,
+            "no such project set",
+        ),
+    ];
+    for (path, form, status, message) in cases {
+        let refused = server.post_form(path, &cookie, Some(&csrf), form).await?;
+        assert_eq!(refused.status, *status, "{path} {form:?}: {}", refused.body);
+        assert!(refused.body.contains(message), "{path}: {}", refused.body);
+        let after = server.get("/admin/account", Some(&cookie)).await?;
+        assert_eq!(
+            set_rows(&after.body)?,
+            rows,
+            "{path} {form:?} changed nothing"
+        );
+    }
+    // A refused editor comes back open, with the values typed.
+    let refused = server
+        .post_form(
+            &format!("/admin/account/sets/{work}"),
+            &cookie,
+            Some(&csrf),
+            &[("name", "All Projects"), ("project", "notes")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused
+            .body
+            .contains("aria-labelledby=\"set-edit-1-heading\" open>"),
+        "{}",
+        refused.body
+    );
+    assert!(refused.body.contains("value=\"All Projects\""));
+    assert!(
+        refused
+            .body
+            .contains("value=\"notes\" checked id=\"se1-project-notes\"")
+    );
+    assert!(
+        !refused
+            .body
+            .contains("value=\"joedocs\" checked id=\"se1-project-joedocs\"")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_twenty_first_set_is_refused_and_refusals_are_audited() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, None).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/account", Some(&cookie)).await?;
+    let work = set_ids(&page.body)[0].clone();
+    let renamed = server
+        .post_form(
+            &format!("/admin/account/sets/{work}"),
+            &cookie,
+            Some(&csrf),
+            &[("name", "All Projects")],
+        )
+        .await?;
+    assert_eq!(renamed.status, 400);
+    let gone = server
+        .post_form(
+            "/admin/account/sets/s0123456789ab/delete",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(gone.status, 400);
+    // The twenty-first set is refused.
+    for n in 2..=20 {
+        let made = server
+            .post_form(
+                "/admin/account/sets",
+                &cookie,
+                Some(&csrf),
+                &[("name", &format!("Set {n}"))],
+            )
+            .await?;
+        assert_eq!(made.status, 303, "set {n}: {}", made.body);
+    }
+    let too_many = server
+        .post_form(
+            "/admin/account/sets",
+            &cookie,
+            Some(&csrf),
+            &[("name", "One more")],
+        )
+        .await?;
+    assert_eq!(too_many.status, 400);
+    assert!(
+        too_many.body.contains("at most 20 project sets"),
+        "{}",
+        too_many.body
+    );
+    // Refusals are audited.
+    let audit = server.audit()?;
+    for tool in [
+        "admin:me.sets.create",
+        "admin:me.sets.update",
+        "admin:me.sets.delete",
+    ] {
+        assert!(
+            audit.iter().any(|(t, _, o)| t == tool && o != "ok"),
+            "{tool}: {audit:?}"
+        );
+        assert!(!audit.iter().any(|(t, _, o)| t == tool && o == "ok"));
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_has_no_project_sets() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    for path in [
+        "/admin/account/sets",
+        "/admin/account/sets/s0123456789ab",
+        "/admin/account/sets/s0123456789ab/delete",
+    ] {
+        let refused = server
+            .post_form(path, &cookie, Some(&csrf), &[("name", "Work")])
+            .await?;
+        assert_eq!(refused.status, 403, "{path}");
+        assert!(
+            refused.body.contains("user_required") || refused.body.contains("signed-in user"),
+            "{}",
+            refused.body
+        );
+    }
     server.stop().await
 }

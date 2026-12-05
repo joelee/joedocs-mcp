@@ -435,6 +435,12 @@ code.nowrap, .nowrap { white-space: nowrap; }
 }
 .account-grid > .card { margin-bottom: 0; min-width: 0; }
 .account-protects-heading { font-size: var(--text-sm); margin: var(--space-4) 0 var(--space-2); }
+.account-set-name { overflow-wrap: anywhere; }
+.account-grid tbody th { font-weight: 400; }
+.account-unused { margin-top: var(--space-2); }
+.set-projects { display: grid; gap: var(--space-1); }
+.set-projects .flabel { font-weight: 600; font-size: var(--text-sm); }
+.set-editor { width: min(32rem, calc(100vw - 2rem)); }
 
 .doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-6); align-items: start; }
 @media (max-width: 1000px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }

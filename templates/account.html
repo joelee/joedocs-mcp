@@ -1,4 +1,6 @@
 {% extends "layout.html" %}
+{% import "filter_parts.html" as parts %}
+{% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>Your account</h1>
@@ -88,13 +90,75 @@
   </form>
 </dialog>
 {% else %}
+{% if let Some(message) = page_error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
 <div class="account-grid">
   <section class="card account-wide" aria-labelledby="sets-heading">
     <h2 id="sets-heading">Project sets</h2>
     <p>A set shows only its projects on the Board, Overview, Documents, Search and Archive. Choose the active one in the menu under your name.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Set</th><th scope="col" class="num">Projects</th><th scope="col">Active</th><th scope="col">Actions</th></tr></thead>
+        <tbody data-sets>
+          <tr>
+            <th scope="row"><strong>{{ all_name }}</strong> <span class="hint">built in</span></th>
+            <td class="num">{{ all_count }}</td>
+            <td>{% if all_active %}<span class="badge badge-ok">Active</span>{% else %}<span class="visually-hidden">Not active</span>{% endif %}</td>
+            <td><span class="hint">Cannot be changed</span></td>
+          </tr>
+          {% for set in sets %}
+          <tr>
+            <th scope="row"><strong class="account-set-name">{{ set.name }}</strong><br><span class="hint">{{ set.projects }}</span></th>
+            <td class="num">{{ set.count }}</td>
+            <td>{% if set.active %}<span class="badge badge-ok">Active</span>{% else %}<span class="visually-hidden">Not active</span>{% endif %}</td>
+            <td class="nowrap">
+              <button type="button" class="secondary" commandfor="{{ set.dialog }}" command="show-modal" aria-label="Edit {{ set.name }}">Edit</button>
+              <button type="button" class="danger" commandfor="set-delete-{{ loop.index }}" command="show-modal" aria-label="Delete {{ set.name }}">Delete</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="hint account-unused">{{ unused }}</p>
+    <p><button type="button" commandfor="set-new" command="show-modal">New set</button></p>
     <h3 class="account-protects-heading">What a set protects</h3>
     <p>A project set changes what the Board, Overview, Documents, Search and Archive show you. It is a view, not a permission. It does not stop you, an agent, an API key or the command line from opening anything: a document opened by its own address, or by its ID typed into Search, always opens, as does a project's own page, and the Projects, API keys, Users, Audit and Maintenance pages still list every project. The active set's name shows beside your name on every page, and all your set names show in the menu under it. If you change your set in another tab or on another device, pages already open ask to be reloaded. Your browser's address suggestions and history are outside JoeDocs. To give someone access to some projects only, wait for user roles (planned for 0.7.1).</p>
   </section>
 </div>
+
+{% for editor in editors %}
+<dialog id="{{ editor.dialog }}" class="set-editor" aria-labelledby="{{ editor.dialog }}-heading"{% if editor.error.is_some() %} open{% endif %}>
+  <form method="post" action="{{ editor.action }}" class="stack" data-filter-form>
+    <h2 id="{{ editor.dialog }}-heading">{{ editor.heading }}</h2>
+    {% if let Some(message) = editor.error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="{{ editor.name_id }}">Name</label>
+    <input id="{{ editor.name_id }}" name="name" value="{{ editor.name }}" maxlength="40" required autocomplete="off" aria-describedby="{{ editor.name_id }}-hint">
+    <p class="hint" id="{{ editor.name_id }}-hint">1 to 40 characters. While the set is active, its name shows beside your name on every page, and all your set names show in your menu: name it as you would want the people you share your screen with to read it. A role or a day works as well as a client's name.</p>
+    <div class="frow set-projects" role="group" aria-labelledby="{{ editor.prefix }}-project-label" data-filter-group="project" data-filter-label="Projects" data-filter-default="">
+      <span class="flabel" id="{{ editor.prefix }}-project-label">Projects</span>
+      <div class="fbody">{% call parts::picker(editor.prefix, "project", "projects", editor.choices.as_slice(), editor.named, "Choose projects", "") %}{% endcall %}</div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="{{ editor.dialog }}" command="close">Cancel</button>
+      <button type="submit">Save set</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
+
+{% for set in sets %}
+<dialog id="set-delete-{{ loop.index }}" aria-labelledby="set-delete-{{ loop.index }}-heading">
+  <form method="post" action="/admin/account/sets/{{ set.path }}/delete" class="stack">
+    <h2 id="set-delete-{{ loop.index }}-heading">Delete the set {{ set.name }}?</h2>
+    <p>{% if set.active %}It is your active set: pages show every project again, and pages already open ask to be reloaded. Its projects are not changed.{% else %}Its projects are not changed; only the set goes.{% endif %}</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="set-delete-{{ loop.index }}" command="close">Cancel</button>
+      <button type="submit" autofocus class="danger">Delete {{ set.name }}</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
 {% endif %}
 {% endblock %}
