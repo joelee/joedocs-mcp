@@ -1,4 +1,6 @@
-{% if items.is_empty() %}
+{% if items.is_empty() && empty_set %}
+<p class="empty">This set has no projects. <a href="/admin/account">Edit it on the Account page.</a></p>
+{% else if items.is_empty() %}
 <p class="empty">No archived documents match.</p>
 {% else %}
 <div class="table-wrap">

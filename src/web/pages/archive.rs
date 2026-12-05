@@ -10,6 +10,7 @@ use axum::response::Response;
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, redirect, render};
 use super::filters::{self, Group};
+use super::view::{self, SetCheck};
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::store::{ArchivedInfo, Settings, Store};
 
@@ -36,6 +37,8 @@ struct ArchiveResults {
     items: Vec<ArchivedInfo>,
     /// The session's CSRF token, for the restore forms.
     csrf: String,
+    /// The active project set has no projects: no rows, and they say why.
+    empty_set: bool,
 }
 
 /// The orders the View menu offers, as `(sort, label)`; the first is the
@@ -111,10 +114,24 @@ pub(crate) fn list(
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
+    let fragment = request.wants_fragment();
+    // A later request of a page shown under another project set, or before
+    // it changed, gets the reload notice (JD-100 REQ-09).
+    if fragment && view::check(request, session)? == SetCheck::Changed {
+        return Ok(view::changed());
+    }
     let all = store.projects().map_err(|e| WebError::from_store(&e))?;
+    // A project outside the set gets the neutral page (REQ-10).
+    if let Some(page) = view::outside(request, session, &all, Section::Archive) {
+        return Ok(if fragment { view::changed() } else { page });
+    }
     let settings = store.settings();
     let names: Vec<String> = all.iter().map(|p| p.name.clone()).collect();
-    check_address(request, &names, settings)?;
+    check_address(request, &names, settings, session.admin.user().is_some())?;
+    // From here the page shows only the session's projects (REQ-17).
+    let all = session.view.scope(all);
+    let names: Vec<String> = all.iter().map(|p| p.name.clone()).collect();
+    let empty_set = session.view.active().is_some() && all.is_empty();
     let projects = filters::named(request, "project", &names);
     let types = filters::named(request, "type", &settings.types);
     // In view: the projects named, or every project.
@@ -131,8 +148,9 @@ pub(crate) fn list(
     let results = ArchiveResults {
         items,
         csrf: session.csrf.clone(),
+        empty_set,
     };
-    if request.wants_fragment() {
+    if fragment {
         return Ok(render(StatusCode::OK, &results));
     }
     let page = ArchivePage {
@@ -150,18 +168,23 @@ pub(crate) fn list(
 }
 
 /// Refuses an address naming a project or type that does not exist, or a
-/// sort or order the View menu does not offer, as Documents does.
+/// sort or order the View menu does not offer, as Documents does, or for
+/// an admin token's session, which has no project set, any `set`.
 fn check_address(
     request: &WebRequest,
     names: &[String],
     settings: &Settings,
+    signed_in: bool,
 ) -> Result<(), WebError> {
     let sorts: Vec<&str> = SORTS.iter().map(|(name, _)| *name).collect();
-    let unknown = filters::unknown_values(
+    let mut unknown = filters::unknown_values(
         request,
         &[("project", names), ("type", &settings.types)],
         &[("sort", &sorts), ("dir", &["desc", "asc"])],
     );
+    if !signed_in && let Some(set) = request.query("set") {
+        unknown.push(format!("set: {set}"));
+    }
     if unknown.is_empty() {
         return Ok(());
     }

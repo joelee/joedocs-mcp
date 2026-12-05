@@ -11243,3 +11243,118 @@ async fn archive_refuses_unknown_values_and_has_the_filter_parts() -> TestResult
     );
     server.stop().await
 }
+
+// --- JD-100 STEP-13: Archive under a set -----------------------------------------
+
+#[tokio::test]
+async fn archive_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // A1 and A2: the picker and the rows.
+    let page = server.get("/admin/archive", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "Archive")?;
+    assert_eq!(archive_rows(&page.body), ["AAI-4"]);
+    assert!(page.body.contains("value=\"aa-inside\""));
+    let token = page_set(&page.body)?;
+    assert!(page.body.contains(&format!(
+        "<input type=\"hidden\" name=\"set\" value=\"{token}\">"
+    )));
+    // A3: the fragment, with the page's token, whatever the filters.
+    for path in [
+        format!("/admin/archive?set={token}"),
+        format!("/admin/archive?type=plans&sort=project&set={token}"),
+        format!("/admin/archive?project=aa-inside&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        assert_no_leak(&reply.body, &path)?;
+        assert_eq!(archive_rows(&reply.body), ["AAI-4"], "{path}");
+    }
+    // The neutral page for a project outside the set; the 400 page for no
+    // project at all.
+    let neutral = server
+        .get("/admin/archive?project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/archive?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn archive_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/archive", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let bare = server
+        .send("GET", "/admin/archive?type=plans", &htmx(&cookie), "")
+        .await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    let outside = server
+        .send(
+            "GET",
+            &format!("/admin/archive?project=zz-outside&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert!(outside.body.contains("data-set-changed"));
+    assert_no_leak(&outside.body, "an outside fragment")?;
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/archive")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let stale = server
+        .send(
+            "GET",
+            &format!("/admin/archive?set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(stale.status, 200);
+    assert!(stale.body.contains("data-set-changed"), "{}", stale.body);
+    assert_eq!(archive_rows(&stale.body), Vec::<String>::new());
+    // Under All Projects, every project, as before.
+    let all = server
+        .send("GET", "/admin/archive?set=all", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(archive_rows(&all.body).len(), 2, "{}", all.body);
+    // An admin token's session: every project, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/archive", Some(&admin)).await?;
+    assert_eq!(archive_rows(&page.body).len(), 2);
+    assert!(!page.body.contains("name=\"set\""));
+    let refused = server
+        .send("GET", "/admin/archive?set=all", &htmx(&admin), "")
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn archive_under_an_empty_set_shows_nothing() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/archive", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Archive")?;
+    assert_eq!(archive_rows(&page.body), Vec::<String>::new());
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}

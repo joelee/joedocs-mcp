@@ -49,6 +49,7 @@
       <div class="fbody">{% if types.picker %}{% call parts::picker("af", "type", "types", types.choices, types.named, "All types", "") %}{% endcall %}{% else %}{% call parts::pills("af", "type", types.choices, types.named, false) %}{% endcall %}{% endif %}</div>
     </div>
   </div>
+  {% if let Some(token) = chrome.set_token %}<input type="hidden" name="set" value="{{ token }}">{% endif %}
   <div class="filters-apply"><button type="submit">Show</button></div>
 </form>
 
