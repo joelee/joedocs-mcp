@@ -10172,6 +10172,14 @@ const OUT_TITLE: &str = "Quarantined quokka";
 /// her stars and views on both, and the set "Inside" of `in_set`, active.
 /// Gives the server and alice's one-time password.
 async fn start_leak(in_set: &'static [&'static str]) -> TestResult<(Server, String)> {
+    start_leak_with(in_set, |_| Ok(())).await
+}
+
+/// As [`start_leak`], then `more` seeds the store further.
+async fn start_leak_with(
+    in_set: &'static [&'static str],
+    more: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String)> {
     let initial = Arc::new(std::sync::Mutex::new(String::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(
@@ -10244,7 +10252,7 @@ async fn start_leak(in_set: &'static [&'static str]) -> TestResult<(Server, Stri
             if let Ok(mut slot) = keep.lock() {
                 password.expose_secret().clone_into(&mut slot);
             }
-            Ok(())
+            more(store)
         },
     )
     .await?;
@@ -10429,7 +10437,7 @@ async fn the_boards_later_requests_get_the_reload_notice_when_the_set_changed() 
 }
 
 #[tokio::test]
-async fn an_empty_set_shows_an_empty_board_and_says_why() -> TestResult<()> {
+async fn an_empty_set_shows_an_empty_board_and_overview_and_says_why() -> TestResult<()> {
     let (server, initial) = start_leak(&[]).await?;
     let (cookie, _, _) = signed_in_user(&server, &initial).await?;
     let page = server.get("/admin/board", Some(&cookie)).await?;
@@ -10441,6 +10449,11 @@ async fn an_empty_set_shows_an_empty_board_and_says_why() -> TestResult<()> {
         "{}",
         page.body
     );
+    // The Overview likewise.
+    let overview = server.get("/admin/", Some(&cookie)).await?;
+    assert_no_leak(&overview.body, "the empty Overview")?;
+    assert!(!overview.body.contains(IN_NAME), "{}", overview.body);
+    assert!(overview.body.contains("This set has no projects."));
     server.stop().await
 }
 
@@ -10469,5 +10482,116 @@ async fn without_a_set_the_board_shows_every_project() -> TestResult<()> {
         .get("/admin/board?fragment=1&set=all", Some(&admin))
         .await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+/// [`start_leak`] with more: six lit documents outside the set, and a
+/// further one inside it (two inside in all).
+async fn start_overview_leak() -> TestResult<(Server, String)> {
+    start_leak_with(&[IN_NAME], |store| {
+        use joedocs::store::{Actor, NewDocument};
+        let actor = Actor::new("laptop-key", "claude-code");
+        for (project, title, count) in [(OUT_NAME, OUT_TITLE, 6), (IN_NAME, IN_TITLE, 1)] {
+            for n in 0..count {
+                let mut front_matter = joedocs::document::front_matter::Fields::new();
+                front_matter.insert(
+                    "attention".to_owned(),
+                    serde_json::Value::String(format!("{title} more {n}")),
+                );
+                store.create(
+                    &actor,
+                    NewDocument {
+                        project: project.into(),
+                        doc_type: Some("plans".into()),
+                        title: format!("{title} extra {n}"),
+                        content: "More.\n".into(),
+                        front_matter,
+                        ..NewDocument::default()
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The rows of the Overview panel `class` (`ov-attention`, `ov-starred`,
+/// `ov-viewed`): each row's document ID.
+fn panel_ids(body: &str, class: &str) -> Vec<String> {
+    let Some(at) = body.find(&format!("class=\"ov-panel {class}\"")) else {
+        return Vec::new();
+    };
+    let rest = &body[at..];
+    let end = rest.find("</section>").unwrap_or(rest.len());
+    rest[..end]
+        .split("<code>")
+        .skip(1)
+        .filter_map(|part| part.split("</code>").next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_overview_leak().await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    // O1 to O9: nothing names the project outside the set.
+    assert_no_leak(&page.body, "the Overview")?;
+    // O1: the inside project's AGENTS.md notice only.
+    assert!(
+        page.body.contains("href=\"/admin/projects/aa-inside\""),
+        "{}",
+        page.body
+    );
+    // O2, O3: two lit inside, so two rows and no "View more…" though six
+    // more are lit outside.
+    assert_eq!(panel_ids(&page.body, "ov-attention"), ["AAI-1", "AAI-5"]);
+    assert!(
+        !page.body.contains("/admin/board?attention=1"),
+        "{}",
+        page.body
+    );
+    // O4, O5: the star inside, though the one outside is as new.
+    assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2"]);
+    assert!(!page.body.contains("/admin/documents?starred=1\">View more"));
+    // O6: the view inside only.
+    assert_eq!(panel_ids(&page.body, "ov-viewed"), ["AAI-3"]);
+    // O7: the Projects table.
+    assert!(page.body.contains("/admin/archive?project=aa-inside"));
+    // O8: no Recent activity; O9: the hash, not the last change.
+    assert!(!page.body.contains("Recent activity"), "{}", page.body);
+    assert!(!page.body.contains("Last change"), "{}", page.body);
+    assert!(page.body.contains("class=\"hash\""));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_overview_under_all_projects_is_as_before() -> TestResult<()> {
+    let (server, initial) = start_overview_leak().await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    for word in [OUT_NAME, OUT_TITLE, "Recent activity", "Last change"] {
+        assert!(page.body.contains(word), "{word}: {}", page.body);
+    }
+    assert_eq!(panel_ids(&page.body, "ov-attention").len(), 5);
+    assert!(page.body.contains("/admin/board?attention=1"));
+    assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2", "ZZO-2"]);
+    assert_eq!(panel_ids(&page.body, "ov-viewed"), ["AAI-3", "ZZO-3"]);
+    // An admin token's session sees every project too.
+    let admin = server.login().await?;
+    let page = server.get("/admin/", Some(&admin)).await?;
+    assert!(page.body.contains(OUT_NAME) && page.body.contains("Recent activity"));
     server.stop().await
 }

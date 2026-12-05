@@ -54,6 +54,10 @@ struct OverviewPage<'a> {
     viewed_pad: usize,
     /// Every project's open `AGENTS.md` notice (JD-89 REQ-05).
     notices: Vec<super::projects::NoticeView>,
+    /// The active project set's name, if one is active: Recent activity
+    /// and the History card's last change, which may be another
+    /// project's, are then left out (JD-100 REQ-12).
+    set: Option<&'a str>,
 }
 
 /// The empty rows that bring a shown list up to [`PANEL_ROWS`]; none for
@@ -72,7 +76,7 @@ pub(crate) fn page(
     state: &WebState,
     session: &Session,
 ) -> Result<Response, WebError> {
-    let report = status::collect_parts(
+    let mut report = status::collect_parts(
         store,
         state.config_file.clone(),
         state.bind,
@@ -91,14 +95,26 @@ pub(crate) fn page(
             )
         }
     })?;
-    let audit = store
-        .audit_entries(&AuditRequest {
-            start: 1,
-            limit: RECENT,
-            ..AuditRequest::default()
-        })
-        .map_err(|e| WebError::from_store(&e))?
-        .items;
+    // Under a project set, every panel shows only its projects (JD-100
+    // REQ-12); the audit names no project, so Recent activity is left out.
+    let set = session.view.active().map(|set| set.name.as_str());
+    let scoped = set.is_some();
+    report
+        .store
+        .projects
+        .retain(|p| session.view.covers(&p.name));
+    let audit = if scoped {
+        Vec::new()
+    } else {
+        store
+            .audit_entries(&AuditRequest {
+                start: 1,
+                limit: RECENT,
+                ..AuditRequest::default()
+            })
+            .map_err(|e| WebError::from_store(&e))?
+            .items
+    };
     let projects: Vec<String> = report
         .store
         .projects
@@ -110,9 +126,10 @@ pub(crate) fn page(
     let attention_more = attention.len() > PANEL_ROWS;
     attention.truncate(PANEL_ROWS);
     let user = session.admin.user();
+    let within = scoped.then_some(projects.as_slice());
     let marked = |mark: &str, limit: u64| match user {
         Some(user) => store
-            .marked_by(&user.id, mark, limit)
+            .marked_by(&user.id, mark, within, limit)
             .map_err(|e| WebError::from_store(&e)),
         None => Ok(Vec::new()),
     };
@@ -129,7 +146,7 @@ pub(crate) fn page(
     };
     let size = |d: &status::DirSize| format!("{} in {} files", status::human(d.bytes), d.files);
     let notices = store
-        .agents_notices(None)
+        .agents_notices(within)
         .map_err(|e| WebError::from_store(&e))?
         .iter()
         .map(super::projects::NoticeView::elsewhere)
@@ -154,6 +171,7 @@ pub(crate) fn page(
         viewed_pad,
         viewed,
         report: &report,
+        set,
     };
     Ok(render(StatusCode::OK, &page))
 }

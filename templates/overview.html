@@ -24,9 +24,9 @@
     {% else %}
     <p>No commits yet</p>
     {% endif %}
-    {% if let Some(at) = report.store.last_change %}
+    {% if set.is_none() %}{% if let Some(at) = report.store.last_change %}
     <p class="hint">Last change {{ at }}</p>
-    {% endif %}
+    {% endif %}{% endif %}
   </article>
   <article class="card">
     <h2>Access</h2>
@@ -131,7 +131,7 @@
     <a href="/admin/projects">Manage projects</a>
   </div>
   {% if report.store.projects.is_empty() %}
-  <p class="empty">No projects yet. <a href="/admin/projects">Add one</a>.</p>
+  {% if set.is_some() %}<p class="empty">This set has no projects. <a href="/admin/account">Edit it on the Account page.</a></p>{% else %}<p class="empty">No projects yet. <a href="/admin/projects">Add one</a>.</p>{% endif %}
   {% else %}
   <div class="table-wrap">
     <table data-sortable>
@@ -151,6 +151,7 @@
   {% endif %}
 </section>
 
+{% if set.is_none() %}
 <section aria-labelledby="activity-heading">
   <div class="section-head">
     <h2 id="activity-heading">Recent activity</h2>
@@ -178,4 +179,5 @@
   </div>
   {% endif %}
 </section>
+{% endif %}
 {% endblock %}

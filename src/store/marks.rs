@@ -76,8 +76,9 @@ impl Store {
     }
 
     /// The live documents `user_id` has put `mark` on, most recently
-    /// marked first, at most `limit`. Archived ones are left out (their
-    /// marks are kept for a restore).
+    /// marked first, at most `limit`, of the `projects` named or of every
+    /// project for `None` (the limit applies after the projects). Archived
+    /// ones are left out (their marks are kept for a restore).
     ///
     /// # Errors
     ///
@@ -86,10 +87,11 @@ impl Store {
         &self,
         user_id: &str,
         mark: &str,
+        projects: Option<&[String]>,
         limit: u64,
     ) -> Result<Vec<DocumentInfo>, Error> {
         let mut docs = Vec::new();
-        for id in db::marked_by(&self.conn, user_id, mark, limit)? {
+        for id in db::marked_by(&self.conn, user_id, mark, projects, limit)? {
             let row = live_row(&self.conn, &parse_id(&id)?)?;
             docs.push(document_info(&self.conn, &row)?);
         }
