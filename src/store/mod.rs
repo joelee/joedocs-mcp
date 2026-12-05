@@ -45,6 +45,7 @@ mod sign_in;
 mod summary;
 mod throttle;
 mod users;
+mod variables;
 mod vault;
 
 use std::fs::{self, File, OpenOptions};

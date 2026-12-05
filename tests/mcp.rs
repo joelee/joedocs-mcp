@@ -1057,6 +1057,171 @@ async fn history_and_editing_tools_round_trip() {
     server.stop().await.unwrap();
 }
 
+/// The `markdown` of `get_document` for `id` (and `file`).
+async fn markdown(client: &Client, id: &str, file: Option<&str>) -> TestResult<String> {
+    let mut args = json!({"document_id": id});
+    if let Some(file) = file {
+        args["file"] = json!(file);
+    }
+    let got = ok(client, "get_document", args).await?;
+    Ok(got["markdown"].as_str().unwrap_or_default().to_owned())
+}
+
+#[tokio::test]
+async fn server_filled_variables_work_wherever_front_matter_is_written() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    single_file_variables(&client).await.unwrap();
+    multi_file_variables(&client).await.unwrap();
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// Variables in `new_document`, `update_document` and
+/// `change_document_front_matter` on JD-1; refusals change nothing.
+async fn single_file_variables(client: &Client) -> TestResult<()> {
+    let created = ok(
+        client,
+        "new_document",
+        json!({"project": "joedocs", "title": "Signed", "content": "Body ${now} stays.\n",
+               "front_matter": {"by": "${api_key_name}", "at": "${now}", "via": "${client}",
+                                "list": ["${api_key_name}", "x", 2], "lit": "$${now}"}}),
+    )
+    .await?;
+    let fm = &created["front_matter"];
+    assert_eq!(fm["by"], "laptop", "{created}");
+    assert_eq!(fm["by"], fm["created_by"]);
+    assert_eq!(fm["at"], fm["updated"]);
+    assert_eq!(fm["via"], fm["client"]);
+    assert_eq!(fm["list"], json!(["laptop", "x", 2]));
+    assert_eq!(fm["lit"], "${now}");
+    let stored = markdown(client, "JD-1", None).await?;
+    assert!(stored.contains("Body ${now} stays."), "{stored}");
+    assert!(stored.contains("by: laptop"), "{stored}");
+
+    let updated = ok(
+        client,
+        "update_document",
+        json!({"document_id": "JD-1", "content": "New ${client}.\n", "expected_revision": 1,
+               "front_matter": {"editor": "${api_key_name}"}}),
+    )
+    .await?;
+    assert_eq!(updated["front_matter"]["editor"], "laptop", "{updated}");
+    assert!(
+        markdown(client, "JD-1", None)
+            .await?
+            .contains("New ${client}.")
+    );
+    let changed = ok(
+        client,
+        "change_document_front_matter",
+        json!({"document_id": "JD-1", "set": {"seen": "${now}"}}),
+    )
+    .await?;
+    assert_eq!(
+        changed["front_matter"]["seen"],
+        changed["front_matter"]["updated"]
+    );
+
+    for (tool, args) in [
+        (
+            "change_document_front_matter",
+            json!({"document_id": "JD-1", "set": {"x": "${nope}"}}),
+        ),
+        (
+            "update_document",
+            json!({"document_id": "JD-1", "content": "y\n", "expected_revision": 3,
+                   "front_matter": {"x": ["${unclosed"]}}),
+        ),
+        (
+            "new_document",
+            json!({"project": "joedocs", "title": "Never", "content": "x",
+                   "front_matter": {"x": "${API_KEY_NAME}"}}),
+        ),
+    ] {
+        let refused = error(client, tool, args).await?;
+        assert_eq!(
+            (refused["code"].as_str(), refused["field"].as_str()),
+            (Some("invalid_argument"), Some("front_matter")),
+            "{tool}: {refused}"
+        );
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("\"x\""),
+            "{refused}"
+        );
+    }
+
+    Ok(())
+}
+
+/// Variables in every write to the files of a multi-file JD-2.
+async fn multi_file_variables(client: &Client) -> TestResult<()> {
+    ok(
+        client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": "Folder",
+               "content": "# Folder\n", "multifile": true}),
+    )
+    .await?;
+    let added = ok(
+        client,
+        "new_document_file",
+        json!({"document_id": "JD-2", "file": "a", "content": "a ${now}\n",
+               "front_matter": {"by": "${api_key_name}"}}),
+    )
+    .await?;
+    assert_eq!(added["front_matter"]["by"], "laptop", "{added}");
+    ok(
+        client,
+        "write_document_files",
+        json!({"document_id": "JD-2", "files": [
+            {"file": "b", "content": "b\n", "front_matter": {"made_by_key": "${api_key_name}"}},
+            {"file": "a", "content": "a again\n", "front_matter": {"tool": "${client}"}},
+        ]}),
+    )
+    .await?;
+    assert!(
+        markdown(client, "JD-2", Some("b"))
+            .await?
+            .contains("made_by_key: laptop")
+    );
+    let file_a = markdown(client, "JD-2", Some("a")).await?;
+    assert!(file_a.contains("tool: test-client"), "{file_a}");
+    let file_update = ok(
+        client,
+        "update_document",
+        json!({"document_id": "JD-2", "file": "a", "content": "a3\n", "expected_revision": 3,
+               "front_matter": {"at": "${now}"}}),
+    )
+    .await?;
+    assert_eq!(
+        file_update["front_matter"]["at"], file_update["front_matter"]["updated"],
+        "{file_update}"
+    );
+    let file_change = ok(
+        client,
+        "change_document_front_matter",
+        json!({"document_id": "JD-2", "file": "b", "set": {"who": "${api_key_name}"}}),
+    )
+    .await?;
+    assert_eq!(
+        file_change["front_matter"]["who"], "laptop",
+        "{file_change}"
+    );
+    let refused = error(
+        client,
+        "write_document_files",
+        json!({"document_id": "JD-2", "files": [
+            {"file": "c", "content": "c\n", "front_matter": {"x": "${now"}}]}),
+    )
+    .await?;
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    Ok(())
+}
+
 #[tokio::test]
 async fn changes_that_change_nothing_are_refused() {
     let server = start().await.unwrap();

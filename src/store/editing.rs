@@ -41,7 +41,7 @@ impl Store {
             expected_revision,
             Action::Move,
             None,
-            |draft, _| {
+            |draft, _, _| {
                 if draft.doc_type == doc_type {
                     return Err(Error::invalid("type", "is already the document's type"));
                 }
@@ -79,7 +79,7 @@ impl Store {
             expected_revision,
             Action::Edit,
             tidy_line(summary),
-            |draft, _| {
+            |draft, _, _| {
                 let body = apply_edits(&draft.body, edits)?;
                 if body == draft.body {
                     return Err(Error::invalid(
@@ -116,7 +116,7 @@ impl Store {
             expected_revision,
             Action::Append,
             tidy_line(summary),
-            |draft, _| {
+            |draft, _, _| {
                 draft.body = appended(&draft.body, content);
                 Ok(())
             },
@@ -169,7 +169,7 @@ impl Store {
             expected_revision,
             Action::Restore,
             Some(summary),
-            move |draft, settings| {
+            move |draft, settings, _| {
                 match draft.extra.get("aliases") {
                     Some(aliases) => {
                         extra.insert("aliases".to_owned(), aliases.clone());

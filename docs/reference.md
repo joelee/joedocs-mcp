@@ -392,6 +392,18 @@ priority: 2
 
 Server keys come first in a fixed order, then custom keys in the order they were added. Comments in client-supplied YAML are not kept.
 
+#### Server-filled variables
+
+From 0.6.4, a front matter string value a client writes (and each string in a list) may hold `${name}`, which the server replaces with the variable's value for that write. A planner skill can write `signed_off_via: "${api_key_name}"` and get the key's real name, which it cannot know itself. Variables work wherever a write takes front matter: `new_document`, `update_document`, `change_document_front_matter`, `new_document_file` and `write_document_files`, with or without `file`. They never work in keys, bodies, titles or project files.
+
+| Variable | Value |
+| --- | --- |
+| `${api_key_name}` | The name of the API key the write is made with, as `updated_by` records it. |
+| `${client}` | The client name the revision records in `client`. |
+| `${now}` | The write's UTC time, as the revision's `updated` records it. |
+
+`$${` writes a literal `${`, so `"$${now}"` is stored as `${now}`. Any other `${` (an unknown name, a name in capitals or with spaces, or no closing `}`) is refused with `invalid_argument` (field `front_matter`), naming the key, so a value that later releases could read as a new variable is never stored. A `$` not followed by `{` is kept as it is. Values stored before 0.6.4 are not changed; one with a literal `${` must be written with `$${` when it is next set.
+
 ### Database
 
 `<storage.state_dir>/joedocs.db` is SQLite. Its schema changes only through numbered migrations, applied when the store opens; `PRAGMA user_version` records how many have run. A build refuses a database with a newer schema than it knows, so going back to an older JoeDocs after an upgrade that added a migration means restoring a backup taken before it.

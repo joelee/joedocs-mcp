@@ -8,6 +8,7 @@ use rusqlite::Transaction;
 use sha2::{Digest as _, Sha256};
 
 use super::journal::Journal;
+use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use std::fmt::Write as _;
 
@@ -391,9 +392,10 @@ impl Store {
     /// status, title or front matter, [`Error::TooLarge`], and storage
     /// errors.
     pub fn create(&mut self, actor: &Actor, request: NewDocument) -> Result<Changed, Error> {
-        let (doc_type, status, title, extra) = self.check_new(&request)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        let vars = WriteContext { actor, now: &now };
+        let (doc_type, status, title, extra) = self.check_new(&request, &vars)?;
         let summary = tidy_line(request.summary.as_deref()).unwrap_or_else(|| title.clone());
 
         let Self {
@@ -480,7 +482,11 @@ impl Store {
 
     /// Checks a new document's type, status, title and front matter, with
     /// the defaults filled in.
-    fn check_new(&self, request: &NewDocument) -> Result<(String, String, String, Fields), Error> {
+    fn check_new(
+        &self,
+        request: &NewDocument,
+        vars: &WriteContext<'_>,
+    ) -> Result<(String, String, String, Fields), Error> {
         let doc_type = request
             .doc_type
             .clone()
@@ -502,7 +508,7 @@ impl Store {
         front_matter::apply(
             &mut status,
             &mut extra,
-            &request.front_matter,
+            &variables::fill(&request.front_matter, vars)?,
             &[],
             &self.settings.statuses,
         )
@@ -526,9 +532,9 @@ impl Store {
             Some(request.expected_revision),
             Action::Update,
             summary,
-            |draft, settings| {
+            |draft, settings, vars| {
                 let before = draft.clone();
-                apply_front_matter(draft, &request.front_matter, &[], settings)?;
+                apply_front_matter(draft, &request.front_matter, &[], settings, vars)?;
                 draft.body = request.content;
                 draft.changed_from(
                     &before,
@@ -583,7 +589,7 @@ impl Store {
         options: super::RenameOptions,
     ) -> Result<super::Renamed, Error> {
         let title = check_title(title).map_err(|m| Error::invalid("title", m))?;
-        let edit = |draft: &mut Draft, _: &Settings| {
+        let edit = |draft: &mut Draft, _: &Settings, _: &WriteContext<'_>| {
             if draft.title == title {
                 return Err(Error::invalid("title", "is already the document's title"));
             }
@@ -631,9 +637,9 @@ impl Store {
             expected_revision,
             Action::FrontMatter,
             None,
-            |draft, settings| {
+            |draft, settings, vars| {
                 let before = draft.clone();
-                apply_front_matter(draft, set, remove, settings)?;
+                apply_front_matter(draft, set, remove, settings, vars)?;
                 draft.changed_from(
                     &before,
                     "front_matter",
@@ -858,7 +864,7 @@ impl Store {
         expected: Option<u64>,
         action: Action,
         summary: Option<String>,
-        edit: impl FnOnce(&mut Draft, &Settings) -> Result<(), Error>,
+        edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Changed, Error> {
         let request = Revision {
             id,
@@ -877,7 +883,7 @@ impl Store {
         &mut self,
         actor: &Actor,
         request: &Revision<'_>,
-        edit: impl FnOnce(&mut Draft, &Settings) -> Result<(), Error>,
+        edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<(Changed, Vec<super::Relinked>), Error> {
         let Revision {
             id,
@@ -914,7 +920,7 @@ impl Store {
             extra: front_matter::extras(&parsed.fields),
             body: parsed.body.to_owned(),
         };
-        edit(&mut draft, settings)?;
+        edit(&mut draft, settings, &WriteContext { actor, now: &now })?;
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
         } else {
@@ -1259,16 +1265,19 @@ fn header(row: &DocumentRow) -> Header {
     }
 }
 
+/// Sets `set` (its variables filled for the write `vars`) and removes
+/// `remove` in `draft`'s front matter.
 pub(super) fn apply_front_matter(
     draft: &mut Draft,
     set: &Fields,
     remove: &[String],
     settings: &Settings,
+    vars: &WriteContext<'_>,
 ) -> Result<(), Error> {
     front_matter::apply(
         &mut draft.status,
         &mut draft.extra,
-        set,
+        &variables::fill(set, vars)?,
         remove,
         &settings.statuses,
     )
