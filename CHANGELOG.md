@@ -10,6 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **Search filters by several projects, types and statuses** (JD-22, JD-97 §13): Documents' filter parts, with the comma form in the address (`?project=a,b`), and every filter in force as a removable chip with Clear all, the `key=value` and JSON front matter filters included. An unknown project, type or status in the address is now refused with `400` and a link to start again, as on Documents (it was `404` for a project, and a message under the form for a type). The command line and the admin API search as before.
 - **The Account page is cards in two tabs** (JD-97): a summary of who is signed in, the authenticator and when the session ends, then **Project Sets** (`/admin/account`) and **Security** (`/admin/account?tab=security`), each a grid of cards. Security holds the password, authenticator and devices cards; the password form now opens in a dialog from its card. A password change or a revoked device returns to the Security tab.
 - **Dependencies:** `pin-project-lite` 0.2.19, used through `tokio`, `axum` and `rmcp`. Its author yanked 0.2.16 to 0.2.18 on 2026-12-02, when 0.2.19 fixed the macro accepting code that pin-project rejects, so `cargo deny check advisories` failed on 0.2.17. Nothing in JoeDocs uses the macro directly.
 

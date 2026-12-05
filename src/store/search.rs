@@ -17,6 +17,10 @@ pub struct SearchRequest {
     pub projects: Vec<String>,
     /// Only this type; `None` or `"all"` for every type.
     pub doc_type: Option<String>,
+    /// Only these types, as well as `doc_type`: a document of any type
+    /// named matches; none named (and `doc_type` unset) is every type
+    /// (JD-100 D-13, the web Search's several types).
+    pub doc_types: Vec<String>,
     /// Text to find, in the query grammar of [`crate::search::query`]. Empty
     /// for a pure front matter search.
     pub query: String,
@@ -64,8 +68,13 @@ impl Store {
     /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] for a bad type,
     /// query, filter, start or limit, and database errors.
     pub fn search(&self, request: &SearchRequest) -> Result<SearchResults, Error> {
-        let doc_type = request.doc_type.as_deref().filter(|t| *t != "all");
-        if let Some(doc_type) = doc_type {
+        let mut doc_types = request.doc_types.clone();
+        if let Some(doc_type) = request.doc_type.as_deref().filter(|t| *t != "all")
+            && !doc_types.iter().any(|t| t == doc_type)
+        {
+            doc_types.push(doc_type.to_owned());
+        }
+        for doc_type in &doc_types {
             check_member("type", doc_type, &self.settings.types)?;
         }
         if request.start == 0 {
@@ -106,7 +115,7 @@ impl Store {
             &self.conn,
             &SearchQuery {
                 project_ids: &project_ids,
-                doc_type,
+                doc_types: &doc_types,
                 text: text.as_deref(),
                 conditions: &conditions,
                 document_id: document_id.as_deref(),

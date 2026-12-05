@@ -1,47 +1,57 @@
 {% extends "layout.html" %}
-{% import "picker_one.html" as parts %}
+{% import "filter_parts.html" as parts %}
 {% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head">
   <h1>Search</h1>
-  <p class="lede">Titles, aliases and bodies of live documents and their files, in every project or one.</p>
+  <p class="lede">Titles, aliases and bodies of live documents and their files, in every project or those you choose.</p>
 </div>
 
-<form class="filters search-form" method="get" action="/admin/search" role="search" data-filter-form
-      hx-get="/admin/search" hx-trigger="input changed delay:300ms, submit" hx-target="#results" hx-push-url="true">
+{# The filter parts (JD-100 REQ-14), as on Documents: app.js writes the
+   address in their comma form (`data-filter-address`, with no order: Search
+   sorts by relevance). The front matter filters stay as typed, each a chip
+   while it holds something (D-11). #}
+<form class="board-filters search-form" id="search-filters" method="get" action="/admin/search" role="search" data-filter-form data-filter-address=""
+      hx-get="/admin/search" hx-trigger="input changed delay:300ms, change, submit" hx-target="#results" hx-push-url="true">
   <div class="search-words">
     <label for="s-q">Words</label>
     <input id="s-q" name="q" type="search" value="{{ query }}" autocomplete="off" aria-describedby="search-help-summary">
   </div>
-  {% call parts::picker_one("project", "s-project", "Project", "projects", projects) %}{% endcall %}
-  <div>
-    <label for="s-type">Type</label>
-    <select id="s-type" name="type">
-      {% for choice in types %}
-      <option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>
-      {% endfor %}
-    </select>
+  <div class="fbar" data-filter-bar>
+    <span class="fbar-title" id="sf-bar-label">Filters</span> <span class="fbar-count" data-filter-count{% if active == 0 %} hidden{% endif %}>{{ active }}</span>
+    <div class="fbar-chips" role="group" aria-labelledby="sf-bar-label" data-filter-chips></div>
+    <button type="button" class="link" data-filter-clear{% if active < 2 %} hidden{% endif %}>Clear all</button>
   </div>
-  <div>
-    <label for="s-status">Status</label>
-    <select id="s-status" name="status">
-      {% for choice in statuses %}
-      <option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>
-      {% endfor %}
-    </select>
+  <div class="fpanel" id="sf-panel" data-filter-panel>
+    <div class="frow" role="group" aria-labelledby="sf-project-label" data-filter-group="project" data-filter-label="Projects" data-filter-default="">
+      <span class="flabel" id="sf-project-label">Projects</span>
+      <div class="fbody">{% call parts::picker("sf", "project", "projects", projects.choices, projects.named, "All projects", "") %}{% endcall %}</div>
+    </div>
+    <div class="frow" role="group" aria-labelledby="sf-type-label" data-filter-group="type" data-filter-label="Types" data-filter-default="">
+      <span class="flabel" id="sf-type-label">Types</span>
+      <div class="fbody">{% if types.picker %}{% call parts::picker("sf", "type", "types", types.choices, types.named, "All types", "") %}{% endcall %}{% else %}{% call parts::pills("sf", "type", types.choices, types.named, false) %}{% endcall %}{% endif %}</div>
+    </div>
+    <div class="frow" role="group" aria-labelledby="sf-status-label" data-filter-group="status" data-filter-label="Statuses" data-filter-default="">
+      <span class="flabel" id="sf-status-label">Statuses</span>
+      <div class="fbody">{% if statuses.picker %}{% call parts::picker("sf", "status", "statuses", statuses.choices, statuses.named, "All statuses", "") %}{% endcall %}{% else %}{% call parts::pills("sf", "status", statuses.choices, statuses.named, true) %}{% endcall %}{% endif %}</div>
+    </div>
+    <div class="frow search-matter" role="group" aria-labelledby="sf-matter-label">
+      <span class="flabel" id="sf-matter-label">Front matter</span>
+      <div class="fbody">
+        {% for value in filter_values %}
+        <div>
+          <label for="s-filter-{{ loop.index }}"><span class="visually-hidden">Front matter filter {{ loop.index }}, </span><span class="hint">key=value</span></label>
+          <input id="s-filter-{{ loop.index }}" name="filter" type="text" value="{{ value }}" placeholder="state=planned" autocomplete="off" data-filter-chip="Front matter" data-filter-repeat>
+        </div>
+        {% endfor %}
+        <div class="search-json">
+          <label for="s-filters">Filters <span class="hint">JSON</span></label>
+          <input id="s-filters" name="filters" type="text" value="{{ filters_json }}" placeholder='{"status": {"in": ["draft", "review"]}}' autocomplete="off" spellcheck="false" data-filter-chip="JSON">
+        </div>
+      </div>
+    </div>
   </div>
-  {% for value in filter_values %}
-  <div>
-    <label for="s-filter-{{ loop.index }}">Front matter <span class="hint">key=value</span></label>
-    <input id="s-filter-{{ loop.index }}" name="filter" type="text" value="{{ value }}" placeholder="state=planned" autocomplete="off">
-  </div>
-  {% endfor %}
-  <div class="search-json">
-    <label for="s-filters">Filters <span class="hint">JSON</span></label>
-    <input id="s-filters" name="filters" type="text" value="{{ filters_json }}" placeholder='{"status": {"in": ["draft", "review"]}}' autocomplete="off" spellcheck="false">
-  </div>
-  {% if let Some(limit) = limit %}<input type="hidden" name="limit" value="{{ limit }}">{% endif %}
-  <div><button type="submit">Search</button></div>
+  <div class="filters-apply"><button type="submit">Search</button></div>
 </form>
 
 <details class="search-help">

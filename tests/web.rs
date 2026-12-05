@@ -1876,7 +1876,9 @@ async fn search_shows_the_store_message_pages_and_answers_htmx_with_a_fragment()
         ),
         ("filters=%5B1%5D", "must be a JSON object"),
         ("filter=nokey", "KEY=VALUE"),
-        ("type=nope", "nope"),
+        // An unknown type is refused by the address check, as Documents
+        // refuses one (JD-100 REQ-14): see
+        // `search_refuses_unknown_projects_types_and_statuses`.
     ] {
         let page = server
             .get(&format!("/admin/search?{query}"), Some(&cookie))
@@ -1918,7 +1920,7 @@ async fn search_shows_the_store_message_pages_and_answers_htmx_with_a_fragment()
     assert_eq!(page_hits(&empty.body), Vec::<String>::new());
     for needle in [
         "hx-get=\"/admin/search\"",
-        "hx-trigger=\"input changed delay:300ms, submit\"",
+        "hx-trigger=\"input changed delay:300ms, change, submit\"",
         "hx-target=\"#results\"",
         "hx-push-url=\"true\"",
         "id=\"results\"",
@@ -4104,9 +4106,9 @@ async fn refused_searches_and_audit_filters_are_audited_with_their_code() -> Tes
         (
             "/admin/search?project=nope",
             None,
-            404,
-            "project nope does not exist",
-            "not_found",
+            400,
+            "names something it does not know (project: nope)",
+            "invalid_argument",
         ),
         (
             "/admin/audit?since=yesterday",
@@ -4142,7 +4144,6 @@ async fn refused_searches_and_audit_filters_are_audited_with_their_code() -> Tes
         &cookie,
         &[
             "admin:documents.search - invalid_argument",
-            "admin:documents.search - not_found",
             "admin:audit.list - invalid_argument",
         ],
     )
@@ -7479,7 +7480,8 @@ async fn documents_search_and_archive_choose_a_project_with_the_picker() -> Test
     let server = start_full(|_| {}, board_fixture).await?;
     let cookie = server.login().await?;
     for (path, prefix, all) in [
-        ("/admin/search?project=beta", "s-project", true),
+        // Search takes several projects since JD-100 (REQ-14): see
+        // `search_has_the_filter_parts_and_chips`.
         ("/admin/archive?project=beta", "ar-project", true),
     ] {
         let page = server.get(path, Some(&cookie)).await?;
@@ -7568,7 +7570,7 @@ async fn documents_search_and_archive_choose_a_project_with_the_picker() -> Test
         assert_eq!(checked, ["alpha"], "{path}");
     }
     // "All projects" is the default where there is one.
-    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let page = server.get("/admin/archive", Some(&cookie)).await?;
     assert!(page.body.contains("value=\"\" checked"), "all projects");
     server.stop().await
 }
@@ -10765,5 +10767,200 @@ async fn documents_under_an_empty_set_lists_nothing_and_says_why() -> TestResult
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(document_rows(&reply.body), Vec::<String>::new());
     assert!(reply.body.contains("This set has no projects."));
+    server.stop().await
+}
+
+// --- JD-100 STEP-10: full filters on Search ---------------------------------------
+
+/// Three projects (`alpha`, `beta`, `gamma`), each with a `plans` document
+/// (`draft`) and a `notes` one (`approved`, `state: planned`), all holding
+/// the word "walrus".
+fn search_filters_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    let actor = Actor::new("laptop-key", "claude-code");
+    for (name, key) in [("alpha", "AL"), ("beta", "BE"), ("gamma", "GA")] {
+        store.add_project(name, key, None)?;
+        for (doc_type, status) in [("plans", "draft"), ("notes", "approved")] {
+            let mut front_matter = joedocs::document::front_matter::Fields::new();
+            front_matter.insert(
+                "state".to_owned(),
+                serde_json::Value::String("planned".to_owned()),
+            );
+            store.create(
+                &actor,
+                NewDocument {
+                    project: name.into(),
+                    doc_type: Some(doc_type.into()),
+                    status: Some(status.into()),
+                    title: format!("{name} {doc_type}"),
+                    content: "A walrus.\n".into(),
+                    front_matter,
+                    ..NewDocument::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A page's hits, sorted.
+fn sorted_hits(body: &str) -> Vec<String> {
+    let mut hits = page_hits(body);
+    hits.sort();
+    hits
+}
+
+#[tokio::test]
+async fn search_filters_by_several_projects_types_and_statuses() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, want) in [
+        (
+            "/admin/search?q=walrus",
+            &["AL-1", "AL-2", "BE-1", "BE-2", "GA-1", "GA-2"][..],
+        ),
+        (
+            "/admin/search?q=walrus&project=alpha,beta",
+            &["AL-1", "AL-2", "BE-1", "BE-2"],
+        ),
+        // Repeated keys are read too.
+        (
+            "/admin/search?q=walrus&project=alpha&project=gamma",
+            &["AL-1", "AL-2", "GA-1", "GA-2"],
+        ),
+        (
+            "/admin/search?q=walrus&project=beta&type=plans,notes",
+            &["BE-1", "BE-2"],
+        ),
+        (
+            "/admin/search?q=walrus&type=notes",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+        (
+            "/admin/search?q=walrus&status=draft,approved&project=gamma",
+            &["GA-1", "GA-2"],
+        ),
+        (
+            "/admin/search?q=walrus&status=draft&project=alpha,gamma",
+            &["AL-1", "GA-1"],
+        ),
+        // Without words, filters alone.
+        (
+            "/admin/search?project=alpha,beta&type=plans",
+            &["AL-1", "BE-1"],
+        ),
+        (
+            "/admin/search?project=alpha&filter=state%3Dplanned",
+            &["AL-1", "AL-2"],
+        ),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_eq!(sorted_hits(&page.body), want, "{path}");
+    }
+    // The next page keeps the lists in the comma form.
+    let first = server
+        .get(
+            "/admin/search?q=walrus&project=alpha,beta&limit=1",
+            Some(&cookie),
+        )
+        .await?;
+    assert!(
+        first.body.contains(
+            "href=\"/admin/search?q=walrus&#38;project=alpha,beta&#38;start=2&#38;limit=1\""
+        ),
+        "{}",
+        first.body
+    );
+    // A status given twice is refused, as on the command line.
+    let twice = server
+        .get(
+            "/admin/search?status=draft,approved&filter=status%3Ddone",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(twice.status, 400, "{}", twice.body);
+    assert!(twice.body.contains("given twice"), "{}", twice.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_refuses_unknown_projects_types_and_statuses() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, named) in [
+        ("/admin/search?project=alpha,nope", "project: nope"),
+        ("/admin/search?q=walrus&type=wombats", "type: wombats"),
+        ("/admin/search?status=sleepy", "status: sleepy"),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        assert!(
+            page.body.contains("The Search page&#39;s address")
+                || page.body.contains("The Search page's address"),
+            "{path}: {}",
+            page.body
+        );
+        assert!(page.body.contains(named), "{path}: {}", page.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_has_the_filter_parts_and_chips() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    let page = server
+        .get(
+            "/admin/search?q=walrus&project=alpha,beta&type=notes&status=approved&filter=state%3Dplanned",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    let page_tags = tags(body);
+    let form = page_tags
+        .iter()
+        .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
+        .ok_or("no filter form")?;
+    // The comma form for the address, as Documents.
+    assert!(form.get("data-filter-address").is_some(), "{body}");
+    for group in ["project", "type", "status"] {
+        assert!(
+            body.contains(&format!("data-filter-group=\"{group}\"")),
+            "{group}: {body}"
+        );
+        let lit: Vec<&str> = page_tags
+            .iter()
+            .filter(|t| t.name == "input" && t.get("name") == Some(group))
+            .filter(|t| t.get("type") == Some("checkbox") && t.get("checked").is_some())
+            .filter_map(|t| t.get("value"))
+            .collect();
+        let want: &[&str] = match group {
+            "project" => &["alpha", "beta"],
+            "type" => &["notes"],
+            _ => &["approved"],
+        };
+        assert_eq!(lit, want, "{group}");
+    }
+    // No select or one-choice picker is left.
+    assert!(!page_tags.iter().any(|t| t.name == "select"));
+    assert!(!body.contains("data-picker-single"));
+    // The chips, with Clear all; the front matter filters are chips too.
+    for needle in [
+        "data-filter-chips",
+        "data-filter-clear",
+        "data-filter-count",
+    ] {
+        assert!(body.contains(needle), "{needle}");
+    }
+    let chipped: Vec<&str> = page_tags
+        .iter()
+        .filter(|t| t.get("data-filter-chip").is_some())
+        .filter_map(|t| t.get("name"))
+        .collect();
+    assert_eq!(chipped, ["filter", "filter", "filters"], "{body}");
+    // No View menu: Search sorts by relevance.
+    assert!(!body.contains("data-view-menu"));
     server.stop().await
 }

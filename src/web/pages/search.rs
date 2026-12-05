@@ -1,7 +1,9 @@
-//! The Search page: `Store::search` over every project or one. The request
-//! is built as `joedocs search` builds it (`browse::SearchSpec::from_args`),
-//! so `status`, each `key=value` filter and the JSON filters merge and fail
-//! as on the command line. An htmx request for part of the page gets only
+//! The Search page: `Store::search` over every project or those chosen,
+//! with the filter parts (JD-100 REQ-14): several projects, types and
+//! statuses, in the comma form. The request is built as `joedocs search`
+//! builds it (`browse::SearchSpec::from_args`), so each `key=value` filter
+//! and the JSON filters merge and fail as on the command line; the
+//! statuses join them as the `status` condition. An htmx request for part of the page gets only
 //! the results region. A query that is exactly a live document's ID opens
 //! that document (the top bar's search); typed into the live search, the
 //! document is listed first instead.
@@ -13,12 +15,13 @@ use axum::response::Response;
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, redirect, render};
 use super::document::href;
-use super::documents::{Choice, number};
+use super::documents::number;
+use super::filters::{self, Group};
 use super::{Chrome, Section};
 use crate::browse::{self, SearchSpec};
 use crate::cli::{DEFAULT_SEARCH_LIMIT, SearchArgs};
 use crate::document::DocumentId;
-use crate::store::{DocumentInfo, Error, SearchHit, Store};
+use crate::store::{DocumentInfo, Error, SearchHit, Settings, Store};
 
 /// One hit as the page shows it.
 pub(crate) struct Hit {
@@ -61,35 +64,36 @@ struct SearchPage<'a> {
     assets: Urls,
     chrome: Chrome<'a>,
     query: &'a str,
-    projects: Vec<Choice>,
-    types: Vec<Choice>,
-    statuses: Vec<Choice>,
+    projects: Group,
+    types: Group,
+    statuses: Group,
     /// The `key=value` filters, one input each, then an empty one.
     filter_values: Vec<&'a str>,
     filters_json: &'a str,
-    /// The page size, kept in the form when it is not the default.
-    limit: Option<u64>,
+    /// How many filters are in force, for the bar's count.
+    active: usize,
     results: Results,
 }
 
 /// What the page asks for, from its query.
 struct Asked<'a> {
     query: &'a str,
-    project: &'a str,
-    doc_type: &'a str,
-    status: &'a str,
+    /// The projects, types and statuses named (none, or all: every one).
+    projects: Vec<String>,
+    types: Vec<String>,
+    statuses: Vec<String>,
     filter: Vec<&'a str>,
     filters: &'a str,
 }
 
 impl<'a> Asked<'a> {
-    fn from(request: &'a WebRequest) -> Self {
+    fn from(request: &'a WebRequest, projects: &[String], settings: &Settings) -> Self {
         let text = |key| request.query(key).unwrap_or("").trim();
         Self {
             query: text("q"),
-            project: text("project"),
-            doc_type: text("type"),
-            status: text("status"),
+            projects: filters::named(request, "project", projects),
+            types: filters::named(request, "type", &settings.types),
+            statuses: filters::named(request, "status", &settings.statuses),
             filter: request
                 .query_all("filter")
                 .into_iter()
@@ -101,54 +105,76 @@ impl<'a> Asked<'a> {
     }
 
     fn is_empty(&self) -> bool {
-        [
-            self.query,
-            self.project,
-            self.doc_type,
-            self.status,
-            self.filters,
-        ]
-        .iter()
-        .all(|v| v.is_empty())
+        self.query.is_empty()
+            && self.filters.is_empty()
             && self.filter.is_empty()
+            && self.projects.is_empty()
+            && self.types.is_empty()
+            && self.statuses.is_empty()
     }
 
-    /// This search from `start`, as a link.
+    /// How many filters are in force: each list, and each front matter
+    /// filter (the chips).
+    fn active(&self) -> usize {
+        [&self.projects, &self.types, &self.statuses]
+            .iter()
+            .filter(|l| !l.is_empty())
+            .count()
+            + self.filter.len()
+            + usize::from(!self.filters.is_empty())
+    }
+
+    /// This search from `start`, as a link. Several projects, types or
+    /// statuses are one comma-separated key, each value encoded (the
+    /// Board's address rule).
     fn url(&self, start: u64, limit: u64) -> String {
-        let mut query = form_urlencoded::Serializer::new(String::new());
-        for (key, value) in [
-            ("q", self.query),
-            ("project", self.project),
-            ("type", self.doc_type),
-            ("status", self.status),
+        let pair = |key: &str, value: &str| {
+            form_urlencoded::Serializer::new(String::new())
+                .append_pair(key, value)
+                .finish()
+        };
+        let mut pairs = Vec::new();
+        if !self.query.is_empty() {
+            pairs.push(pair("q", self.query));
+        }
+        for (key, values) in [
+            ("project", &self.projects),
+            ("type", &self.types),
+            ("status", &self.statuses),
         ] {
-            if !value.is_empty() {
-                query.append_pair(key, value);
+            if !values.is_empty() {
+                let list: Vec<String> = values
+                    .iter()
+                    .map(|v| form_urlencoded::byte_serialize(v.as_bytes()).collect())
+                    .collect();
+                pairs.push(format!("{key}={}", list.join(",")));
             }
         }
-        for pair in &self.filter {
-            query.append_pair("filter", pair);
+        for filter in &self.filter {
+            pairs.push(pair("filter", filter));
         }
         if !self.filters.is_empty() {
-            query.append_pair("filters", self.filters);
+            pairs.push(pair("filters", self.filters));
         }
         if start != 1 {
-            query.append_pair("start", &start.to_string());
+            pairs.push(format!("start={start}"));
         }
         if limit != DEFAULT_SEARCH_LIMIT {
-            query.append_pair("limit", &limit.to_string());
+            pairs.push(format!("limit={limit}"));
         }
-        format!("/admin/search?{}", query.finish())
+        format!("/admin/search?{}", pairs.join("&"))
     }
 
-    /// The `joedocs search` arguments for this search.
+    /// The `joedocs search` arguments for this search, but its projects,
+    /// types and statuses, which [`browse::search_results_in`] takes as
+    /// lists.
     fn args(&self, start: u64, limit: u64) -> SearchArgs {
         let some = |v: &str| (!v.is_empty()).then(|| v.to_owned());
         SearchArgs {
             query: some(self.query).into_iter().collect(),
-            project: some(self.project),
-            doc_type: some(self.doc_type),
-            status: some(self.status),
+            project: None,
+            doc_type: None,
+            status: None,
             filter: self.filter.iter().map(|f| (*f).to_owned()).collect(),
             filters: some(self.filters),
             document: None,
@@ -165,7 +191,11 @@ pub(crate) fn page(
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
-    let asked = Asked::from(request);
+    let settings = store.settings();
+    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let project_names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    check_address(request, &project_names, settings)?;
+    let asked = Asked::from(request, &project_names, settings);
     let named = named_document(store, asked.query);
     if let Named::Live(document) = &named
         && !request.wants_fragment()
@@ -174,7 +204,7 @@ pub(crate) fn page(
     }
     let limit = number(request, "limit", DEFAULT_SEARCH_LIMIT);
     let found = number(request, "start", 1).and_then(|start| match &limit {
-        Ok(limit) => run(store, &asked, start, *limit),
+        Ok(limit) => run(store, &asked, &project_names, start, *limit),
         Err(refused) => Err(WebError::new(
             refused.status,
             refused.code,
@@ -205,33 +235,19 @@ pub(crate) fn page(
     if request.wants_fragment() {
         return answer(refused, render(status, &results));
     }
-    let settings = store.settings();
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
     let page = SearchPage {
         title: "Search",
         assets: assets::urls(),
         chrome: Chrome::new(session, Section::Search, asked.query),
         query: asked.query,
-        projects: choices(
-            projects
-                .iter()
-                .map(|p| (p.name.clone(), format!("{} ({})", p.name, p.key))),
-            asked.project,
-            "All projects",
-        ),
-        types: choices(
-            settings.types.iter().map(|t| (t.clone(), t.clone())),
-            asked.doc_type,
-            "All types",
-        ),
-        statuses: choices(
-            settings.statuses.iter().map(|s| (s.clone(), s.clone())),
-            asked.status,
-            "All statuses",
-        ),
+        projects: filters::group(&projects, &project_names, &asked.projects, true),
+        // Only projects have titles: a type or status named like a project
+        // keeps its own name.
+        types: filters::group(&[], &settings.types, &asked.types, false),
+        statuses: filters::group(&[], &settings.statuses, &asked.statuses, false),
         filter_values: asked.filter.iter().copied().chain([""]).collect(),
         filters_json: asked.filters,
-        limit: limit.ok().filter(|l| *l != DEFAULT_SEARCH_LIMIT),
+        active: asked.active(),
         results,
     };
     answer(refused, render(status, &page))
@@ -246,13 +262,56 @@ fn answer(refused: Option<WebError>, response: Response) -> Result<Response, Web
     }
 }
 
-/// Runs the search, or says why it cannot.
-fn run(store: &Store, asked: &Asked<'_>, start: u64, limit: u64) -> Result<Results, WebError> {
+/// Refuses an address naming a project, type or status that does not
+/// exist, as Documents does (JD-100 REQ-14).
+fn check_address(
+    request: &WebRequest,
+    names: &[String],
+    settings: &Settings,
+) -> Result<(), WebError> {
+    let unknown = filters::unknown_values(
+        request,
+        &[
+            ("project", names),
+            ("type", &settings.types),
+            ("status", &settings.statuses),
+        ],
+        &[],
+    );
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(filters::unknown_refusal(
+        &filters::Refusing {
+            address: "The Search page's address",
+            path: "/admin/search",
+            reset: "Start a new search",
+            view: "search",
+        },
+        &unknown,
+    ))
+}
+
+/// Runs the search over the projects named, or every one of `names`, or
+/// says why it cannot.
+fn run(
+    store: &Store,
+    asked: &Asked<'_>,
+    names: &[String],
+    start: u64,
+    limit: u64,
+) -> Result<Results, WebError> {
     if asked.is_empty() {
         return Ok(Results::idle());
     }
-    let found = SearchSpec::from_args(&asked.args(start, limit))
-        .and_then(|spec| browse::search_results(store, &spec));
+    let in_view = if asked.projects.is_empty() {
+        names.to_vec()
+    } else {
+        asked.projects.clone()
+    };
+    let found = SearchSpec::from_args(&asked.args(start, limit)).and_then(|spec| {
+        browse::search_results_in(store, &spec, in_view, asked.types.clone(), &asked.statuses)
+    });
     let results = match found {
         Ok(results) => results,
         Err(error) => return Err(WebError::from_crate(&error)),
@@ -364,25 +423,6 @@ fn pieces(snippet: &str) -> Vec<(bool, String)> {
         out.push((false, rest.to_owned()));
     }
     out
-}
-
-/// A picker: "all" first, then `values` as `(value, label)`.
-fn choices(
-    values: impl Iterator<Item = (String, String)>,
-    current: &str,
-    all: &str,
-) -> Vec<Choice> {
-    std::iter::once(Choice {
-        value: String::new(),
-        label: all.to_owned(),
-        selected: current.is_empty(),
-    })
-    .chain(values.map(|(value, label)| Choice {
-        selected: value == current,
-        value,
-        label,
-    }))
-    .collect()
 }
 
 #[cfg(test)]

@@ -722,6 +722,7 @@ fn matching(
             .search(&SearchRequest {
                 projects: projects.to_vec(),
                 doc_type: doc_type.map(str::to_owned),
+                doc_types: Vec::new(),
                 query: String::new(),
                 filters: filters.clone(),
                 start,

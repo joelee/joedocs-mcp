@@ -152,8 +152,8 @@ pub fn clear_documents(conn: &Connection) -> rusqlite::Result<()> {
 pub struct SearchQuery<'a> {
     /// Projects to search (row IDs).
     pub project_ids: &'a [i64],
-    /// Only this type, if set.
-    pub doc_type: Option<&'a str>,
+    /// Only these types; empty for every type.
+    pub doc_types: &'a [String],
     /// FTS5 match expression, if there is text to find.
     pub text: Option<&'a str>,
     /// Front matter conditions, all of which must hold for the file that
@@ -221,9 +221,10 @@ pub fn search_documents(
     let ids = vec!["?"; query.project_ids.len()].join(", ");
     filters.push(format!("d.project_id IN ({ids})"));
     params.extend(query.project_ids.iter().map(|id| SqlValue::Integer(*id)));
-    if let Some(doc_type) = query.doc_type {
-        filters.push("d.type = ?".to_owned());
-        params.push(SqlValue::Text(doc_type.to_owned()));
+    if !query.doc_types.is_empty() {
+        let types = vec!["?"; query.doc_types.len()].join(", ");
+        filters.push(format!("d.type IN ({types})"));
+        params.extend(query.doc_types.iter().map(|t| SqlValue::Text(t.clone())));
     }
     if let Some(id) = query.document_id {
         filters.push("d.id = ?".to_owned());
@@ -397,7 +398,7 @@ mod tests {
         let planned = crate::search::filter::parse(&filter).unwrap();
         let query = SearchQuery {
             project_ids: &[1],
-            doc_type: None,
+            doc_types: &[],
             text: None,
             conditions: &planned,
             document_id: None,

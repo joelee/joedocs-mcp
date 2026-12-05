@@ -394,7 +394,11 @@ pre.report-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .quick-filters { margin-bottom: var(--space-3); }
 
 /* Search */
-.search-form .search-words { flex: 2 1 16rem; }
+/* The words above the filter parts (JD-100 REQ-14), and the front matter
+   fields in their row. */
+.search-form .search-words { display: grid; gap: var(--space-1); margin-bottom: var(--space-3); }
+.search-matter .fbody { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: end; }
+.search-matter .fbody > div { display: grid; gap: var(--space-1); }
 .search-form .search-json { flex: 2 1 18rem; }
 .search-form .search-words input, .search-form .search-json input { width: 100%; }
 .search-json input { font-family: var(--mono); font-size: var(--text-sm); }

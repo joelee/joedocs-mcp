@@ -167,8 +167,50 @@ pub fn search_results(store: &Store, spec: &SearchSpec) -> Result<SearchResults,
     Ok(store.search(&SearchRequest {
         projects,
         doc_type: spec.doc_type.clone(),
+        doc_types: Vec::new(),
         query: spec.query.clone().unwrap_or_default(),
         filters: spec.filters.clone(),
+        start: spec.start,
+        limit: spec.limit,
+        document_id: spec.document_id.clone(),
+    })?)
+}
+
+/// The web Search's form of [`search_results`] (JD-100 REQ-14): the
+/// `projects` named, exactly (none finds nothing); documents of any of
+/// `doc_types` (none: every type); and any of `statuses`, as the front
+/// matter condition `status` (one as a plain value, as `--status` gives
+/// it, several as `in`). `spec.project` and `spec.doc_type` are not read.
+///
+/// # Errors
+///
+/// Returns [`Error::Store`] for a status given in `spec.filters` too, an
+/// unknown project or type, a bad query or filter, start or limit, and
+/// database errors.
+pub fn search_results_in(
+    store: &Store,
+    spec: &SearchSpec,
+    projects: Vec<String>,
+    doc_types: Vec<String>,
+    statuses: &[String],
+) -> Result<SearchResults, Error> {
+    let mut filters = spec.filters.clone();
+    if !statuses.is_empty() {
+        if filters.contains_key("status") {
+            return Err(invalid("filter", "the key `status` is given twice"));
+        }
+        let value = match statuses {
+            [one] => Value::String(one.clone()),
+            several => serde_json::json!({ "in": several }),
+        };
+        filters.insert("status".to_owned(), value);
+    }
+    Ok(store.search(&SearchRequest {
+        projects,
+        doc_type: None,
+        doc_types,
+        query: spec.query.clone().unwrap_or_default(),
+        filters,
         start: spec.start,
         limit: spec.limit,
         document_id: spec.document_id.clone(),

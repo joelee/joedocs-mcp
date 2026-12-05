@@ -24,6 +24,10 @@
 // - `[data-filter-chips]`, `[data-filter-count]`, `[data-filter-clear]`:
 //   the active filters, their number, and Clear all (shown from two);
 // - `input[role="switch"]`: a switch, shown as a chip when on;
+// - a text field with `data-filter-chip="<facet>"`: a chip of its text
+//   while it holds some (Search's front matter filters); with
+//   `data-filter-repeat`, fields of one name are repeated keys in the
+//   query, not one comma-separated list (their text may hold commas);
 // - `[data-view-menu]`: a compact button that names a view and opens a
 //   popover of its controls (see View menus below).
 
@@ -66,6 +70,7 @@
     };
     const reset = (group) => setLit(group, defaults(group));
     const switches = () => [...form.querySelectorAll('input[role="switch"]')];
+    const texts = () => [...form.querySelectorAll("input[data-filter-chip]")];
     const changed = () => {
       refresh();
       form.dispatchEvent(new CustomEvent("filters:changed", { bubbles: true }));
@@ -75,11 +80,18 @@
 
     // The form as a query string: each name once, several values joined by
     // commas (each value encoded, so a comma inside one stays `%2C`), and
-    // nothing for a group or control at its default.
+    // nothing for a group or control at its default, or an empty field.
+    // Fields marked `data-filter-repeat` give one key each.
     const query = () => {
       const values = new Map();
       const elements = new Map();
+      const repeated = new Set(
+        [...form.querySelectorAll("[data-filter-repeat]")].map((e) => e.getAttribute("name")),
+      );
       for (const [name, value] of new FormData(form)) {
+        if (value === "") {
+          continue;
+        }
         if (!values.has(name)) {
           values.set(name, []);
         }
@@ -104,6 +116,10 @@
           if (holder && sameSet(vals, list(holder.dataset.filterDefault))) {
             continue;
           }
+        }
+        if (repeated.has(name)) {
+          parts.push(...vals.map((v) => `${encodeURIComponent(name)}=${encodeURIComponent(v)}`));
+          continue;
         }
         parts.push(`${encodeURIComponent(name)}=${vals.map(encodeURIComponent).join(",")}`);
       }
@@ -179,6 +195,21 @@
             reset(group);
             changed();
             refocus(area, index, toggle);
+          }),
+        );
+      }
+      for (const input of texts()) {
+        const text = input.value.trim();
+        if (!text) {
+          continue;
+        }
+        count += 1;
+        area.append(
+          chip(input.dataset.filterChip, text, `Remove the filter ${text}`, (button) => {
+            const index = [...area.querySelectorAll("button")].indexOf(button);
+            input.value = "";
+            changed();
+            refocus(area, index, toggle || input);
           }),
         );
       }
@@ -525,8 +556,13 @@
       for (const input of switches()) {
         input.checked = false;
       }
+      for (const input of texts()) {
+        input.value = "";
+      }
       changed();
-      toggle?.focus();
+      // With no Filters toggle (Search), focus goes to the form's first
+      // field.
+      (toggle || form.querySelector("input:not([type=hidden])"))?.focus();
     });
 
     // A group with a default subset never shows nothing: unlighting its
