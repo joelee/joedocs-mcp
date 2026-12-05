@@ -78,16 +78,6 @@ impl SessionView {
             .is_none_or(|set| set.projects.iter().any(|p| p == project))
     }
 
-    /// The projects this session views, read from `store`.
-    ///
-    /// # Errors
-    ///
-    /// Returns database errors.
-    #[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-06 on")]
-    pub(crate) fn projects(&self, store: &Store) -> Result<Vec<ProjectRow>, store::Error> {
-        Ok(self.scope(store.projects()?))
-    }
-
     /// The page's set token, sent back with every later request (D-06):
     /// `all`, or the set's ID and a fingerprint of its projects. Never the
     /// set's name.

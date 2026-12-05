@@ -405,6 +405,7 @@ Server keys come first in a fixed order, then custom keys in the order they were
 | 7 | `0007_users` (0.5.1) | users (with Argon2id password hashes as PHC strings and TOTP secrets), their device credentials and sessions, the sign-in lock, and `user_id` and `user_name` on the audit log |
 | 8 | `0008_sign_in_lock` (0.5.1) | the sign-in lock keyed by user ID, replacing version 7's per-name rows (other names are counted in memory only) |
 | 9 | `0009_user_marks` (0.6.0) | marks a signed-in user puts on documents, private to them: their stars |
+| 10 | `0010_web_ui_config` (0.6.3) | a `web_ui_config` column on users: a signed-in user's web interface settings (their project sets and which one is active), internal to the web interface |
 
 The index (documents, files, revisions and search) is rebuilt from the history whenever it was built by a build with another index layout: 0.4.0 changes the layout, so its first `serve` runs `reindex` once.
 

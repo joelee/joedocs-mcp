@@ -34,7 +34,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just secrets` | Scan git history for secrets: gitleaks' built-in rules plus a `.gitleaks.toml` rule for JoeDocs API keys (checked by `tests/secrets.rs`). |
 | `just msrv` | Check the declared MSRV builds (library profile). |
 | `just docker-test [port]` | Build a throwaway Compose stack, run the deployment tests against it before and after a restart, then remove it (default port 18750). |
-| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.1), then remove what it made. CI runs it after `docker-test`. |
+| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.2), then remove what it made. CI runs it after `docker-test`. |
 | `just ci` | Everything above, in CI order. |
 
 ## Testing
@@ -263,6 +263,7 @@ No production release while a RustSec advisory is active: `just advisories` (`ca
 ### When the release fails
 
 - **Before publishing** (a check, CI, a binary build, or the approval was rejected): nothing was published. Fix the problem on `main`, then move the tag: `git tag -d vX.Y.Z`, `git push origin :refs/tags/vX.Y.Z`, and tag and push again.
+  - If a job was cancelled or failed because no runner was available, or for another GitHub fault rather than the code, nothing needs fixing and the tag stays: rerun the failed jobs (`gh run rerun <run-id> --failed`, or **Re-run failed jobs** on the run's page). That reruns the cancelled job and the jobs after it, and nothing publishes without the `release` approvals. Such a job has no steps, and its annotations name the runner (for example "The job was not acquired by Runner of type hosted", as 0.6.2's macOS arm64 binary was).
 - **After publishing:** the version is on crates.io and cannot be replaced, so never rerun the Publish job: `cargo publish` fails for a version that already exists.
   - If the GitHub release failed (including its checksums or attestations), rerun only the GitHub release job: it takes the binaries from the run's artifacts. Creating the release by hand (below) leaves out the binaries.
   - If `image-publish` failed (for example the Docker Hub credentials were missing), rerun only that job; the tags it pushes are the same each time.

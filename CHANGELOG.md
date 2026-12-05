@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-05
+
+Project sets and full filters: named sets of projects, each user's own, that the Board, Overview, Documents, Search and Archive show while one is active, switched from the username menu, which now closes like the other menus; Search and Archive filter by several projects, types and statuses with chips; and the Account page in two tabs of cards. Migration 0010 adds a column to the users table (database version 10), so going back to 0.6.2 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#062-to-063).
+
 ### Added
 
 - **Project sets** (JD-97): a named list of projects, yours alone, that the Board, Overview, Documents, Search and Archive show while it is active. Make, edit, rename and delete them on Your account's Project Sets tab, and switch between them, or back to All Projects, in the menu under your name, which shows the active set's name beside your user name in every browser you are signed in to. The Board and Documents remember their last view for each set, and All Projects keeps the views from before. Up to 20 sets, names of 1 to 40 characters. A set is a view, not a permission: a document's own address, a project's page, and the Projects, API keys, Users, Audit and Maintenance pages still show everything. Under a set the Overview leaves out Recent activity and the History card's last change time, which can be another project's. Saves are not audited; a refused one is. Migration 0010 adds the `users.web_ui_config` column that holds them; going back to 0.6.2 needs the backup taken before the upgrade.
@@ -571,7 +575,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/joelee/joedocs-mcp/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/joelee/joedocs-mcp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/joelee/joedocs-mcp/compare/v0.5.7...v0.6.0
