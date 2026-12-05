@@ -163,13 +163,6 @@ pub(crate) struct Header {
     pub(crate) key: &'static str,
 }
 
-/// One choice in a filter.
-pub(crate) struct Choice {
-    pub(crate) value: String,
-    pub(crate) label: String,
-    pub(crate) selected: bool,
-}
-
 #[derive(Template)]
 #[template(path = "documents.html")]
 struct DocumentsPage<'a> {

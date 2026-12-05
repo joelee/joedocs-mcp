@@ -560,9 +560,15 @@
         input.value = "";
       }
       changed();
-      // With no Filters toggle (Search), focus goes to the form's first
-      // field.
-      (toggle || form.querySelector("input:not([type=hidden])"))?.focus();
+      // With no Filters toggle, focus goes to the form's first text field
+      // that shows (Search's words), or else the panel's first control
+      // (Archive's Projects picker).
+      const shown = (selector) => [...form.querySelectorAll(selector)].find((el) => el.checkVisibility());
+      (
+        toggle ||
+        shown("input:not([type=hidden]):not([type=checkbox]):not([type=radio])") ||
+        shown("[data-filter-panel] input:not([type=hidden]), [data-filter-panel] button")
+      )?.focus();
     });
 
     // A group with a default subset never shows nothing: unlighting its

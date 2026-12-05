@@ -1,5 +1,5 @@
 {% extends "layout.html" %}
-{% import "picker_one.html" as parts %}
+{% import "filter_parts.html" as parts %}
 {% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head">
@@ -9,14 +9,45 @@
 
 {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
 
-<form class="filters" method="get" action="/admin/archive" data-filter-form
+{# The filter parts and the View menu (JD-100 REQ-16), as on Documents:
+   app.js writes the address in their comma form (`data-filter-address`,
+   with the default order). #}
+<form class="board-filters" id="archive-filters" method="get" action="/admin/archive" data-filter-form data-filter-address="archived desc"
       hx-get="/admin/archive" hx-trigger="change, submit" hx-target="#results" hx-push-url="true">
-  {% call parts::picker_one("project", "ar-project", "Project", "projects", projects) %}{% endcall %}
-  <div>
-    <label for="ar-type">Type</label>
-    <select id="ar-type" name="type">
-      {% for choice in types %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}
-    </select>
+  <div class="fbar" data-filter-bar>
+    <span class="fbar-title" id="af-bar-label">Filters</span> <span class="fbar-count" data-filter-count{% if active == 0 %} hidden{% endif %}>{{ active }}</span>
+    <div class="fbar-chips" role="group" aria-labelledby="af-bar-label" data-filter-chips></div>
+    <button type="button" class="link" data-filter-clear{% if active < 2 %} hidden{% endif %}>Clear all</button>
+    <div class="fbar-view" data-view-menu>
+      <button type="button" class="fbtn" aria-expanded="false" aria-controls="af-view" data-view-open><span class="fbtn-facet">View</span> <span class="fbtn-value" data-view-summary>{{ view.summary }}</span><span class="caret" aria-hidden="true"></span></button>
+      <div class="picker-pop view-pop" id="af-view" popover role="dialog" aria-label="View" data-view-pop>
+        <div class="view-body">
+          <div class="fview">
+            <label class="fview-cap" for="af-sort">Sort</label>
+            <select name="sort" id="af-sort" data-filter-default="archived" data-view-part>
+              {% for (value, label, chosen) in view.sorts %}<option value="{{ value }}"{% if *chosen %} selected{% endif %} data-short="{{ label }}">{{ label }}</option>{% endfor %}
+            </select>
+          </div>
+          <fieldset class="fview" data-filter-default="desc" data-view-part data-view-join=" ">
+            <legend class="fview-cap">Order</legend>
+            <span class="seg">
+              <label for="af-dir-desc"><input type="radio" name="dir" value="desc"{% if view.dir == "desc" %} checked{% endif %} id="af-dir-desc" data-short="↓"><span aria-hidden="true">↓</span> Descending</label><label for="af-dir-asc"><input type="radio" name="dir" value="asc"{% if view.dir == "asc" %} checked{% endif %} id="af-dir-asc" data-short="↑"><span aria-hidden="true">↑</span> Ascending</label>
+            </span>
+          </fieldset>
+        </div>
+        <div class="picker-foot"><button type="button" data-view-done>Done</button></div>
+      </div>
+    </div>
+  </div>
+  <div class="fpanel" id="af-panel" data-filter-panel>
+    <div class="frow" role="group" aria-labelledby="af-project-label" data-filter-group="project" data-filter-label="Projects" data-filter-default="">
+      <span class="flabel" id="af-project-label">Projects</span>
+      <div class="fbody">{% call parts::picker("af", "project", "projects", projects.choices, projects.named, "All projects", "") %}{% endcall %}</div>
+    </div>
+    <div class="frow" role="group" aria-labelledby="af-type-label" data-filter-group="type" data-filter-label="Types" data-filter-default="">
+      <span class="flabel" id="af-type-label">Types</span>
+      <div class="fbody">{% if types.picker %}{% call parts::picker("af", "type", "types", types.choices, types.named, "All types", "") %}{% endcall %}{% else %}{% call parts::pills("af", "type", types.choices, types.named, false) %}{% endcall %}{% endif %}</div>
+    </div>
   </div>
   <div class="filters-apply"><button type="submit">Show</button></div>
 </form>

@@ -1,5 +1,6 @@
-//! The Archive page: archived documents, filtered by project and type as
-//! `joedocs archive list` does, and restoring one as `archive restore`
+//! The Archive page: archived documents, filtered by several projects and
+//! types with the filter parts and ordered by the View menu (JD-100
+//! REQ-16), as `joedocs archive list` lists them, and restoring one as `archive restore`
 //! does, by the signed-in admin.
 
 use askama::Template;
@@ -8,9 +9,9 @@ use axum::response::Response;
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, redirect, render};
-use super::documents::Choice;
+use super::filters::{self, Group};
 use super::{Chrome, Section, actor, link, refused_with_link};
-use crate::store::{ArchivedInfo, Store};
+use crate::store::{ArchivedInfo, Settings, Store};
 
 #[derive(Template)]
 #[template(path = "archive.html")]
@@ -18,8 +19,11 @@ struct ArchivePage<'a> {
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
-    projects: Vec<Choice>,
-    types: Vec<Choice>,
+    projects: Group,
+    types: Group,
+    /// How many filters are in force, for the bar's count.
+    active: usize,
+    view: View,
     /// What the last action did, when the URL says.
     notice: Option<String>,
     results: ArchiveResults,
@@ -34,36 +38,96 @@ struct ArchiveResults {
     csrf: String,
 }
 
-/// `GET /admin/archive`, with `project` and `type`.
+/// The orders the View menu offers, as `(sort, label)`; the first is the
+/// default, newest first (JD-100 REQ-16).
+const SORTS: [(&str, &str); 4] = [
+    ("archived", "Archived"),
+    ("id", "Document ID"),
+    ("title", "Title"),
+    ("project", "Project"),
+];
+
+/// The View menu: the order asked for.
+struct View {
+    /// The sort's name, `archived` by default.
+    sort: &'static str,
+    /// `desc` or `asc`.
+    dir: &'static str,
+    /// Every sort the menu offers, as `(value, label, chosen)`.
+    sorts: Vec<(&'static str, &'static str, bool)>,
+    /// What the menu's button says, e.g. "Archived ↓".
+    summary: String,
+}
+
+impl View {
+    /// The order the address asks for: none is newest archived first; a
+    /// `sort` without `dir` is ascending, as on Documents.
+    fn of(request: &WebRequest) -> Self {
+        let asked = request.query("sort").filter(|s| !s.is_empty());
+        let (sort, label) = SORTS
+            .into_iter()
+            .find(|(name, _)| Some(*name) == asked)
+            .unwrap_or(SORTS[0]);
+        let descending = asked.is_none() || request.query("dir") == Some("desc");
+        Self {
+            sort,
+            dir: if descending { "desc" } else { "asc" },
+            sorts: SORTS
+                .iter()
+                .map(|(name, label)| (*name, *label, *name == sort))
+                .collect(),
+            summary: format!("{label} {}", if descending { "↓" } else { "↑" }),
+        }
+    }
+
+    /// `items`, which come newest archived first, in this order; equal
+    /// ones keep that order.
+    fn apply(&self, items: &mut [ArchivedInfo]) {
+        let id_order = |id: &str| match id.rsplit_once('-') {
+            Some((key, n)) => (key.to_owned(), n.parse::<u64>().unwrap_or(0)),
+            None => (id.to_owned(), 0),
+        };
+        let descending = self.dir == "desc";
+        items.sort_by(|a, b| {
+            let order = match self.sort {
+                "id" => id_order(&a.document.id).cmp(&id_order(&b.document.id)),
+                "title" => a
+                    .document
+                    .title
+                    .to_lowercase()
+                    .cmp(&b.document.title.to_lowercase()),
+                "project" => a.document.project.cmp(&b.document.project),
+                _ => a.archived_at.cmp(&b.archived_at),
+            };
+            if descending { order.reverse() } else { order }
+        });
+    }
+}
+
+/// `GET /admin/archive`, with `project` and `type` (several of each), and
+/// the View menu's `sort` and `dir`.
 pub(crate) fn list(
     store: &Store,
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
-    let project = request.query("project").filter(|p| !p.is_empty());
-    let doc_type = request.query("type").filter(|t| !t.is_empty());
-    let items = store
-        .archived(project, doc_type)
-        .map_err(|e| WebError::from_store(&e))?;
-    let names: Vec<String> = store
-        .projects()
-        .map_err(|e| WebError::from_store(&e))?
-        .into_iter()
-        .map(|p| p.name)
-        .collect();
-    let choices = |values: &[String], current: Option<&str>, all: &str| -> Vec<Choice> {
-        std::iter::once(Choice {
-            value: String::new(),
-            label: all.to_owned(),
-            selected: current.is_none(),
-        })
-        .chain(values.iter().map(|v| Choice {
-            value: v.clone(),
-            label: v.clone(),
-            selected: current == Some(v.as_str()),
-        }))
-        .collect()
+    let all = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let settings = store.settings();
+    let names: Vec<String> = all.iter().map(|p| p.name.clone()).collect();
+    check_address(request, &names, settings)?;
+    let projects = filters::named(request, "project", &names);
+    let types = filters::named(request, "type", &settings.types);
+    // In view: the projects named, or every project.
+    let in_view = if projects.is_empty() {
+        names.clone()
+    } else {
+        projects.clone()
     };
+    let mut items = store
+        .archived_in(&in_view, &types)
+        .map_err(|e| WebError::from_store(&e))?;
+    let view = View::of(request);
+    view.apply(&mut items);
     let results = ArchiveResults {
         items,
         csrf: session.csrf.clone(),
@@ -75,12 +139,41 @@ pub(crate) fn list(
         title: "Archive",
         assets: assets::urls(),
         chrome: Chrome::new(session, Section::Archive, ""),
-        projects: choices(&names, project, "All projects"),
-        types: choices(&store.settings().types, doc_type, "All types"),
+        active: usize::from(!projects.is_empty()) + usize::from(!types.is_empty()),
+        projects: filters::group(&all, &names, &projects, true),
+        types: filters::group(&[], &settings.types, &types, false),
+        view,
         notice: notice(request),
         results,
     };
     Ok(render(StatusCode::OK, &page))
+}
+
+/// Refuses an address naming a project or type that does not exist, or a
+/// sort or order the View menu does not offer, as Documents does.
+fn check_address(
+    request: &WebRequest,
+    names: &[String],
+    settings: &Settings,
+) -> Result<(), WebError> {
+    let sorts: Vec<&str> = SORTS.iter().map(|(name, _)| *name).collect();
+    let unknown = filters::unknown_values(
+        request,
+        &[("project", names), ("type", &settings.types)],
+        &[("sort", &sorts), ("dir", &["desc", "asc"])],
+    );
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(filters::unknown_refusal(
+        &filters::Refusing {
+            address: "The Archive's address",
+            path: "/admin/archive",
+            reset: "Show the whole Archive",
+            view: "archive",
+        },
+        &unknown,
+    ))
 }
 
 /// The notice for `done=archived` and the archived `id`.

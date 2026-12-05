@@ -5250,16 +5250,17 @@ async fn tables_that_show_every_row_sort_in_the_browser_and_paged_ones_do_not() 
     let account = page("/admin/account?tab=security").await?;
     assert!(account.contains("laptop"), "{account}");
     assert_sortable(table_after(&account, "<main")?, &["Actions"]);
-    let archive = page("/admin/archive").await?;
-    assert_sortable(table_after(&archive, "id=\"results\"")?, &["Action"]);
     let overview = page("/admin/").await?;
     assert_sortable(table_after(&overview, "<main")?, &[]);
     // The Overview's recent activity stays newest first.
     let recent = overview.rfind("<table").ok_or("no second table")?;
     assert!(!overview[recent..].starts_with("<table data-sortable"));
+    // The Archive is ordered by its View menu, and the address holds the
+    // order (JD-100 REQ-16).
     for path in [
         "/admin/audit",
         "/admin/search",
+        "/admin/archive",
         "/admin/documents/JD-1/history",
     ] {
         let body = page(path).await?;
@@ -7476,102 +7477,62 @@ async fn the_board_works_when_plans_is_not_a_type() -> TestResult<()> {
 }
 
 #[tokio::test]
-async fn documents_search_and_archive_choose_a_project_with_the_picker() -> TestResult<()> {
+async fn archive_chooses_projects_with_the_picker() -> TestResult<()> {
+    // Search (JD-100 REQ-14) and Archive (REQ-16) take several projects:
+    // the one-choice picker Archive had is gone.
     let server = start_full(|_| {}, board_fixture).await?;
     let cookie = server.login().await?;
-    for (path, prefix, all) in [
-        // Search takes several projects since JD-100 (REQ-14): see
-        // `search_has_the_filter_parts_and_chips`.
-        ("/admin/archive?project=beta", "ar-project", true),
-    ] {
-        let page = server.get(path, Some(&cookie)).await?;
-        assert_eq!(page.status, 200, "{path}");
-        let body = &page.body;
-        assert!(
-            body.contains("/filters.js\""),
-            "{path} loads the filter parts"
-        );
-        let page_tags = tags(body);
-        let form = page_tags
+    let path = "/admin/archive?project=beta";
+    let page = server.get(path, Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{path}");
+    let body = &page.body;
+    assert!(body.contains("/filters.js\""), "loads the filter parts");
+    let page_tags = tags(body);
+    let form = page_tags
+        .iter()
+        .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
+        .ok_or("no filter form")?;
+    assert!(form.get("hx-get").is_some(), "still refreshes its results");
+    let picker = page_tags
+        .iter()
+        .find(|t| t.get("data-filter-picker").is_some())
+        .ok_or("no picker")?;
+    assert_eq!(picker.get("data-filter-picker"), Some("project"));
+    assert!(
+        picker.get("data-picker-single").is_none(),
+        "several choices"
+    );
+    assert!(
+        !page_tags
             .iter()
-            .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
-            .ok_or("no filter form")?;
-        assert!(
-            form.get("hx-get").is_some(),
-            "{path} still refreshes its results"
-        );
-        let picker = page_tags
-            .iter()
-            .find(|t| t.get("data-filter-picker").is_some())
-            .ok_or("no picker")?;
-        assert_eq!(picker.get("data-filter-picker"), Some("project"), "{path}");
-        assert!(
-            picker.get("data-picker-single").is_some(),
-            "{path}: one choice"
-        );
-        assert!(
-            !page_tags
-                .iter()
-                .any(|t| t.name == "select" && t.get("name") == Some("project")),
-            "{path}: no project select"
-        );
-        // One radio button per choice, the current one checked, with the
-        // same `project` values the select had.
-        let radios: Vec<&Tag> = page_tags
-            .iter()
-            .filter(|t| t.name == "input" && t.get("name") == Some("project"))
-            .collect();
-        assert!(
-            radios.iter().all(|r| r.get("type") == Some("radio")),
-            "{path}"
-        );
-        let values: Vec<&str> = radios.iter().filter_map(|r| r.get("value")).collect();
-        let expected: &[&str] = if all {
-            &["", "alpha", "beta"]
-        } else {
-            &["alpha", "beta"]
-        };
-        assert_eq!(values, expected, "{path}");
-        let checked: Vec<&str> = radios
-            .iter()
-            .filter(|r| r.get("checked").is_some())
-            .filter_map(|r| r.get("value"))
-            .collect();
-        assert_eq!(checked, ["beta"], "{path}");
-        assert!(
-            radios
-                .iter()
-                .all(|r| r.get("id").is_some_and(|id| id.starts_with(prefix))),
-            "{path}"
-        );
-        let opener = page_tags
-            .iter()
-            .find(|t| t.get("data-picker-open").is_some())
-            .ok_or("no picker button")?;
-        assert_eq!(opener.get("aria-expanded"), Some("false"), "{path}");
-        assert!(body.contains("aria-label=\"Search "), "{path}");
-        // Many choices are no part of choosing one.
-        for many in ["data-picker-all", "data-picker-only", "data-picker-clear"] {
-            assert!(!body.contains(many), "{path}: {many}");
-        }
-        // The address is as before: choosing a project still sends
-        // `project`.
-        let chosen = server
-            .get(&path.replace("beta", "alpha"), Some(&cookie))
-            .await?;
-        assert_eq!(chosen.status, 200);
-        let chosen_tags = tags(&chosen.body);
-        let checked: Vec<&str> = chosen_tags
-            .iter()
-            .filter(|t| t.name == "input" && t.get("name") == Some("project"))
-            .filter(|r| r.get("checked").is_some())
-            .filter_map(|r| r.get("value"))
-            .collect();
-        assert_eq!(checked, ["alpha"], "{path}");
-    }
-    // "All projects" is the default where there is one.
-    let page = server.get("/admin/archive", Some(&cookie)).await?;
-    assert!(page.body.contains("value=\"\" checked"), "all projects");
+            .any(|t| t.name == "select" && t.get("name") == Some("project")),
+        "no project select"
+    );
+    let boxes: Vec<&Tag> = page_tags
+        .iter()
+        .filter(|t| t.name == "input" && t.get("name") == Some("project"))
+        .collect();
+    assert!(boxes.iter().all(|r| r.get("type") == Some("checkbox")));
+    let values: Vec<&str> = boxes.iter().filter_map(|r| r.get("value")).collect();
+    assert_eq!(values, ["alpha", "beta"]);
+    let checked: Vec<&str> = boxes
+        .iter()
+        .filter(|r| r.get("checked").is_some())
+        .filter_map(|r| r.get("value"))
+        .collect();
+    assert_eq!(checked, ["beta"]);
+    // Choosing a project still sends `project`; none chosen is every
+    // project.
+    let chosen = server
+        .get("/admin/archive?project=alpha", Some(&cookie))
+        .await?;
+    assert_eq!(chosen.status, 200);
+    let bare = server.get("/admin/archive", Some(&cookie)).await?;
+    let none_checked = tags(&bare.body)
+        .iter()
+        .filter(|t| t.name == "input" && t.get("name") == Some("project"))
+        .all(|t| t.get("checked").is_none());
+    assert!(none_checked, "all projects");
     server.stop().await
 }
 
@@ -11126,6 +11087,159 @@ async fn search_under_an_empty_set_finds_nothing() -> TestResult<()> {
         page.body.contains("This set has no projects."),
         "{}",
         page.body
+    );
+    server.stop().await
+}
+
+// --- JD-100 STEP-12: full filters on Archive --------------------------------------
+
+/// [`search_filters_fixture`] with every document archived, one minute
+/// apart, in the order made: AL-1, AL-2, BE-1, BE-2, GA-1, GA-2.
+fn archive_filters_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    search_filters_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    for id in ["AL-1", "AL-2", "BE-1", "BE-2", "GA-1", "GA-2"] {
+        store.archive(&actor, id, "done with it")?;
+    }
+    Ok(())
+}
+
+/// The Archive's rows, in order.
+fn archive_rows(body: &str) -> Vec<String> {
+    body.split("data-archived=\"")
+        .skip(1)
+        .filter_map(|part| part.split('"').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn archive_filters_by_several_projects_and_types_and_sorts() -> TestResult<()> {
+    let server = start_full(|_| {}, archive_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, want) in [
+        (
+            "/admin/archive?project=alpha,beta",
+            &["AL-1", "AL-2", "BE-1", "BE-2"][..],
+        ),
+        (
+            "/admin/archive?project=alpha&project=gamma",
+            &["AL-1", "AL-2", "GA-1", "GA-2"],
+        ),
+        ("/admin/archive?type=notes", &["AL-2", "BE-2", "GA-2"]),
+        (
+            "/admin/archive?project=beta,gamma&type=plans,notes",
+            &["BE-1", "BE-2", "GA-1", "GA-2"],
+        ),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let mut rows = archive_rows(&page.body);
+        rows.sort();
+        assert_eq!(rows, want, "{path}");
+    }
+    // The View menu's sorts and orders; the default is newest archived
+    // first. Every document is archived at the fixture's one clock time,
+    // so the archived order falls back to the store's (project, newest).
+    for (query, want) in [
+        (
+            "project=alpha,beta&sort=id",
+            ["AL-1", "AL-2", "BE-1", "BE-2"],
+        ),
+        (
+            "project=alpha,beta&sort=id&dir=desc",
+            ["BE-2", "BE-1", "AL-2", "AL-1"],
+        ),
+        (
+            "project=alpha,beta&sort=title",
+            ["AL-2", "AL-1", "BE-2", "BE-1"],
+        ),
+        (
+            "project=alpha,beta&sort=project&dir=desc",
+            ["BE-2", "BE-1", "AL-2", "AL-1"],
+        ),
+    ] {
+        let page = server
+            .get(&format!("/admin/archive?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert_eq!(archive_rows(&page.body), want, "{query}");
+    }
+    // The fragment, as the filter parts ask for it.
+    let fragment = server
+        .send(
+            "GET",
+            "/admin/archive?type=plans&sort=id",
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(archive_rows(&fragment.body), ["AL-1", "BE-1", "GA-1"]);
+    assert!(!fragment.body.contains("<html"));
+    // Restore still works from a filtered view.
+    let csrf = server.csrf(&cookie).await?;
+    let restored = server
+        .post_form("/admin/archive/BE-1/restore", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(restored.status, 303, "{}", restored.body);
+    let after = server
+        .get("/admin/archive?project=beta", Some(&cookie))
+        .await?;
+    assert_eq!(archive_rows(&after.body), ["BE-2"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn archive_refuses_unknown_values_and_has_the_filter_parts() -> TestResult<()> {
+    let server = start_full(|_| {}, archive_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, named) in [
+        ("/admin/archive?project=alpha,nope", "project: nope"),
+        ("/admin/archive?type=wombats", "type: wombats"),
+        ("/admin/archive?sort=size", "sort: size"),
+        ("/admin/archive?dir=up", "dir: up"),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        assert!(page.body.contains(named), "{path}: {}", page.body);
+    }
+    let page = server
+        .get(
+            "/admin/archive?project=alpha,beta&type=notes&sort=title&dir=asc",
+            Some(&cookie),
+        )
+        .await?;
+    let body = &page.body;
+    let page_tags = tags(body);
+    let form = page_tags
+        .iter()
+        .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
+        .ok_or("no filter form")?;
+    assert_eq!(form.get("data-filter-address"), Some("archived desc"));
+    for (group, want) in [("project", &["alpha", "beta"][..]), ("type", &["notes"])] {
+        let lit: Vec<&str> = page_tags
+            .iter()
+            .filter(|t| t.name == "input" && t.get("name") == Some(group))
+            .filter(|t| t.get("type") == Some("checkbox") && t.get("checked").is_some())
+            .filter_map(|t| t.get("value"))
+            .collect();
+        assert_eq!(lit, want, "{group}");
+    }
+    for needle in ["data-filter-chips", "data-filter-clear", "data-view-menu"] {
+        assert!(body.contains(needle), "{needle}");
+    }
+    // The View menu holds the order asked for.
+    let sort = page_tags
+        .iter()
+        .find(|t| t.name == "option" && t.get("selected").is_some())
+        .and_then(|t| t.get("value"));
+    assert_eq!(sort, Some("title"));
+    assert!(body.contains("value=\"asc\" checked"), "{body}");
+    assert!(
+        !page_tags
+            .iter()
+            .any(|t| t.get("data-picker-single").is_some())
     );
     server.stop().await
 }

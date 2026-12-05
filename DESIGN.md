@@ -17,7 +17,7 @@ Design rules for the admin web interface (`src/web/`, `templates/`). Plans and c
   - the switch, for an on-or-off filter;
   - the View menu, for the sort, the order and other view choices.
 
-  The Board (JD-70, JD-71), Documents and Search use them; a typed filter (Search's front matter) is a chip too, while it holds text. A page that filters reuses them, and the shared server-side parts that build their choices and refuse unknown values, rather than building its own controls.
+  The Board (JD-70, JD-71), Documents, Search and Archive use them; a typed filter (Search's front matter) is a chip too, while it holds text. A page that filters reuses them, and the shared server-side parts that build their choices and refuse unknown values, rather than building its own controls.
 - **The address holds the view.** Several values are one comma-separated key (`?project=a,b`), each value URL-encoded, and values at their defaults are left out. Repeated keys are also read. An address naming an unknown value is refused with `400` and a way back. Filters apply as they change, and the address follows, so a view can be shared and reloaded.
 
 ## Look and structure
