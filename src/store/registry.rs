@@ -451,13 +451,11 @@ fn check_key_name(name: &str) -> Result<(), Error> {
 /// Refuses a name any key holds or has held: names are never used again
 /// (JD-102 D-01).
 fn refuse_taken_key_name(conn: &Connection, name: &str) -> Result<(), Error> {
+    if db::find_key_by_name(conn, name)?.is_some() {
+        return Err(Error::AlreadyExists(format!("API key {name}")));
+    }
     if db::key_name_taken(conn, name)? {
-        let held = if db::find_key_by_name(conn, name)?.is_some() {
-            ""
-        } else {
-            " (a key had this name before; names are never used again)"
-        };
-        return Err(Error::AlreadyExists(format!("API key {name}{held}")));
+        return Err(Error::KeyNameRetired(name.to_owned()));
     }
     Ok(())
 }

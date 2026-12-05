@@ -63,10 +63,12 @@
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
 //! | `GET /admin/keys` | `admin:keys.list` |
 //! | `POST /admin/keys` | `admin:keys.create` |
+//! | `GET /admin/keys/{name}` | `admin:keys.get` (a past name redirects to the current one) |
 //! | `POST /admin/keys/{name}/grant` | `admin:keys.grant` |
 //! | `POST /admin/keys/{name}/ungrant` | `admin:keys.ungrant` |
 //! | `POST /admin/keys/{name}/rotate` | `admin:keys.rotate` |
 //! | `POST /admin/keys/{name}/revoke` | `admin:keys.revoke` |
+//! | `POST /admin/keys/{name}/rename` | `admin:keys.rename` |
 //! | `GET /admin/audit` | `admin:audit.list` |
 //! | `GET /admin/archive` | `admin:archive.list` |
 //! | `POST /admin/archive/{id}/restore` | `admin:archive.restore` |
@@ -270,6 +272,8 @@ pub(crate) enum Route {
     KeysUngrant(String),
     KeysRotate(String),
     KeysRevoke(String),
+    Key(String),
+    KeysRename(String),
     Audit,
     ArchiveList,
     ArchiveRestore(String),
@@ -367,6 +371,7 @@ impl Route {
             }
             ("/admin/keys", _) if get => Self::KeysList,
             ("/admin/keys", _) if post => Self::KeysCreate,
+            (_, ["keys", name]) if get && !name.is_empty() => Self::Key(percent_decode(name)),
             ("/admin/audit", _) if get => Self::Audit,
             ("/admin/archive", _) if get => Self::ArchiveList,
             ("/admin/maintenance", _) if get => Self::Maintenance,
@@ -394,6 +399,7 @@ impl Route {
                     "ungrant" => Self::KeysUngrant(name),
                     "rotate" => Self::KeysRotate(name),
                     "revoke" => Self::KeysRevoke(name),
+                    "rename" => Self::KeysRename(name),
                     _ => Self::Unknown,
                 }
             }
@@ -412,6 +418,19 @@ impl Route {
             (["title"], _, true) => Self::ProjectTitle(name),
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
             _ => Self::Unknown,
+        }
+    }
+
+    /// The API key an action on a key is done to, by the name in its path
+    /// (JD-102 D-02): the audit log records it as the entry's target.
+    fn target_key(&self) -> Option<&str> {
+        match self {
+            Self::KeysGrant(name)
+            | Self::KeysUngrant(name)
+            | Self::KeysRotate(name)
+            | Self::KeysRevoke(name)
+            | Self::KeysRename(name) => Some(name),
+            _ => None,
         }
     }
 
@@ -460,6 +479,8 @@ impl Route {
             Self::KeysUngrant(_) => "admin:keys.ungrant",
             Self::KeysRotate(_) => "admin:keys.rotate",
             Self::KeysRevoke(_) => "admin:keys.revoke",
+            Self::Key(_) => "admin:keys.get",
+            Self::KeysRename(_) => "admin:keys.rename",
             Self::Audit => "admin:audit.list",
             Self::ArchiveList => "admin:archive.list",
             Self::ArchiveRestore(_) => "admin:archive.restore",
@@ -854,6 +875,11 @@ async fn run(
             )
             .into_response();
         };
+        // Resolved before the action, so a rename's entry names the key it
+        // renamed.
+        let target = route
+            .target_key()
+            .and_then(|name| store.key_id(name).ok().flatten());
         let (who, result) = match checked {
             Err(refused) => (None, Err(refused)),
             Ok(()) => handle(&mut store, &state, &route, &request),
@@ -868,7 +894,13 @@ async fn run(
         // (JD-84 D-04, narrowed by amendment 01 D-A01). A user's project
         // sets are the same (JD-100 D-14).
         if !(route.audited_only_when_refused() && outcome == "ok") {
-            write_audit(&store, who.as_ref(), route.operation(), outcome);
+            write_audit_on(
+                &store,
+                who.as_ref(),
+                route.operation(),
+                outcome,
+                target.as_deref(),
+            );
         }
         result.unwrap_or_else(WebError::into_response)
     });
@@ -1204,7 +1236,19 @@ fn secured(mut response: Response, csp: &HeaderValue) -> Response {
 
 /// Writes the audit row for a page request.
 fn write_audit(store: &Store, who: Option<&Admin>, tool: &str, outcome: &str) {
-    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, None) {
+    write_audit_on(store, who, tool, outcome, None);
+}
+
+/// Writes the audit row for a page request that acted on the API key with
+/// ID `target_key_id`.
+fn write_audit_on(
+    store: &Store,
+    who: Option<&Admin>,
+    tool: &str,
+    outcome: &str,
+    target_key_id: Option<&str>,
+) {
+    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, target_key_id) {
         tracing::error!(%error, "cannot write the web interface audit entry");
     }
 }

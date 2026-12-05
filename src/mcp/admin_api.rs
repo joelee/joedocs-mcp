@@ -149,7 +149,7 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         | E::KeyNotFound(_)
         | E::UserNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         E::Archived(_) => (StatusCode::CONFLICT, "archived"),
-        E::AlreadyExists(_) => (StatusCode::CONFLICT, "already_exists"),
+        E::AlreadyExists(_) | E::KeyNameRetired(_) => (StatusCode::CONFLICT, "already_exists"),
         E::Conflict { .. } | E::FileConflict { .. } | E::ProjectConflict { .. } => {
             (StatusCode::CONFLICT, "conflict")
         }
@@ -1599,6 +1599,11 @@ mod tests {
             ),
             (
                 store::Error::AlreadyExists("x".into()),
+                StatusCode::CONFLICT,
+                "already_exists",
+            ),
+            (
+                store::Error::KeyNameRetired("k".into()),
                 StatusCode::CONFLICT,
                 "already_exists",
             ),

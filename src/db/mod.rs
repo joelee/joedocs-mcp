@@ -230,12 +230,13 @@ pub fn insert_admin_audit(
 /// Returns an error when the query fails.
 pub fn key_audit(conn: &Connection, key_id: &str, limit: u64) -> rusqlite::Result<Vec<AuditRow>> {
     let mut stmt = conn.prepare(
-        "SELECT at, api_key_id, key_name, client, tool, document_id, outcome, user_name
+        "SELECT at, api_key_id, key_name, client, tool, document_id, outcome, user_name,
+                rowid AS seq
          FROM audit_log WHERE api_key_id = ?1
          UNION ALL
-         SELECT at, api_key_id, key_name, client, tool, document_id, outcome, user_name
+         SELECT at, api_key_id, key_name, client, tool, document_id, outcome, user_name, rowid
          FROM audit_log WHERE target_key_id = ?1 AND api_key_id <> ?1
-         ORDER BY at DESC LIMIT ?2",
+         ORDER BY at DESC, seq DESC LIMIT ?2",
     )?;
     stmt.query_map(params![key_id, limit], audit_row)?.collect()
 }

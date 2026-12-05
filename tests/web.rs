@@ -2658,8 +2658,9 @@ async fn a_new_key_is_shown_once_and_its_grants_change_as_the_key_commands_do() 
         nothing.body
     );
     assert!(
-        row_of(&nothing.body, "key", "ci").contains("notes:write"),
-        "unchanged"
+        row_of(&nothing.body, "grant", "notes").contains("write"),
+        "unchanged, on the key's page: {}",
+        nothing.body
     );
 
     every_key_action_needs_its_csrf_token(&server, &cookie).await?;
@@ -2677,6 +2678,245 @@ async fn a_new_key_is_shown_once_and_its_grants_change_as_the_key_commands_do() 
     );
     assert!(!line.contains("joedocs:"), "{keys}");
     assert!(!keys.contains("other"), "{keys}");
+    Ok(())
+}
+
+/// The tools of the audit entries on a key page's Audit card, top down.
+fn key_page_audit(body: &str) -> Vec<String> {
+    let card = body
+        .split_once("aria-labelledby=\"key-audit-heading\"")
+        .map_or("", |(_, rest)| {
+            rest.split("</article>").next().unwrap_or("")
+        });
+    card.split("<tr data-entry=\"")
+        .skip(1)
+        .filter_map(|row| row.split(' ').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// On `ci`'s page: a refused rename keeps the dialog open with the name
+/// typed; a rename moves the page, and the old name redirects to it.
+async fn rename_on_a_keys_page(server: &Server, cookie: &str, csrf: &str) -> TestResult<()> {
+    for (name, status, message) in [
+        ("other", 409, "API key other already exists"),
+        ("Bad", 400, "must be lower-case"),
+    ] {
+        let refused = server
+            .post_form(
+                "/admin/keys/ci/rename",
+                cookie,
+                Some(csrf),
+                &[("name", name)],
+            )
+            .await?;
+        assert_eq!(refused.status, status, "{name}: {}", refused.body);
+        assert!(refused.body.contains(message), "{name}: {}", refused.body);
+        assert!(
+            refused
+                .body
+                .contains("<dialog id=\"key-rename\" aria-labelledby=\"key-rename-heading\" open>"),
+            "{name}: {}",
+            refused.body
+        );
+        assert!(refused.body.contains(&format!("value=\"{name}\"")));
+    }
+    let unsigned = server
+        .post_form("/admin/keys/ci/rename", cookie, None, &[("name", "ci-2")])
+        .await?;
+    assert_eq!(unsigned.status, 403, "{}", unsigned.body);
+    let renamed = server
+        .post_form(
+            "/admin/keys/ci/rename",
+            cookie,
+            Some(csrf),
+            &[("name", "ci-2")],
+        )
+        .await?;
+    assert_eq!(renamed.status, 303, "{}", renamed.body);
+    assert_eq!(
+        renamed.header("location"),
+        Some("/admin/keys/ci-2?renamed=1")
+    );
+    let after = server
+        .get("/admin/keys/ci-2?renamed=1", Some(cookie))
+        .await?;
+    assert!(
+        after.body.contains("Renamed API key ci to ci-2."),
+        "{}",
+        after.body
+    );
+    assert!(
+        after.body.contains("<dt>Earlier names</dt>"),
+        "{}",
+        after.body
+    );
+    assert_eq!(key_page_audit(&after.body)[0], "admin:keys.rename");
+    let old = server.get("/admin/keys/ci", Some(cookie)).await?;
+    assert_eq!(old.status, 303, "{}", old.body);
+    assert_eq!(old.header("location"), Some("/admin/keys/ci-2"));
+    let refused = server
+        .post_form(
+            "/admin/keys/ci-2/rename",
+            cookie,
+            Some(csrf),
+            &[("name", "ci")],
+        )
+        .await?;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused.body.contains("names are never used again"),
+        "{}",
+        refused.body
+    );
+    let missing = server.get("/admin/keys/nobody", Some(cookie)).await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+
+    Ok(())
+}
+
+/// On `ci-2`'s page: Rotate's token page leads back to it, and once
+/// revoked the page has no actions.
+async fn rotate_and_revoke_on_a_keys_page(
+    server: &Server,
+    cookie: &str,
+    csrf: &str,
+) -> TestResult<()> {
+    // Rotate keeps its reveal-once page, which leads back here.
+    let rotated = server
+        .post_form("/admin/keys/ci-2/rotate", cookie, Some(csrf), &[])
+        .await?;
+    assert_eq!(rotated.status, 200, "{}", rotated.body);
+    assert!(revealed(&rotated.body).is_ok());
+    assert!(
+        rotated.body.contains("href=\"/admin/keys/ci-2\""),
+        "{}",
+        rotated.body
+    );
+
+    // A revoked key's page has no actions.
+    let revoked = server
+        .post_form("/admin/keys/ci-2/revoke", cookie, Some(csrf), &[])
+        .await?;
+    assert_eq!(
+        revoked.header("location"),
+        Some("/admin/keys/ci-2?revoked=1")
+    );
+    let gone = server
+        .get("/admin/keys/ci-2?revoked=1", Some(cookie))
+        .await?;
+    assert!(
+        gone.body.contains("API key ci-2 is revoked (since"),
+        "{}",
+        gone.body
+    );
+    assert!(gone.body.contains(">revoked</span>"), "{}", gone.body);
+    for absent in [
+        "commandfor=\"key-rename\"",
+        "commandfor=\"key-rotate\"",
+        "commandfor=\"key-revoke\"",
+        "id=\"key-actions\"",
+        "action=\"/admin/keys/ci-2/grant\"",
+        "action=\"/admin/keys/ci-2/ungrant\"",
+    ] {
+        assert!(!gone.body.contains(absent), "{absent}: {}", gone.body);
+    }
+    assert_eq!(
+        &key_page_audit(&gone.body)[..2],
+        ["admin:keys.revoke", "admin:keys.rotate"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_key_has_a_page_with_its_details_grants_actions_and_audit() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    create_ci_key(&server, &cookie, &csrf).await?;
+    let other = server
+        .post_form(
+            "/admin/keys",
+            &cookie,
+            Some(&csrf),
+            &[("name", "other"), ("grant.notes", "read")],
+        )
+        .await?;
+    assert_eq!(other.status, 200, "{}", other.body);
+    let post = |path: &'static str, fields: Vec<(&'static str, &'static str)>| {
+        let (server, cookie, csrf) = (&server, cookie.clone(), csrf.clone());
+        async move { server.post_form(path, &cookie, Some(&csrf), &fields).await }
+    };
+
+    // Actions from the page go back to it.
+    let granted = post(
+        "/admin/keys/ci/grant",
+        vec![("project", "notes"), ("permission", "write")],
+    )
+    .await?;
+    assert_eq!(granted.status, 303, "{}", granted.body);
+    assert_eq!(granted.header("location"), Some("/admin/keys/ci?granted=1"));
+    let ungranted = post("/admin/keys/ci/ungrant", vec![("project", "joedocs")]).await?;
+    assert_eq!(
+        ungranted.header("location"),
+        Some("/admin/keys/ci?granted=1")
+    );
+    post(
+        "/admin/keys/other/grant",
+        vec![("project", "joedocs"), ("permission", "read")],
+    )
+    .await?;
+
+    let page = server
+        .get("/admin/keys/ci?granted=1", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for needle in [
+        "<a href=\"/admin/keys\">API keys</a> / ci",
+        "API key ci grants: notes:write",
+        "<h2>Details</h2>",
+        "<a href=\"/admin/projects/notes\">notes</a>",
+        "action=\"/admin/keys/ci/ungrant\"",
+        "action=\"/admin/keys/ci/grant\"",
+        "commandfor=\"key-rename\"",
+        "commandfor=\"key-rotate\"",
+        "commandfor=\"key-revoke\"",
+        "action=\"/admin/keys/ci/rename\"",
+        "action=\"/admin/keys/ci/rotate\"",
+        "action=\"/admin/keys/ci/revoke\"",
+        "href=\"/admin/audit?key=ci\"",
+    ] {
+        assert!(page.body.contains(needle), "{needle}: {}", page.body);
+    }
+    assert!(
+        !page.body.contains("/admin/projects/joedocs\""),
+        "ungranted"
+    );
+    assert_eq!(
+        key_page_audit(&page.body),
+        ["admin:keys.ungrant", "admin:keys.grant"],
+        "its own entries and those aimed at it, newest first; not other's"
+    );
+
+    // At most 20 entries.
+    for _ in 0..12 {
+        for permission in ["read", "write"] {
+            post(
+                "/admin/keys/ci/grant",
+                vec![("project", "notes"), ("permission", permission)],
+            )
+            .await?;
+        }
+    }
+    let busy = server.get("/admin/keys/ci", Some(&cookie)).await?;
+    assert_eq!(key_page_audit(&busy.body).len(), 20);
+
+    rename_on_a_keys_page(&server, &cookie, &csrf).await?;
+    rotate_and_revoke_on_a_keys_page(&server, &cookie, &csrf).await?;
+    let tools: Vec<String> = server.audit()?.into_iter().map(|(t, _, _)| t).collect();
+    for tool in ["admin:keys.get", "admin:keys.rename"] {
+        assert!(tools.iter().any(|t| t == tool), "{tool}: {tools:?}");
+    }
     Ok(())
 }
 
@@ -3942,6 +4182,18 @@ async fn every_page_passes_the_structural_accessibility_checks() -> TestResult<(
     }
     let keys = server.get("/admin/keys", Some(&cookie)).await?;
     pages.push(("/admin/keys (with a key)".to_owned(), keys));
+    let key = server.get("/admin/keys/ci", Some(&cookie)).await?;
+    assert_eq!(key.status, 200, "{}", key.body);
+    pages.push(("/admin/keys/ci".to_owned(), key));
+    let refused = server
+        .post_form(
+            "/admin/keys/ci/rename",
+            &cookie,
+            Some(&csrf),
+            &[("name", "Bad")],
+        )
+        .await?;
+    pages.push(("POST /admin/keys/ci/rename (refused)".to_owned(), refused));
     let mut failures = Vec::new();
     for (path, reply) in &pages {
         assert!(reply.body.contains("<html"), "{path} is a whole page");
@@ -9346,7 +9598,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 17, "every dialog is checked");
+    assert_eq!(dialogs, 20, "every dialog is checked");
     Ok(())
 }
 

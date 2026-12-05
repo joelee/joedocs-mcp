@@ -1,0 +1,138 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="page-head">
+  <div class="doc-crumbline">
+    <p class="crumbs"><a href="/admin/keys">API keys</a> / {{ key.name }}</p>
+    {% if key.revoked_at.is_none() %}<button type="button" class="secondary doc-actions" id="key-actions-button" popovertarget="key-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>{% endif %}
+  </div>
+  <h1>{{ key.name }}</h1>
+  {% if key.revoked_at.is_none() %}
+  <div class="pop-menu" id="key-actions" popover role="menu" aria-label="API key actions" data-menu>
+    <button type="button" role="menuitem" commandfor="key-rename" command="show-modal">Rename</button>
+    <button type="button" role="menuitem" commandfor="key-rotate" command="show-modal">Rotate</button>
+    <button type="button" role="menuitem" commandfor="key-revoke" command="show-modal">Revoke</button>
+  </div>
+  {% endif %}
+</div>
+
+{% if let Some(text) = notice %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
+{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+
+<section class="cards key-cards" aria-label="API key">
+  <article class="card">
+    <h2>Details</h2>
+    <dl class="facts">
+      <dt>Name</dt><dd>{{ key.name }}</dd>
+      <dt>ID</dt><dd><code>{{ key.id }}</code></dd>
+      <dt>Created</dt><dd><time datetime="{{ key.created_at }}">{{ key.created_at }}</time></dd>
+      <dt>Last used</dt><dd>{% if let Some(at) = key.last_used_at %}<time datetime="{{ at }}">{{ at }}</time>{% else %}<span class="hint">never</span>{% endif %}</dd>
+      <dt>State</dt><dd>{% if let Some(at) = key.revoked_at %}<span class="badge badge-status-rejected">revoked</span> <span class="hint">since <time datetime="{{ at }}">{{ at }}</time></span>{% else %}<span class="badge badge-status-approved">active</span>{% endif %}</dd>
+      {% if !past.is_empty() %}<dt>Earlier names</dt><dd><ul class="grants">{% for old in past %}<li>{{ old.name }} <span class="hint">until <time datetime="{{ old.retired_at }}">{{ old.retired_at }}</time></span></li>{% endfor %}</ul></dd>{% endif %}
+    </dl>
+  </article>
+  <article class="card" aria-labelledby="grants-heading">
+    <h2 id="grants-heading">Grants</h2>
+    {% if grants.is_empty() %}
+    <p class="empty">No grants: the key can use no project.</p>
+    {% else %}
+    <div class="table-wrap">
+    <table>
+      <thead><tr><th scope="col">Project</th><th scope="col">Permission</th>{% if key.revoked_at.is_none() %}<th scope="col"><span class="visually-hidden">Actions</span></th>{% endif %}</tr></thead>
+      <tbody>
+        {% for (project, permission) in grants %}
+        <tr data-grant="{{ project }}">
+          <td><a href="/admin/projects/{{ project }}">{{ project }}</a></td>
+          <td>{{ permission }}</td>
+          {% if key.revoked_at.is_none() %}<td>
+            <form method="post" action="/admin/keys/{{ key.name }}/ungrant" class="inline">
+              <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+              <input type="hidden" name="project" value="{{ project }}">
+              <button type="submit" class="link" aria-label="Remove the grant on {{ project }}">Remove</button>
+            </form>
+          </td>{% endif %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    </div>
+    {% endif %}
+    {% if key.revoked_at.is_none() && !projects.is_empty() %}
+    <form method="post" action="/admin/keys/{{ key.name }}/grant" class="filters key-grant">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <div><label for="g-project">Project</label>
+        <select id="g-project" name="project">{% for project in projects %}<option value="{{ project }}">{{ project }}</option>{% endfor %}</select></div>
+      <div><label for="g-permission">Permission</label>
+        <select id="g-permission" name="permission"><option value="read">read</option><option value="write">write</option></select></div>
+      <div><button type="submit" class="secondary">Grant</button></div>
+    </form>
+    <p class="hint">Granting a project the key already has changes its permission.</p>
+    {% endif %}
+  </article>
+</section>
+
+<section class="key-audit" aria-label="Audit">
+  <article class="card" aria-labelledby="key-audit-heading">
+    <h2 id="key-audit-heading">Audit</h2>
+    <p class="hint">The last 20 entries, newest first: the key's own calls, and admin actions on it.</p>
+    {% if audit.is_empty() %}
+    <p class="empty">No audit entries yet.</p>
+    {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th scope="col">Time (UTC)</th><th scope="col">Tool</th><th scope="col">Document</th><th scope="col">Outcome</th><th scope="col">By</th></tr></thead>
+        <tbody>
+          {% for row in audit %}
+          <tr data-entry="{{ row.tool }} {% if let Some(id) = row.document_id %}{{ id }}{% else %}-{% endif %} {{ row.outcome }}">
+            <td class="nowrap"><time datetime="{{ row.at }}">{{ row.at }}</time></td>
+            <td><code>{{ row.tool }}</code></td>
+            <td class="nowrap">{% if let Some(id) = row.document_id %}<a href="/admin/documents/{{ id }}">{{ id }}</a>{% else %}<span class="hint">-</span>{% endif %}</td>
+            <td>{% if row.outcome == "ok" %}<span class="badge badge-status-approved">ok</span>{% else %}<span class="badge badge-status-rejected">{{ row.outcome }}</span>{% endif %}</td>
+            <td>{% if row.api_key_id == key.id %}<span class="hint">this key</span>{% else if let Some(user) = row.user_name %}{{ user }}{% else %}{{ row.key_name }}{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    <p><a href="/admin/audit?key={{ key.name }}">Its calls in the Audit log</a></p>
+  </article>
+</section>
+
+{% if key.revoked_at.is_none() %}
+<dialog id="key-rename" aria-labelledby="key-rename-heading"{% if rename_open %} open{% endif %}>
+  <form method="post" action="/admin/keys/{{ key.name }}/rename" class="stack">
+    <h2 id="key-rename-heading">Rename API key {{ key.name }}</h2>
+    <p class="hint">The token, ID and grants stay, so its clients keep working. What was written as {{ key.name }} keeps that name, and no key can take it again.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="kr-name">New name <span class="hint">lower-case letters, digits and -</span></label>
+    <input id="kr-name" name="name" value="{{ new_name }}" required autocomplete="off" autofocus>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="key-rename" command="close">Cancel</button>
+      <button type="submit">Rename</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="key-rotate" aria-labelledby="key-rotate-heading">
+  <form method="post" action="/admin/keys/{{ key.name }}/rotate" class="stack">
+    <h2 id="key-rotate-heading">Rotate API key {{ key.name }}?</h2>
+    <p>A new token is shown once. The old token stops working at once, so every client using it needs the new one.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="key-rotate" command="close">Cancel</button>
+      <button type="submit" autofocus>Rotate {{ key.name }}</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="key-revoke" aria-labelledby="key-revoke-heading">
+  <form method="post" action="/admin/keys/{{ key.name }}/revoke" class="stack">
+    <h2 id="key-revoke-heading">Revoke API key {{ key.name }}?</h2>
+    <p>Its token stops working at once. Revoking cannot be undone; create a new key instead.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="key-revoke" command="close">Cancel</button>
+      <button type="submit" autofocus class="danger">Revoke {{ key.name }}</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
+{% endblock %}

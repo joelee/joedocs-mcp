@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - `joedocs key rename NAME NEW_NAME` and `POST /admin/v1/keys/{name}/rename` (`keys.rename`) rename an API key. Its token, ID and grants stay, so its clients keep working; what was written under the old name keeps it, and later writes carry the new one. A name a key has had is never used again: creating or renaming a key to it is refused with `already_exists` (JD-102).
 - Server-filled variables in front matter: a string value a client writes (or a string in a list) may hold `${api_key_name}`, `${client}` or `${now}`, which the server replaces with the write's API key name, client name and time. They work in every MCP write that takes front matter, never in keys, bodies, titles or project files. `docs/reference.md` § Front matter lists them (JD-102).
+- Each API key has a page in the web interface, `/admin/keys/{name}`, laid out as a project's page: its details and earlier names, its grants (each linking its project, with Remove and a Grant form), its last 20 audit entries (its own calls and the admin actions done to it), and an Actions menu with Rename, Rotate and Revoke. A name the key had before redirects to its page (JD-102).
 - The audit log records which API key an admin action on a key (grant, ungrant, rotate, revoke, rename) was done to, in a new `target_key_id` column (migration 0011). `joedocs audit` and `GET /admin/v1/audit` show the same fields as before.
 
 ### Changed

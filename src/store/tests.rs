@@ -2362,11 +2362,27 @@ fn renaming_a_key_keeps_its_id_grants_and_token_and_never_frees_a_name() {
             .store
             .create_key(taken, &[], &CountingRandom(7))
             .unwrap_err();
-        assert!(matches!(err, Error::AlreadyExists(_)), "{taken}: {err}");
+        let past = taken == "laptop";
+        assert_eq!(
+            (
+                matches!(err, Error::KeyNameRetired(_)),
+                matches!(err, Error::AlreadyExists(_))
+            ),
+            (past, !past),
+            "{taken}: {err}"
+        );
     }
     for taken in ["laptop", "desk"] {
         let err = fx.store.rename_key("laptop-2", taken).unwrap_err();
-        assert!(matches!(err, Error::AlreadyExists(_)), "{taken}: {err}");
+        let past = taken == "laptop";
+        assert_eq!(
+            (
+                matches!(err, Error::KeyNameRetired(_)),
+                matches!(err, Error::AlreadyExists(_))
+            ),
+            (past, !past),
+            "{taken}: {err}"
+        );
     }
 
     // Refusals.
