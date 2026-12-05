@@ -8400,7 +8400,7 @@ async fn the_board_filters_to_the_users_stars() -> TestResult<()> {
     // fetches; with Only needing attention too, only cards that are both.
     for address in [
         "/admin/board?starred=1",
-        "/admin/board?starred=1&fragment=1",
+        "/admin/board?starred=1&fragment=1&set=all",
     ] {
         let only = server.get(address, Some(&alice)).await?;
         assert_eq!(only.status, 200, "{address}: {}", only.body);
@@ -9290,7 +9290,7 @@ async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() ->
     let (server, alice_initial, _) = start_with_two_users_on(project_two_users).await?;
     let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     let diff = "href=\"/admin/projects/joedocs/diff?file=AGENTS&#38;from=0&#38;to=1\"";
-    for path in ["/admin/board", "/admin/board?fragment=1", "/admin/"] {
+    for path in ["/admin/board", "/admin/board?fragment=1&set=all", "/admin/"] {
         let page = server.get(path, Some(&alice)).await?;
         assert_eq!(page.status, 200, "{path}: {}", page.body);
         let notices = agents_notices(&page.body);
@@ -9307,7 +9307,9 @@ async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() ->
         assert!(!notices[0].contains("<form"), "{path}: {}", notices[0]);
     }
     // The fragment is still the grid first, the notices after it.
-    let fragment = server.get("/admin/board?fragment=1", Some(&alice)).await?;
+    let fragment = server
+        .get("/admin/board?fragment=1&set=all", Some(&alice))
+        .await?;
     assert!(
         fragment
             .body
@@ -10150,5 +10152,322 @@ async fn an_admin_token_has_no_project_sets() -> TestResult<()> {
             refused.body
         );
     }
+    server.stop().await
+}
+
+// --- Leak tests: a project set's pages hold nothing from outside it -----------
+
+/// The leak tests' project inside the set, and its documents' titles.
+const IN_NAME: &str = "aa-inside";
+const IN_TITLE: &str = "Visible vole";
+/// The project outside the set: none of these may be in a reply.
+const OUT_NAME: &str = "zz-outside";
+const OUT_KEY: &str = "ZZO";
+const OUT_PROJECT_TITLE: &str = "Quokka holdings";
+const OUT_TITLE: &str = "Quarantined quokka";
+
+/// Two projects, `aa-inside` (`AAI`) and `zz-outside` (`ZZO`), each with a
+/// lit document (`-1`), a starred one (`-2`), a viewed one (`-3`), an
+/// archived one (`-4`) and an `AGENTS.md` change; the user `alice` with
+/// her stars and views on both, and the set "Inside" of `in_set`, active.
+/// Gives the server and alice's one-time password.
+async fn start_leak(in_set: &'static [&'static str]) -> TestResult<(Server, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            use joedocs::store::{Actor, NewDocument, ProjectFile, ProjectWrite};
+            let actor = Actor::new("laptop-key", "claude-code");
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            let user = store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
+            for (name, key, project_title, title) in [
+                (IN_NAME, "AAI", "Inside works", IN_TITLE),
+                (OUT_NAME, OUT_KEY, OUT_PROJECT_TITLE, OUT_TITLE),
+            ] {
+                store.add_project(name, key, Some(project_title))?;
+                for (n, what) in ["lit", "starred", "viewed", "archived"].iter().enumerate() {
+                    let mut front_matter = joedocs::document::front_matter::Fields::new();
+                    if n == 0 {
+                        front_matter.insert(
+                            "attention".to_owned(),
+                            serde_json::Value::String(format!("{title} needs you")),
+                        );
+                    }
+                    let made = store.create(
+                        &actor,
+                        NewDocument {
+                            project: name.into(),
+                            doc_type: Some("plans".into()),
+                            title: format!("{title} {what}"),
+                            content: format!("{title}: the {what} one.\n"),
+                            front_matter,
+                            ..NewDocument::default()
+                        },
+                    )?;
+                    match n {
+                        1 => {
+                            store.set_mark(
+                                &user.row.id,
+                                &made.id,
+                                joedocs::store::STARRED,
+                                true,
+                            )?;
+                        }
+                        2 => store.record_view(&user.row.id, &made.id)?,
+                        3 => {
+                            store.archive(&actor, &made.id, "done with it")?;
+                        }
+                        _ => {}
+                    }
+                }
+                store.write_project_file(
+                    &actor,
+                    &ProjectWrite {
+                        project: name,
+                        file: ProjectFile::Agents,
+                        content: &format!("# Rules for {title}\n"),
+                        expected_revision: 0,
+                        summary: None,
+                    },
+                )?;
+            }
+            let projects: Vec<String> = in_set.iter().map(|p| (*p).to_owned()).collect();
+            let id = store.create_project_set(
+                &user.row.id,
+                "Inside",
+                &projects,
+                &joedocs::auth::OsRandom,
+            )?;
+            store.set_active_project_set(&user.row.id, Some(&id))?;
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let password = initial.lock().map_err(|_| "poisoned")?.clone();
+    Ok((server, password))
+}
+
+/// Fails when `body` names the project outside the set: its name, key (so
+/// any of its document IDs), title or a document title.
+fn assert_no_leak(body: &str, what: &str) -> TestResult<()> {
+    for word in [OUT_NAME, OUT_KEY, OUT_PROJECT_TITLE, OUT_TITLE] {
+        if body.contains(word) {
+            return Err(format!("{what} names {word:?}:\n{body}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The set token a page carries (`data-project-set` on `<main>`).
+fn page_set(body: &str) -> TestResult<String> {
+    let at = body
+        .find("data-project-set=\"")
+        .ok_or("no data-project-set")?;
+    let rest = &body[at + "data-project-set=\"".len()..];
+    Ok(rest.split('"').next().ok_or("no end")?.to_owned())
+}
+
+#[tokio::test]
+async fn the_board_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // B1 to B6: the picker, rows, counts, cards (stars, attention), folded
+    // counts and AGENTS.md notices, in every grouping.
+    for path in [
+        "/admin/board",
+        "/admin/board?group=project",
+        "/admin/board?group=none&attention=1",
+        "/admin/board?group=project&collapse=aa-inside",
+        "/admin/board?starred=1",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_no_leak(&page.body, path)?;
+        assert!(page.body.contains(IN_NAME), "{path}: {}", page.body);
+    }
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert!(page.body.contains(&format!("{IN_TITLE} lit")));
+    assert!(page.body.contains("Rules for") || page.body.contains("AGENTS.md"));
+    // B7: the grid fragment, with the page's token.
+    let token = page_set(&page.body)?;
+    let grid = server
+        .get(
+            &format!("/admin/board?fragment=1&set={token}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(grid.status, 200);
+    assert_no_leak(&grid.body, "the grid fragment")?;
+    assert!(
+        grid.body.contains(&format!("{IN_TITLE} lit")),
+        "{}",
+        grid.body
+    );
+    // B8: the card preview; a document outside the set gets the neutral
+    // reply, not its content.
+    let inside = server
+        .get(
+            &format!("/admin/board/preview/AAI-1?set={token}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert!(inside.body.contains(IN_TITLE), "{}", inside.body);
+    let outside = server
+        .get(
+            &format!("/admin/board/preview/ZZO-1?set={token}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(outside.status, 200);
+    assert_no_leak(&outside.body, "the outside preview")?;
+    assert!(
+        outside.body.contains("outside your project set"),
+        "{}",
+        outside.body
+    );
+    // B10: a project outside the set gets the neutral page; no project at
+    // all keeps the 400 page.
+    let neutral = server
+        .get("/admin/board?project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/board?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_boards_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let account = server.get("/admin/account", Some(&cookie)).await?;
+    let id = set_ids(&account.body)[0].clone();
+    let stale = |label: &'static str| {
+        let server = &server;
+        let cookie = cookie.clone();
+        let token = token.clone();
+        async move {
+            for path in [
+                format!("/admin/board?fragment=1&set={token}"),
+                format!("/admin/board/preview/AAI-1?set={token}"),
+            ] {
+                let reply = server.get(&path, Some(&cookie)).await?;
+                assert_eq!(reply.status, 200, "{label} {path}");
+                assert!(
+                    reply.body.contains("data-set-changed"),
+                    "{label} {path}: {}",
+                    reply.body
+                );
+                assert!(!reply.body.contains(IN_TITLE), "{label}: no content");
+                assert_no_leak(&reply.body, label)?;
+            }
+            TestResult::Ok(())
+        }
+    };
+    // No key from a signed-in user's page is a change too.
+    let bare = server.get("/admin/board?fragment=1", Some(&cookie)).await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    // A different set: switched to All Projects (then back).
+    let switch = |set: String| {
+        let server = &server;
+        let cookie = cookie.clone();
+        let csrf = csrf.clone();
+        async move {
+            let to = server
+                .post_form(
+                    "/admin/account/project-set",
+                    &cookie,
+                    Some(&csrf),
+                    &[("set", &set), ("back", "/admin/board")],
+                )
+                .await?;
+            assert_eq!(to.status, 303);
+            TestResult::Ok(())
+        }
+    };
+    switch("all".to_owned()).await?;
+    stale("switched").await?;
+    switch(id.clone()).await?;
+    // The same set with other projects.
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{id}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Inside"),
+                ("project", IN_NAME),
+                ("project", OUT_NAME),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303);
+    stale("changed").await?;
+    // The set deleted.
+    let deleted = server
+        .post_form(
+            &format!("/admin/account/sets/{id}/delete"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(deleted.status, 303);
+    stale("deleted").await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_empty_set_shows_an_empty_board_and_says_why() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Board")?;
+    assert!(!page.body.contains(IN_TITLE));
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn without_a_set_the_board_shows_every_project() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/board")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert!(page.body.contains(OUT_TITLE) && page.body.contains(IN_TITLE));
+    assert_eq!(page_set(&page.body)?, "all");
+    // An admin token's session: every project, no token, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/board", Some(&admin)).await?;
+    assert!(page.body.contains(OUT_TITLE) && page.body.contains(IN_TITLE));
+    assert!(!page.body.contains("data-project-set"));
+    let refused = server
+        .get("/admin/board?fragment=1&set=all", Some(&admin))
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
     server.stop().await
 }

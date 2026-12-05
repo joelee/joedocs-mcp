@@ -62,10 +62,6 @@ impl SessionView {
     /// The projects this session views, from `all` (every project, as
     /// `Store::projects` lists them): all of them under All Projects, else
     /// the active set's, in the same order.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-06 on")
-    )]
     pub(crate) fn scope(&self, all: Vec<ProjectRow>) -> Vec<ProjectRow> {
         match self.active() {
             None => all,
@@ -74,6 +70,12 @@ impl SessionView {
                 .filter(|project| set.projects.contains(&project.name))
                 .collect(),
         }
+    }
+
+    /// Whether this session views `project`: always under All Projects.
+    pub(crate) fn covers(&self, project: &str) -> bool {
+        self.active()
+            .is_none_or(|set| set.projects.iter().any(|p| p == project))
     }
 
     /// The projects this session views, read from `store`.
@@ -132,7 +134,6 @@ fn compare(sent: Option<&str>, current: Option<&str>) -> Result<SetCheck, Refuse
 ///
 /// `400 invalid_argument` for an admin token's session that sends `set`,
 /// as for `starred`.
-#[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-07 on")]
 pub(crate) fn check(request: &WebRequest, session: &Session) -> Result<SetCheck, WebError> {
     compare(request.query("set"), page_token(session).as_deref()).map_err(|Refused| {
         WebError::new(
@@ -155,7 +156,6 @@ fn changed_html() -> Result<String, askama::Error> {
 
 /// The reload notice, in place of a fragment's content (status 200, so
 /// htmx swaps it in).
-#[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-07 on")]
 pub(crate) fn changed() -> Response {
     render(StatusCode::OK, &ChangedNotice)
 }
@@ -199,7 +199,6 @@ fn names_outside(view: &SessionView, all: &[ProjectRow], asked: &[String]) -> bo
 /// The neutral page (JD-100 REQ-10, status 200) when the address's
 /// `project` names a project outside the session's set; `None` to go on.
 /// A page calls it before refusing unknown values.
-#[expect(dead_code, reason = "the viewing pages use it from JD-100 STEP-07 on")]
 pub(crate) fn outside(
     request: &WebRequest,
     session: &Session,
@@ -431,6 +430,15 @@ mod tests {
             &all,
             &asked(&["gamma"])
         ));
+    }
+
+    #[test]
+    fn a_session_covers_its_sets_projects_or_every_one() {
+        let view = active(set("s000000000001", &["alpha"]));
+        assert!(view.covers("alpha"));
+        assert!(!view.covers("beta"));
+        assert!(SessionView::all().covers("beta"));
+        assert!(!active(set("s000000000001", &[])).covers("alpha"));
     }
 
     #[test]

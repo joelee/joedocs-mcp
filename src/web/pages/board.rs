@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, render};
 use super::filters::{self, Group};
+use super::view::{self, SetCheck};
 use super::{Chrome, Section};
 use crate::db::Sort;
 use crate::store::{
@@ -24,6 +25,15 @@ const REASON_CHARS: usize = 80;
 
 /// The most opening text a preview shows, in characters.
 const PREVIEW_CHARS: usize = 700;
+
+/// The card preview of a document outside the session's project set
+/// (JD-100 REQ-11, B8): it says so, and nothing of the document.
+#[derive(Template)]
+#[template(
+    source = "<p class=\"hint\">This document is outside your project set.</p>",
+    ext = "html"
+)]
+struct OutsidePreview;
 
 /// The card preview: the document's facts and its opening text.
 #[derive(Template)]
@@ -156,6 +166,8 @@ struct BoardGrid {
     titled: bool,
     /// How many of its documents need attention, folded rows included.
     lit: usize,
+    /// The active project set has no projects: the empty grid says so.
+    empty_set: bool,
 }
 
 struct Column {
@@ -215,6 +227,19 @@ pub(crate) fn page(
     // (JD-83 Q-04).
     let user = session.admin.user().map(|u| u.id.as_str());
     let all_projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    // A later request of a page shown under another project set, or before
+    // it changed, gets the reload notice (JD-100 REQ-09).
+    let fragment = request.query("fragment") == Some("1");
+    if fragment && view::check(request, session)? == SetCheck::Changed {
+        return Ok(view::changed());
+    }
+    // A project outside the set gets the neutral page (REQ-10); its grid
+    // was never shown under this set.
+    if let Some(page) = view::outside(request, session, &all_projects, Section::Board) {
+        return Ok(if fragment { view::changed() } else { page });
+    }
+    // From here the Board knows only the session's projects (REQ-11).
+    let all_projects = session.view.scope(all_projects);
     let settings = store.settings();
     let chosen = |key: &str, all: &[String], default: &dyn Fn(&str) -> bool| {
         filters::chosen(request, key, all, default)
@@ -224,44 +249,14 @@ pub(crate) fn page(
     // all).
     let named = |key: &str, all: &[String]| filters::named(request, key, all);
     let project_names: Vec<String> = all_projects.iter().map(|p| p.name.clone()).collect();
-    let unknown = filters::unknown_values(
-        request,
-        &[
-            ("project", &project_names),
-            ("type", &settings.types),
-            ("status", &settings.statuses),
-        ],
-        &[
-            ("group", &["type", "project", "none"]),
-            ("sort", &["updated", "created", "id"]),
-            ("dir", &["desc", "asc"]),
-            ("starred", if user.is_some() { &["1"] } else { &[] }),
-        ],
-    );
-    let mut unknown = unknown;
-    // `starred` names its one value exactly, as on Documents: present but
-    // empty is refused too (JD-84 amendment 01, D-A03).
-    if request.query("starred") == Some("") {
-        unknown.push("starred: (empty)".to_owned());
-    }
-    if !unknown.is_empty() {
-        return Err(filters::unknown_refusal(
-            &filters::Refusing {
-                address: "The Board's address",
-                path: "/admin/board",
-                reset: "Reset the Board's view",
-                view: "board",
-            },
-            &unknown,
-        ));
-    }
+    check_address(request, &project_names, settings, user.is_some())?;
     let projects = chosen("project", &project_names, &|_| true);
     let types = chosen("type", &settings.types, &|_| true);
     let statuses = chosen("status", &settings.statuses, &|s| {
         !board.closed_statuses.iter().any(|c| c == s)
     });
     let view = View::of(request);
-    let grid = grid(
+    let mut grid = grid(
         store,
         &Chosen {
             projects: &projects,
@@ -272,8 +267,9 @@ pub(crate) fn page(
         user,
         &view,
     )?;
+    grid.empty_set = session.view.active().is_some() && all_projects.is_empty();
     let notices = BoardNotices::of(store, &projects)?;
-    if request.query("fragment") == Some("1") {
+    if fragment {
         return Ok(render(StatusCode::OK, &BoardFragment { grid, notices }));
     }
     let status_default: Vec<String> = settings
@@ -318,11 +314,72 @@ pub(crate) fn page(
     Ok(render(StatusCode::OK, &page))
 }
 
+/// Refuses an address naming a project, type or status the Board does not
+/// know, a view value out of range, a `starred` other than `1`, or, for
+/// an admin token's session, `starred` or `set` at all (JD-83 Q-04, JD-100
+/// REQ-09).
+fn check_address(
+    request: &WebRequest,
+    project_names: &[String],
+    settings: &crate::store::Settings,
+    signed_in: bool,
+) -> Result<(), WebError> {
+    let unknown = filters::unknown_values(
+        request,
+        &[
+            ("project", project_names),
+            ("type", &settings.types),
+            ("status", &settings.statuses),
+        ],
+        &[
+            ("group", &["type", "project", "none"]),
+            ("sort", &["updated", "created", "id"]),
+            ("dir", &["desc", "asc"]),
+            ("starred", if signed_in { &["1"] } else { &[] }),
+        ],
+    );
+    let mut unknown = unknown;
+    // `starred` names its one value exactly, as on Documents: present but
+    // empty is refused too (JD-84 amendment 01, D-A03).
+    if request.query("starred") == Some("") {
+        unknown.push("starred: (empty)".to_owned());
+    }
+    // An admin token's session has no project set, so no `set` either.
+    if !signed_in && let Some(set) = request.query("set") {
+        unknown.push(format!("set: {set}"));
+    }
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(filters::unknown_refusal(
+        &filters::Refusing {
+            address: "The Board's address",
+            path: "/admin/board",
+            reset: "Reset the Board's view",
+            view: "board",
+        },
+        &unknown,
+    ))
+}
+
 /// `GET /admin/board/preview/{id}`: the facts and the opening text of a
 /// live document, with code and diagrams left out: nothing is drawn, and
-/// nothing is sent to a diagram server.
-pub(crate) fn preview(store: &Store, id: &str) -> Result<Response, WebError> {
+/// nothing is sent to a diagram server. Under a project set, a document
+/// outside it gets a line saying so, and a page shown under another set
+/// the reload notice (JD-100 REQ-11, B8).
+pub(crate) fn preview(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    if view::check(request, session)? == SetCheck::Changed {
+        return Ok(view::changed());
+    }
     let fetched = store.get(id, None).map_err(|e| WebError::from_store(&e))?;
+    if !session.view.covers(&fetched.document.project) {
+        return Ok(render(StatusCode::OK, &OutsidePreview));
+    }
     let attention = attention_reason(&fetched.markdown);
     let (_, body) = split_front_matter(&fetched.markdown);
     let d = fetched.document;
@@ -595,6 +652,7 @@ fn grid(
         rows,
         titled: view.group != "none",
         lit,
+        empty_set: false,
     })
 }
 
@@ -711,6 +769,11 @@ pub(crate) fn needing_attention(
 /// Documents whose main file has a non-empty `attention` text, with the
 /// text cut to [`REASON_CHARS`].
 fn attention(store: &Store, projects: &[String]) -> Result<HashMap<String, String>, WebError> {
+    // No projects is none, never every project (a search with no project
+    // searches them all).
+    if projects.is_empty() {
+        return Ok(HashMap::new());
+    }
     let mut lit = HashMap::new();
     for id in matching(store, projects, None, "attention", json!({"exists": true}))? {
         let Ok(fetched) = store.get(&id, None) else {
@@ -755,6 +818,9 @@ const STEP_CHARS: usize = 24;
 /// Plans whose builder has started and not finished, with their state and
 /// current step.
 fn building(store: &Store, projects: &[String]) -> Result<HashMap<String, Building>, WebError> {
+    if projects.is_empty() {
+        return Ok(HashMap::new());
+    }
     let mut found = HashMap::new();
     // Without a `plans` type there is nothing to mark, and the search
     // would refuse the unknown type.

@@ -3,7 +3,7 @@
     <div class="board-corner"></div>
     {% for column in columns %}<div class="board-column-head" data-column="{{ column.status }}"><span class="badge badge-status-{{ column.status }}">{{ column.status }}</span> <span class="board-count">{{ column.count }}</span></div>{% endfor %}
   </div>
-  {% if rows.is_empty() %}<p class="empty">No documents to show. Change the filters.</p>{% endif %}
+  {% if rows.is_empty() %}{% if empty_set %}<p class="empty">This set has no projects. <a href="/admin/account">Edit it on the Account page.</a></p>{% else %}<p class="empty">No documents to show. Change the filters.</p>{% endif %}{% endif %}
   {% for row in rows %}
   <section class="board-row{% if row.folded %} board-row-folded{% endif %}" data-row-key="{{ row.key }}" aria-label="{% if titled %}{{ row.label }}{% else %}All documents{% endif %}">
     <h2 class="board-row-title">{% if titled %}<button type="button" class="board-fold" data-fold="{{ row.key }}" aria-expanded="{% if row.folded %}false{% else %}true{% endif %}" title="{% if row.folded %}Show{% else %}Fold{% endif %} {{ row.label }}">{{ row.label }}</button>{% else %}{{ row.label }}{% endif %}</h2>
