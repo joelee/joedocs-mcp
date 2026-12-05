@@ -36,6 +36,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just docker-test [port]` | Build a throwaway Compose stack, run the deployment tests against it before and after a restart, then remove it (default port 18750). |
 | `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.2), then remove what it made. CI runs it after `docker-test`. |
 | `just ci` | Everything above, in CI order. |
+| `just release vX.Y.Z [--dry-run]` | Release from a merged `main` (see Each release): checks, then signs and pushes the tag, watches the Release run and approves each deployment on the version typed back. `--dry-run` reports every check and prints the commands, changing nothing. Not part of `just ci`. |
 
 ## Testing
 
@@ -228,7 +229,7 @@ Pushing a signed tag runs [`.github/workflows/release.yml`](../.github/workflows
 
 No production release while a RustSec advisory is active: `just advisories` (`cargo deny check advisories`) must pass with `ignore = []` in `deny.toml`. If it reports an advisory, of any kind (`unmaintained` included), do not release, and do not ignore the advisory or narrow the check: file an issue, and wait for or make a fixed dependency (see `AGENTS.md`, Security). Meanwhile the work can go out as a pre-release (below). The release workflow enforces this: for a `vX.Y.Z` tag its advisory check fails before anything is published.
 
-1. On a release branch, move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD`, add the compare links at the bottom, and set `version` in `Cargo.toml`. On the same branch, move `just docker-first-run-test`'s default release to the newest published one (`justfile`, `scripts/docker-first-run-test.sh` and its line in the recipe table above), so the `release` target is tested against a real archive; there is no separate pull request for it after a release.
+1. On a release branch, move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (the day you will tag, in UTC: `just release` refuses another day's date and names the line to change), add the compare links at the bottom, and set `version` in `Cargo.toml`. On the same branch, move `just docker-first-run-test`'s default release to the newest published one (`justfile`, `scripts/docker-first-run-test.sh` and its line in the recipe table above), so the `release` target is tested against a real archive; there is no separate pull request for it after a release.
 2. Check what would be published and that it builds on its own:
 
    ```bash
@@ -245,20 +246,40 @@ No production release while a RustSec advisory is active: `just advisories` (`ca
    gh workflow run release.yml --ref <branch> -f dry_run=true  # from a branch
    ```
 
-5. From an up-to-date `main`, sign, check and push the tag (yours: an agent never tags):
+5. From `main`, in your own terminal (yours: an agent never tags), dry-run the release, then run it:
 
    ```bash
-   git tag -s vX.Y.Z -m "JoeDocs X.Y.Z"
-   git tag -v vX.Y.Z                  # check the signature before pushing
-   git push origin vX.Y.Z
+   git switch main
+   just release vX.Y.Z --dry-run      # every check, and the commands it would run; changes nothing
+   just release vX.Y.Z
    ```
 
-6. In the Actions tab, open the Release run and approve the `release` deployment once the checks and CI pass. After the GitHub release, approve the second `release` deployment, for `image-publish` (the container images). An agent may approve both once you have pushed the tag, after checking the tag's signature and that the checks, CI and advisory check passed (`AGENTS.md`, Release roles).
-7. Check the result:
+   `scripts/release.sh` needs `git`, `gh` (signed in as a reviewer of the `release` environment), `curl`, `cargo-deny` and your signing key. It stops at the first problem, naming the step and the reason, unless:
+   - the argument is `vX.Y.Z` (a pre-release is tagged by hand, below);
+   - the tree is clean and `main` fast-forwards to `origin/main` (it pulls);
+   - `Cargo.toml`'s `version` is `X.Y.Z`, and `CHANGELOG.md` has `## [X.Y.Z] - <today, UTC>` (otherwise it names the line to change);
+   - `just docker-first-run-test`'s default release is the newest version on crates.io before this one;
+   - the tag exists neither here nor on `origin`;
+   - CI succeeded on `origin/main`'s head commit;
+   - `X.Y.Z` is not on crates.io;
+   - `cargo deny check advisories` passes.
+
+   Then it signs the tag (`git tag -s vX.Y.Z -m "JoeDocs X.Y.Z"`), checks it with `git tag -v`, pushes it, and watches the Release run. Each time the run waits for the `release` environment (the publish, then the container images), it shows the run and asks you to type `X.Y.Z` before it approves; anything else stops it, and you approve or reject in the Actions tab. It stops if a job fails or is cancelled, and never deletes or moves a pushed tag (see When the release fails). Last, it checks crates.io, the GitHub release's three archives and `SHA256SUMS`, and the tap's pull request, and prints what is left: the container images, the backlog items, the issues and the plan.
+6. Check the result (the recipe has checked the first three):
    - the version on crates.io;
    - the GitHub release, with the three archives and `SHA256SUMS`, checked with `gh release download vX.Y.Z -p '*' -D /tmp/jd-X.Y.Z && (cd /tmp/jd-X.Y.Z && shasum -a 256 -c SHA256SUMS)` and `gh attestation verify /tmp/jd-X.Y.Z/joedocs-X.Y.Z-<target>.tar.gz -R joelee/joedocs-mcp`;
    - the tap's `joedocs X.Y.Z` pull request, which merges by itself once the tap's tests pass;
    - the container images, as in Container images.
+
+Without the recipe, step 5 by hand:
+
+```bash
+git tag -s vX.Y.Z -m "JoeDocs X.Y.Z"
+git tag -v vX.Y.Z                  # check the signature before pushing
+git push origin vX.Y.Z
+```
+
+then, in the Actions tab, open the Release run and approve the `release` deployment once the checks and CI pass, and after the GitHub release approve the second `release` deployment, for `image-publish` (the container images). An agent may approve both once you have pushed the tag, after checking the tag's signature and that the checks, CI and advisory check passed (`AGENTS.md`, Release roles).
 
 ### When the release fails
 
