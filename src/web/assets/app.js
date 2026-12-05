@@ -199,7 +199,8 @@
   );
 
   // Remembered views: the Board and Documents keep their last filters and
-  // order as a query string in localStorage (`joedocs-<view>-view`), and
+  // order as a query string in localStorage (`joedocs-<view>-view`, or
+  // `joedocs-<view>-view-<set ID>` under a project set), and
   // the menu links marked `data-remember` lead back to it. An address with
   // a query shows what it says; a bare one shows the defaults. "Reset
   // view" (Board) and "Reset filters" (Documents) forget the view. A view
@@ -224,7 +225,13 @@
       personal: ["starred"],
     },
   };
-  const viewKey = (view) => `joedocs-${view}-view`;
+  // Each project set keeps its own views (JD-100 REQ-19): the key carries
+  // the set's ID from the page's token (`<id>.<fingerprint>`, never its
+  // name), so a view never crosses sets and editing a set's projects keeps
+  // its view. All Projects, a user with no sets and an admin token's
+  // session keep the key from before sets, so no view is lost.
+  const setId = (document.querySelector("main")?.dataset.projectSet || "all").split(".")[0];
+  const viewKey = (view) => (setId === "all" ? `joedocs-${view}-view` : `joedocs-${view}-view-${setId}`);
   const storedView = (view) => {
     try {
       return localStorage.getItem(viewKey(view)) || "";

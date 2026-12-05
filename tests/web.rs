@@ -11358,3 +11358,67 @@ async fn archive_under_an_empty_set_shows_nothing() -> TestResult<()> {
     );
     server.stop().await
 }
+
+// --- JD-100 STEP-14: what a set does not cover ----------------------------------
+
+#[tokio::test]
+async fn a_set_does_not_cover_a_documents_own_address_or_the_admin_pages() -> TestResult<()> {
+    let (server, initial) = start_leak_with(&[IN_NAME], |store| {
+        let actor = joedocs::store::Actor::new("laptop-key", "claude-code");
+        store.append(&actor, "ZZO-1", "A second line.\n", Some(1), None)?;
+        Ok(())
+    })
+    .await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    // A document outside the set opens by its address, with its history,
+    // a diff, its download and its print view (REQ-18).
+    for (path, shows) in [
+        ("/admin/documents/ZZO-1", OUT_TITLE),
+        ("/admin/documents/ZZO-1/history", OUT_TITLE),
+        ("/admin/documents/ZZO-1/diff?from=1&to=2", "A second line."),
+        ("/admin/documents/ZZO-1/download", OUT_TITLE),
+        ("/admin/documents/ZZO-1/print", OUT_TITLE),
+        // Its project's page (D-03).
+        ("/admin/projects/zz-outside", OUT_PROJECT_TITLE),
+        // The pages that list every project.
+        ("/admin/projects", OUT_NAME),
+        ("/admin/keys", OUT_NAME),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(page.body.contains(shows), "{path} shows {shows}");
+        assert!(!page.body.contains("Outside your project set"), "{path}");
+    }
+    // Audit lists what was done to a project outside the set (it has no
+    // project column; a set filters none of its entries).
+    let retitled = server
+        .post_form(
+            "/admin/projects/zz-outside/title",
+            &cookie,
+            Some(&csrf),
+            &[("title", "Outside, renamed")],
+        )
+        .await?;
+    assert_eq!(retitled.status, 303, "{}", retitled.body);
+    let audit = server.get("/admin/audit", Some(&cookie)).await?;
+    assert_eq!(audit.status, 200);
+    assert!(
+        audit.body.contains("admin:projects.title"),
+        "{}",
+        audit.body
+    );
+    // Users and Maintenance show no projects, and are as they were.
+    for path in ["/admin/users", "/admin/maintenance"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert!(!page.body.contains("Outside your project set"), "{path}");
+    }
+    // The markup carries the set's ID for the scripts, never its name.
+    let board = server.get("/admin/board", Some(&cookie)).await?;
+    let token = page_set(&board.body)?;
+    let (id, fingerprint) = token.split_once('.').ok_or("no fingerprint")?;
+    assert!(id.starts_with('s') && id.len() == 13, "{token}");
+    assert_eq!(fingerprint.len(), 16, "{token}");
+    assert!(!token.contains("Inside"), "{token}");
+    server.stop().await
+}
