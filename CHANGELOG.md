@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **The Account page is cards in two tabs** (JD-97): a summary of who is signed in, the authenticator and when the session ends, then **Project Sets** (`/admin/account`) and **Security** (`/admin/account?tab=security`), each a grid of cards. Security holds the password, authenticator and devices cards; the password form now opens in a dialog from its card. A password change or a revoked device returns to the Security tab.
 - **Dependencies:** `pin-project-lite` 0.2.19, used through `tokio`, `axum` and `rmcp`. Its author yanked 0.2.16 to 0.2.18 on 2026-12-02, when 0.2.19 fixed the macro accepting code that pin-project rejects, so `cargo deny check advisories` failed on 0.2.17. Nothing in JoeDocs uses the macro directly.
 
 ### Fixed

@@ -46,6 +46,8 @@ struct AccountPage<'a> {
     device_days: u32,
     notice: Option<String>,
     error: Option<String>,
+    /// The Security tab (`?tab=security`); else the Project Sets tab.
+    security: bool,
 }
 
 /// One user on the Users page, with the confirm dialogs of its actions as
@@ -149,8 +151,13 @@ fn user_of(session: &Session) -> Result<&UserRow, WebError> {
     session.admin.user().ok_or_else(user_required)
 }
 
-/// `GET /admin/account`, with the outcome of the last action when the URL
-/// names it.
+/// The Account page's Security tab, where the password, authenticator and
+/// devices are (JD-100 D-04).
+const SECURITY_TAB: &str = "/admin/account?tab=security";
+
+/// `GET /admin/account`: the Project Sets tab, or the Security tab with
+/// `tab=security`, with the outcome of the last action when the URL names
+/// it.
 pub(crate) fn account(
     store: &Store,
     state: &WebState,
@@ -165,18 +172,26 @@ pub(crate) fn account(
             .query("revoked")
             .map(|name| format!("Revoked the device {name} and ended its sessions."))
     };
-    account_page(store, state, session, user, StatusCode::OK, notice, None)
+    let security = request.query("tab") == Some("security");
+    account_page(store, state, session, user, security, notice, None)
 }
 
+/// The Account page. A refused password change (`error`, with its status)
+/// is always on the Security tab, its dialog open.
 fn account_page(
     store: &Store,
     state: &WebState,
     session: &Session,
     user: &UserRow,
-    status: StatusCode,
+    security: bool,
     notice: Option<String>,
-    error: Option<String>,
+    error: Option<(StatusCode, String)>,
 ) -> Result<Response, WebError> {
+    let (status, error) = match error {
+        Some((status, message)) => (status, Some(message)),
+        None => (StatusCode::OK, None),
+    };
+    let security = security || error.is_some();
     let devices = store
         .devices_of(user)
         .map_err(|e| WebError::from_store(&e))?
@@ -201,6 +216,7 @@ fn account_page(
             device_days: state.device_days,
             notice,
             error,
+            security,
         },
     ))
 }
@@ -255,10 +271,10 @@ pub(crate) fn revoke_device(
     let user = user_of(session)?.clone();
     store
         .revoke_device_of(&user, name)
-        .map_err(|e| super::refused_with_link(&e, "/admin/account", "Back to your account"))?;
+        .map_err(|e| super::refused_with_link(&e, SECURITY_TAB, "Back to your account"))?;
     Ok(redirect(&link(
         "/admin/account",
-        &[("revoked", Some(name))],
+        &[("tab", Some("security")), ("revoked", Some(name))],
     )))
 }
 
@@ -561,9 +577,9 @@ pub(crate) async fn change_password(state: Arc<WebState>, request: WebRequest) -
                     &page_state,
                     session,
                     user,
-                    StatusCode::BAD_REQUEST,
+                    true,
                     None,
-                    Some(problem.clone()),
+                    Some((StatusCode::BAD_REQUEST, problem.clone())),
                 )?;
                 return Err(
                     WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", problem)
@@ -588,9 +604,9 @@ pub(crate) async fn change_password(state: Arc<WebState>, request: WebRequest) -
                     state,
                     session,
                     user,
-                    StatusCode::UNAUTHORIZED,
+                    true,
                     None,
-                    Some(message.to_owned()),
+                    Some((StatusCode::UNAUTHORIZED, message.to_owned())),
                 );
                 let refusal =
                     WebError::from_store(&Error::AdminRefused(AdminRefusal::Unauthorized));
@@ -614,7 +630,7 @@ pub(crate) async fn change_password(state: Arc<WebState>, request: WebRequest) -
                 .user_web_session(&session.token)
                 .map_err(|e| WebError::from_store(&e))?;
             match store.change_password(user, &code, &phc, &hash, &keep) {
-                Ok(()) => Ok(redirect("/admin/account?changed=1")),
+                Ok(()) => Ok(redirect(&format!("{SECURITY_TAB}&changed=1"))),
                 Err(Error::AdminRefused(AdminRefusal::Unauthorized)) => Err(wrong(
                     store,
                     "That code was not accepted; try the next one.",

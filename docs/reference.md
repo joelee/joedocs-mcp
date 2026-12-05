@@ -236,7 +236,7 @@ With `[admin] enabled = true` and `web_ui = true`, `joedocs serve` also serves p
 | Archive | `archive list` and `archive restore` |
 | Maintenance | `check`, `reindex` and a backup download, and the commands that run only on the server |
 | Users | `user list`, `create` (the one-time password is shown once, on the reply), `disable`, `enable`, `unlock`, `reset-password` and `reset-totp`; for signed-in users only |
-| Your account (username menu) | change your password, list and revoke your devices; for signed-in users only |
+| Your account (username menu) | two tabs of cards under a summary (who is signed in, when the authenticator was set up, when the session ends): **Project Sets** (`/admin/account`) and **Security** (`/admin/account?tab=security`: change your password in a dialog, your authenticator, list and revoke your devices); for signed-in users only |
 
 Tables that show every row (Projects, API keys, Users, your devices, Archive and the Overview's projects) sort in the browser: click a column header for ascending, again for descending, and a third time for the order the page came in. Audit, History and search results keep their own order.
 

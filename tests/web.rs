@@ -4647,7 +4647,9 @@ async fn the_account_page_changes_the_password_and_revokes_devices() -> TestResu
         .await?;
     assert_eq!(api.status, 200, "{}", api.body);
     server.clock.advance(30);
-    let page = server.get("/admin/account", Some(&cookie)).await?;
+    let page = server
+        .get("/admin/account?tab=security", Some(&cookie))
+        .await?;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("laptop"), "{}", page.body);
     assert_eq!(html_problems(&page.body), Vec::<String>::new());
@@ -4695,8 +4697,12 @@ async fn the_account_page_changes_the_password_and_revokes_devices() -> TestResu
         )
         .await?;
     assert_eq!(changed.status, 303, "{}", changed.body);
+    assert_eq!(
+        changed.header("location"),
+        Some("/admin/account?tab=security&changed=1")
+    );
     let after = server
-        .get("/admin/account?changed=1", Some(&cookie))
+        .get("/admin/account?tab=security&changed=1", Some(&cookie))
         .await?;
     assert_eq!(after.status, 200, "this session stays signed in");
     assert!(
@@ -5240,7 +5246,7 @@ async fn tables_that_show_every_row_sort_in_the_browser_and_paged_ones_do_not() 
     assert_sortable(table_after(&keys, "<main")?, &["Grants", "Actions"]);
     let users = page("/admin/users").await?;
     assert_sortable(table_after(&users, "<main")?, &["Actions"]);
-    let account = page("/admin/account").await?;
+    let account = page("/admin/account?tab=security").await?;
     assert!(account.contains("laptop"), "{account}");
     assert_sortable(table_after(&account, "<main")?, &["Actions"]);
     let archive = page("/admin/archive").await?;
@@ -9375,7 +9381,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 14, "every dialog is checked");
+    assert_eq!(dialogs, 15, "every dialog is checked");
     Ok(())
 }
 
@@ -9633,5 +9639,158 @@ async fn without_sets_the_username_menu_has_no_switch() -> TestResult<()> {
         (last.0.as_str(), last.2.as_str()),
         ("admin:me.project_set", "user_required")
     );
+    server.stop().await
+}
+
+/// Whether `body` has a card (`<section class="card">`) headed `heading`,
+/// labelled by its `<h2>`.
+fn has_card(body: &str, heading: &str) -> bool {
+    let all = tags(body);
+    all.iter().any(|t| {
+        t.name == "section"
+            && t.get("class")
+                .is_some_and(|c| c.split(' ').any(|c| c == "card"))
+            && t.get("aria-labelledby")
+                .is_some_and(|id| body.contains(&format!("<h2 id=\"{id}\">{heading}</h2>")))
+    })
+}
+
+#[tokio::test]
+async fn the_account_page_is_cards_in_two_tabs() -> TestResult<()> {
+    let (server, initial) = start_with_sets(&[], None).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let sets = server.get("/admin/account", Some(&cookie)).await?;
+    assert_eq!(sets.status, 200, "{}", sets.body);
+    assert_eq!(html_problems(&sets.body), Vec::<String>::new());
+    assert!(
+        sets.body.contains("<dl class=\"facts account-summary\">"),
+        "{}",
+        sets.body
+    );
+    for fact in ["Signed in as", "Authenticator", "Session ends"] {
+        assert!(sets.body.contains(&format!("<dt>{fact}</dt>")), "{fact}");
+    }
+    let tabs: Vec<(String, bool)> =
+        tags(&sets.body[sets.body.find("aria-label=\"Account\"").ok_or("no tabs")?..])
+            .into_iter()
+            .take_while(|t| t.name != "div")
+            .filter(|t| t.name == "a")
+            .map(|t| {
+                (
+                    t.get("href").unwrap_or("").to_owned(),
+                    t.get("aria-current") == Some("page"),
+                )
+            })
+            .collect();
+    assert_eq!(
+        tabs,
+        [
+            ("/admin/account".to_owned(), true),
+            ("/admin/account?tab=security".to_owned(), false),
+        ]
+    );
+    assert!(has_card(&sets.body, "Project sets"), "{}", sets.body);
+    assert!(sets.body.contains("What a set protects"));
+    assert!(
+        !has_card(&sets.body, "Password"),
+        "only the open tab's cards"
+    );
+
+    let security = server
+        .get("/admin/account?tab=security", Some(&cookie))
+        .await?;
+    assert_eq!(html_problems(&security.body), Vec::<String>::new());
+    assert!(
+        security
+            .body
+            .contains("href=\"/admin/account?tab=security\" aria-current=\"page\"")
+    );
+    for card in ["Password", "Authenticator", "Devices"] {
+        assert!(has_card(&security.body, card), "{card}: {}", security.body);
+    }
+    assert!(!has_card(&security.body, "Project sets"));
+    // The password form is in a modal dialog, opened by its button.
+    let dialog = security
+        .body
+        .find("<dialog id=\"password-dialog\"")
+        .ok_or("no dialog")?;
+    let form = security
+        .body
+        .find("action=\"/admin/account/password\"")
+        .ok_or("no form")?;
+    assert!(dialog < form, "the form is inside the dialog");
+    assert!(
+        security
+            .body
+            .contains("commandfor=\"password-dialog\" command=\"show-modal\"")
+    );
+    // Any other tab value is the Project Sets tab.
+    let other = server.get("/admin/account?tab=nope", Some(&cookie)).await?;
+    assert!(has_card(&other.body, "Project sets"));
+
+    server.stop().await
+}
+
+#[tokio::test]
+async fn account_security_actions_return_to_the_security_tab() -> TestResult<()> {
+    let (server, initial) = start_with_sets(&[], None).await?;
+    let (cookie, csrf, secret) = signed_in_user(&server, &initial).await?;
+    // A revoked device returns to the Security tab with its notice.
+    let body = serde_json::json!({
+        "user": "alice", "password": USER_PASSWORD, "code": code_for(&server, &secret), "device": "laptop"
+    })
+    .to_string();
+    let api = server
+        .send(
+            "POST",
+            "/admin/v1/auth/login",
+            "content-type: application/json\r\n",
+            &body,
+        )
+        .await?;
+    assert_eq!(api.status, 200, "{}", api.body);
+    server.clock.advance(30);
+    let revoked = server
+        .post_form(
+            "/admin/account/devices/laptop/revoke",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(revoked.status, 303, "{}", revoked.body);
+    let back = revoked.header("location").ok_or("no location")?;
+    assert_eq!(back, "/admin/account?tab=security&revoked=laptop");
+    let after = server.get(back, Some(&cookie)).await?;
+    assert!(has_card(&after.body, "Devices"));
+    assert!(
+        after.body.contains("Revoked the device laptop"),
+        "{}",
+        after.body
+    );
+
+    // A refused change comes back on the Security tab with its dialog open.
+    let refused = server
+        .post_form(
+            "/admin/account/password",
+            &cookie,
+            Some(&csrf),
+            &[
+                ("password", USER_PASSWORD),
+                ("code", &code_for(&server, &secret)),
+                ("new_password", "a fresh passphrase here"),
+                ("new_password_again", "a different one"),
+            ],
+        )
+        .await?;
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused.body.contains(
+            "<dialog id=\"password-dialog\" aria-labelledby=\"password-dialog-heading\" open>"
+        ),
+        "{}",
+        refused.body
+    );
+    assert!(has_card(&refused.body, "Devices"));
     server.stop().await
 }

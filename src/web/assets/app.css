@@ -425,6 +425,17 @@ code.nowrap, .nowrap { white-space: nowrap; }
 }
 .tabs a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 
+/* The Account page: cards in two tabs, Project Sets and Security, one
+   address each (JD-100 D-04). The cards' headings use .card h2. */
+.account-summary { margin-bottom: 0; }
+.account-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+@media (min-width: 60rem) {
+  .account-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .account-wide { grid-column: 1 / -1; }
+}
+.account-grid > .card { margin-bottom: 0; min-width: 0; }
+.account-protects-heading { font-size: var(--text-sm); margin: var(--space-4) 0 var(--space-2); }
+
 .doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-6); align-items: start; }
 @media (max-width: 1000px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }
 .doc-body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); min-width: 0; }
