@@ -173,6 +173,47 @@ fn projects_and_keys_can_be_managed() {
 }
 
 #[test]
+fn key_rename_keeps_the_token_and_never_frees_the_old_name() {
+    let root = TempDir::new().unwrap();
+    browse_store(root.path()).unwrap();
+    let output = cmd(root.path())
+        .args(["key", "create", "laptop", "--grant", "p:write"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(output).unwrap();
+    let token = stdout.lines().last().unwrap().to_owned();
+    let id = &token[3..15];
+    cmd(root.path())
+        .args(["key", "rename", "laptop", "laptop-2"])
+        .assert()
+        .success()
+        .stdout(format!("Renamed API key laptop to laptop-2 (id {id}).\n"));
+    let store = library_store(root.path()).unwrap();
+    let key = store.authenticate(&token.into()).unwrap().unwrap();
+    assert_eq!(key.name, "laptop-2");
+    assert_eq!(key.grants.len(), 1);
+    drop(store);
+    cmd(root.path())
+        .args(["key", "create", "laptop"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("names are never used again"));
+    cmd(root.path())
+        .args(["key", "rename", "laptop", "laptop-3"])
+        .assert()
+        .code(65)
+        .stderr("error: API key laptop does not exist\n");
+    cmd(root.path())
+        .args(["key", "rename", "laptop-2", "Laptop"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("must be lower-case"));
+}
+
+#[test]
 fn key_ungrant_removes_grants() {
     let root = TempDir::new().unwrap();
     browse_store(root.path()).unwrap();

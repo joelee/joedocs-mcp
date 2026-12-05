@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- `joedocs key rename NAME NEW_NAME` and `POST /admin/v1/keys/{name}/rename` (`keys.rename`) rename an API key. Its token, ID and grants stay, so its clients keep working; what was written under the old name keeps it, and later writes carry the new one. A name a key has had is never used again: creating or renaming a key to it is refused with `already_exists` (JD-102).
+- The audit log records which API key an admin action on a key (grant, ungrant, rotate, revoke, rename) was done to, in a new `target_key_id` column (migration 0011). `joedocs audit` and `GET /admin/v1/audit` show the same fields as before.
+
 ### Security
 
 - Document writes go through a temporary file with a random name, created new (`O_CREAT|O_EXCL`), so a file or symbolic link already at the old fixed name (`.<name>.joedocs-tmp`) is never written through, and a failed write removes only the file it made (JD-85, JD-102).

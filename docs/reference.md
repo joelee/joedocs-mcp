@@ -21,6 +21,7 @@ joedocs [--config PATH] [--log-level LEVEL] [--server URL] [--user NAME] <COMMAN
 | `key ungrant NAME PROJECT...` | Remove a key's grants on these projects, all or nothing, and print its remaining grants. Refuses (exit `65`, changing nothing) an unknown or revoked key, an unknown project, and a project the key has no grant on. The key stays active, even with no grants left; its next MCP request no longer reaches those projects. |
 | `key rotate NAME` | Print a new token for a key, alone on the last line. The old token stops working at once; the key keeps its name and grants. |
 | `key revoke NAME` | Revoke a key immediately and for good. |
+| `key rename NAME NEW_NAME` | Rename a key (0.6.4). Its token, ID and grants stay the same, so its clients keep working. What was written under the old name (front matter `created_by` and `updated_by`, history commit authors, the audit log) keeps it; later writes carry the new name. No key can take the old name again: names are never reused. A revoked key cannot be renamed. |
 | `archive list [-p\|--project NAME] [-t\|--type TYPE]` | List archived documents, most recently archived first, of one project or type (an unknown type exits `65`). |
 | `archive restore DOCUMENT_ID` | Bring an archived document back as it was before it was archived. |
 | `document convert DOCUMENT_ID` | Make a single-file document multi-file: its file moves from `<type>/<Title>.md` to `<type>/<Title>/<Title>.md` as one revision (action `convert`), keeping its ID, history (`git log --follow` follows it), front matter and body. Its file list, `get --archive --version N`, the main file's history and folder diffs cover the revisions before the conversion too. Refuses a document that is already multi-file. |
@@ -184,6 +185,7 @@ Replies to requests with an admin token carry `Deprecation: @1794441600` and `Li
 | `POST /admin/v1/keys/{name}/ungrant` | `keys.ungrant` | `{"projects": ["project"]}` | `{"output"}` |
 | `POST /admin/v1/keys/{name}/rotate` | `keys.rotate` | | `{"output"}`, ending with the token |
 | `POST /admin/v1/keys/{name}/revoke` | `keys.revoke` | | `{"output"}` |
+| `POST /admin/v1/keys/{name}/rename` | `keys.rename` | `{"name": "new-name"}` | `{"output"}` (0.6.4) |
 | `GET /admin/v1/archive` | `archive.list` | `?project=NAME&type=TYPE` | `{"output"}` |
 | `POST /admin/v1/archive/{id}/restore` | `archive.restore` | | `{"output"}` |
 | `GET /admin/v1/audit` | `audit.list` | `?since=TIME`, `until`, `key`, `tool`, `document`, `outcome`, `start`, `limit` | `{"items", "total", "next_start"}`, as `joedocs audit --json` prints (the call itself is audited after it answers) |

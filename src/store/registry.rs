@@ -279,6 +279,15 @@ impl Store {
         Ok(key)
     }
 
+    /// The ID of the key named `name`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn key_id(&self, name: &str) -> Result<Option<String>, Error> {
+        Ok(db::find_key_by_name(&self.conn, name)?.map(|key| key.id))
+    }
+
     /// The names the key with this ID has given up, newest first.
     ///
     /// # Errors

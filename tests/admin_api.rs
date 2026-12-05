@@ -922,6 +922,101 @@ async fn the_ungrant_route_needs_a_list_of_projects() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn the_rename_route_renames_a_key_and_key_actions_name_their_target() -> TestResult<()> {
+    let server = start(true).await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    for (path, body) in [
+        ("/admin/v1/projects", r#"{"name":"p","key":"P"}"#),
+        ("/admin/v1/keys", r#"{"name":"ci","grants":["p:read"]}"#),
+        ("/admin/v1/keys", r#"{"name":"other","grants":[]}"#),
+        ("/admin/v1/keys/ci/grants", r#"{"grants":["p:write"]}"#),
+        ("/admin/v1/keys/ci/ungrant", r#"{"projects":["p"]}"#),
+        ("/admin/v1/keys/ci/rotate", ""),
+    ] {
+        let reply = server.send("POST", path, &auth, body).await?;
+        assert_eq!(reply.status, 200, "{path}: {:?}", reply.json);
+    }
+    let id: String = {
+        let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+        conn.query_row("SELECT id FROM api_keys WHERE name = 'ci'", [], |r| {
+            r.get(0)
+        })?
+    };
+
+    let renamed = server
+        .send(
+            "POST",
+            "/admin/v1/keys/ci/rename",
+            &auth,
+            r#"{"name":"ci-2"}"#,
+        )
+        .await?;
+    assert_eq!(renamed.status, 200, "{:?}", renamed.json);
+    assert_eq!(
+        renamed.json["output"],
+        format!("Renamed API key ci to ci-2 (id {id}).\n")
+    );
+    for (body, status, code) in [
+        (r#"{"name":"other"}"#, 409, "already_exists"),
+        (r#"{"name":"ci"}"#, 409, "already_exists"),
+        (r#"{"name":"Bad Name"}"#, 400, "invalid_argument"),
+        ("{}", 400, "invalid_argument"),
+    ] {
+        let refused = server
+            .send("POST", "/admin/v1/keys/ci-2/rename", &auth, body)
+            .await?;
+        assert_eq!(refused.status, status, "{body}: {:?}", refused.json);
+        assert_eq!(refused.json["error"]["code"], code, "{body}");
+    }
+    let missing = server
+        .send("POST", "/admin/v1/keys/ci/rename", &auth, r#"{"name":"x"}"#)
+        .await?;
+    let rotate_missing = server
+        .send("POST", "/admin/v1/keys/nobody/rotate", &auth, "")
+        .await?;
+    assert_eq!(missing.status, rotate_missing.status);
+    assert_eq!(
+        missing.json["error"]["code"],
+        rotate_missing.json["error"]["code"]
+    );
+    server
+        .send("POST", "/admin/v1/keys/ci-2/revoke", &auth, "")
+        .await?;
+
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let mut stmt = conn
+        .prepare("SELECT tool, outcome FROM audit_log WHERE target_key_id = ?1 ORDER BY rowid")?;
+    let targeted: Vec<(String, String)> = stmt
+        .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let tools: Vec<&str> = targeted.iter().map(|(t, _)| t.as_str()).collect();
+    assert_eq!(
+        tools,
+        [
+            "admin:keys.grant",
+            "admin:keys.ungrant",
+            "admin:keys.rotate",
+            "admin:keys.rename",
+            "admin:keys.rename",
+            "admin:keys.rename",
+            "admin:keys.rename",
+            "admin:keys.rename",
+            "admin:keys.revoke",
+        ]
+    );
+    assert_eq!(targeted[3].1, "ok");
+    let untargeted: i64 = conn.query_row(
+        "SELECT count(*) FROM audit_log WHERE tool IN ('admin:keys.create', 'admin:projects.add')
+             AND target_key_id IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(untargeted, 3);
+    server.stop().await
+}
+
+#[tokio::test]
 async fn the_title_route_changes_a_projects_title() -> TestResult<()> {
     let server = start(true).await?;
     let session = server.login().await?;
