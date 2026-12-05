@@ -2575,6 +2575,29 @@ async fn every_key_action_needs_its_csrf_token(server: &Server, cookie: &str) ->
     Ok(())
 }
 
+/// The keys table lists the `ci` key with its grants and a link to its
+/// page, and edits nothing itself.
+fn assert_keys_table_only_links(body: &str) {
+    let ci = row_of(body, "key", "ci");
+    assert!(
+        ci.contains("joedocs:write") && ci.contains("notes:read"),
+        "{ci}"
+    );
+    assert!(ci.contains("<a href=\"/admin/keys/ci\">ci</a>"), "{ci}");
+    for absent in [
+        "Manage",
+        "Remove",
+        "/admin/keys/ci/grant",
+        "/admin/keys/ci/ungrant",
+        "/admin/keys/ci/rotate",
+        "/admin/keys/ci/revoke",
+        "<dialog id=\"rotate-ci\"",
+        "<dialog id=\"revoke-ci\"",
+    ] {
+        assert!(!body.contains(absent), "{absent}: {body}");
+    }
+}
+
 #[tokio::test]
 async fn a_new_key_is_shown_once_and_its_grants_change_as_the_key_commands_do() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;
@@ -2601,18 +2624,7 @@ async fn a_new_key_is_shown_once_and_its_grants_change_as_the_key_commands_do() 
     assert_eq!(server.mcp_status(&token).await?, 200, "the new token works");
 
     let listed = server.get("/admin/keys", Some(&cookie)).await?;
-    let ci = row_of(&listed.body, "key", "ci");
-    assert!(
-        ci.contains("joedocs:write") && ci.contains("notes:read"),
-        "{ci}"
-    );
-    for needle in [
-        "<dialog id=\"rotate-ci\"",
-        "Rotate API key ci?",
-        "Revoke API key ci?",
-    ] {
-        assert!(listed.body.contains(needle), "{needle}: {}", listed.body);
-    }
+    assert_keys_table_only_links(&listed.body);
 
     let granted = server
         .post_form(
@@ -5496,7 +5508,7 @@ async fn tables_that_show_every_row_sort_in_the_browser_and_paged_ones_do_not() 
     let projects = page("/admin/projects").await?;
     assert_sortable(table_after(&projects, "<main")?, &[]);
     let keys = page("/admin/keys").await?;
-    assert_sortable(table_after(&keys, "<main")?, &["Grants", "Actions"]);
+    assert_sortable(table_after(&keys, "<main")?, &["Grants"]);
     let users = page("/admin/users").await?;
     assert_sortable(table_after(&users, "<main")?, &["Actions"]);
     let account = page("/admin/account?tab=security").await?;
@@ -9213,7 +9225,7 @@ async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<
     );
     let keys = segment(&page.body, "aria-labelledby=\"keys-heading\"", "</section>");
     assert!(
-        keys.contains("<td>ci</td>") && keys.contains("read"),
+        keys.contains("<td><a href=\"/admin/keys/ci\">ci</a></td>") && keys.contains("read"),
         "{keys}"
     );
     let agents = segment(
@@ -9598,7 +9610,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 20, "every dialog is checked");
+    assert_eq!(dialogs, 18, "every dialog is checked");
     Ok(())
 }
 

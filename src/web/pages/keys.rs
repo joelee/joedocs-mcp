@@ -31,8 +31,8 @@ pub(crate) struct KeyLine {
     pub(crate) created: String,
     pub(crate) last_used: Option<String>,
     pub(crate) revoked: Option<String>,
-    /// Each grant as `project:permission`, with its project.
-    pub(crate) grants: Vec<(String, String)>,
+    /// Each grant as `project:permission`.
+    pub(crate) grants: Vec<String>,
 }
 
 /// One project's permission in the Create key form.
@@ -498,11 +498,7 @@ fn page(
         keys: keys
             .into_iter()
             .map(|k| KeyLine {
-                grants: k
-                    .grants
-                    .iter()
-                    .map(|g| (g.project.clone(), g.to_string()))
-                    .collect(),
+                grants: k.grants.iter().map(ToString::to_string).collect(),
                 name: k.name,
                 id: k.id,
                 created: k.created_at,
