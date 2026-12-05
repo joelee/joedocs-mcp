@@ -454,3 +454,62 @@ fn check_reports_drift_and_unknown_files() {
         .unwrap();
     assert!(fx.store.check().unwrap().index_behind);
 }
+
+#[test]
+fn archived_documents_of_several_projects_and_types_are_listed() {
+    let mut fx = fixture().unwrap();
+    fx.store.add_project("infra", "IN", None).unwrap();
+    fx.store.add_project("web", "WE", None).unwrap();
+    for (project, doc_type) in [
+        ("infra", "plans"),
+        ("infra", "notes"),
+        ("web", "plans"),
+        ("joedocs", "notes"),
+    ] {
+        let made = fx
+            .store
+            .create(
+                &actor(),
+                NewDocument {
+                    project: project.into(),
+                    doc_type: Some(doc_type.into()),
+                    title: format!("{project} {doc_type}"),
+                    content: "x\n".into(),
+                    ..NewDocument::default()
+                },
+            )
+            .unwrap();
+        fx.clock.advance(60);
+        fx.store.archive(&actor(), &made.id, "done").unwrap();
+    }
+    let ids = |projects: &[&str], types: &[&str]| -> Vec<String> {
+        let projects: Vec<String> = projects.iter().map(|p| (*p).to_owned()).collect();
+        let types: Vec<String> = types.iter().map(|t| (*t).to_owned()).collect();
+        fx.store
+            .archived_in(&projects, &types)
+            .unwrap()
+            .into_iter()
+            .map(|a| a.document.id)
+            .collect()
+    };
+    // Most recently archived first, as `archived` lists them.
+    assert_eq!(ids(&["infra", "web"], &[]), ["WE-1", "IN-2", "IN-1"]);
+    assert_eq!(
+        ids(&["infra", "web", "joedocs"], &["plans"]),
+        ["WE-1", "IN-1"]
+    );
+    assert_eq!(ids(&["infra"], &["plans", "notes"]), ["IN-2", "IN-1"]);
+    // No project is none, never every project.
+    assert_eq!(ids(&[], &[]), Vec::<String>::new());
+    assert!(matches!(
+        fx.store.archived_in(&["nope".to_owned()], &[]),
+        Err(Error::ProjectNotFound(_))
+    ));
+    assert!(matches!(
+        fx.store
+            .archived_in(&["infra".to_owned()], &["wombats".to_owned()]),
+        Err(Error::Invalid { .. })
+    ));
+    // `archived` keeps its meaning.
+    assert_eq!(fx.store.archived(None, None).unwrap().len(), 4);
+}

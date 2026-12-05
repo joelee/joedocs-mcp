@@ -4,12 +4,24 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-05
+
+Project sets and full filters: named sets of projects, each user's own, that the Board, Overview, Documents, Search and Archive show while one is active, switched from the username menu, which now closes like the other menus; Search and Archive filter by several projects, types and statuses with chips; and the Account page in two tabs of cards. Migration 0010 adds a column to the users table (database version 10), so going back to 0.6.2 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#062-to-063).
+
+### Added
+
+- **Project sets** (JD-97): a named list of projects, yours alone, that the Board, Overview, Documents, Search and Archive show while it is active. Make, edit, rename and delete them on Your account's Project Sets tab, and switch between them, or back to All Projects, in the menu under your name, which shows the active set's name beside your user name in every browser you are signed in to. The Board and Documents remember their last view for each set, and All Projects keeps the views from before. Up to 20 sets, names of 1 to 40 characters. A set is a view, not a permission: a document's own address, a project's page, and the Projects, API keys, Users, Audit and Maintenance pages still show everything. Under a set the Overview leaves out Recent activity and the History card's last change time, which can be another project's. Saves are not audited; a refused one is. Migration 0010 adds the `users.web_ui_config` column that holds them; going back to 0.6.2 needs the backup taken before the upgrade.
+
 ### Changed
 
+- **Search filters by several projects, types and statuses** (JD-22, JD-97 §13): Documents' filter parts, with the comma form in the address (`?project=a,b`), and every filter in force as a removable chip with Clear all, the `key=value` and JSON front matter filters included. An unknown project, type or status in the address is now refused with `400` and a link to start again, as on Documents (it was `404` for a project, and a message under the form for a type). The command line and the admin API search as before.
+- **Archive filters by several projects and types, and has the View menu** (JD-22, JD-100 REQ-16): Documents' filter parts replace the one-project picker and the type list, with chips and Clear all, and the View menu orders the list by archived time (the default, newest first), document ID, title or project. Its table no longer sorts by clicking a column header: the order is in the address, so it can be shared. Addresses from earlier versions show the same list; an unknown project, type, sort or order is refused with `400`. `joedocs archive list` and `GET /admin/v1/archive` are unchanged.
+- **The Account page is cards in two tabs** (JD-97): a summary of who is signed in, the authenticator and when the session ends, then **Project Sets** (`/admin/account`) and **Security** (`/admin/account?tab=security`), each a grid of cards. Security holds the password, authenticator and devices cards; the password form now opens in a dialog from its card. A password change or a revoked device returns to the Security tab.
 - **Dependencies:** `pin-project-lite` 0.2.19, used through `tokio`, `axum` and `rmcp`. Its author yanked 0.2.16 to 0.2.18 on 2026-12-02, when 0.2.19 fixed the macro accepting code that pin-project rejects, so `cargo deny check advisories` failed on 0.2.17. Nothing in JoeDocs uses the macro directly.
 
 ### Fixed
 
+- **The username menu closes when you click elsewhere** (JD-98). It was a `<details>` that stayed open until its button was clicked again; it is now a popover, as the Actions menus are: it closes on a click outside it, on Escape and once you choose an item, gives focus back to its button, and its items are reached with the arrow keys. At 390 px it opens as a sheet at the foot of the window.
 - **The idea architect takes in every critique round, once, as written** (JD-93). A challenge round read each `critique/<lens>` file at the idea revision the critic read, from before the critique was written, so it got no critique or an earlier round. It now reads each round at the revision the critic wrote it: the latest round directly, a round a critic handed back at the revision the hand-back names, and earlier rounds not yet answered from the critique file's history. It checks which idea revision each round critiques; converting the idea to multi-file does not make a critique look older. Every later revision of an idea, not only a challenge round, also takes in critique rounds not yet answered, including ones you ran with `joedocs-idea-critic` on its own, without starting another critic. A finding about an older idea revision is checked against the current wording first. Each round taken in is listed under Critiques read in the idea. Reinstall the skills to pick this up.
 
 ## [0.6.2] - 2026-11-30
@@ -563,7 +575,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/joelee/joedocs-mcp/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/joelee/joedocs-mcp/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/joelee/joedocs-mcp/compare/v0.5.7...v0.6.0

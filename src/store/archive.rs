@@ -57,6 +57,38 @@ impl Store {
             .collect())
     }
 
+    /// Archived documents of the `projects` named, exactly (none lists
+    /// none), and of any of `doc_types` (none: every type), most recently
+    /// archived first, as [`Store::archived`] lists them (JD-100 REQ-16).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] for a type
+    /// that is not configured, and database errors.
+    pub fn archived_in(
+        &self,
+        projects: &[String],
+        doc_types: &[String],
+    ) -> Result<Vec<ArchivedInfo>, Error> {
+        for doc_type in doc_types {
+            check_member("type", doc_type, &self.settings.types)?;
+        }
+        for name in projects {
+            if db::find_project(&self.conn, name)?.is_none_or(|p| p.name != *name) {
+                return Err(Error::ProjectNotFound(name.clone()));
+            }
+        }
+        if projects.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .archived(None, None)?
+            .into_iter()
+            .filter(|a| projects.contains(&a.document.project))
+            .filter(|a| doc_types.is_empty() || doc_types.contains(&a.document.doc_type))
+            .collect())
+    }
+
     /// Brings an archived document back as it was before it was archived,
     /// at its old path or, if that is taken, with its ID appended.
     ///

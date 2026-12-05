@@ -106,6 +106,13 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.2 to 0.6.3
+
+- **Migration 10** runs on the first start, making the database version 10: it adds a `web_ui_config` column to the users table, which holds each signed-in user's project sets and which one is active. Nothing existing changes. **Take the backup in step 1 first:** going back to 0.6.2 means restoring it, because 0.6.2 refuses a version 10 database (`database schema version 10 is newer than this build supports (9)`), and changes made after the backup are lost ([going back](#4-going-back)).
+- **No change** to MCP, the command line, the configuration or the admin API.
+- **The web interface:** project sets, made on Your account's Project Sets tab and switched in the username menu, which is now a popover that closes on a click elsewhere; the Account page is two tabs of cards (`/admin/account` and `/admin/account?tab=security`), with the password form in a dialog. Search and Archive have Documents' filter parts, and an address naming an unknown project, type or status is refused with `400` on both (Search answered `404` for an unknown project); Archive's order is in its View menu and the address, so its column headers no longer sort it. Earlier Search and Archive addresses show the same results. The Board's and Documents' remembered views are kept per set; under All Projects you keep the ones from before.
+- **Reinstall the agent skills** from `docs/skills` (or update the plugin) to get the idea architect's fix for reading critique rounds (JD-93).
+
 ### 0.6.1 to 0.6.2
 
 - **No migration:** the database stays at version 9, and a project's own files (`AGENTS.md`, `ABOUT.md`) live in the vault and its history, so going back to 0.6.1 needs only the older binary (no backup restore). 0.6.1 does not know the files: its `joedocs check` lists them as unknown files and exits `1` while they are there, its `reindex` skips their commits, and nothing else changes. 0.6.2 uses them again when you upgrade.

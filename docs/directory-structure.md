@@ -82,12 +82,13 @@
 │   │   ├── projects.rs     Project queries
 │   │   ├── keys.rs         API key and grant queries
 │   │   ├── marks.rs        A user's marks on documents (stars)
+│   │   ├── settings.rs     A user's web interface settings (web_ui_config): per-path saves with their limits
 │   │   ├── admin.rs        Admin token and session queries
 │   │   ├── users.rs        User, device, user session and sign-in lock queries (by user ID)
 │   │   ├── documents.rs    Document, listing and revision queries
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
 │   │   ├── search.rs       Search index upkeep and the search query
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
@@ -111,7 +112,7 @@
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it), and vendor/ (htmx, Pele and their licences)
 │   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML (tests in markdown_tests.rs)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
-│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys, users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents
+│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys, users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
 │   │   ├── query.rs        Query grammar and FTS5 expressions
@@ -128,6 +129,7 @@
 │       ├── admin_tokens.rs Admin tokens, TOTP logins, lockout, sessions
 │       ├── principal.rs    Admin: who made an admin request (an admin token or a user)
 │       ├── marks.rs        A signed-in user's private marks on documents: stars (JD-84)
+│       ├── settings.rs     A signed-in user's project sets: read with defaults, the name and project rules (JD-100)
 │       ├── users.rs        User administration: create, list, disable, enable, unlock, resets, remove
 │       ├── sign_in.rs      User sign-in in phases, TOTP setup, devices, user sessions, the sign-in lock
 │       ├── throttle.rs     The sign-in lock of names that are no user's: in memory, by keyed hash, capped

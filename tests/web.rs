@@ -1876,7 +1876,9 @@ async fn search_shows_the_store_message_pages_and_answers_htmx_with_a_fragment()
         ),
         ("filters=%5B1%5D", "must be a JSON object"),
         ("filter=nokey", "KEY=VALUE"),
-        ("type=nope", "nope"),
+        // An unknown type is refused by the address check, as Documents
+        // refuses one (JD-100 REQ-14): see
+        // `search_refuses_unknown_projects_types_and_statuses`.
     ] {
         let page = server
             .get(&format!("/admin/search?{query}"), Some(&cookie))
@@ -1918,7 +1920,7 @@ async fn search_shows_the_store_message_pages_and_answers_htmx_with_a_fragment()
     assert_eq!(page_hits(&empty.body), Vec::<String>::new());
     for needle in [
         "hx-get=\"/admin/search\"",
-        "hx-trigger=\"input changed delay:300ms, submit\"",
+        "hx-trigger=\"input changed delay:300ms, change, submit\"",
         "hx-target=\"#results\"",
         "hx-push-url=\"true\"",
         "id=\"results\"",
@@ -4104,9 +4106,9 @@ async fn refused_searches_and_audit_filters_are_audited_with_their_code() -> Tes
         (
             "/admin/search?project=nope",
             None,
-            404,
-            "project nope does not exist",
-            "not_found",
+            400,
+            "names something it does not know (project: nope)",
+            "invalid_argument",
         ),
         (
             "/admin/audit?since=yesterday",
@@ -4142,7 +4144,6 @@ async fn refused_searches_and_audit_filters_are_audited_with_their_code() -> Tes
         &cookie,
         &[
             "admin:documents.search - invalid_argument",
-            "admin:documents.search - not_found",
             "admin:audit.list - invalid_argument",
         ],
     )
@@ -4647,7 +4648,9 @@ async fn the_account_page_changes_the_password_and_revokes_devices() -> TestResu
         .await?;
     assert_eq!(api.status, 200, "{}", api.body);
     server.clock.advance(30);
-    let page = server.get("/admin/account", Some(&cookie)).await?;
+    let page = server
+        .get("/admin/account?tab=security", Some(&cookie))
+        .await?;
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("laptop"), "{}", page.body);
     assert_eq!(html_problems(&page.body), Vec::<String>::new());
@@ -4695,8 +4698,12 @@ async fn the_account_page_changes_the_password_and_revokes_devices() -> TestResu
         )
         .await?;
     assert_eq!(changed.status, 303, "{}", changed.body);
+    assert_eq!(
+        changed.header("location"),
+        Some("/admin/account?tab=security&changed=1")
+    );
     let after = server
-        .get("/admin/account?changed=1", Some(&cookie))
+        .get("/admin/account?tab=security&changed=1", Some(&cookie))
         .await?;
     assert_eq!(after.status, 200, "this session stays signed in");
     assert!(
@@ -5240,19 +5247,20 @@ async fn tables_that_show_every_row_sort_in_the_browser_and_paged_ones_do_not() 
     assert_sortable(table_after(&keys, "<main")?, &["Grants", "Actions"]);
     let users = page("/admin/users").await?;
     assert_sortable(table_after(&users, "<main")?, &["Actions"]);
-    let account = page("/admin/account").await?;
+    let account = page("/admin/account?tab=security").await?;
     assert!(account.contains("laptop"), "{account}");
     assert_sortable(table_after(&account, "<main")?, &["Actions"]);
-    let archive = page("/admin/archive").await?;
-    assert_sortable(table_after(&archive, "id=\"results\"")?, &["Action"]);
     let overview = page("/admin/").await?;
     assert_sortable(table_after(&overview, "<main")?, &[]);
     // The Overview's recent activity stays newest first.
     let recent = overview.rfind("<table").ok_or("no second table")?;
     assert!(!overview[recent..].starts_with("<table data-sortable"));
+    // The Archive is ordered by its View menu, and the address holds the
+    // order (JD-100 REQ-16).
     for path in [
         "/admin/audit",
         "/admin/search",
+        "/admin/archive",
         "/admin/documents/JD-1/history",
     ] {
         let body = page(path).await?;
@@ -7469,101 +7477,62 @@ async fn the_board_works_when_plans_is_not_a_type() -> TestResult<()> {
 }
 
 #[tokio::test]
-async fn documents_search_and_archive_choose_a_project_with_the_picker() -> TestResult<()> {
+async fn archive_chooses_projects_with_the_picker() -> TestResult<()> {
+    // Search (JD-100 REQ-14) and Archive (REQ-16) take several projects:
+    // the one-choice picker Archive had is gone.
     let server = start_full(|_| {}, board_fixture).await?;
     let cookie = server.login().await?;
-    for (path, prefix, all) in [
-        ("/admin/search?project=beta", "s-project", true),
-        ("/admin/archive?project=beta", "ar-project", true),
-    ] {
-        let page = server.get(path, Some(&cookie)).await?;
-        assert_eq!(page.status, 200, "{path}");
-        let body = &page.body;
-        assert!(
-            body.contains("/filters.js\""),
-            "{path} loads the filter parts"
-        );
-        let page_tags = tags(body);
-        let form = page_tags
+    let path = "/admin/archive?project=beta";
+    let page = server.get(path, Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{path}");
+    let body = &page.body;
+    assert!(body.contains("/filters.js\""), "loads the filter parts");
+    let page_tags = tags(body);
+    let form = page_tags
+        .iter()
+        .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
+        .ok_or("no filter form")?;
+    assert!(form.get("hx-get").is_some(), "still refreshes its results");
+    let picker = page_tags
+        .iter()
+        .find(|t| t.get("data-filter-picker").is_some())
+        .ok_or("no picker")?;
+    assert_eq!(picker.get("data-filter-picker"), Some("project"));
+    assert!(
+        picker.get("data-picker-single").is_none(),
+        "several choices"
+    );
+    assert!(
+        !page_tags
             .iter()
-            .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
-            .ok_or("no filter form")?;
-        assert!(
-            form.get("hx-get").is_some(),
-            "{path} still refreshes its results"
-        );
-        let picker = page_tags
-            .iter()
-            .find(|t| t.get("data-filter-picker").is_some())
-            .ok_or("no picker")?;
-        assert_eq!(picker.get("data-filter-picker"), Some("project"), "{path}");
-        assert!(
-            picker.get("data-picker-single").is_some(),
-            "{path}: one choice"
-        );
-        assert!(
-            !page_tags
-                .iter()
-                .any(|t| t.name == "select" && t.get("name") == Some("project")),
-            "{path}: no project select"
-        );
-        // One radio button per choice, the current one checked, with the
-        // same `project` values the select had.
-        let radios: Vec<&Tag> = page_tags
-            .iter()
-            .filter(|t| t.name == "input" && t.get("name") == Some("project"))
-            .collect();
-        assert!(
-            radios.iter().all(|r| r.get("type") == Some("radio")),
-            "{path}"
-        );
-        let values: Vec<&str> = radios.iter().filter_map(|r| r.get("value")).collect();
-        let expected: &[&str] = if all {
-            &["", "alpha", "beta"]
-        } else {
-            &["alpha", "beta"]
-        };
-        assert_eq!(values, expected, "{path}");
-        let checked: Vec<&str> = radios
-            .iter()
-            .filter(|r| r.get("checked").is_some())
-            .filter_map(|r| r.get("value"))
-            .collect();
-        assert_eq!(checked, ["beta"], "{path}");
-        assert!(
-            radios
-                .iter()
-                .all(|r| r.get("id").is_some_and(|id| id.starts_with(prefix))),
-            "{path}"
-        );
-        let opener = page_tags
-            .iter()
-            .find(|t| t.get("data-picker-open").is_some())
-            .ok_or("no picker button")?;
-        assert_eq!(opener.get("aria-expanded"), Some("false"), "{path}");
-        assert!(body.contains("aria-label=\"Search "), "{path}");
-        // Many choices are no part of choosing one.
-        for many in ["data-picker-all", "data-picker-only", "data-picker-clear"] {
-            assert!(!body.contains(many), "{path}: {many}");
-        }
-        // The address is as before: choosing a project still sends
-        // `project`.
-        let chosen = server
-            .get(&path.replace("beta", "alpha"), Some(&cookie))
-            .await?;
-        assert_eq!(chosen.status, 200);
-        let chosen_tags = tags(&chosen.body);
-        let checked: Vec<&str> = chosen_tags
-            .iter()
-            .filter(|t| t.name == "input" && t.get("name") == Some("project"))
-            .filter(|r| r.get("checked").is_some())
-            .filter_map(|r| r.get("value"))
-            .collect();
-        assert_eq!(checked, ["alpha"], "{path}");
-    }
-    // "All projects" is the default where there is one.
-    let page = server.get("/admin/search", Some(&cookie)).await?;
-    assert!(page.body.contains("value=\"\" checked"), "all projects");
+            .any(|t| t.name == "select" && t.get("name") == Some("project")),
+        "no project select"
+    );
+    let boxes: Vec<&Tag> = page_tags
+        .iter()
+        .filter(|t| t.name == "input" && t.get("name") == Some("project"))
+        .collect();
+    assert!(boxes.iter().all(|r| r.get("type") == Some("checkbox")));
+    let values: Vec<&str> = boxes.iter().filter_map(|r| r.get("value")).collect();
+    assert_eq!(values, ["alpha", "beta"]);
+    let checked: Vec<&str> = boxes
+        .iter()
+        .filter(|r| r.get("checked").is_some())
+        .filter_map(|r| r.get("value"))
+        .collect();
+    assert_eq!(checked, ["beta"]);
+    // Choosing a project still sends `project`; none chosen is every
+    // project.
+    let chosen = server
+        .get("/admin/archive?project=alpha", Some(&cookie))
+        .await?;
+    assert_eq!(chosen.status, 200);
+    let bare = server.get("/admin/archive", Some(&cookie)).await?;
+    let none_checked = tags(&bare.body)
+        .iter()
+        .filter(|t| t.name == "input" && t.get("name") == Some("project"))
+        .all(|t| t.get("checked").is_none());
+    assert!(none_checked, "all projects");
     server.stop().await
 }
 
@@ -8227,7 +8196,7 @@ async fn the_documents_page_filters_to_the_users_stars() -> TestResult<()> {
     assert!(
         paged
             .body
-            .contains("href=\"/admin/documents?starred=1&#38;start=2&#38;limit=1\""),
+            .contains("href=\"/admin/documents?starred=1&#38;start=2&#38;limit=1&#38;set=all\""),
         "{}",
         paged.body
     );
@@ -8394,7 +8363,7 @@ async fn the_board_filters_to_the_users_stars() -> TestResult<()> {
     // fetches; with Only needing attention too, only cards that are both.
     for address in [
         "/admin/board?starred=1",
-        "/admin/board?starred=1&fragment=1",
+        "/admin/board?starred=1&fragment=1&set=all",
     ] {
         let only = server.get(address, Some(&alice)).await?;
         assert_eq!(only.status, 200, "{address}: {}", only.body);
@@ -9284,7 +9253,7 @@ async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() ->
     let (server, alice_initial, _) = start_with_two_users_on(project_two_users).await?;
     let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     let diff = "href=\"/admin/projects/joedocs/diff?file=AGENTS&#38;from=0&#38;to=1\"";
-    for path in ["/admin/board", "/admin/board?fragment=1", "/admin/"] {
+    for path in ["/admin/board", "/admin/board?fragment=1&set=all", "/admin/"] {
         let page = server.get(path, Some(&alice)).await?;
         assert_eq!(page.status, 200, "{path}: {}", page.body);
         let notices = agents_notices(&page.body);
@@ -9301,7 +9270,9 @@ async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() ->
         assert!(!notices[0].contains("<form"), "{path}: {}", notices[0]);
     }
     // The fragment is still the grid first, the notices after it.
-    let fragment = server.get("/admin/board?fragment=1", Some(&alice)).await?;
+    let fragment = server
+        .get("/admin/board?fragment=1&set=all", Some(&alice))
+        .await?;
     assert!(
         fragment
             .body
@@ -9375,6 +9346,2079 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 14, "every dialog is checked");
+    assert_eq!(dialogs, 17, "every dialog is checked");
     Ok(())
+}
+
+// --- Project sets (JD-100) ----------------------------------------------------
+
+/// A project set to make for `alice` before the server starts: its name
+/// and projects.
+type SetSpec = (&'static str, &'static [&'static str]);
+
+/// The web fixture's documents (projects `joedocs` and `notes`), and the
+/// user `alice` with `sets`, the one named `active` active; returns her
+/// one-time password.
+async fn start_with_sets(
+    sets: &'static [SetSpec],
+    active: Option<&'static str>,
+) -> TestResult<(Server, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            fixture(store)?;
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            let user = store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
+            for (name, projects) in sets {
+                let projects: Vec<String> = projects.iter().map(|p| (*p).to_owned()).collect();
+                let id = store.create_project_set(
+                    &user.row.id,
+                    name,
+                    &projects,
+                    &joedocs::auth::OsRandom,
+                )?;
+                if active == Some(*name) {
+                    store.set_active_project_set(&user.row.id, Some(&id))?;
+                }
+            }
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    Ok((server, password))
+}
+
+/// The username menu of `body`: the popover's markup.
+fn session_menu(body: &str) -> &str {
+    let start = body.find("id=\"session-menu\"").unwrap_or(body.len());
+    let end = body[start..]
+        .find("</div>")
+        .map_or(body.len(), |e| start + e);
+    &body[start..end]
+}
+
+/// The set choices in the username menu: `(value, name, checked)`.
+fn set_choices(body: &str) -> Vec<(String, String, bool)> {
+    let menu = session_menu(body);
+    let mut out = Vec::new();
+    for (at, _) in menu.match_indices("role=\"menuitemradio\"") {
+        let open = menu[..at].rfind('<').unwrap_or(0);
+        let close = menu[at..].find('>').map_or(menu.len(), |e| at + e);
+        let tag = &tags(&menu[open..=close.min(menu.len() - 1)])[0];
+        let text_end = menu[close..].find('<').map_or(menu.len(), |e| close + e);
+        out.push((
+            tag.get("value").unwrap_or("").to_owned(),
+            menu[close + 1..text_end].to_owned(),
+            tag.get("aria-checked") == Some("true"),
+        ));
+    }
+    out
+}
+
+/// The username button of `body`.
+fn session_button(body: &str) -> Option<Tag> {
+    tags(body)
+        .into_iter()
+        .find(|t| t.get("popovertarget") == Some("session-menu"))
+}
+
+#[tokio::test]
+async fn the_username_menu_is_a_popover_that_switches_project_sets() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"]), ("Home", &["notes"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    // JD-98: a popover, not a <details> that stays open.
+    assert!(
+        !page.body.contains("class=\"session-menu\""),
+        "{}",
+        page.body
+    );
+    let button = session_button(&page.body).ok_or("no username button")?;
+    assert_eq!(button.name, "button");
+    assert_eq!(button.get("aria-haspopup"), Some("menu"));
+    assert_eq!(button.get("aria-label"), Some("alice, project set Work"));
+    assert!(
+        page.body
+            .contains("<span class=\"session-set\">· Work</span>")
+    );
+    let menu = session_menu(&page.body);
+    assert!(
+        menu.contains(" popover") && menu.contains("role=\"menu\""),
+        "{menu}"
+    );
+    assert!(menu.contains("data-menu"), "{menu}");
+    let order = [
+        "Signed in as",
+        "Session ends",
+        "Your account",
+        "Project set",
+        "Sign out",
+    ]
+    .map(|text| menu.find(text));
+    assert!(order.iter().all(Option::is_some), "{order:?} in {menu}");
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?} in {menu}");
+    assert!(
+        menu.contains("action=\"/admin/account/project-set\""),
+        "{menu}"
+    );
+    assert!(menu.contains("name=\"back\" value=\"/admin/\""), "{menu}");
+    let choices = set_choices(&page.body);
+    let names: Vec<(&str, bool)> = choices.iter().map(|(_, n, c)| (n.as_str(), *c)).collect();
+    assert_eq!(
+        names,
+        [("All Projects", false), ("Home", false), ("Work", true)]
+    );
+    assert_eq!(choices[0].0, "all");
+    let home = choices[1].0.clone();
+
+    // Switching saves, returns to the page's own path without its query,
+    // and writes no audit row.
+    let audited = server.audit()?.len();
+    let switched = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", &home), ("back", "/admin/documents?project=notes")],
+        )
+        .await?;
+    assert_eq!(switched.status, 303, "{}", switched.body);
+    assert_eq!(switched.header("location"), Some("/admin/documents"));
+    assert_eq!(server.audit()?.len(), audited);
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    let checked: Vec<String> = set_choices(&page.body)
+        .into_iter()
+        .filter(|(_, _, c)| *c)
+        .map(|(_, n, _)| n)
+        .collect();
+    assert_eq!(checked, ["Home"]);
+    assert!(
+        page.body
+            .contains("name=\"back\" value=\"/admin/documents\"")
+    );
+
+    // All Projects: the button says so, for a user with sets.
+    let all = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/board")],
+        )
+        .await?;
+    assert_eq!(all.header("location"), Some("/admin/board"));
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(
+        session_button(&page.body)
+            .ok_or("no button")?
+            .get("aria-label"),
+        Some("alice, project set All Projects")
+    );
+    assert!(
+        page.body
+            .contains("<span class=\"session-set\">· All Projects</span>")
+    );
+
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_project_set_switch_returns_only_to_admin_pages() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    // A return path outside /admin/ goes to /admin/.
+    for back in [
+        "https://example.net/",
+        "//example.net/admin/",
+        "/elsewhere",
+        "",
+    ] {
+        let reply = server
+            .post_form(
+                "/admin/account/project-set",
+                &cookie,
+                Some(&csrf),
+                &[("set", "all"), ("back", back)],
+            )
+            .await?;
+        assert_eq!(reply.header("location"), Some("/admin/"), "{back}");
+    }
+
+    // A set that is not hers is refused, and audited.
+    let refused = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "s000000000000"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let last = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (last.0.as_str(), last.2.as_str()),
+        ("admin:me.project_set", "invalid_argument")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn without_sets_the_username_menu_has_no_switch() -> TestResult<()> {
+    let (server, initial) = start_with_sets(&[], None).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let button = session_button(&page.body).ok_or("no username button")?;
+    assert_eq!(button.get("aria-label"), None);
+    assert!(!page.body.contains("session-set"), "{}", page.body);
+    assert!(!page.body.contains("menuitemradio"), "{}", page.body);
+    assert!(!session_menu(&page.body).contains("Project set"));
+
+    // An admin token's session: no sets, no name, and the route refuses it.
+    let admin = server.login().await?;
+    let page = server.get("/admin/", Some(&admin)).await?;
+    assert!(session_button(&page.body).is_some(), "{}", page.body);
+    assert!(!page.body.contains("menuitemradio"), "{}", page.body);
+    assert!(!page.body.contains("session-set"), "{}", page.body);
+    let csrf = server.csrf(&admin).await?;
+    let refused = server
+        .post_form(
+            "/admin/account/project-set",
+            &admin,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let last = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (last.0.as_str(), last.2.as_str()),
+        ("admin:me.project_set", "user_required")
+    );
+    server.stop().await
+}
+
+/// Whether `body` has a card (`<section class="card">`) headed `heading`,
+/// labelled by its `<h2>`.
+fn has_card(body: &str, heading: &str) -> bool {
+    let all = tags(body);
+    all.iter().any(|t| {
+        t.name == "section"
+            && t.get("class")
+                .is_some_and(|c| c.split(' ').any(|c| c == "card"))
+            && t.get("aria-labelledby")
+                .is_some_and(|id| body.contains(&format!("<h2 id=\"{id}\">{heading}</h2>")))
+    })
+}
+
+#[tokio::test]
+async fn the_account_page_is_cards_in_two_tabs() -> TestResult<()> {
+    let (server, initial) = start_with_sets(&[], None).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let sets = server.get("/admin/account", Some(&cookie)).await?;
+    assert_eq!(sets.status, 200, "{}", sets.body);
+    assert_eq!(html_problems(&sets.body), Vec::<String>::new());
+    assert!(
+        sets.body.contains("<dl class=\"facts account-summary\">"),
+        "{}",
+        sets.body
+    );
+    for fact in ["Signed in as", "Authenticator", "Session ends"] {
+        assert!(sets.body.contains(&format!("<dt>{fact}</dt>")), "{fact}");
+    }
+    let tabs: Vec<(String, bool)> =
+        tags(&sets.body[sets.body.find("aria-label=\"Account\"").ok_or("no tabs")?..])
+            .into_iter()
+            .take_while(|t| t.name != "div")
+            .filter(|t| t.name == "a")
+            .map(|t| {
+                (
+                    t.get("href").unwrap_or("").to_owned(),
+                    t.get("aria-current") == Some("page"),
+                )
+            })
+            .collect();
+    assert_eq!(
+        tabs,
+        [
+            ("/admin/account".to_owned(), true),
+            ("/admin/account?tab=security".to_owned(), false),
+        ]
+    );
+    assert!(has_card(&sets.body, "Project sets"), "{}", sets.body);
+    assert!(sets.body.contains("What a set protects"));
+    assert!(
+        !has_card(&sets.body, "Password"),
+        "only the open tab's cards"
+    );
+
+    let security = server
+        .get("/admin/account?tab=security", Some(&cookie))
+        .await?;
+    assert_eq!(html_problems(&security.body), Vec::<String>::new());
+    assert!(
+        security
+            .body
+            .contains("href=\"/admin/account?tab=security\" aria-current=\"page\"")
+    );
+    for card in ["Password", "Authenticator", "Devices"] {
+        assert!(has_card(&security.body, card), "{card}: {}", security.body);
+    }
+    assert!(!has_card(&security.body, "Project sets"));
+    // The password form is in a modal dialog, opened by its button.
+    let dialog = security
+        .body
+        .find("<dialog id=\"password-dialog\"")
+        .ok_or("no dialog")?;
+    let form = security
+        .body
+        .find("action=\"/admin/account/password\"")
+        .ok_or("no form")?;
+    assert!(dialog < form, "the form is inside the dialog");
+    assert!(
+        security
+            .body
+            .contains("commandfor=\"password-dialog\" command=\"show-modal\"")
+    );
+    // Any other tab value is the Project Sets tab.
+    let other = server.get("/admin/account?tab=nope", Some(&cookie)).await?;
+    assert!(has_card(&other.body, "Project sets"));
+
+    server.stop().await
+}
+
+#[tokio::test]
+async fn account_security_actions_return_to_the_security_tab() -> TestResult<()> {
+    let (server, initial) = start_with_sets(&[], None).await?;
+    let (cookie, csrf, secret) = signed_in_user(&server, &initial).await?;
+    // A revoked device returns to the Security tab with its notice.
+    let body = serde_json::json!({
+        "user": "alice", "password": USER_PASSWORD, "code": code_for(&server, &secret), "device": "laptop"
+    })
+    .to_string();
+    let api = server
+        .send(
+            "POST",
+            "/admin/v1/auth/login",
+            "content-type: application/json\r\n",
+            &body,
+        )
+        .await?;
+    assert_eq!(api.status, 200, "{}", api.body);
+    server.clock.advance(30);
+    let revoked = server
+        .post_form(
+            "/admin/account/devices/laptop/revoke",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(revoked.status, 303, "{}", revoked.body);
+    let back = revoked.header("location").ok_or("no location")?;
+    assert_eq!(back, "/admin/account?tab=security&revoked=laptop");
+    let after = server.get(back, Some(&cookie)).await?;
+    assert!(has_card(&after.body, "Devices"));
+    assert!(
+        after.body.contains("Revoked the device laptop"),
+        "{}",
+        after.body
+    );
+
+    // A refused change comes back on the Security tab with its dialog open.
+    let refused = server
+        .post_form(
+            "/admin/account/password",
+            &cookie,
+            Some(&csrf),
+            &[
+                ("password", USER_PASSWORD),
+                ("code", &code_for(&server, &secret)),
+                ("new_password", "a fresh passphrase here"),
+                ("new_password_again", "a different one"),
+            ],
+        )
+        .await?;
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused.body.contains(
+            "<dialog id=\"password-dialog\" aria-labelledby=\"password-dialog-heading\" open>"
+        ),
+        "{}",
+        refused.body
+    );
+    assert!(has_card(&refused.body, "Devices"));
+    server.stop().await
+}
+
+/// The Project sets table's rows, each as its text with the tags taken
+/// out and the spaces collapsed.
+fn set_rows(body: &str) -> TestResult<Vec<String>> {
+    let start = body.find("<tbody data-sets>").ok_or("no sets table")?;
+    let table = &body[start..];
+    let table = &table[..table.find("</tbody>").ok_or("no end")?];
+    Ok(table
+        .split("<tr")
+        .skip(1)
+        .map(|row| {
+            let mut text = String::new();
+            let mut in_tag = true;
+            for c in row.chars() {
+                match c {
+                    '<' => in_tag = true,
+                    '>' => {
+                        in_tag = false;
+                        text.push(' ');
+                    }
+                    c if !in_tag => text.push(c),
+                    _ => {}
+                }
+            }
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .collect())
+}
+
+/// The IDs of the sets whose editor forms the page has, in order.
+fn set_ids(body: &str) -> Vec<String> {
+    body.split("action=\"/admin/account/sets/")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|id| !id.ends_with("/delete"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_project_sets_card_lists_the_sets_and_their_editors() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/account", Some(&cookie)).await?;
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    assert_eq!(
+        set_rows(&page.body)?,
+        [
+            "All Projects built in 2 Not active Cannot be changed",
+            "Work joedocs 1 Active Edit Delete",
+        ]
+    );
+    assert!(page.body.contains("In no set: notes."), "{}", page.body);
+    // The editors: a new one and one per set, the name's hint tied to it.
+    assert!(page.body.contains("<dialog id=\"set-new\""));
+    assert!(page.body.contains("id=\"set-name-new\" name=\"name\""));
+    assert!(page.body.contains("aria-describedby=\"set-name-new-hint\""));
+    assert!(page.body.contains("id=\"set-name-new-hint\""));
+    assert!(
+        page.body
+            .contains("commandfor=\"set-new\" command=\"show-modal\"")
+    );
+    assert_eq!(set_ids(&page.body).len(), 1);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn project_sets_are_made_edited_and_deleted() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/account", Some(&cookie)).await?;
+    let work = set_ids(&page.body)[0].clone();
+
+    // New set.
+    let made = server
+        .post_form(
+            "/admin/account/sets",
+            &cookie,
+            Some(&csrf),
+            &[("name", " Notes only "), ("project", "notes")],
+        )
+        .await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let back = made.header("location").ok_or("no location")?.to_owned();
+    assert!(back.starts_with("/admin/account?"), "{back}");
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body
+            .contains("<p class=\"notice ok\" role=\"status\">Saved the new set Notes only."),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        set_rows(&page.body)?,
+        [
+            "All Projects built in 2 Not active Cannot be changed",
+            "Notes only notes 1 Not active Edit Delete",
+            "Work joedocs 1 Active Edit Delete",
+        ]
+    );
+    assert!(page.body.contains("Every project is in at least one set."));
+
+    // Edit: a new name and both projects.
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{work}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Everything"),
+                ("project", "notes"),
+                ("project", "joedocs"),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    let back = edited.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body.contains("Saved the set Everything."),
+        "{}",
+        page.body
+    );
+    assert!(
+        set_rows(&page.body)?
+            .contains(&"Everything joedocs, notes 2 Active Edit Delete".to_owned()),
+        "{:?}",
+        set_rows(&page.body)
+    );
+    // The button shows the new name.
+    let button = session_button(&page.body).ok_or("no button")?;
+    assert_eq!(
+        button.get("aria-label"),
+        Some("alice, project set Everything")
+    );
+
+    // Delete the active set: All Projects is active again.
+    let deleted = server
+        .post_form(
+            &format!("/admin/account/sets/{work}/delete"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(deleted.status, 303, "{}", deleted.body);
+    let back = deleted.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body
+            .contains("Deleted the set Everything. Pages show every project again."),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        set_rows(&page.body)?,
+        [
+            "All Projects built in 2 Active Cannot be changed",
+            "Notes only notes 1 Not active Edit Delete",
+        ]
+    );
+    // Saves are not audited.
+    let audit = server.audit()?;
+    assert!(
+        !audit.iter().any(|(t, _, _)| t.starts_with("admin:me.sets")),
+        "{audit:?}"
+    );
+    server.stop().await
+}
+
+/// A refused set save: the path, the form, the status and words of the
+/// message.
+type RefusedSave = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    u16,
+    &'static str,
+);
+
+#[tokio::test]
+async fn a_refused_project_set_save_changes_nothing_and_says_why() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, None).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let before = server.get("/admin/account", Some(&cookie)).await?;
+    let rows = set_rows(&before.body)?;
+    let work = set_ids(&before.body)[0].clone();
+    let cases: &[RefusedSave] = &[
+        (
+            "/admin/account/sets",
+            &[("name", "all projects")],
+            400,
+            "is built in",
+        ),
+        (
+            "/admin/account/sets",
+            &[("name", "WORK")],
+            409,
+            "a project set named",
+        ),
+        (
+            "/admin/account/sets",
+            &[("name", "")],
+            400,
+            "give the set a name",
+        ),
+        (
+            "/admin/account/sets",
+            &[("name", "Lost"), ("project", "nowhere")],
+            404,
+            "nowhere",
+        ),
+        (
+            "/admin/account/sets/s0123456789ab",
+            &[("name", "Other")],
+            400,
+            "no such project set",
+        ),
+        (
+            "/admin/account/sets/s0123456789ab/delete",
+            &[],
+            400,
+            "no such project set",
+        ),
+    ];
+    for (path, form, status, message) in cases {
+        let refused = server.post_form(path, &cookie, Some(&csrf), form).await?;
+        assert_eq!(refused.status, *status, "{path} {form:?}: {}", refused.body);
+        assert!(refused.body.contains(message), "{path}: {}", refused.body);
+        let after = server.get("/admin/account", Some(&cookie)).await?;
+        assert_eq!(
+            set_rows(&after.body)?,
+            rows,
+            "{path} {form:?} changed nothing"
+        );
+    }
+    // A refused editor comes back open, with the values typed.
+    let refused = server
+        .post_form(
+            &format!("/admin/account/sets/{work}"),
+            &cookie,
+            Some(&csrf),
+            &[("name", "All Projects"), ("project", "notes")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400);
+    assert!(
+        refused
+            .body
+            .contains("aria-labelledby=\"set-edit-1-heading\" open>"),
+        "{}",
+        refused.body
+    );
+    assert!(refused.body.contains("value=\"All Projects\""));
+    assert!(
+        refused
+            .body
+            .contains("value=\"notes\" checked id=\"se1-project-notes\"")
+    );
+    assert!(
+        !refused
+            .body
+            .contains("value=\"joedocs\" checked id=\"se1-project-joedocs\"")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_twenty_first_set_is_refused_and_refusals_are_audited() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, None).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/account", Some(&cookie)).await?;
+    let work = set_ids(&page.body)[0].clone();
+    let renamed = server
+        .post_form(
+            &format!("/admin/account/sets/{work}"),
+            &cookie,
+            Some(&csrf),
+            &[("name", "All Projects")],
+        )
+        .await?;
+    assert_eq!(renamed.status, 400);
+    let gone = server
+        .post_form(
+            "/admin/account/sets/s0123456789ab/delete",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(gone.status, 400);
+    // The twenty-first set is refused.
+    for n in 2..=20 {
+        let made = server
+            .post_form(
+                "/admin/account/sets",
+                &cookie,
+                Some(&csrf),
+                &[("name", &format!("Set {n}"))],
+            )
+            .await?;
+        assert_eq!(made.status, 303, "set {n}: {}", made.body);
+    }
+    let too_many = server
+        .post_form(
+            "/admin/account/sets",
+            &cookie,
+            Some(&csrf),
+            &[("name", "One more")],
+        )
+        .await?;
+    assert_eq!(too_many.status, 400);
+    assert!(
+        too_many.body.contains("at most 20 project sets"),
+        "{}",
+        too_many.body
+    );
+    // Refusals are audited.
+    let audit = server.audit()?;
+    for tool in [
+        "admin:me.sets.create",
+        "admin:me.sets.update",
+        "admin:me.sets.delete",
+    ] {
+        assert!(
+            audit.iter().any(|(t, _, o)| t == tool && o != "ok"),
+            "{tool}: {audit:?}"
+        );
+        assert!(!audit.iter().any(|(t, _, o)| t == tool && o == "ok"));
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_has_no_project_sets() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    for path in [
+        "/admin/account/sets",
+        "/admin/account/sets/s0123456789ab",
+        "/admin/account/sets/s0123456789ab/delete",
+    ] {
+        let refused = server
+            .post_form(path, &cookie, Some(&csrf), &[("name", "Work")])
+            .await?;
+        assert_eq!(refused.status, 403, "{path}");
+        assert!(
+            refused.body.contains("user_required") || refused.body.contains("signed-in user"),
+            "{}",
+            refused.body
+        );
+    }
+    server.stop().await
+}
+
+// --- Leak tests: a project set's pages hold nothing from outside it -----------
+
+/// The leak tests' project inside the set, and its documents' titles.
+const IN_NAME: &str = "aa-inside";
+const IN_TITLE: &str = "Visible vole";
+/// The project outside the set: none of these may be in a reply.
+const OUT_NAME: &str = "zz-outside";
+const OUT_KEY: &str = "ZZO";
+const OUT_PROJECT_TITLE: &str = "Quokka holdings";
+const OUT_TITLE: &str = "Quarantined quokka";
+
+/// Two projects, `aa-inside` (`AAI`) and `zz-outside` (`ZZO`), each with a
+/// lit document (`-1`), a starred one (`-2`), a viewed one (`-3`), an
+/// archived one (`-4`) and an `AGENTS.md` change; the user `alice` with
+/// her stars and views on both, and the set "Inside" of `in_set`, active.
+/// Gives the server and alice's one-time password.
+async fn start_leak(in_set: &'static [&'static str]) -> TestResult<(Server, String)> {
+    start_leak_with(in_set, |_| Ok(())).await
+}
+
+/// As [`start_leak`], then `more` seeds the store further.
+async fn start_leak_with(
+    in_set: &'static [&'static str],
+    more: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            use joedocs::store::{Actor, NewDocument, ProjectFile, ProjectWrite};
+            let actor = Actor::new("laptop-key", "claude-code");
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            let user = store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
+            for (name, key, project_title, title) in [
+                (IN_NAME, "AAI", "Inside works", IN_TITLE),
+                (OUT_NAME, OUT_KEY, OUT_PROJECT_TITLE, OUT_TITLE),
+            ] {
+                store.add_project(name, key, Some(project_title))?;
+                for (n, what) in ["lit", "starred", "viewed", "archived"].iter().enumerate() {
+                    let mut front_matter = joedocs::document::front_matter::Fields::new();
+                    if n == 0 {
+                        front_matter.insert(
+                            "attention".to_owned(),
+                            serde_json::Value::String(format!("{title} needs you")),
+                        );
+                    }
+                    let made = store.create(
+                        &actor,
+                        NewDocument {
+                            project: name.into(),
+                            doc_type: Some("plans".into()),
+                            title: format!("{title} {what}"),
+                            content: format!("{title}: the {what} one.\n"),
+                            front_matter,
+                            ..NewDocument::default()
+                        },
+                    )?;
+                    match n {
+                        1 => {
+                            store.set_mark(
+                                &user.row.id,
+                                &made.id,
+                                joedocs::store::STARRED,
+                                true,
+                            )?;
+                        }
+                        2 => store.record_view(&user.row.id, &made.id)?,
+                        3 => {
+                            store.archive(&actor, &made.id, "done with it")?;
+                        }
+                        _ => {}
+                    }
+                }
+                store.write_project_file(
+                    &actor,
+                    &ProjectWrite {
+                        project: name,
+                        file: ProjectFile::Agents,
+                        content: &format!("# Rules for {title}\n"),
+                        expected_revision: 0,
+                        summary: None,
+                    },
+                )?;
+            }
+            let projects: Vec<String> = in_set.iter().map(|p| (*p).to_owned()).collect();
+            let id = store.create_project_set(
+                &user.row.id,
+                "Inside",
+                &projects,
+                &joedocs::auth::OsRandom,
+            )?;
+            store.set_active_project_set(&user.row.id, Some(&id))?;
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            more(store)
+        },
+    )
+    .await?;
+    let password = initial.lock().map_err(|_| "poisoned")?.clone();
+    Ok((server, password))
+}
+
+/// Fails when `body` names the project outside the set: its name, key (so
+/// any of its document IDs), title or a document title.
+fn assert_no_leak(body: &str, what: &str) -> TestResult<()> {
+    for word in [OUT_NAME, OUT_KEY, OUT_PROJECT_TITLE, OUT_TITLE] {
+        if body.contains(word) {
+            return Err(format!("{what} names {word:?}:\n{body}").into());
+        }
+    }
+    Ok(())
+}
+
+/// The set token a page carries (`data-project-set` on `<main>`).
+fn page_set(body: &str) -> TestResult<String> {
+    let at = body
+        .find("data-project-set=\"")
+        .ok_or("no data-project-set")?;
+    let rest = &body[at + "data-project-set=\"".len()..];
+    Ok(rest.split('"').next().ok_or("no end")?.to_owned())
+}
+
+#[tokio::test]
+async fn the_board_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // B1 to B6: the picker, rows, counts, cards (stars, attention), folded
+    // counts and AGENTS.md notices, in every grouping.
+    for path in [
+        "/admin/board",
+        "/admin/board?group=project",
+        "/admin/board?group=none&attention=1",
+        "/admin/board?group=project&collapse=aa-inside",
+        "/admin/board?starred=1",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_no_leak(&page.body, path)?;
+        assert!(page.body.contains(IN_NAME), "{path}: {}", page.body);
+    }
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert!(page.body.contains(&format!("{IN_TITLE} lit")));
+    assert!(page.body.contains("Rules for") || page.body.contains("AGENTS.md"));
+    // B7: the grid fragment, with the page's token.
+    let token = page_set(&page.body)?;
+    let grid = server
+        .get(
+            &format!("/admin/board?fragment=1&set={token}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(grid.status, 200);
+    assert_no_leak(&grid.body, "the grid fragment")?;
+    assert!(
+        grid.body.contains(&format!("{IN_TITLE} lit")),
+        "{}",
+        grid.body
+    );
+    // B8: the card preview; a document outside the set gets the neutral
+    // reply, not its content.
+    let inside = server
+        .get(
+            &format!("/admin/board/preview/AAI-1?set={token}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert!(inside.body.contains(IN_TITLE), "{}", inside.body);
+    let outside = server
+        .get(
+            &format!("/admin/board/preview/ZZO-1?set={token}"),
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(outside.status, 200);
+    assert_no_leak(&outside.body, "the outside preview")?;
+    assert!(
+        outside.body.contains("outside your project set"),
+        "{}",
+        outside.body
+    );
+    // B10: a project outside the set gets the neutral page; no project at
+    // all keeps the 400 page.
+    let neutral = server
+        .get("/admin/board?project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/board?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_boards_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let account = server.get("/admin/account", Some(&cookie)).await?;
+    let id = set_ids(&account.body)[0].clone();
+    let stale = |label: &'static str| {
+        let server = &server;
+        let cookie = cookie.clone();
+        let token = token.clone();
+        async move {
+            for path in [
+                format!("/admin/board?fragment=1&set={token}"),
+                format!("/admin/board/preview/AAI-1?set={token}"),
+            ] {
+                let reply = server.get(&path, Some(&cookie)).await?;
+                assert_eq!(reply.status, 200, "{label} {path}");
+                assert!(
+                    reply.body.contains("data-set-changed"),
+                    "{label} {path}: {}",
+                    reply.body
+                );
+                assert!(!reply.body.contains(IN_TITLE), "{label}: no content");
+                assert_no_leak(&reply.body, label)?;
+            }
+            TestResult::Ok(())
+        }
+    };
+    // No key from a signed-in user's page is a change too.
+    let bare = server.get("/admin/board?fragment=1", Some(&cookie)).await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    // A different set: switched to All Projects (then back).
+    let switch = |set: String| {
+        let server = &server;
+        let cookie = cookie.clone();
+        let csrf = csrf.clone();
+        async move {
+            let to = server
+                .post_form(
+                    "/admin/account/project-set",
+                    &cookie,
+                    Some(&csrf),
+                    &[("set", &set), ("back", "/admin/board")],
+                )
+                .await?;
+            assert_eq!(to.status, 303);
+            TestResult::Ok(())
+        }
+    };
+    switch("all".to_owned()).await?;
+    stale("switched").await?;
+    switch(id.clone()).await?;
+    // The same set with other projects.
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{id}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Inside"),
+                ("project", IN_NAME),
+                ("project", OUT_NAME),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303);
+    stale("changed").await?;
+    // The set deleted.
+    let deleted = server
+        .post_form(
+            &format!("/admin/account/sets/{id}/delete"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(deleted.status, 303);
+    stale("deleted").await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_empty_set_shows_an_empty_board_and_overview_and_says_why() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Board")?;
+    assert!(!page.body.contains(IN_TITLE));
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    // The Overview likewise.
+    let overview = server.get("/admin/", Some(&cookie)).await?;
+    assert_no_leak(&overview.body, "the empty Overview")?;
+    assert!(!overview.body.contains(IN_NAME), "{}", overview.body);
+    assert!(overview.body.contains("This set has no projects."));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn without_a_set_the_board_shows_every_project() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/board")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert!(page.body.contains(OUT_TITLE) && page.body.contains(IN_TITLE));
+    assert_eq!(page_set(&page.body)?, "all");
+    // An admin token's session: every project, no token, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/board", Some(&admin)).await?;
+    assert!(page.body.contains(OUT_TITLE) && page.body.contains(IN_TITLE));
+    assert!(!page.body.contains("data-project-set"));
+    let refused = server
+        .get("/admin/board?fragment=1&set=all", Some(&admin))
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+/// [`start_leak`] with more: six lit documents outside the set, and a
+/// further one inside it (two inside in all).
+async fn start_overview_leak() -> TestResult<(Server, String)> {
+    start_leak_with(&[IN_NAME], |store| {
+        use joedocs::store::{Actor, NewDocument};
+        let actor = Actor::new("laptop-key", "claude-code");
+        for (project, title, count) in [(OUT_NAME, OUT_TITLE, 6), (IN_NAME, IN_TITLE, 1)] {
+            for n in 0..count {
+                let mut front_matter = joedocs::document::front_matter::Fields::new();
+                front_matter.insert(
+                    "attention".to_owned(),
+                    serde_json::Value::String(format!("{title} more {n}")),
+                );
+                store.create(
+                    &actor,
+                    NewDocument {
+                        project: project.into(),
+                        doc_type: Some("plans".into()),
+                        title: format!("{title} extra {n}"),
+                        content: "More.\n".into(),
+                        front_matter,
+                        ..NewDocument::default()
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The rows of the Overview panel `class` (`ov-attention`, `ov-starred`,
+/// `ov-viewed`): each row's document ID.
+fn panel_ids(body: &str, class: &str) -> Vec<String> {
+    let Some(at) = body.find(&format!("class=\"ov-panel {class}\"")) else {
+        return Vec::new();
+    };
+    let rest = &body[at..];
+    let end = rest.find("</section>").unwrap_or(rest.len());
+    rest[..end]
+        .split("<code>")
+        .skip(1)
+        .filter_map(|part| part.split("</code>").next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_overview_leak().await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    // O1 to O9: nothing names the project outside the set.
+    assert_no_leak(&page.body, "the Overview")?;
+    // O1: the inside project's AGENTS.md notice only.
+    assert!(
+        page.body.contains("href=\"/admin/projects/aa-inside\""),
+        "{}",
+        page.body
+    );
+    // O2, O3: two lit inside, so two rows and no "View more…" though six
+    // more are lit outside.
+    assert_eq!(panel_ids(&page.body, "ov-attention"), ["AAI-1", "AAI-5"]);
+    assert!(
+        !page.body.contains("/admin/board?attention=1"),
+        "{}",
+        page.body
+    );
+    // O4, O5: the star inside, though the one outside is as new.
+    assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2"]);
+    assert!(!page.body.contains("/admin/documents?starred=1\">View more"));
+    // O6: the view inside only.
+    assert_eq!(panel_ids(&page.body, "ov-viewed"), ["AAI-3"]);
+    // O7: the Projects table.
+    assert!(page.body.contains("/admin/archive?project=aa-inside"));
+    // O8: no Recent activity; O9: the hash, not the last change.
+    assert!(!page.body.contains("Recent activity"), "{}", page.body);
+    assert!(!page.body.contains("Last change"), "{}", page.body);
+    assert!(page.body.contains("class=\"hash\""));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_overview_under_all_projects_is_as_before() -> TestResult<()> {
+    let (server, initial) = start_overview_leak().await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    for word in [OUT_NAME, OUT_TITLE, "Recent activity", "Last change"] {
+        assert!(page.body.contains(word), "{word}: {}", page.body);
+    }
+    assert_eq!(panel_ids(&page.body, "ov-attention").len(), 5);
+    assert!(page.body.contains("/admin/board?attention=1"));
+    assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2", "ZZO-2"]);
+    assert_eq!(panel_ids(&page.body, "ov-viewed"), ["AAI-3", "ZZO-3"]);
+    // An admin token's session sees every project too.
+    let admin = server.login().await?;
+    let page = server.get("/admin/", Some(&admin)).await?;
+    assert!(page.body.contains(OUT_NAME) && page.body.contains("Recent activity"));
+    server.stop().await
+}
+
+/// The Documents rows' IDs (`<code>` in the results' table body).
+fn document_rows(body: &str) -> Vec<String> {
+    let Some(at) = body.find("<tbody") else {
+        return Vec::new();
+    };
+    let rest = &body[at..];
+    let end = rest.find("</tbody>").unwrap_or(rest.len());
+    rest[..end]
+        .split("<code>")
+        .skip(1)
+        .filter_map(|part| part.split("</code>").next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn documents_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // D1 to D4: the picker, the count, paging and rows, in each order.
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "Documents")?;
+    let mut rows = document_rows(&page.body);
+    rows.sort();
+    assert_eq!(rows, ["AAI-1", "AAI-2", "AAI-3"], "{}", page.body);
+    assert!(
+        page.body.contains("3 live documents match"),
+        "{}",
+        page.body
+    );
+    let token = page_set(&page.body)?;
+    // The filter form carries the token; the header links too.
+    assert!(page.body.contains(&format!(
+        "<input type=\"hidden\" name=\"set\" value=\"{token}\">"
+    )));
+    assert!(
+        page.body.contains(&format!(
+            "href=\"/admin/documents?sort=title&#38;set={token}\""
+        )),
+        "{}",
+        page.body
+    );
+    // D2: the one project in view.
+    let one = server
+        .get("/admin/documents?project=aa-inside", Some(&cookie))
+        .await?;
+    assert!(
+        one.body.contains("Inside works <code>AAI</code>, 3 live"),
+        "{}",
+        one.body
+    );
+    // D5: the fragment, with the page's token, and only starred.
+    for (path, want) in [
+        (
+            format!("/admin/documents?set={token}"),
+            vec!["AAI-1", "AAI-2", "AAI-3"],
+        ),
+        (
+            format!("/admin/documents?starred=1&set={token}"),
+            vec!["AAI-2"],
+        ),
+        (
+            format!("/admin/documents?sort=title&dir=desc&set={token}"),
+            vec!["AAI-3", "AAI-2", "AAI-1"],
+        ),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}");
+        assert_no_leak(&reply.body, &path)?;
+        let mut rows = document_rows(&reply.body);
+        let mut want: Vec<String> = want.into_iter().map(str::to_owned).collect();
+        if !path.contains("sort=") {
+            rows.sort();
+            want.sort();
+        }
+        assert_eq!(rows, want, "{path}: {}", reply.body);
+    }
+    // The neutral page, and the 400 page for no project at all.
+    let neutral = server
+        .get("/admin/documents?project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/documents?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn documents_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    // No key from a signed-in user's page is a change.
+    let bare = server
+        .send("GET", "/admin/documents", &htmx(&cookie), "")
+        .await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/documents")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    for path in [
+        format!("/admin/documents?set={token}"),
+        format!("/admin/documents?project=zz-outside&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}");
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{path}: {}",
+            reply.body
+        );
+        assert!(!reply.body.contains(IN_TITLE) && !reply.body.contains(OUT_TITLE));
+    }
+    // Under All Projects, every project, as before.
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(document_rows(&page.body).len(), 6, "{}", page.body);
+    let all = server
+        .send("GET", "/admin/documents?set=all", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(document_rows(&all.body).len(), 6, "{}", all.body);
+    // An admin token's session: every project, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/documents", Some(&admin)).await?;
+    assert_eq!(document_rows(&page.body).len(), 6);
+    assert!(!page.body.contains("name=\"set\""));
+    let refused = server
+        .send("GET", "/admin/documents?set=all", &htmx(&admin), "")
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn documents_under_an_empty_set_lists_nothing_and_says_why() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Documents")?;
+    assert_eq!(document_rows(&page.body), Vec::<String>::new());
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    let token = page_set(&page.body)?;
+    let reply = server
+        .send(
+            "GET",
+            &format!("/admin/documents?starred=1&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(document_rows(&reply.body), Vec::<String>::new());
+    assert!(reply.body.contains("This set has no projects."));
+    server.stop().await
+}
+
+// --- JD-100 STEP-10: full filters on Search ---------------------------------------
+
+/// Three projects (`alpha`, `beta`, `gamma`), each with a `plans` document
+/// (`draft`) and a `notes` one (`approved`, `state: planned`), all holding
+/// the word "walrus".
+fn search_filters_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    let actor = Actor::new("laptop-key", "claude-code");
+    for (name, key) in [("alpha", "AL"), ("beta", "BE"), ("gamma", "GA")] {
+        store.add_project(name, key, None)?;
+        for (doc_type, status) in [("plans", "draft"), ("notes", "approved")] {
+            let mut front_matter = joedocs::document::front_matter::Fields::new();
+            front_matter.insert(
+                "state".to_owned(),
+                serde_json::Value::String("planned".to_owned()),
+            );
+            store.create(
+                &actor,
+                NewDocument {
+                    project: name.into(),
+                    doc_type: Some(doc_type.into()),
+                    status: Some(status.into()),
+                    title: format!("{name} {doc_type}"),
+                    content: "A walrus.\n".into(),
+                    front_matter,
+                    ..NewDocument::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// A page's hits, sorted.
+fn sorted_hits(body: &str) -> Vec<String> {
+    let mut hits = page_hits(body);
+    hits.sort();
+    hits
+}
+
+#[tokio::test]
+async fn search_filters_by_several_projects_types_and_statuses() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, want) in [
+        (
+            "/admin/search?q=walrus",
+            &["AL-1", "AL-2", "BE-1", "BE-2", "GA-1", "GA-2"][..],
+        ),
+        (
+            "/admin/search?q=walrus&project=alpha,beta",
+            &["AL-1", "AL-2", "BE-1", "BE-2"],
+        ),
+        // Repeated keys are read too.
+        (
+            "/admin/search?q=walrus&project=alpha&project=gamma",
+            &["AL-1", "AL-2", "GA-1", "GA-2"],
+        ),
+        (
+            "/admin/search?q=walrus&project=beta&type=plans,notes",
+            &["BE-1", "BE-2"],
+        ),
+        (
+            "/admin/search?q=walrus&type=notes",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+        (
+            "/admin/search?q=walrus&status=draft,approved&project=gamma",
+            &["GA-1", "GA-2"],
+        ),
+        (
+            "/admin/search?q=walrus&status=draft&project=alpha,gamma",
+            &["AL-1", "GA-1"],
+        ),
+        // Without words, filters alone.
+        (
+            "/admin/search?project=alpha,beta&type=plans",
+            &["AL-1", "BE-1"],
+        ),
+        (
+            "/admin/search?project=alpha&filter=state%3Dplanned",
+            &["AL-1", "AL-2"],
+        ),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_eq!(sorted_hits(&page.body), want, "{path}");
+    }
+    // The next page keeps the lists in the comma form.
+    let first = server
+        .get(
+            "/admin/search?q=walrus&project=alpha,beta&limit=1",
+            Some(&cookie),
+        )
+        .await?;
+    assert!(
+        first.body.contains(
+            "href=\"/admin/search?q=walrus&#38;project=alpha,beta&#38;start=2&#38;limit=1\""
+        ),
+        "{}",
+        first.body
+    );
+    // A status given twice is refused, as on the command line.
+    let twice = server
+        .get(
+            "/admin/search?status=draft,approved&filter=status%3Ddone",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(twice.status, 400, "{}", twice.body);
+    assert!(twice.body.contains("given twice"), "{}", twice.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_refuses_unknown_projects_types_and_statuses() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, named) in [
+        ("/admin/search?project=alpha,nope", "project: nope"),
+        ("/admin/search?q=walrus&type=wombats", "type: wombats"),
+        ("/admin/search?status=sleepy", "status: sleepy"),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        assert!(
+            page.body.contains("The Search page&#39;s address")
+                || page.body.contains("The Search page's address"),
+            "{path}: {}",
+            page.body
+        );
+        assert!(page.body.contains(named), "{path}: {}", page.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_has_the_filter_parts_and_chips() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    let page = server
+        .get(
+            "/admin/search?q=walrus&project=alpha,beta&type=notes&status=approved&filter=state%3Dplanned",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    let page_tags = tags(body);
+    let form = page_tags
+        .iter()
+        .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
+        .ok_or("no filter form")?;
+    // The comma form for the address, as Documents.
+    assert!(form.get("data-filter-address").is_some(), "{body}");
+    for group in ["project", "type", "status"] {
+        assert!(
+            body.contains(&format!("data-filter-group=\"{group}\"")),
+            "{group}: {body}"
+        );
+        let lit: Vec<&str> = page_tags
+            .iter()
+            .filter(|t| t.name == "input" && t.get("name") == Some(group))
+            .filter(|t| t.get("type") == Some("checkbox") && t.get("checked").is_some())
+            .filter_map(|t| t.get("value"))
+            .collect();
+        let want: &[&str] = match group {
+            "project" => &["alpha", "beta"],
+            "type" => &["notes"],
+            _ => &["approved"],
+        };
+        assert_eq!(lit, want, "{group}");
+    }
+    // No select or one-choice picker is left.
+    assert!(!page_tags.iter().any(|t| t.name == "select"));
+    assert!(!body.contains("data-picker-single"));
+    // The chips, with Clear all; the front matter filters are chips too.
+    for needle in [
+        "data-filter-chips",
+        "data-filter-clear",
+        "data-filter-count",
+    ] {
+        assert!(body.contains(needle), "{needle}");
+    }
+    let chipped: Vec<&str> = page_tags
+        .iter()
+        .filter(|t| t.get("data-filter-chip").is_some())
+        .filter_map(|t| t.get("name"))
+        .collect();
+    assert_eq!(chipped, ["filter", "filter", "filters"], "{body}");
+    // No View menu: Search sorts by relevance.
+    assert!(!body.contains("data-view-menu"));
+    server.stop().await
+}
+
+// --- JD-100 STEP-11: Search under a set ------------------------------------------
+
+#[tokio::test]
+async fn search_under_a_set_finds_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // S1 to S3: the picker, hits, count and paging; every document's body
+    // holds "one". The top bar's search box asks this same address.
+    let page = server
+        .get("/admin/search?q=one&limit=2", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "Search")?;
+    assert!(page.body.contains("1 to 2 of 3 matches"), "{}", page.body);
+    assert!(page.body.contains("value=\"aa-inside\""));
+    let token = page_set(&page.body)?;
+    assert!(page.body.contains(&format!(
+        "<input type=\"hidden\" name=\"set\" value=\"{token}\">"
+    )));
+    assert!(
+        page.body.contains(&format!(
+            "href=\"/admin/search?q=one&#38;start=3&#38;limit=2&#38;set={token}\""
+        )),
+        "{}",
+        page.body
+    );
+    // S4: the fragment, with the page's token; filters alone too.
+    for path in [
+        format!("/admin/search?q=one&set={token}"),
+        format!("/admin/search?type=plans&set={token}"),
+        format!("/admin/search?q=one&project=aa-inside&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        assert_no_leak(&reply.body, &path)?;
+        assert_eq!(
+            sorted_hits(&reply.body),
+            ["AAI-1", "AAI-2", "AAI-3"],
+            "{path}"
+        );
+    }
+    // The neutral page, and the 400 page for no project at all.
+    let neutral = server
+        .get("/admin/search?q=one&project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/search?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_under_a_set_keeps_the_exact_id_path() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // S5: a live document outside the set opens, as its own address does.
+    let full = server.get("/admin/search?q=ZZO-1", Some(&cookie)).await?;
+    assert_eq!(full.status, 303, "{}", full.body);
+    assert_eq!(full.header("location"), Some("/admin/documents/ZZO-1"));
+    // S6: typed into the live search, it is listed.
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let listed = server
+        .send(
+            "GET",
+            &format!("/admin/search?q=ZZO-1&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(listed.status, 200);
+    assert!(
+        listed
+            .body
+            .contains("class=\"id-match-link\" href=\"/admin/documents/ZZO-1\""),
+        "{}",
+        listed.body
+    );
+    // S7: an archived one is said to be archived.
+    let archived = server
+        .send(
+            "GET",
+            &format!("/admin/search?q=ZZO-4&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert!(archived.body.contains("ZZO-4"), "{}", archived.body);
+    assert!(
+        archived.body.contains("/admin/archive"),
+        "{}",
+        archived.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let bare = server
+        .send("GET", "/admin/search?q=one", &htmx(&cookie), "")
+        .await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/search")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    for path in [
+        format!("/admin/search?q=one&set={token}"),
+        format!("/admin/search?q=AAI-1&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}");
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{path}: {}",
+            reply.body
+        );
+        assert!(!reply.body.contains(IN_TITLE) && !reply.body.contains(OUT_TITLE));
+    }
+    // Under All Projects, every project, as before.
+    let all = server
+        .send("GET", "/admin/search?q=one&set=all", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(page_hits(&all.body).len(), 6, "{}", all.body);
+    // An admin token's session: every project, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/search?q=one", Some(&admin)).await?;
+    assert_eq!(page_hits(&page.body).len(), 6);
+    assert!(!page.body.contains("name=\"set\""));
+    let refused = server
+        .send("GET", "/admin/search?q=one&set=all", &htmx(&admin), "")
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_under_an_empty_set_finds_nothing() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search?q=one", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Search")?;
+    assert_eq!(page_hits(&page.body), Vec::<String>::new());
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+// --- JD-100 STEP-12: full filters on Archive --------------------------------------
+
+/// [`search_filters_fixture`] with every document archived, one minute
+/// apart, in the order made: AL-1, AL-2, BE-1, BE-2, GA-1, GA-2.
+fn archive_filters_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::Actor;
+    search_filters_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    for id in ["AL-1", "AL-2", "BE-1", "BE-2", "GA-1", "GA-2"] {
+        store.archive(&actor, id, "done with it")?;
+    }
+    Ok(())
+}
+
+/// The Archive's rows, in order.
+fn archive_rows(body: &str) -> Vec<String> {
+    body.split("data-archived=\"")
+        .skip(1)
+        .filter_map(|part| part.split('"').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn archive_filters_by_several_projects_and_types_and_sorts() -> TestResult<()> {
+    let server = start_full(|_| {}, archive_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, want) in [
+        (
+            "/admin/archive?project=alpha,beta",
+            &["AL-1", "AL-2", "BE-1", "BE-2"][..],
+        ),
+        (
+            "/admin/archive?project=alpha&project=gamma",
+            &["AL-1", "AL-2", "GA-1", "GA-2"],
+        ),
+        ("/admin/archive?type=notes", &["AL-2", "BE-2", "GA-2"]),
+        (
+            "/admin/archive?project=beta,gamma&type=plans,notes",
+            &["BE-1", "BE-2", "GA-1", "GA-2"],
+        ),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let mut rows = archive_rows(&page.body);
+        rows.sort();
+        assert_eq!(rows, want, "{path}");
+    }
+    // The View menu's sorts and orders; the default is newest archived
+    // first. Every document is archived at the fixture's one clock time,
+    // so the archived order falls back to the store's (project, newest).
+    for (query, want) in [
+        (
+            "project=alpha,beta&sort=id",
+            ["AL-1", "AL-2", "BE-1", "BE-2"],
+        ),
+        (
+            "project=alpha,beta&sort=id&dir=desc",
+            ["BE-2", "BE-1", "AL-2", "AL-1"],
+        ),
+        (
+            "project=alpha,beta&sort=title",
+            ["AL-2", "AL-1", "BE-2", "BE-1"],
+        ),
+        (
+            "project=alpha,beta&sort=project&dir=desc",
+            ["BE-2", "BE-1", "AL-2", "AL-1"],
+        ),
+    ] {
+        let page = server
+            .get(&format!("/admin/archive?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert_eq!(archive_rows(&page.body), want, "{query}");
+    }
+    // The fragment, as the filter parts ask for it.
+    let fragment = server
+        .send(
+            "GET",
+            "/admin/archive?type=plans&sort=id",
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(archive_rows(&fragment.body), ["AL-1", "BE-1", "GA-1"]);
+    assert!(!fragment.body.contains("<html"));
+    // Restore still works from a filtered view.
+    let csrf = server.csrf(&cookie).await?;
+    let restored = server
+        .post_form("/admin/archive/BE-1/restore", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(restored.status, 303, "{}", restored.body);
+    let after = server
+        .get("/admin/archive?project=beta", Some(&cookie))
+        .await?;
+    assert_eq!(archive_rows(&after.body), ["BE-2"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn archive_refuses_unknown_values_and_has_the_filter_parts() -> TestResult<()> {
+    let server = start_full(|_| {}, archive_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (path, named) in [
+        ("/admin/archive?project=alpha,nope", "project: nope"),
+        ("/admin/archive?type=wombats", "type: wombats"),
+        ("/admin/archive?sort=size", "sort: size"),
+        ("/admin/archive?dir=up", "dir: up"),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        assert!(page.body.contains(named), "{path}: {}", page.body);
+    }
+    let page = server
+        .get(
+            "/admin/archive?project=alpha,beta&type=notes&sort=title&dir=asc",
+            Some(&cookie),
+        )
+        .await?;
+    let body = &page.body;
+    let page_tags = tags(body);
+    let form = page_tags
+        .iter()
+        .find(|t| t.name == "form" && t.get("data-filter-form").is_some())
+        .ok_or("no filter form")?;
+    assert_eq!(form.get("data-filter-address"), Some("archived desc"));
+    for (group, want) in [("project", &["alpha", "beta"][..]), ("type", &["notes"])] {
+        let lit: Vec<&str> = page_tags
+            .iter()
+            .filter(|t| t.name == "input" && t.get("name") == Some(group))
+            .filter(|t| t.get("type") == Some("checkbox") && t.get("checked").is_some())
+            .filter_map(|t| t.get("value"))
+            .collect();
+        assert_eq!(lit, want, "{group}");
+    }
+    for needle in ["data-filter-chips", "data-filter-clear", "data-view-menu"] {
+        assert!(body.contains(needle), "{needle}");
+    }
+    // The View menu holds the order asked for.
+    let sort = page_tags
+        .iter()
+        .find(|t| t.name == "option" && t.get("selected").is_some())
+        .and_then(|t| t.get("value"));
+    assert_eq!(sort, Some("title"));
+    assert!(body.contains("value=\"asc\" checked"), "{body}");
+    assert!(
+        !page_tags
+            .iter()
+            .any(|t| t.get("data-picker-single").is_some())
+    );
+    server.stop().await
+}
+
+// --- JD-100 STEP-13: Archive under a set -----------------------------------------
+
+#[tokio::test]
+async fn archive_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // A1 and A2: the picker and the rows.
+    let page = server.get("/admin/archive", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "Archive")?;
+    assert_eq!(archive_rows(&page.body), ["AAI-4"]);
+    assert!(page.body.contains("value=\"aa-inside\""));
+    let token = page_set(&page.body)?;
+    assert!(page.body.contains(&format!(
+        "<input type=\"hidden\" name=\"set\" value=\"{token}\">"
+    )));
+    // A3: the fragment, with the page's token, whatever the filters.
+    for path in [
+        format!("/admin/archive?set={token}"),
+        format!("/admin/archive?type=plans&sort=project&set={token}"),
+        format!("/admin/archive?project=aa-inside&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+        assert_no_leak(&reply.body, &path)?;
+        assert_eq!(archive_rows(&reply.body), ["AAI-4"], "{path}");
+    }
+    // The neutral page for a project outside the set; the 400 page for no
+    // project at all.
+    let neutral = server
+        .get("/admin/archive?project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/archive?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn archive_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/archive", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let bare = server
+        .send("GET", "/admin/archive?type=plans", &htmx(&cookie), "")
+        .await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    let outside = server
+        .send(
+            "GET",
+            &format!("/admin/archive?project=zz-outside&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert!(outside.body.contains("data-set-changed"));
+    assert_no_leak(&outside.body, "an outside fragment")?;
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/archive")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let stale = server
+        .send(
+            "GET",
+            &format!("/admin/archive?set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(stale.status, 200);
+    assert!(stale.body.contains("data-set-changed"), "{}", stale.body);
+    assert_eq!(archive_rows(&stale.body), Vec::<String>::new());
+    // Under All Projects, every project, as before.
+    let all = server
+        .send("GET", "/admin/archive?set=all", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(archive_rows(&all.body).len(), 2, "{}", all.body);
+    // An admin token's session: every project, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/archive", Some(&admin)).await?;
+    assert_eq!(archive_rows(&page.body).len(), 2);
+    assert!(!page.body.contains("name=\"set\""));
+    let refused = server
+        .send("GET", "/admin/archive?set=all", &htmx(&admin), "")
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn archive_under_an_empty_set_shows_nothing() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/archive", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Archive")?;
+    assert_eq!(archive_rows(&page.body), Vec::<String>::new());
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+// --- JD-100 STEP-14: what a set does not cover ----------------------------------
+
+#[tokio::test]
+async fn a_set_does_not_cover_a_documents_own_address_or_the_admin_pages() -> TestResult<()> {
+    let (server, initial) = start_leak_with(&[IN_NAME], |store| {
+        let actor = joedocs::store::Actor::new("laptop-key", "claude-code");
+        store.append(&actor, "ZZO-1", "A second line.\n", Some(1), None)?;
+        Ok(())
+    })
+    .await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    // A document outside the set opens by its address, with its history,
+    // a diff, its download and its print view (REQ-18).
+    for (path, shows) in [
+        ("/admin/documents/ZZO-1", OUT_TITLE),
+        ("/admin/documents/ZZO-1/history", OUT_TITLE),
+        ("/admin/documents/ZZO-1/diff?from=1&to=2", "A second line."),
+        ("/admin/documents/ZZO-1/download", OUT_TITLE),
+        ("/admin/documents/ZZO-1/print", OUT_TITLE),
+        // Its project's page (D-03).
+        ("/admin/projects/zz-outside", OUT_PROJECT_TITLE),
+        // The pages that list every project.
+        ("/admin/projects", OUT_NAME),
+        ("/admin/keys", OUT_NAME),
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(page.body.contains(shows), "{path} shows {shows}");
+        assert!(!page.body.contains("Outside your project set"), "{path}");
+    }
+    // Audit lists what was done to a project outside the set (it has no
+    // project column; a set filters none of its entries).
+    let retitled = server
+        .post_form(
+            "/admin/projects/zz-outside/title",
+            &cookie,
+            Some(&csrf),
+            &[("title", "Outside, renamed")],
+        )
+        .await?;
+    assert_eq!(retitled.status, 303, "{}", retitled.body);
+    let audit = server.get("/admin/audit", Some(&cookie)).await?;
+    assert_eq!(audit.status, 200);
+    assert!(
+        audit.body.contains("admin:projects.title"),
+        "{}",
+        audit.body
+    );
+    // Users and Maintenance show no projects, and are as they were.
+    for path in ["/admin/users", "/admin/maintenance"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert!(!page.body.contains("Outside your project set"), "{path}");
+    }
+    // The markup carries the set's ID for the scripts, never its name.
+    let board = server.get("/admin/board", Some(&cookie)).await?;
+    let token = page_set(&board.body)?;
+    let (id, fingerprint) = token.split_once('.').ok_or("no fingerprint")?;
+    assert!(id.starts_with('s') && id.len() == 13, "{token}");
+    assert_eq!(fingerprint.len(), 16, "{token}");
+    assert!(!token.contains("Inside"), "{token}");
+    server.stop().await
 }

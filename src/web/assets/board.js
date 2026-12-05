@@ -17,6 +17,10 @@
     return;
   }
   const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  // The project set the page was shown under (JD-100 REQ-09), sent with
+  // every later request; a signed-in user's pages only.
+  const setToken = document.querySelector("main")?.dataset.projectSet;
+  const setKey = setToken ? `set=${encodeURIComponent(setToken)}` : "";
   const refreshMs = Number(board.dataset.refreshMs) || 1000;
   const previewMs = Number(board.dataset.previewMs);
   let source = null;
@@ -122,6 +126,34 @@
   };
   const loginPage = (res) => res.redirected && new URL(res.url).pathname === "/admin/login";
 
+  // The project set changed since the page was shown: the reply is the
+  // reload notice, which takes the grid's place. The Board stops: no more
+  // refreshes, the stream closed. `app.js` announces nothing here (no
+  // htmx swap), so the live region is written directly.
+  const changedNotice = (html) => {
+    if (!html.includes("data-set-changed")) {
+      return false;
+    }
+    ended = true;
+    close();
+    clearTimeout(retryTimer);
+    clearTimeout(timer);
+    const template = document.createElement("template");
+    template.innerHTML = html.trim();
+    const notice = template.content.querySelector("[data-set-changed]");
+    grid()?.replaceWith(notice);
+    previewBox()?.hidePopover?.();
+    live("offline", "Project set changed");
+    const region = document.getElementById("live-region");
+    if (region) {
+      region.textContent = notice.querySelector("p")?.textContent || "";
+    }
+    if (!document.activeElement || document.activeElement === document.body) {
+      notice.querySelector("[data-reload]")?.focus({ preventScroll: true });
+    }
+    return true;
+  };
+
   // After the stream ends for good: a lapsed session (the sign-in page), a
   // server with every place taken (503), or one that is away.
   const diagnose = () => {
@@ -203,8 +235,14 @@
   // URLSearchParams would encode the commas of a list (`project=a,b`) as
   // `%2C`, which the server reads as one value.
   const fragmentUrl = () => {
-    const query = location.search.replace(/^\?/, "").split("&").filter((p) => p && !p.startsWith("fragment="));
+    const query = location.search
+      .replace(/^\?/, "")
+      .split("&")
+      .filter((p) => p && !p.startsWith("fragment=") && !p.startsWith("set="));
     query.push("fragment=1");
+    if (setKey) {
+      query.push(setKey);
+    }
     return `/admin/board?${query.join("&")}`;
   };
 
@@ -282,6 +320,9 @@
       })
       .then((html) => {
         if (!html) {
+          return null;
+        }
+        if (changedNotice(html)) {
           return null;
         }
         fetched = true;
@@ -580,7 +621,8 @@
       return;
     }
     previewCard = card;
-    fetch(`/admin/board/preview/${encodeURIComponent(card.dataset.id)}`, { credentials: "same-origin" })
+    const query = setKey ? `?${setKey}` : "";
+    fetch(`/admin/board/preview/${encodeURIComponent(card.dataset.id)}${query}`, { credentials: "same-origin" })
       .then((res) => {
         if (loginPage(res)) {
           signedOut();
@@ -589,7 +631,7 @@
         return res.ok ? res.text() : null;
       })
       .then((html) => {
-        if (!html || previewCard !== card) {
+        if (!html || previewCard !== card || changedNotice(html)) {
           return;
         }
         box.innerHTML = html;
