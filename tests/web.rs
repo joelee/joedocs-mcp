@@ -8233,7 +8233,7 @@ async fn the_documents_page_filters_to_the_users_stars() -> TestResult<()> {
     assert!(
         paged
             .body
-            .contains("href=\"/admin/documents?starred=1&#38;start=2&#38;limit=1\""),
+            .contains("href=\"/admin/documents?starred=1&#38;start=2&#38;limit=1&#38;set=all\""),
         "{}",
         paged.body
     );
@@ -10593,5 +10593,177 @@ async fn the_overview_under_all_projects_is_as_before() -> TestResult<()> {
     let admin = server.login().await?;
     let page = server.get("/admin/", Some(&admin)).await?;
     assert!(page.body.contains(OUT_NAME) && page.body.contains("Recent activity"));
+    server.stop().await
+}
+
+/// The Documents rows' IDs (`<code>` in the results' table body).
+fn document_rows(body: &str) -> Vec<String> {
+    let Some(at) = body.find("<tbody") else {
+        return Vec::new();
+    };
+    let rest = &body[at..];
+    let end = rest.find("</tbody>").unwrap_or(rest.len());
+    rest[..end]
+        .split("<code>")
+        .skip(1)
+        .filter_map(|part| part.split("</code>").next())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test]
+async fn documents_under_a_set_shows_only_its_projects() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // D1 to D4: the picker, the count, paging and rows, in each order.
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "Documents")?;
+    let mut rows = document_rows(&page.body);
+    rows.sort();
+    assert_eq!(rows, ["AAI-1", "AAI-2", "AAI-3"], "{}", page.body);
+    assert!(
+        page.body.contains("3 live documents match"),
+        "{}",
+        page.body
+    );
+    let token = page_set(&page.body)?;
+    // The filter form carries the token; the header links too.
+    assert!(page.body.contains(&format!(
+        "<input type=\"hidden\" name=\"set\" value=\"{token}\">"
+    )));
+    assert!(
+        page.body.contains(&format!(
+            "href=\"/admin/documents?sort=title&#38;set={token}\""
+        )),
+        "{}",
+        page.body
+    );
+    // D2: the one project in view.
+    let one = server
+        .get("/admin/documents?project=aa-inside", Some(&cookie))
+        .await?;
+    assert!(
+        one.body.contains("Inside works <code>AAI</code>, 3 live"),
+        "{}",
+        one.body
+    );
+    // D5: the fragment, with the page's token, and only starred.
+    for (path, want) in [
+        (
+            format!("/admin/documents?set={token}"),
+            vec!["AAI-1", "AAI-2", "AAI-3"],
+        ),
+        (
+            format!("/admin/documents?starred=1&set={token}"),
+            vec!["AAI-2"],
+        ),
+        (
+            format!("/admin/documents?sort=title&dir=desc&set={token}"),
+            vec!["AAI-3", "AAI-2", "AAI-1"],
+        ),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}");
+        assert_no_leak(&reply.body, &path)?;
+        let mut rows = document_rows(&reply.body);
+        let mut want: Vec<String> = want.into_iter().map(str::to_owned).collect();
+        if !path.contains("sort=") {
+            rows.sort();
+            want.sort();
+        }
+        assert_eq!(rows, want, "{path}: {}", reply.body);
+    }
+    // The neutral page, and the 400 page for no project at all.
+    let neutral = server
+        .get("/admin/documents?project=zz-outside", Some(&cookie))
+        .await?;
+    assert_eq!(neutral.status, 200);
+    assert_no_leak(&neutral.body, "the neutral page")?;
+    assert!(neutral.body.contains("<h1>Outside your project set</h1>"));
+    let unknown = server
+        .get("/admin/documents?project=nowhere", Some(&cookie))
+        .await?;
+    assert_eq!(unknown.status, 400);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn documents_later_requests_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    // No key from a signed-in user's page is a change.
+    let bare = server
+        .send("GET", "/admin/documents", &htmx(&cookie), "")
+        .await?;
+    assert!(bare.body.contains("data-set-changed"), "{}", bare.body);
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/documents")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    for path in [
+        format!("/admin/documents?set={token}"),
+        format!("/admin/documents?project=zz-outside&set={token}"),
+    ] {
+        let reply = server.send("GET", &path, &htmx(&cookie), "").await?;
+        assert_eq!(reply.status, 200, "{path}");
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{path}: {}",
+            reply.body
+        );
+        assert!(!reply.body.contains(IN_TITLE) && !reply.body.contains(OUT_TITLE));
+    }
+    // Under All Projects, every project, as before.
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(document_rows(&page.body).len(), 6, "{}", page.body);
+    let all = server
+        .send("GET", "/admin/documents?set=all", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(document_rows(&all.body).len(), 6, "{}", all.body);
+    // An admin token's session: every project, and `set` refused.
+    let admin = server.login().await?;
+    let page = server.get("/admin/documents", Some(&admin)).await?;
+    assert_eq!(document_rows(&page.body).len(), 6);
+    assert!(!page.body.contains("name=\"set\""));
+    let refused = server
+        .send("GET", "/admin/documents?set=all", &htmx(&admin), "")
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn documents_under_an_empty_set_lists_nothing_and_says_why() -> TestResult<()> {
+    let (server, initial) = start_leak(&[]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_no_leak(&page.body, "the empty Documents")?;
+    assert_eq!(document_rows(&page.body), Vec::<String>::new());
+    assert!(
+        page.body.contains("This set has no projects."),
+        "{}",
+        page.body
+    );
+    let token = page_set(&page.body)?;
+    let reply = server
+        .send(
+            "GET",
+            &format!("/admin/documents?starred=1&set={token}"),
+            &htmx(&cookie),
+            "",
+        )
+        .await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(document_rows(&reply.body), Vec::<String>::new());
+    assert!(reply.body.contains("This set has no projects."));
     server.stop().await
 }

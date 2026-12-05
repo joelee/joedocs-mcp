@@ -12,6 +12,7 @@ use axum::response::Response;
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, render};
 use super::filters::{self, Group};
+use super::view::{self, SetCheck};
 use super::{Chrome, Section};
 use crate::cli::DEFAULT_LIST_LIMIT;
 use crate::db::{ProjectRow, Sort};
@@ -255,6 +256,8 @@ struct DocumentsResults {
     /// What the region announces when htmx swaps it in: the order.
     announcement: String,
     items: Vec<DocumentInfo>,
+    /// The active project set has no projects: the empty results say so.
+    empty_set: bool,
     /// Which of the listed documents the signed-in user starred, for the ★
     /// on their rows.
     stars: HashSet<String>,
@@ -285,6 +288,9 @@ struct Filters {
     order: Option<Order>,
     start: u64,
     limit: u64,
+    /// The page's project set token, kept by every link the results build
+    /// (JD-100 REQ-09); `None` for an admin token's session.
+    set: Option<String>,
 }
 
 impl Filters {
@@ -327,6 +333,9 @@ impl Filters {
         }
         if self.limit != DEFAULT_LIST_LIMIT {
             pairs.push(format!("limit={}", self.limit));
+        }
+        if let Some(set) = &self.set {
+            pairs.push(format!("set={}", encode(set)));
         }
         if pairs.is_empty() {
             "/admin/documents".to_owned()
@@ -414,7 +423,17 @@ pub(crate) fn list(
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
+    let fragment = request.wants_fragment();
+    // A later request of a page shown under another project set, or before
+    // it changed, gets the reload notice (JD-100 REQ-09).
+    if fragment && view::check(request, session)? == SetCheck::Changed {
+        return Ok(view::changed());
+    }
     let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    // A project outside the set gets the neutral page (REQ-10).
+    if let Some(page) = view::outside(request, session, &projects, Section::Documents) {
+        return Ok(if fragment { view::changed() } else { page });
+    }
     let settings = store.settings();
     let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     let user = session.admin.user();
@@ -423,6 +442,10 @@ pub(crate) fn list(
     if projects.is_empty() {
         return Ok(empty(session));
     }
+    // From here the page knows only the session's projects (REQ-13).
+    let projects = session.view.scope(projects);
+    let names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
+    let empty_set = session.view.active().is_some() && projects.is_empty();
     let order = Order::parse(request.query("sort"), request.query("dir"))?;
     let filters = Filters {
         projects: filters::named(request, "project", &names),
@@ -433,6 +456,7 @@ pub(crate) fn list(
         order,
         start: number(request, "start", 1)?,
         limit: number(request, "limit", DEFAULT_LIST_LIMIT)?,
+        set: view::page_token(session),
     };
     // In view: the projects named, or every project.
     let in_view = if filters.projects.is_empty() {
@@ -440,19 +464,7 @@ pub(crate) fn list(
     } else {
         filters.projects.clone()
     };
-    let listing = store
-        .list_across(&ListAcross {
-            projects: in_view.clone(),
-            doc_types: filters.types.clone(),
-            statuses: filters.statuses.clone(),
-            marked: user
-                .filter(|_| filters.starred)
-                .map(|u| (u.id.clone(), STARRED.to_owned())),
-            sort: Order::sort(filters.order),
-            start: filters.start,
-            limit: filters.limit,
-        })
-        .map_err(|e| WebError::from_store(&e))?;
+    let listing = listing(store, user, &filters, &in_view)?;
     let project_column = in_view.len() > 1;
     let view = View::of(filters.order);
     let results = DocumentsResults {
@@ -482,8 +494,9 @@ pub(crate) fn list(
             None => HashSet::new(),
         },
         items: listing.items,
+        empty_set,
     };
-    if request.wants_fragment() {
+    if fragment {
         return Ok(render(StatusCode::OK, &results));
     }
     let panel = Panel {
@@ -511,6 +524,36 @@ pub(crate) fn list(
     Ok(render(StatusCode::OK, &page))
 }
 
+/// The page of documents `filters` asks for, of the projects `in_view`:
+/// none for no projects, never every project's.
+fn listing(
+    store: &Store,
+    user: Option<&crate::db::UserRow>,
+    filters: &Filters,
+    in_view: &[String],
+) -> Result<crate::store::Listing, WebError> {
+    if in_view.is_empty() {
+        return Ok(crate::store::Listing {
+            items: Vec::new(),
+            total: 0,
+            next_start: None,
+        });
+    }
+    store
+        .list_across(&ListAcross {
+            projects: in_view.to_vec(),
+            doc_types: filters.types.clone(),
+            statuses: filters.statuses.clone(),
+            marked: user
+                .filter(|_| filters.starred)
+                .map(|u| (u.id.clone(), STARRED.to_owned())),
+            sort: Order::sort(filters.order),
+            start: filters.start,
+            limit: filters.limit,
+        })
+        .map_err(|e| WebError::from_store(&e))
+}
+
 /// Refuses an address naming a project, type or status that does not
 /// exist, or a `starred` other than `1`. Only a signed-in user has stars:
 /// for an admin token's session `starred` is an unknown key (JD-83 Q-04).
@@ -534,6 +577,10 @@ fn check_address(
     // too (JD-84 amendment 01, D-A03). Other keys read empty as no filter.
     if request.query("starred") == Some("") {
         unknown.push("starred: (empty)".to_owned());
+    }
+    // An admin token's session has no project set, so no `set` either.
+    if !signed_in && let Some(set) = request.query("set") {
+        unknown.push(format!("set: {set}"));
     }
     if unknown.is_empty() {
         return Ok(());
@@ -573,6 +620,7 @@ fn empty(session: &Session) -> Response {
             order: ("updated", true),
             announcement: Order::announcement(None),
             items: Vec::new(),
+            empty_set: false,
             stars: HashSet::new(),
             total: 0,
             start: 1,

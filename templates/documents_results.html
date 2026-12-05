@@ -6,7 +6,7 @@
 <p class="lede">{{ total }} live documents match</p>
 {% endif %}
 {% if items.is_empty() %}
-<p class="empty">No documents match. Try other filters.</p>
+{% if empty_set %}<p class="empty">This set has no projects. <a href="/admin/account">Edit it on the Account page.</a></p>{% else %}<p class="empty">No documents match. Try other filters.</p>{% endif %}
 {% else %}
 <div class="table-wrap">
   <table>

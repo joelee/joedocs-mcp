@@ -1005,6 +1005,11 @@
       announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
       return;
     }
+    // The reload notice in place of the content: its own handler above
+    // announced it and placed focus, so nothing here may say otherwise.
+    if (region.querySelector("[data-set-changed]")) {
+      return;
+    }
     const lost = !document.activeElement || document.activeElement === document.body;
     const again = focusKey
       ? [...region.querySelectorAll("[data-focus-key]")].find((el) => el.dataset.focusKey === focusKey)
