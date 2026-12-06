@@ -168,7 +168,7 @@ fn projects_and_keys_can_be_managed() {
         .assert()
         .code(65)
         .stderr(predicate::str::contains(
-            "is revoked; create a new key instead",
+            "is revoked; reactivate it to get a new token",
         ));
 }
 

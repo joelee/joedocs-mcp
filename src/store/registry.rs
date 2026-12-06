@@ -148,7 +148,10 @@ impl Store {
         let key =
             db::find_key_by_name(&tx, name)?.ok_or_else(|| Error::KeyNotFound(name.to_owned()))?;
         if key.revoked_at.is_some() {
-            return Err(Error::invalid("name", format!("API key {name} is revoked")));
+            return Err(Error::invalid(
+                "name",
+                format!("API key {name} is revoked; reactivate it first"),
+            ));
         }
         apply_grants(&tx, &key.id, grants)?;
         let key =
@@ -173,7 +176,10 @@ impl Store {
         let key =
             db::find_key_by_name(&tx, name)?.ok_or_else(|| Error::KeyNotFound(name.to_owned()))?;
         if key.revoked_at.is_some() {
-            return Err(Error::invalid("name", format!("API key {name} is revoked")));
+            return Err(Error::invalid(
+                "name",
+                format!("API key {name} is revoked; reactivate it first"),
+            ));
         }
         for project in projects {
             let row = db::find_project(&tx, project)?
@@ -199,8 +205,8 @@ impl Store {
     /// # Errors
     ///
     /// Returns [`Error::KeyNotFound`], [`Error::Invalid`] for a revoked key
-    /// (revocation is permanent; create a new key), and database or random
-    /// source errors.
+    /// (reactivate it instead, [`Store::reactivate_key`]), and database or
+    /// random source errors.
     pub fn rotate_key(
         &mut self,
         name: &str,
@@ -212,7 +218,7 @@ impl Store {
         if key.revoked_at.is_some() {
             return Err(Error::invalid(
                 "name",
-                format!("API key {name} is revoked; create a new key instead"),
+                format!("API key {name} is revoked; reactivate it to get a new token"),
             ));
         }
         let new = auth::new_secret(&key.id, random)?;
@@ -241,6 +247,41 @@ impl Store {
         Ok(key)
     }
 
+    /// Brings a revoked key back with a new token (JD-103). The key keeps
+    /// its ID, name, grants, creation time and past names; the revoked
+    /// token never works again. It is the same key, so its name is not
+    /// reused.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::KeyNotFound`], [`Error::Invalid`] for a key that
+    /// is not revoked (rotate it instead), and database or random source
+    /// errors.
+    pub fn reactivate_key(
+        &mut self,
+        name: &str,
+        random: &dyn RandomSource,
+    ) -> Result<CreatedKey, Error> {
+        let tx = self.conn.transaction()?;
+        let key =
+            db::find_key_by_name(&tx, name)?.ok_or_else(|| Error::KeyNotFound(name.to_owned()))?;
+        if key.revoked_at.is_none() {
+            return Err(Error::invalid(
+                "name",
+                format!("API key {name} is not revoked; rotate it to get a new token"),
+            ));
+        }
+        let new = auth::new_secret(&key.id, random)?;
+        db::reactivate_key(&tx, &key.id, &new.secret_sha256)?;
+        let key =
+            db::find_key_by_name(&tx, name)?.ok_or_else(|| Error::KeyNotFound(name.to_owned()))?;
+        tx.commit()?;
+        Ok(CreatedKey {
+            key,
+            token: new.token,
+        })
+    }
+
     /// Renames the key `name` to `new_name` (JD-102). Only the name
     /// changes: the ID, token, grants and times stay, and what was written
     /// under the old name (front matter, history commits, the index, the
@@ -261,7 +302,7 @@ impl Store {
         if key.revoked_at.is_some() {
             return Err(Error::invalid(
                 "name",
-                format!("API key {name} is revoked; create a new key instead"),
+                format!("API key {name} is revoked; reactivate it first"),
             ));
         }
         if new_name == name {

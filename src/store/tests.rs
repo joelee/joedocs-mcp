@@ -1144,6 +1144,121 @@ fn rotating_a_key_replaces_its_token_but_keeps_its_id_and_grants() {
 }
 
 #[test]
+fn reactivating_a_revoked_key_gives_it_a_new_token_and_its_grants_back() {
+    let mut fx = fixture();
+    fx.store.add_project("demo", "DM", None).unwrap();
+    let grants = [
+        "joedocs:write".parse().unwrap(),
+        "demo:read".parse().unwrap(),
+    ];
+    let created = fx
+        .store
+        .create_key("laptop", &grants, &CountingRandom(3))
+        .unwrap();
+    fx.store.rename_key("laptop", "laptop-2").unwrap();
+    let revoked = fx.store.revoke("laptop-2").unwrap();
+    assert!(revoked.revoked_at.is_some());
+
+    let back = fx
+        .store
+        .reactivate_key("laptop-2", &CountingRandom(90))
+        .unwrap();
+    // The same key: its ID, name, grants and creation time stay.
+    assert_eq!(back.key.id, created.key.id);
+    assert_eq!(back.key.name, "laptop-2");
+    assert_eq!(back.key.grants, created.key.grants);
+    assert_eq!(back.key.created_at, created.key.created_at);
+    assert!(back.key.revoked_at.is_none());
+    let listed = fx.store.keys().unwrap();
+    let row = listed.iter().find(|k| k.id == created.key.id).unwrap();
+    assert!(row.revoked_at.is_none());
+    assert_eq!(row.grants, created.key.grants);
+    // Its past name stays recorded, and taken.
+    let past: Vec<String> = fx
+        .store
+        .key_names(&created.key.id)
+        .unwrap()
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    assert_eq!(past, ["laptop"]);
+    // The revoked token never works again; the new one does.
+    let (id, _) = crate::auth::parse_token(&back.token).unwrap();
+    assert_eq!(id, created.key.id);
+    assert!(fx.store.authenticate(&created.token).unwrap().is_none());
+    let key = fx.store.authenticate(&back.token).unwrap().unwrap();
+    assert_eq!(key.name, "laptop-2");
+}
+
+#[test]
+fn only_a_revoked_key_can_be_reactivated() {
+    let mut fx = fixture();
+    let created = fx
+        .store
+        .create_key(
+            "laptop",
+            &["joedocs:write".parse().unwrap()],
+            &CountingRandom(3),
+        )
+        .unwrap();
+    let err = fx
+        .store
+        .reactivate_key("laptop", &CountingRandom(5))
+        .unwrap_err();
+    assert!(matches!(err, Error::Invalid { .. }), "{err}");
+    assert!(
+        err.to_string()
+            .contains("API key laptop is not revoked; rotate it to get a new token"),
+        "{err}"
+    );
+    // Refused, so the token is unchanged.
+    assert!(fx.store.authenticate(&created.token).unwrap().is_some());
+    assert!(matches!(
+        fx.store.reactivate_key("nobody", &CountingRandom(1)),
+        Err(Error::KeyNotFound(_))
+    ));
+}
+
+#[test]
+fn a_revoked_key_is_refused_with_a_pointer_to_reactivate() {
+    let mut fx = fixture();
+    fx.store
+        .create_key(
+            "laptop",
+            &["joedocs:write".parse().unwrap()],
+            &CountingRandom(3),
+        )
+        .unwrap();
+    fx.store.revoke("laptop").unwrap();
+    let grant = fx
+        .store
+        .grant("laptop", &["joedocs:read".parse().unwrap()])
+        .unwrap_err();
+    let ungrant = fx
+        .store
+        .ungrant("laptop", &["joedocs".to_owned()])
+        .unwrap_err();
+    let rotate = fx
+        .store
+        .rotate_key("laptop", &CountingRandom(5))
+        .unwrap_err();
+    let rename = fx.store.rename_key("laptop", "laptop-2").unwrap_err();
+    for (err, says) in [
+        (grant, "API key laptop is revoked; reactivate it first"),
+        (ungrant, "API key laptop is revoked; reactivate it first"),
+        (
+            rotate,
+            "API key laptop is revoked; reactivate it to get a new token",
+        ),
+        (rename, "API key laptop is revoked; reactivate it first"),
+    ] {
+        assert!(matches!(err, Error::Invalid { .. }), "{err}");
+        assert!(err.to_string().contains(says), "{err}");
+        assert!(!err.to_string().contains("create a new key"), "{err}");
+    }
+}
+
+#[test]
 fn documents_map_to_projects_by_key() {
     let fx = fixture();
     assert_eq!(

@@ -35,8 +35,8 @@ pub use files::{
 };
 pub use keys::{
     KeyRow, PastName, find_key_by_id, find_key_by_name, find_key_by_past_name, insert_key,
-    insert_past_name, key_name_taken, key_secret, list_keys, past_names, remove_grant, revoke_key,
-    set_grant, set_key_name, set_key_secret, touch_key,
+    insert_past_name, key_name_taken, key_secret, list_keys, past_names, reactivate_key,
+    remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
