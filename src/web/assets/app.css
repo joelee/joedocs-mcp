@@ -251,7 +251,9 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
 section { margin-bottom: var(--space-8); }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-4); }
+/* auto-fit, not auto-fill: empty columns fold away, so the cards share the
+   row and widen with the page, at full width too (JD-103). */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--space-4); }
 .card {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius-lg); padding: var(--space-4); box-shadow: var(--shadow);
@@ -350,7 +352,7 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
 .project-file, .key-audit { margin-top: var(--space-6); }
-.key-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
+.key-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .key-grant { margin-top: var(--space-4); }
 .key-audit .table-wrap { margin-bottom: var(--space-3); }
 .board-notices:empty { display: none; }

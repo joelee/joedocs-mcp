@@ -170,6 +170,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_card_grids_fold_away_empty_columns_so_cards_widen_with_the_page() {
+        // auto-fill would keep empty columns on a wide page (full width,
+        // JD-103), so the cards would get narrower as the page got wider.
+        let css = include_str!("assets/app.css");
+        for selector in [".cards {", ".key-cards {"] {
+            let rule = css
+                .lines()
+                .find(|line| line.starts_with(selector))
+                .unwrap_or_else(|| panic!("no {selector} rule"));
+            assert!(rule.contains("repeat(auto-fit,"), "{rule}");
+        }
+    }
+
+    #[test]
     fn every_file_has_a_hashed_url() {
         let urls = urls();
         for (url, name) in [
