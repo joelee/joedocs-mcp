@@ -88,6 +88,7 @@
 
 mod assets;
 mod board_signal;
+mod icons;
 pub(crate) mod markdown;
 mod pages;
 pub mod plantuml;

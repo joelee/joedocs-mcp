@@ -1,0 +1,13 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+
+  <rect x="24" y="24" width="68" height="88" rx="10" stroke="var(--icon-primary, #1E3A8A)" stroke-width="6" />
+  <rect x="44" y="16" width="28" height="14" rx="4" fill="var(--icon-accent, #F59E0B)" />
+
+  <path d="M36 48L41 53L49 44" stroke="var(--icon-primary, #1E3A8A)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="56" y="46" width="22" height="5" rx="2.5" fill="var(--icon-secondary, #64748B)" />
+  <path d="M36 68L41 73L49 64" stroke="var(--icon-primary, #1E3A8A)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+  <rect x="56" y="66" width="16" height="5" rx="2.5" fill="var(--icon-secondary, #64748B)" />
+
+  <path d="M92 66L112 74V90C112 103 103.5 113.5 92 118C80.5 113.5 72 103 72 90V74L92 66Z" fill="var(--icon-accent, #F59E0B)" stroke="var(--icon-surface, #FFFFFF)" stroke-width="4" stroke-linejoin="round" />
+  <path d="M85 91L90 96L100 85" stroke="var(--icon-surface, #FFFFFF)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block body %}
+{{ chrome.sprite|safe }}
 <a class="skip-link" href="#main">Skip to content</a>
 <div class="shell">
   <header class="topbar">
@@ -35,7 +36,7 @@
       <summary class="nav-toggle">Menu</summary>
       <ul>
         {% for item in chrome.nav %}
-        <li><a href="{{ item.href }}"{% if item.current %} aria-current="page"{% endif %}{% if let Some(view) = item.remember %} data-remember="{{ view }}"{% endif %}{% if item.stars %} data-stars{% endif %}>{{ item.label }}</a></li>
+        <li><a href="{{ item.href }}"{% if item.current %} aria-current="page"{% endif %}{% if let Some(view) = item.remember %} data-remember="{{ view }}"{% endif %}{% if item.stars %} data-stars{% endif %}>{% if let Some(icon) = item.icon %}<svg class="nav-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}<span>{{ item.label }}</span></a></li>
         {% endfor %}
       </ul>
     </details>

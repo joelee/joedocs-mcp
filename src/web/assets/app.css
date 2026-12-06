@@ -31,6 +31,12 @@
   --pill-all-on: light-dark(#d3d6e2, #3a4152);
   /* A pill's edge, at least 3:1 against the panel (WCAG 1.4.11). */
   --pill-edge: light-dark(#878b92, #6b7079);
+  /* The menu icons' colours (JD-103): each icon's shapes take these by
+     name, so they follow the theme, the system's included. */
+  --icon-primary: light-dark(#1e3a8a, #60a5fa);
+  --icon-secondary: light-dark(#64748b, #94a3b8);
+  --icon-accent: light-dark(#f59e0b, #fbbf24);
+  --icon-surface: light-dark(#ffffff, #0f172a);
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -134,9 +140,14 @@ main:focus { outline: none; }
 }
 .sidenav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .sidenav a {
-  display: block; padding: var(--space-2) var(--space-3);
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius); color: var(--text); text-decoration: none;
 }
+/* Each item's icon, 24 px, before its label; the sprite that holds them
+   takes no room. */
+.nav-icon { flex: none; width: 24px; height: 24px; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .sidenav a:hover { background: var(--surface-2); }
 .sidenav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* The Menu control shows only on narrow screens; on wide ones the list is

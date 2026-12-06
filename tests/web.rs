@@ -5998,6 +5998,56 @@ async fn the_navigation_folds_behind_a_menu_control_that_works_without_scripts()
     server.stop().await
 }
 
+#[tokio::test]
+async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let items = [
+        ("/admin/", "overview", "Overview"),
+        ("/admin/board", "board", "Board"),
+        ("/admin/documents", "documents", "Documents"),
+        ("/admin/projects", "projects", "Projects"),
+        ("/admin/keys", "api_keys", "API keys"),
+        ("/admin/users", "users", "Users"),
+        ("/admin/audit", "audit", "Audit"),
+        ("/admin/archive", "archive", "Archive"),
+        ("/admin/maintenance", "maintenance", "Maintenance"),
+    ];
+    for path in ["/admin/", "/admin/documents/JD-1", "/admin/audit"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        let body = &page.body;
+        assert_eq!(body.matches("<svg class=\"sprite\"").count(), 1, "{path}");
+        assert_eq!(body.matches("<symbol id=\"icon-").count(), 9, "{path}");
+        let sprite = body.find("<svg class=\"sprite\"").ok_or("no sprite")?;
+        let shell = body.find("<div class=\"shell\">").ok_or("no shell")?;
+        assert!(sprite < shell, "{path}: the sprite comes first");
+        let nav = body
+            .split("<nav class=\"sidenav\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</nav>").next())
+            .ok_or("no navigation")?;
+        let mut last = 0;
+        for (href, icon, label) in items {
+            let link = nav
+                .split(&format!("<a href=\"{href}\""))
+                .nth(1)
+                .and_then(|rest| rest.split("</a>").next())
+                .ok_or(format!("{path}: no link {href}"))?;
+            let svg = format!(
+                "><svg class=\"nav-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{icon}\"/></svg><span>{label}</span>"
+            );
+            assert!(link.ends_with(&svg), "{path} {href}: {link}");
+            let at = nav.find(&format!("<a href=\"{href}\"")).unwrap_or_default();
+            assert!(at > last || last == 0, "{path}: menu order");
+            last = at;
+        }
+    }
+    let login = server.get("/admin/login", None).await?;
+    assert!(!login.body.contains("class=\"sprite\""), "{}", login.body);
+    server.stop().await
+}
+
 /// The STEP-08 vault plus files in two more directories of the backlog
 /// JD-3: `sources/S-001-one`, `sources/S-002-two` and
 /// `critiques/methodology`, beside `items/one`.
@@ -6500,7 +6550,7 @@ async fn the_board_shows_open_documents_by_status_and_type() -> TestResult<()> {
     assert!(!board_card(&page.body, "AL-3").contains("data-building"));
     // Board sits right under Overview.
     let overview = page.body.find("href=\"/admin/\"").ok_or("overview link")?;
-    let board = page.body.find(">Board</a>").ok_or("board link")?;
+    let board = page.body.find(">Board</span></a>").ok_or("board link")?;
     let documents = page
         .body
         .find("href=\"/admin/documents\"")

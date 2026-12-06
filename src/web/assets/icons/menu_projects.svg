@@ -1,0 +1,13 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+
+  <path d="M18 34C18 28.4772 22.4772 24 28 24H52L62 34H100C105.523 34 110 38.4772 110 44V94C110 99.5228 105.523 104 100 104H28C22.4772 104 18 99.5228 18 94V34Z" fill="var(--icon-primary, #1E3A8A)" />
+
+  <path d="M18 48H110V94C110 99.5228 105.523 104 100 104H28C22.4772 104 18 99.5228 18 94V48Z" fill="var(--icon-secondary, #64748B)" />
+
+  <path d="M76 14V34" stroke="var(--icon-accent, #F59E0B)" stroke-width="5" stroke-linecap="round" />
+  <path d="M76 14H98L93 21L98 28H76V14Z" fill="var(--icon-accent, #F59E0B)" />
+
+  <circle cx="64" cy="76" r="14" stroke="var(--icon-surface, #FFFFFF)" stroke-width="5" />
+  <circle cx="64" cy="76" r="5" fill="var(--icon-accent, #F59E0B)" />
+  <path d="M64 56V60M64 92V96M44 76H48M80 76H84M50 62L53 65M75 87L78 90M78 62L75 65M53 87L50 90" stroke="var(--icon-surface, #FFFFFF)" stroke-width="5" stroke-linecap="round" />
+</svg>

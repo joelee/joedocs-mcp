@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- Each item of the web interface's side menu has an icon before its label, in both themes and the system's (JD-103).
 - The refusals for a revoked API key (grant, ungrant, rotate, rename) say to reactivate it, not to create a new key. Their codes are unchanged. The Revoke dialog no longer says revoking cannot be undone (JD-103).
 
 - Developer tooling: `just release` asks for the version once. Typed back at the first `release` deployment (the crates.io publish), it approves that and, after the GitHub release, the container images, instead of asking at each.
