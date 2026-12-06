@@ -1,0 +1,17 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+
+  <rect x="18" y="20" width="26" height="88" rx="6" fill="var(--icon-secondary, #64748B)" fill-opacity="0.25" />
+  <rect x="22" y="26" width="18" height="14" rx="3" fill="var(--icon-primary, #1E3A8A)" />
+  <rect x="22" y="46" width="18" height="14" rx="3" fill="var(--icon-secondary, #64748B)" />
+  <rect x="22" y="66" width="18" height="14" rx="3" fill="var(--icon-secondary, #64748B)" />
+
+  <rect x="51" y="20" width="26" height="88" rx="6" fill="var(--icon-secondary, #64748B)" fill-opacity="0.25" />
+  <rect x="55" y="26" width="18" height="14" rx="3" fill="var(--icon-accent, #F59E0B)" />
+  <rect x="55" y="46" width="18" height="14" rx="3" fill="var(--icon-primary, #1E3A8A)" />
+
+  <rect x="84" y="20" width="26" height="88" rx="6" fill="var(--icon-secondary, #64748B)" fill-opacity="0.25" />
+  <rect x="88" y="26" width="18" height="14" rx="3" fill="var(--icon-primary, #1E3A8A)" />
+  <rect x="88" y="46" width="18" height="14" rx="3" fill="var(--icon-accent, #F59E0B)" />
+  <rect x="88" y="66" width="18" height="14" rx="3" fill="var(--icon-primary, #1E3A8A)" />
+  <rect x="88" y="86" width="18" height="14" rx="3" fill="var(--icon-secondary, #64748B)" />
+</svg>

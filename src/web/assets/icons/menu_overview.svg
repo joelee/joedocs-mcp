@@ -1,0 +1,16 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <rect x="16" y="20" width="96" height="88" rx="12" stroke="var(--icon-primary, #1E3A8A)" stroke-width="6" />
+  <path d="M16 38H112" stroke="var(--icon-primary, #1E3A8A)" stroke-width="6" />
+  <circle cx="28" cy="29" r="3" fill="var(--icon-secondary, #64748B)" />
+  <circle cx="38" cy="29" r="3" fill="var(--icon-secondary, #64748B)" />
+  <circle cx="48" cy="29" r="3" fill="var(--icon-secondary, #64748B)" />
+
+  <path d="M32 74C32 61.8497 41.8497 52 54 52C66.1503 52 76 61.8497 76 74" stroke="var(--icon-secondary, #64748B)" stroke-width="6" stroke-linecap="round" />
+  <path d="M54 74L66 60" stroke="var(--icon-accent, #F59E0B)" stroke-width="6" stroke-linecap="round" />
+  <circle cx="54" cy="74" r="5" fill="var(--icon-primary, #1E3A8A)" />
+
+  <rect x="84" y="64" width="6" height="14" rx="2" fill="var(--icon-accent, #F59E0B)" />
+  <rect x="94" y="54" width="6" height="24" rx="2" fill="var(--icon-primary, #1E3A8A)" />
+
+  <path d="M32 92L50 86L68 94L96 84" stroke="var(--icon-secondary, #64748B)" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

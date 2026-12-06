@@ -316,6 +316,11 @@ pub struct AdminConfig {
     /// it, before its preview opens, in milliseconds (0 to 10000; 0 turns
     /// hover and focus previews off).
     pub board_preview_ms: u32,
+    /// The longest line of a document's text in the web interface, in
+    /// characters (`ch`; 40 to 400, 0.6.5): paragraphs, lists, headings and
+    /// quotes stop there, while tables, code and diagrams use the page's
+    /// whole width. 0 turns the cap off.
+    pub web_text_width: u32,
 }
 
 impl Default for AdminConfig {
@@ -330,6 +335,7 @@ impl Default for AdminConfig {
             token_login: true,
             board_refresh_ms: 1000,
             board_preview_ms: 2000,
+            web_text_width: 100,
         }
     }
 }

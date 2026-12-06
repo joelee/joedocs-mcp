@@ -192,6 +192,25 @@ pub fn set_key_secret(
     Ok(())
 }
 
+/// Brings a revoked key back with a new secret, in one statement, so the
+/// revoked token never works again (JD-103). Its grants were kept when it
+/// was revoked, so they come back with it.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn reactivate_key(
+    conn: &Connection,
+    key_id: &str,
+    secret_sha256: &[u8],
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE api_keys SET secret_sha256 = ?2, revoked_at = NULL WHERE id = ?1",
+        params![key_id, secret_sha256],
+    )?;
+    Ok(())
+}
+
 /// Marks a key revoked at `at`, unless it already is.
 ///
 /// # Errors

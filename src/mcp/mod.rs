@@ -106,6 +106,7 @@ impl ServerOptions {
                     preview_ms: config.admin.board_preview_ms,
                     keep_alive: std::time::Duration::from_secs(15),
                 },
+                text_width: config.admin.web_text_width,
             }),
             config_warnings: crate::config::warning_lines(config),
         }

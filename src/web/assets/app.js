@@ -9,6 +9,7 @@
   document.documentElement.classList.add("js");
 
   const THEME_KEY = "joedocs-theme";
+  const WIDTH_KEY = "joedocs-width";
   // Whether buttons open dialogs by themselves (invoker commands).
   const NATIVE_COMMANDS = "command" in HTMLButtonElement.prototype;
 
@@ -40,9 +41,43 @@
     }
   };
 
-  // The print page (JD-84) is always light: the theme choice is not applied.
+  // The width choice (JD-103): "full" fills the window beside the menu;
+  // anything else is the fixed width. Kept in the browser as the theme is.
+  const storedWidth = () => {
+    try {
+      return localStorage.getItem(WIDTH_KEY);
+    } catch {
+      return null;
+    }
+  };
+
+  const applyWidth = (width) => {
+    const full = width === "full";
+    if (full) {
+      document.documentElement.dataset.width = "full";
+    } else {
+      delete document.documentElement.dataset.width;
+    }
+    for (const button of document.querySelectorAll("[data-width-toggle]")) {
+      button.setAttribute("aria-pressed", String(full));
+    }
+  };
+
+  // A document's text stops at admin.web_text_width characters (JD-103):
+  // the server gives the number, and the style sheet uses it as
+  // --text-width (an inline style attribute would break the CSP).
+  for (const text of document.querySelectorAll("[data-text-width]")) {
+    const width = Number(text.dataset.textWidth);
+    if (width > 0) {
+      text.style.setProperty("--text-width", `${width}ch`);
+    }
+  }
+
+  // The print page (JD-84) is always light and its own width: neither
+  // choice is applied.
   if (!document.documentElement.hasAttribute("data-print")) {
     applyTheme(storedTheme());
+    applyWidth(storedWidth());
   }
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-print-button]")) {
@@ -51,17 +86,40 @@
   });
 
   // The navigation is open in the page, so it shows without this script;
-  // on a narrow screen it folds behind its Menu control, and opens again
-  // when the screen is wide enough to show it beside the page. It is looked
-  // up each time: Back and Forward between pages htmx added to the history
-  // swap in a new body, with a new navigation.
+  // on a narrow screen it folds behind the top bar's "JoeDocs menu" button
+  // (JD-103), and opens again when the screen is wide enough to show it
+  // beside the page. Both are looked up each time: Back and Forward between
+  // pages htmx added to the history swap in a new body, with a new
+  // navigation.
   const narrow = matchMedia("(max-width: 720px)");
-  const fitNav = () => {
-    const navMenu = document.querySelector(".nav-menu");
-    if (navMenu instanceof HTMLDetailsElement) {
-      navMenu.open = !narrow.matches;
+  const navParts = () => {
+    const menu = document.querySelector(".nav-menu");
+    const button = document.querySelector("[data-nav-button]");
+    return menu instanceof HTMLDetailsElement ? { menu, button } : null;
+  };
+  const setNav = (open) => {
+    const parts = navParts();
+    if (parts) {
+      parts.menu.open = open;
+      parts.button?.setAttribute("aria-expanded", String(open && narrow.matches));
     }
   };
+  const fitNav = () => setNav(!narrow.matches);
+  const toggleNav = () => setNav(!navParts()?.menu.open);
+  // Escape closes the open menu on a narrow screen and returns focus to its
+  // button, while focus is on the button or in the menu.
+  document.addEventListener("keydown", (event) => {
+    const parts = navParts();
+    if (event.key !== "Escape" || event.defaultPrevented || !narrow.matches || !parts?.menu.open) {
+      return;
+    }
+    const at = document.activeElement;
+    if (at && (parts.menu.contains(at) || at === parts.button)) {
+      event.preventDefault();
+      setNav(false);
+      parts.button?.focus();
+    }
+  });
   fitNav();
   narrow.addEventListener("change", fitNav);
 
@@ -403,6 +461,16 @@
     }
   };
 
+  const toggleWidth = () => {
+    const next = document.documentElement.dataset.width === "full" ? "fixed" : "full";
+    applyWidth(next);
+    try {
+      localStorage.setItem(WIDTH_KEY, next);
+    } catch {
+      // The choice lasts for this page only.
+    }
+  };
+
   const announce = (text) => {
     const region = document.getElementById("live-region");
     if (region) {
@@ -417,6 +485,14 @@
     }
     if (target.closest("[data-theme-toggle]")) {
       toggleTheme();
+      return;
+    }
+    if (target.closest("[data-width-toggle]")) {
+      toggleWidth();
+      return;
+    }
+    if (target.closest("[data-nav-button]")) {
+      toggleNav();
       return;
     }
     if (target.closest("[data-to-top]")) {

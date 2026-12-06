@@ -110,7 +110,8 @@
 │   │   ├── mod.rs          Routes and their audit tools, request checks, rendering, security headers
 │   │   ├── session.rs      Session cookie, CSRF token, same-origin and HTTPS rules
 │   │   ├── assets.rs       Static files under content-hashed paths
-│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it), and vendor/ (htmx, Pele and their licences)
+│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
+│   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML (tests in markdown_tests.rs)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)

@@ -98,6 +98,23 @@ impl Section {
         }
     }
 
+    /// The menu item's icon in the sprite (`#icon-<name>`, JD-103); the
+    /// pages outside the menu have none.
+    fn icon(self) -> Option<&'static str> {
+        match self {
+            Self::Overview => Some("overview"),
+            Self::Board => Some("board"),
+            Self::Documents => Some("documents"),
+            Self::Projects => Some("projects"),
+            Self::Keys => Some("api_keys"),
+            Self::Users => Some("users"),
+            Self::Audit => Some("audit"),
+            Self::Archive => Some("archive"),
+            Self::Maintenance => Some("maintenance"),
+            Self::Search | Self::Account => None,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
@@ -115,10 +132,18 @@ impl Section {
     }
 }
 
+/// The icons of the menu's items, in order (for the sprite's test).
+#[cfg(test)]
+pub(crate) fn menu_icons() -> Vec<&'static str> {
+    Section::ALL.iter().filter_map(|s| s.icon()).collect()
+}
+
 /// One navigation link.
 pub(crate) struct NavItem {
     pub(crate) href: &'static str,
     pub(crate) label: &'static str,
+    /// Its icon in the sprite (`#icon-<name>`).
+    pub(crate) icon: Option<&'static str>,
     pub(crate) current: bool,
     /// The remembered view the link leads back to (`data-remember`).
     pub(crate) remember: Option<&'static str>,
@@ -143,6 +168,8 @@ pub(crate) struct Chrome<'a> {
     pub(crate) csrf: &'a str,
     pub(crate) query: &'a str,
     pub(crate) nav: Vec<NavItem>,
+    /// The menu icons' sprite, once at the start of the page (JD-103).
+    pub(crate) sprite: &'static str,
     /// The name beside the username (JD-100 REQ-06): the active set's, or
     /// All Projects for a user with sets; none without sets.
     pub(crate) set_name: Option<&'a str>,
@@ -185,11 +212,13 @@ impl<'a> Chrome<'a> {
             sets,
             path: &session.path,
             set_token: view::page_token(session),
+            sprite: crate::web::icons::sprite(),
             nav: Section::ALL
                 .iter()
                 .map(|s| NavItem {
                     href: s.href(),
                     label: s.label(),
+                    icon: s.icon(),
                     current: *s == section,
                     remember: s.remembers(),
                     stars: matches!(s, Section::Documents | Section::Board)
@@ -286,6 +315,7 @@ pub(crate) fn page(
         Route::KeysUngrant(name) => keys::ungrant(store, request, session, name),
         Route::KeysRotate(name) => keys::rotate(store, session, name),
         Route::KeysRevoke(name) => keys::revoke(store, session, name),
+        Route::KeysReactivate(name) => keys::reactivate(store, session, name),
         Route::Key(name) => keys::key(store, request, session, name),
         Route::KeysRename(name) => keys::rename(store, request, session, name),
         Route::Audit => audit::page(store, request, session),

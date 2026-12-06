@@ -2806,7 +2806,7 @@ async fn rotate_and_revoke_on_a_keys_page(
         rotated.body
     );
 
-    // A revoked key's page has no actions.
+    // A revoked key's page has one action: Reactivate.
     let revoked = server
         .post_form("/admin/keys/ci-2/revoke", cookie, Some(csrf), &[])
         .await?;
@@ -2827,11 +2827,19 @@ async fn rotate_and_revoke_on_a_keys_page(
         "commandfor=\"key-rename\"",
         "commandfor=\"key-rotate\"",
         "commandfor=\"key-revoke\"",
-        "id=\"key-actions\"",
         "action=\"/admin/keys/ci-2/grant\"",
         "action=\"/admin/keys/ci-2/ungrant\"",
     ] {
         assert!(!gone.body.contains(absent), "{absent}: {}", gone.body);
+    }
+    for present in [
+        "id=\"key-actions\"",
+        "commandfor=\"key-reactivate\" command=\"show-modal\">Reactivate</button>",
+        "action=\"/admin/keys/ci-2/reactivate\"",
+        "Reactivate API key ci-2?",
+        "It gets a new token, shown once; the revoked token never works again.",
+    ] {
+        assert!(gone.body.contains(present), "{present}: {}", gone.body);
     }
     assert_eq!(
         &key_page_audit(&gone.body)[..2],
@@ -2898,8 +2906,16 @@ async fn each_key_has_a_page_with_its_details_grants_actions_and_audit() -> Test
         "action=\"/admin/keys/ci/rotate\"",
         "action=\"/admin/keys/ci/revoke\"",
         "href=\"/admin/audit?key=ci\"",
+        "Revoking stops its token at once, for good. You can reactivate the key later; it gets a new token.",
     ] {
         assert!(page.body.contains(needle), "{needle}: {}", page.body);
+    }
+    for absent in [
+        "cannot be undone",
+        "commandfor=\"key-reactivate\"",
+        "action=\"/admin/keys/ci/reactivate\"",
+    ] {
+        assert!(!page.body.contains(absent), "{absent}: {}", page.body);
     }
     assert!(
         !page.body.contains("/admin/projects/joedocs\""),
@@ -2930,6 +2946,81 @@ async fn each_key_has_a_page_with_its_details_grants_actions_and_audit() -> Test
     for tool in ["admin:keys.get", "admin:keys.rename"] {
         assert!(tools.iter().any(|t| t == tool), "{tool}: {tools:?}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reactivating_a_revoked_key_shows_a_new_token_once() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let token = revealed(&create_ci_key(&server, &cookie, &csrf).await?.body)?;
+
+    // An active key is refused, on its page.
+    let active = server
+        .post_form("/admin/keys/ci/reactivate", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(active.status, 400, "{}", active.body);
+    assert!(
+        active
+            .body
+            .contains("API key ci is not revoked; rotate it to get a new token"),
+        "{}",
+        active.body
+    );
+
+    let revoked = server
+        .post_form("/admin/keys/ci/revoke", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(revoked.status, 303, "{}", revoked.body);
+    let unsigned = server
+        .post_form("/admin/keys/ci/reactivate", &cookie, None, &[])
+        .await?;
+    assert_eq!(unsigned.status, 403, "{}", unsigned.body);
+
+    let back = server
+        .post_form("/admin/keys/ci/reactivate", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(back.status, 200, "{}", back.body);
+    assert_eq!(back.header("location"), None, "no redirect");
+    assert!(back.body.contains("API key reactivated"), "{}", back.body);
+    assert!(back.body.contains("its grants are back"), "{}", back.body);
+    assert!(
+        back.body.contains("href=\"/admin/keys/ci\""),
+        "{}",
+        back.body
+    );
+    let new_token = revealed(&back.body)?;
+    assert_ne!(new_token, token);
+    assert_eq!(
+        server.mcp_status(&token).await?,
+        401,
+        "the revoked token never works again"
+    );
+    assert_eq!(server.mcp_status(&new_token).await?, 200);
+
+    let page = server.get("/admin/keys/ci", Some(&cookie)).await?;
+    assert!(page.body.contains(">active</span>"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("<a href=\"/admin/projects/joedocs\">joedocs</a>"),
+        "its grants are back: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("commandfor=\"key-rotate\""),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(&new_token), "shown only once");
+    assert_eq!(
+        &key_page_audit(&page.body)[..3],
+        [
+            "admin:keys.reactivate",
+            "admin:keys.reactivate",
+            "admin:keys.revoke"
+        ]
+    );
     Ok(())
 }
 
@@ -5894,7 +5985,7 @@ async fn the_navigation_folds_behind_a_menu_control_that_works_without_scripts()
         let at = positions(
             nav,
             &[
-                "<details class=\"nav-menu\" open>",
+                "<details class=\"nav-menu\" id=\"main-nav\" open>",
                 "<summary class=\"nav-toggle\">Menu</summary>",
                 "<ul>",
                 "href=\"/admin/documents\"",
@@ -5904,6 +5995,171 @@ async fn the_navigation_folds_behind_a_menu_control_that_works_without_scripts()
         )?;
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{path}: {nav}");
     }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_joedocs_menu_button_in_the_top_bar_controls_the_navigation() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let button = "<button type=\"button\" class=\"nav-button\" aria-expanded=\"false\" aria-controls=\"main-nav\" aria-label=\"JoeDocs menu\" data-nav-button>";
+    for path in [
+        "/admin/",
+        "/admin/documents/JD-1",
+        "/admin/audit",
+        "/admin/board",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        let topbar = page
+            .body
+            .split("<header class=\"topbar\">")
+            .nth(1)
+            .and_then(|rest| rest.split("</header>").next())
+            .ok_or("no top bar")?;
+        // The title still leads to the Overview (wide screens); the button
+        // beside it opens the menu (narrow screens), its glyph decorative.
+        let at = positions(
+            topbar,
+            &[
+                "<a class=\"brand\" href=\"/admin/\">JoeDocs</a>",
+                button,
+                "<span aria-hidden=\"true\">&#9776;</span>",
+                "JoeDocs</button>",
+                "role=\"search\"",
+            ],
+        )?;
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{path}: {topbar}");
+        assert_eq!(page.body.matches("id=\"main-nav\"").count(), 1, "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_documents_text_is_capped_at_the_configured_width() -> TestResult<()> {
+    for (width, expected) in [
+        (
+            None,
+            Some("<div class=\"markdown\" data-text-width=\"100\">"),
+        ),
+        (
+            Some(72),
+            Some("<div class=\"markdown\" data-text-width=\"72\">"),
+        ),
+        (Some(0), None),
+    ] {
+        let server = start_full(
+            |config| {
+                if let Some(width) = width {
+                    config.admin.web_text_width = width;
+                }
+            },
+            fixture,
+        )
+        .await?;
+        let cookie = server.login().await?;
+        let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+        assert_eq!(page.status, 200);
+        if let Some(div) = expected {
+            assert!(page.body.contains(div), "{width:?}: {}", page.body);
+        } else {
+            assert!(
+                page.body.contains("<div class=\"markdown\">"),
+                "{}",
+                page.body
+            );
+            assert!(!page.body.contains("data-text-width"), "{}", page.body);
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_width_button_sits_before_the_theme_button_on_every_layout_page() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let button = "<button type=\"button\" class=\"icon-button\" data-width-toggle aria-pressed=\"false\" aria-label=\"Full width\" title=\"Fixed or full width\">";
+    for path in [
+        "/admin/",
+        "/admin/documents/JD-1",
+        "/admin/audit",
+        "/admin/board",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert_eq!(page.body.matches("data-width-toggle").count(), 1, "{path}");
+        let width = page
+            .body
+            .find(button)
+            .ok_or(format!("{path}: no width button"))?;
+        let theme = page
+            .body
+            .find("<button type=\"button\" class=\"icon-button\" data-theme-toggle")
+            .ok_or("no theme button")?;
+        let between = &page.body[width..theme];
+        assert_eq!(
+            between.matches("<button").count(),
+            1,
+            "{path}: the width button comes just before the theme button"
+        );
+        assert!(between.contains("</svg>"), "{path}: it has an icon");
+    }
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert_eq!(print.status, 200);
+    assert!(!print.body.contains("data-width-toggle"), "{}", print.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let items = [
+        ("/admin/", "overview", "Overview"),
+        ("/admin/board", "board", "Board"),
+        ("/admin/documents", "documents", "Documents"),
+        ("/admin/projects", "projects", "Projects"),
+        ("/admin/keys", "api_keys", "API keys"),
+        ("/admin/users", "users", "Users"),
+        ("/admin/audit", "audit", "Audit"),
+        ("/admin/archive", "archive", "Archive"),
+        ("/admin/maintenance", "maintenance", "Maintenance"),
+    ];
+    for path in ["/admin/", "/admin/documents/JD-1", "/admin/audit"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        let body = &page.body;
+        assert_eq!(body.matches("<svg class=\"sprite\"").count(), 1, "{path}");
+        assert_eq!(body.matches("<symbol id=\"icon-").count(), 9, "{path}");
+        let sprite = body.find("<svg class=\"sprite\"").ok_or("no sprite")?;
+        let shell = body.find("<div class=\"shell\">").ok_or("no shell")?;
+        assert!(sprite < shell, "{path}: the sprite comes first");
+        let nav = body
+            .split("<nav class=\"sidenav\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</nav>").next())
+            .ok_or("no navigation")?;
+        let mut last = 0;
+        for (href, icon, label) in items {
+            let link = nav
+                .split(&format!("<a href=\"{href}\""))
+                .nth(1)
+                .and_then(|rest| rest.split("</a>").next())
+                .ok_or(format!("{path}: no link {href}"))?;
+            let svg = format!(
+                "><svg class=\"nav-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{icon}\"/></svg><span>{label}</span>"
+            );
+            assert!(link.ends_with(&svg), "{path} {href}: {link}");
+            let at = nav.find(&format!("<a href=\"{href}\"")).unwrap_or_default();
+            assert!(at > last || last == 0, "{path}: menu order");
+            last = at;
+        }
+    }
+    let login = server.get("/admin/login", None).await?;
+    assert!(!login.body.contains("class=\"sprite\""), "{}", login.body);
     server.stop().await
 }
 
@@ -6409,7 +6665,7 @@ async fn the_board_shows_open_documents_by_status_and_type() -> TestResult<()> {
     assert!(!board_card(&page.body, "AL-3").contains("data-building"));
     // Board sits right under Overview.
     let overview = page.body.find("href=\"/admin/\"").ok_or("overview link")?;
-    let board = page.body.find(">Board</a>").ok_or("board link")?;
+    let board = page.body.find(">Board</span></a>").ok_or("board link")?;
     let documents = page
         .body
         .find("href=\"/admin/documents\"")
@@ -9611,7 +9867,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 18, "every dialog is checked");
+    assert_eq!(dialogs, 19, "every dialog is checked");
     Ok(())
 }
 

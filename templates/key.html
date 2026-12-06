@@ -3,16 +3,18 @@
 <div class="page-head">
   <div class="doc-crumbline">
     <p class="crumbs"><a href="/admin/keys">API keys</a> / {{ key.name }}</p>
-    {% if key.revoked_at.is_none() %}<button type="button" class="secondary doc-actions" id="key-actions-button" popovertarget="key-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>{% endif %}
+    <button type="button" class="secondary doc-actions" id="key-actions-button" popovertarget="key-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
   </div>
   <h1>{{ key.name }}</h1>
-  {% if key.revoked_at.is_none() %}
   <div class="pop-menu" id="key-actions" popover role="menu" aria-label="API key actions" data-menu>
+    {% if key.revoked_at.is_none() %}
     <button type="button" role="menuitem" commandfor="key-rename" command="show-modal">Rename</button>
     <button type="button" role="menuitem" commandfor="key-rotate" command="show-modal">Rotate</button>
     <button type="button" role="menuitem" commandfor="key-revoke" command="show-modal" class="menu-danger">Revoke</button>
+    {% else %}
+    <button type="button" role="menuitem" commandfor="key-reactivate" command="show-modal">Reactivate</button>
+    {% endif %}
   </div>
-  {% endif %}
 </div>
 
 {% if let Some(text) = notice %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
@@ -126,11 +128,23 @@
 <dialog id="key-revoke" aria-labelledby="key-revoke-heading">
   <form method="post" action="/admin/keys/{{ key.name }}/revoke" class="stack">
     <h2 id="key-revoke-heading">Revoke API key {{ key.name }}?</h2>
-    <p>Its token stops working at once. Revoking cannot be undone; create a new key instead.</p>
+    <p>Revoking stops its token at once, for good. You can reactivate the key later; it gets a new token.</p>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="key-revoke" command="close">Cancel</button>
       <button type="submit" autofocus class="danger">Revoke {{ key.name }}</button>
+    </div>
+  </form>
+</dialog>
+{% else %}
+<dialog id="key-reactivate" aria-labelledby="key-reactivate-heading">
+  <form method="post" action="/admin/keys/{{ key.name }}/reactivate" class="stack">
+    <h2 id="key-reactivate-heading">Reactivate API key {{ key.name }}?</h2>
+    <p>It gets a new token, shown once; the revoked token never works again. Its grants come back as they were.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="key-reactivate" command="close">Cancel</button>
+      <button type="submit" autofocus>Reactivate {{ key.name }}</button>
     </div>
   </form>
 </dialog>

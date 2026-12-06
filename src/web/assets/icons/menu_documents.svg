@@ -1,0 +1,14 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+
+  <rect x="34" y="24" width="66" height="84" rx="8" fill="var(--icon-secondary, #64748B)" />
+
+  <path d="M26 24C26 19.5817 29.5817 16 34 16H72L92 36V96C92 100.418 88.4183 104 84 104H34C29.5817 104 26 100.418 26 96V24Z" fill="var(--icon-primary, #1E3A8A)" />
+
+  <path d="M72 16L92 36H78C74.6863 36 72 33.3137 72 30V16Z" fill="var(--icon-accent, #F59E0B)" />
+
+  <rect x="40" y="50" width="38" height="6" rx="3" fill="var(--icon-surface, #FFFFFF)" />
+  <rect x="40" y="64" width="38" height="6" rx="3" fill="var(--icon-surface, #FFFFFF)" />
+  <rect x="40" y="78" width="24" height="6" rx="3" fill="var(--icon-surface, #FFFFFF)" />
+
+  <path d="M44 12V32C44 35.3137 41.3137 38 38 38C34.6863 38 32 35.3137 32 32V16C32 13.7909 33.7909 12 36 12C38.2091 12 40 13.7909 40 16V30" stroke="var(--icon-accent, #F59E0B)" stroke-width="4.5" stroke-linecap="round" />
+</svg>

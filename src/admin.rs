@@ -1052,6 +1052,22 @@ pub fn key(
             writeln!(out, "  Authorization: Bearer <token>")?;
             writeln!(out, "{}", rotated.token.expose_secret())?;
         }
+        KeyCommand::Reactivate { name } => {
+            let back = store.reactivate_key(name, random)?;
+            writeln!(
+                out,
+                "Reactivated API key {} (id {}); its grants are back: {}. The revoked token never works again.",
+                back.key.name,
+                back.key.id,
+                grant_list(&back.key.grants)
+            )?;
+            writeln!(
+                out,
+                "The new token is shown only now. Give it to the MCP client as:"
+            )?;
+            writeln!(out, "  Authorization: Bearer <token>")?;
+            writeln!(out, "{}", back.token.expose_secret())?;
+        }
         KeyCommand::Rename { name, new_name } => {
             let key = store.rename_key(name, new_name)?;
             writeln!(

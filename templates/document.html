@@ -86,7 +86,7 @@
     {% if source %}
     <pre class="source"><code>{{ markdown }}</code></pre>
     {% else %}
-    <div class="markdown">{{ rendered|safe }}</div>
+    <div class="markdown"{% if text_width > 0 %} data-text-width="{{ text_width }}"{% endif %}>{{ rendered|safe }}</div>
     {% endif %}
   </article>
 

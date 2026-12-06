@@ -514,6 +514,7 @@ enum Route {
     KeysUngrant(String),
     KeysRotate(String),
     KeysRevoke(String),
+    KeysReactivate(String),
     KeysRename(String),
     ArchiveList,
     ArchiveRestore(String),
@@ -564,6 +565,7 @@ impl Route {
             ["keys", name, "ungrant"] if post => Self::KeysUngrant(percent_decode(name)),
             ["keys", name, "rotate"] if post => Self::KeysRotate((*name).to_owned()),
             ["keys", name, "revoke"] if post => Self::KeysRevoke((*name).to_owned()),
+            ["keys", name, "reactivate"] if post => Self::KeysReactivate(percent_decode(name)),
             ["keys", name, "rename"] if post => Self::KeysRename(percent_decode(name)),
             ["archive"] if get => Self::ArchiveList,
             ["archive", id, "restore"] if post => Self::ArchiveRestore((*id).to_owned()),
@@ -591,6 +593,7 @@ impl Route {
             | Self::KeysUngrant(name)
             | Self::KeysRotate(name)
             | Self::KeysRevoke(name)
+            | Self::KeysReactivate(name)
             | Self::KeysRename(name) => Some(name),
             _ => None,
         }
@@ -617,6 +620,7 @@ impl Route {
             Self::KeysUngrant(_) => "admin:keys.ungrant",
             Self::KeysRotate(_) => "admin:keys.rotate",
             Self::KeysRevoke(_) => "admin:keys.revoke",
+            Self::KeysReactivate(_) => "admin:keys.reactivate",
             Self::KeysRename(_) => "admin:keys.rename",
             Self::ArchiveList => "admin:archive.list",
             Self::ArchiveRestore(_) => "admin:archive.restore",
@@ -727,6 +731,7 @@ async fn route_call(
         Route::KeysUngrant(name) => keys_ungrant(state, call, name, body).await,
         Route::KeysRotate(name) => keys_rotate(state, call, name).await,
         Route::KeysRevoke(name) => keys_revoke(state, call, name).await,
+        Route::KeysReactivate(name) => keys_reactivate(state, call, name).await,
         Route::KeysRename(name) => keys_rename(state, call, name, body).await,
         Route::ArchiveList => archive_list(state, call, uri).await,
         Route::ArchiveRestore(id) => archive_restore(state, call, id).await,
@@ -1219,6 +1224,14 @@ async fn keys_rotate(state: Arc<ApiState>, call: Call, name: String) -> Response
 async fn keys_revoke(state: Arc<ApiState>, call: Call, name: String) -> Response {
     authorized(state, call, move |store, _, _| {
         let command = crate::cli::KeyCommand::Revoke { name };
+        text(|out| crate::admin::key(store, &command, &OsRandom, out))
+    })
+    .await
+}
+
+async fn keys_reactivate(state: Arc<ApiState>, call: Call, name: String) -> Response {
+    authorized(state, call, move |store, _, _| {
+        let command = crate::cli::KeyCommand::Reactivate { name };
         text(|out| crate::admin::key(store, &command, &OsRandom, out))
     })
     .await

@@ -546,6 +546,8 @@ fn parity_steps() -> Vec<Vec<&'static str>> {
         vec!["key", "rotate", "ci-2"],
         vec!["key", "revoke", "ci-2"],
         vec!["key", "rename", "ci-2", "ci-3"],
+        vec!["key", "reactivate", "ci-2"],
+        vec!["key", "reactivate", "ci-2"],
         vec!["key", "revoke", "nobody"],
         vec!["key", "list"],
         vec!["archive", "list"],

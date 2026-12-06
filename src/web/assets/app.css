@@ -31,6 +31,12 @@
   --pill-all-on: light-dark(#d3d6e2, #3a4152);
   /* A pill's edge, at least 3:1 against the panel (WCAG 1.4.11). */
   --pill-edge: light-dark(#878b92, #6b7079);
+  /* The menu icons' colours (JD-103): each icon's shapes take these by
+     name, so they follow the theme, the system's included. */
+  --icon-primary: light-dark(#1e3a8a, #60a5fa);
+  --icon-secondary: light-dark(#64748b, #94a3b8);
+  --icon-accent: light-dark(#f59e0b, #fbbf24);
+  --icon-surface: light-dark(#ffffff, #0f172a);
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -120,8 +126,8 @@ main:focus { outline: none; }
 .brand { font-weight: 700; color: var(--text); text-decoration: none; margin-right: var(--space-4); }
 .topbar-search { flex: 1; max-width: 32rem; }
 .topbar-search input { width: 100%; }
-/* The theme toggle and the session menu sit at the right end. */
-.topbar [data-theme-toggle] { margin-left: auto; }
+/* The width and theme toggles and the session menu sit at the right end. */
+.topbar [data-width-toggle] { margin-left: auto; }
 
 .sidenav { grid-area: nav; border-right: 1px solid var(--border); padding: var(--space-4) var(--space-2); }
 /* The menu stays in view as the page scrolls: it sticks below the top bar
@@ -134,16 +140,26 @@ main:focus { outline: none; }
 }
 .sidenav ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
 .sidenav a {
-  display: block; padding: var(--space-2) var(--space-3);
+  display: flex; align-items: center; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   border-radius: var(--radius); color: var(--text); text-decoration: none;
 }
+/* Each item's icon, 24 px, before its label; the sprite that holds them
+   takes no room. */
+.nav-icon { flex: none; width: 24px; height: 24px; }
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .sidenav a:hover { background: var(--surface-2); }
 .sidenav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-/* The Menu control shows only on narrow screens; on wide ones the list is
-   always there. */
+/* The menu's own summary never shows: on wide screens the list is always
+   there, and on narrow ones the top bar's "JoeDocs menu" button (JD-103)
+   opens it. */
 .nav-toggle { display: none; }
+.nav-button { display: none; }
 
 main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem; }
+/* Full width (JD-103): the page fills the window beside the menu, by the
+   width toggle's choice, kept in the browser as the theme is. */
+:root[data-width="full"] main { max-width: none; }
 
 .session-button {
   display: inline-flex; align-items: center; gap: var(--space-1);
@@ -178,6 +194,20 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "nav" "main"; }
   .topbar { flex-wrap: wrap; }
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }
+  /* Two rows (JD-103): "☰ JoeDocs", the theme toggle and the username,
+     then the search box. The title becomes the menu's button. */
+  .topbar .brand { display: none; }
+  .nav-button {
+    display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px;
+    padding: 0 var(--space-2); margin-left: calc(-1 * var(--space-2));
+    background: none; border: 0; border-radius: var(--radius);
+    color: var(--text); font: inherit; font-weight: 700; cursor: pointer;
+  }
+  .nav-button:hover { background: var(--surface-2); }
+  .nav-button > span { font-size: 1.1em; }
+  /* The page is the window's width here anyway, so no width toggle. */
+  .topbar [data-width-toggle] { display: none; }
+  .topbar [data-theme-toggle] { margin-left: auto; }
   .session-button { max-width: calc(100vw - 12.5rem); }
   /* The username menu is a bottom sheet: the width of the window at its
      foot, scrolling inside itself. app.js places menus with left and top;
@@ -189,16 +219,9 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
     padding-bottom: var(--space-4);
   }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
+  /* Folded, the menu's row takes no room: nothing shows under the top bar. */
+  .sidenav:not(:has(.nav-menu[open])) { display: none; }
   .nav-menu { position: static; max-height: none; overflow-y: visible; }
-  .nav-toggle {
-    display: flex; align-items: center; gap: var(--space-2); min-height: 44px;
-    padding: 0 var(--space-2); cursor: pointer; font-weight: 600; list-style: none;
-  }
-  .nav-toggle::-webkit-details-marker { display: none; }
-  /* The glyph is decoration: the empty alternative text keeps it out of
-     the control's name, which stays "Menu". */
-  .nav-toggle::before { content: "\2630"; content: "\2630" / ""; font-size: 1.1em; }
-  .nav-menu[open] > .nav-toggle::before { content: "\2715"; content: "\2715" / ""; }
   .sidenav ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: var(--space-1); padding-bottom: var(--space-2); }
   .sidenav a { padding: var(--space-2); min-height: 44px; display: flex; align-items: center; }
   main { padding: var(--space-4); }
@@ -228,7 +251,9 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
 section { margin-bottom: var(--space-8); }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-4); flex-wrap: wrap; }
 
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: var(--space-4); }
+/* auto-fit, not auto-fill: empty columns fold away, so the cards share the
+   row and widen with the page, at full width too (JD-103). */
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: var(--space-4); }
 .card {
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius-lg); padding: var(--space-4); box-shadow: var(--shadow);
@@ -327,7 +352,7 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
 .project-file, .key-audit { margin-top: var(--space-6); }
-.key-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
+.key-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .key-grant { margin-top: var(--space-4); }
 .key-audit .table-wrap { margin-bottom: var(--space-3); }
 .board-notices:empty { display: none; }
@@ -504,6 +529,13 @@ pre.diff code { display: block; min-width: max-content; }
 /* --- Rendered Markdown ----------------------------------------------- */
 
 .markdown { overflow-wrap: break-word; }
+/* A document's text stops at admin.web_text_width characters (JD-103), set
+   by app.js as --text-width in ch on .markdown. Registered as a length, it
+   is resolved there, in the text's font, so headings stop at the same edge
+   as paragraphs; tables, code and diagrams keep the page's whole width.
+   :root.js: app.js sets the class and the width in one go. */
+@property --text-width { syntax: "<length>"; inherits: true; initial-value: 0px; }
+:root.js .markdown[data-text-width] > :is(p, ul, ol, dl, blockquote, .callout, h1, h2, h3, h4, h5, h6, hr) { max-width: var(--text-width); }
 .markdown > :first-child { margin-top: 0; }
 .markdown h1, .markdown h2, .markdown h3, .markdown h4 { margin-top: var(--space-6); scroll-margin-top: 4rem; }
 .markdown ul, .markdown ol { padding-left: 1.5rem; }

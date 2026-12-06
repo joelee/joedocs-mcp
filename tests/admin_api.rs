@@ -1017,6 +1017,99 @@ async fn the_rename_route_renames_a_key_and_key_actions_name_their_target() -> T
 }
 
 #[tokio::test]
+async fn the_reactivate_route_gives_a_revoked_key_a_new_token() -> TestResult<()> {
+    let server = start(true).await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    for (path, body) in [
+        ("/admin/v1/projects", r#"{"name":"p","key":"P"}"#),
+        ("/admin/v1/keys", r#"{"name":"ci","grants":["p:write"]}"#),
+    ] {
+        let reply = server.send("POST", path, &auth, body).await?;
+        assert_eq!(reply.status, 200, "{path}: {:?}", reply.json);
+    }
+    let id: String = {
+        let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+        conn.query_row("SELECT id FROM api_keys WHERE name = 'ci'", [], |r| {
+            r.get(0)
+        })?
+    };
+
+    // An active key is refused, with the code rotate gives a revoked one.
+    let active = server
+        .send("POST", "/admin/v1/keys/ci/reactivate", &auth, "")
+        .await?;
+    let revoked = server
+        .send("POST", "/admin/v1/keys/ci/revoke", &auth, "")
+        .await?;
+    assert_eq!(revoked.status, 200, "{:?}", revoked.json);
+    let rotate_revoked = server
+        .send("POST", "/admin/v1/keys/ci/rotate", &auth, "")
+        .await?;
+    assert_eq!(active.status, rotate_revoked.status, "{:?}", active.json);
+    assert_eq!(
+        active.json["error"]["code"],
+        rotate_revoked.json["error"]["code"]
+    );
+    assert!(
+        active.json["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("is not revoked; rotate it to get a new token"),
+        "{:?}",
+        active.json
+    );
+
+    let back = server
+        .send("POST", "/admin/v1/keys/ci/reactivate", &auth, "")
+        .await?;
+    assert_eq!(back.status, 200, "{:?}", back.json);
+    let output = back.json["output"].as_str().unwrap_or_default();
+    assert!(
+        output.starts_with(&format!("Reactivated API key ci (id {id})")),
+        "{output}"
+    );
+    let token = output.lines().last().unwrap_or_default();
+    assert!(token.starts_with("jd_"), "{output}");
+    assert_eq!(token.len(), 80);
+
+    let missing = server
+        .send("POST", "/admin/v1/keys/nobody/reactivate", &auth, "")
+        .await?;
+    let rotate_missing = server
+        .send("POST", "/admin/v1/keys/nobody/rotate", &auth, "")
+        .await?;
+    assert_eq!(missing.status, rotate_missing.status);
+    assert_eq!(
+        missing.json["error"]["code"],
+        rotate_missing.json["error"]["code"]
+    );
+
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let mut stmt = conn
+        .prepare("SELECT tool, outcome FROM audit_log WHERE target_key_id = ?1 ORDER BY rowid")?;
+    let targeted: Vec<(String, String)> = stmt
+        .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        targeted,
+        [
+            (
+                "admin:keys.reactivate".to_owned(),
+                "invalid_argument".to_owned()
+            ),
+            ("admin:keys.revoke".to_owned(), "ok".to_owned()),
+            (
+                "admin:keys.rotate".to_owned(),
+                "invalid_argument".to_owned()
+            ),
+            ("admin:keys.reactivate".to_owned(), "ok".to_owned()),
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
 async fn the_title_route_changes_a_projects_title() -> TestResult<()> {
     let server = start(true).await?;
     let session = server.login().await?;

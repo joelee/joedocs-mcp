@@ -184,6 +184,13 @@ impl Config {
                 "must be from 0 to 10000 (milliseconds; 0 turns hover previews off)",
             ));
         }
+        let width = self.admin.web_text_width;
+        if width != 0 && !(40..=400).contains(&width) {
+            return Err(Violation::new(
+                "admin.web_text_width",
+                "must be from 40 to 400 (characters), or 0 for no cap",
+            ));
+        }
         if !self.client.user.is_empty() && !crate::document::is_slug(&self.client.user) {
             return Err(Violation::new(
                 "client.user",
@@ -485,6 +492,20 @@ mod tests {
         assert_eq!(config.admin.board_preview_ms, 2000);
         config.admin.board_preview_ms = 0;
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn the_text_width_is_forty_to_four_hundred_characters_or_zero_for_none() {
+        for width in [1, 39, 401] {
+            let v = violation(|c| c.admin.web_text_width = width);
+            assert_eq!(v.key, "admin.web_text_width", "{width}");
+        }
+        let mut config = Config::default();
+        assert_eq!(config.admin.web_text_width, 100);
+        for width in [0, 40, 400] {
+            config.admin.web_text_width = width;
+            assert!(config.validate().is_ok(), "{width}");
+        }
     }
 
     #[test]

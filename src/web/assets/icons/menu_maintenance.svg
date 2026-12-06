@@ -1,0 +1,9 @@
+<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+
+  <circle cx="56" cy="56" r="24" stroke="var(--icon-primary, #1E3A8A)" stroke-width="10" />
+  <circle cx="56" cy="56" r="9" fill="var(--icon-secondary, #64748B)" />
+  <path d="M56 22V30M56 82V90M22 56H30M82 56H90M32 32L38 38M74 74L80 80M80 32L74 38M38 74L32 80" stroke="var(--icon-primary, #1E3A8A)" stroke-width="9" stroke-linecap="round" />
+
+  <path d="M104 72C98 66 89 66 83 71L62 92C59 95 59 100 62 103L65 106C68 109 73 109 76 106L97 85C102 79 102 70 96 64" fill="var(--icon-accent, #F59E0B)" />
+  <path d="M106 66L97 75L91 69L100 60C94 57 86 59 82 64C78 69 78 76 81 81L60 102C57 105 57 110 60 113C63 116 68 116 71 113L92 92C97 95 104 95 109 91C114 87 116 79 113 73L106 66Z" fill="var(--icon-accent, #F59E0B)" stroke="var(--icon-surface, #FFFFFF)" stroke-width="3.5" stroke-linejoin="round" />
+</svg>
