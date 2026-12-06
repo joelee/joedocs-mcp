@@ -68,6 +68,7 @@
 //! | `POST /admin/keys/{name}/ungrant` | `admin:keys.ungrant` |
 //! | `POST /admin/keys/{name}/rotate` | `admin:keys.rotate` |
 //! | `POST /admin/keys/{name}/revoke` | `admin:keys.revoke` |
+//! | `POST /admin/keys/{name}/reactivate` | `admin:keys.reactivate` |
 //! | `POST /admin/keys/{name}/rename` | `admin:keys.rename` |
 //! | `GET /admin/audit` | `admin:audit.list` |
 //! | `GET /admin/archive` | `admin:archive.list` |
@@ -272,6 +273,7 @@ pub(crate) enum Route {
     KeysUngrant(String),
     KeysRotate(String),
     KeysRevoke(String),
+    KeysReactivate(String),
     Key(String),
     KeysRename(String),
     Audit,
@@ -393,16 +395,21 @@ impl Route {
                 }
             }
             (_, ["keys", name, action]) if post && !name.is_empty() => {
-                let name = percent_decode(name);
-                match *action {
-                    "grant" => Self::KeysGrant(name),
-                    "ungrant" => Self::KeysUngrant(name),
-                    "rotate" => Self::KeysRotate(name),
-                    "revoke" => Self::KeysRevoke(name),
-                    "rename" => Self::KeysRename(name),
-                    _ => Self::Unknown,
-                }
+                Self::key_action(action, percent_decode(name))
             }
+            _ => Self::Unknown,
+        }
+    }
+
+    /// A form posted to `/admin/keys/{name}/{action}`.
+    fn key_action(action: &str, name: String) -> Self {
+        match action {
+            "grant" => Self::KeysGrant(name),
+            "ungrant" => Self::KeysUngrant(name),
+            "rotate" => Self::KeysRotate(name),
+            "revoke" => Self::KeysRevoke(name),
+            "reactivate" => Self::KeysReactivate(name),
+            "rename" => Self::KeysRename(name),
             _ => Self::Unknown,
         }
     }
@@ -429,6 +436,7 @@ impl Route {
             | Self::KeysUngrant(name)
             | Self::KeysRotate(name)
             | Self::KeysRevoke(name)
+            | Self::KeysReactivate(name)
             | Self::KeysRename(name) => Some(name),
             _ => None,
         }
@@ -479,6 +487,7 @@ impl Route {
             Self::KeysUngrant(_) => "admin:keys.ungrant",
             Self::KeysRotate(_) => "admin:keys.rotate",
             Self::KeysRevoke(_) => "admin:keys.revoke",
+            Self::KeysReactivate(_) => "admin:keys.reactivate",
             Self::Key(_) => "admin:keys.get",
             Self::KeysRename(_) => "admin:keys.rename",
             Self::Audit => "admin:audit.list",

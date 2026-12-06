@@ -7,10 +7,11 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `joedocs key reactivate NAME` and `POST /admin/v1/keys/{name}/reactivate` (`keys.reactivate`) bring a revoked API key back with a new token, printed once, alone on the last line. The key keeps its ID, name, grants and past names; the revoked token never works again. An active key is refused with `invalid_argument` (JD-103).
+- A revoked API key's page in the web interface has an Actions menu with **Reactivate**, which shows the new token once, as Rotate does (JD-103).
 
 ### Changed
 
-- The refusals for a revoked API key (grant, ungrant, rotate, rename) say to reactivate it, not to create a new key. Their codes are unchanged (JD-103).
+- The refusals for a revoked API key (grant, ungrant, rotate, rename) say to reactivate it, not to create a new key. Their codes are unchanged. The Revoke dialog no longer says revoking cannot be undone (JD-103).
 
 - Developer tooling: `just release` asks for the version once. Typed back at the first `release` deployment (the crates.io publish), it approves that and, after the GitHub release, the container images, instead of asking at each.
 

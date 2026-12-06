@@ -2806,7 +2806,7 @@ async fn rotate_and_revoke_on_a_keys_page(
         rotated.body
     );
 
-    // A revoked key's page has no actions.
+    // A revoked key's page has one action: Reactivate.
     let revoked = server
         .post_form("/admin/keys/ci-2/revoke", cookie, Some(csrf), &[])
         .await?;
@@ -2827,11 +2827,19 @@ async fn rotate_and_revoke_on_a_keys_page(
         "commandfor=\"key-rename\"",
         "commandfor=\"key-rotate\"",
         "commandfor=\"key-revoke\"",
-        "id=\"key-actions\"",
         "action=\"/admin/keys/ci-2/grant\"",
         "action=\"/admin/keys/ci-2/ungrant\"",
     ] {
         assert!(!gone.body.contains(absent), "{absent}: {}", gone.body);
+    }
+    for present in [
+        "id=\"key-actions\"",
+        "commandfor=\"key-reactivate\" command=\"show-modal\">Reactivate</button>",
+        "action=\"/admin/keys/ci-2/reactivate\"",
+        "Reactivate API key ci-2?",
+        "It gets a new token, shown once; the revoked token never works again.",
+    ] {
+        assert!(gone.body.contains(present), "{present}: {}", gone.body);
     }
     assert_eq!(
         &key_page_audit(&gone.body)[..2],
@@ -2898,8 +2906,16 @@ async fn each_key_has_a_page_with_its_details_grants_actions_and_audit() -> Test
         "action=\"/admin/keys/ci/rotate\"",
         "action=\"/admin/keys/ci/revoke\"",
         "href=\"/admin/audit?key=ci\"",
+        "Revoking stops its token at once, for good. You can reactivate the key later; it gets a new token.",
     ] {
         assert!(page.body.contains(needle), "{needle}: {}", page.body);
+    }
+    for absent in [
+        "cannot be undone",
+        "commandfor=\"key-reactivate\"",
+        "action=\"/admin/keys/ci/reactivate\"",
+    ] {
+        assert!(!page.body.contains(absent), "{absent}: {}", page.body);
     }
     assert!(
         !page.body.contains("/admin/projects/joedocs\""),
@@ -2930,6 +2946,81 @@ async fn each_key_has_a_page_with_its_details_grants_actions_and_audit() -> Test
     for tool in ["admin:keys.get", "admin:keys.rename"] {
         assert!(tools.iter().any(|t| t == tool), "{tool}: {tools:?}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn reactivating_a_revoked_key_shows_a_new_token_once() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let token = revealed(&create_ci_key(&server, &cookie, &csrf).await?.body)?;
+
+    // An active key is refused, on its page.
+    let active = server
+        .post_form("/admin/keys/ci/reactivate", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(active.status, 400, "{}", active.body);
+    assert!(
+        active
+            .body
+            .contains("API key ci is not revoked; rotate it to get a new token"),
+        "{}",
+        active.body
+    );
+
+    let revoked = server
+        .post_form("/admin/keys/ci/revoke", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(revoked.status, 303, "{}", revoked.body);
+    let unsigned = server
+        .post_form("/admin/keys/ci/reactivate", &cookie, None, &[])
+        .await?;
+    assert_eq!(unsigned.status, 403, "{}", unsigned.body);
+
+    let back = server
+        .post_form("/admin/keys/ci/reactivate", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(back.status, 200, "{}", back.body);
+    assert_eq!(back.header("location"), None, "no redirect");
+    assert!(back.body.contains("API key reactivated"), "{}", back.body);
+    assert!(back.body.contains("its grants are back"), "{}", back.body);
+    assert!(
+        back.body.contains("href=\"/admin/keys/ci\""),
+        "{}",
+        back.body
+    );
+    let new_token = revealed(&back.body)?;
+    assert_ne!(new_token, token);
+    assert_eq!(
+        server.mcp_status(&token).await?,
+        401,
+        "the revoked token never works again"
+    );
+    assert_eq!(server.mcp_status(&new_token).await?, 200);
+
+    let page = server.get("/admin/keys/ci", Some(&cookie)).await?;
+    assert!(page.body.contains(">active</span>"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("<a href=\"/admin/projects/joedocs\">joedocs</a>"),
+        "its grants are back: {}",
+        page.body
+    );
+    assert!(
+        page.body.contains("commandfor=\"key-rotate\""),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains(&new_token), "shown only once");
+    assert_eq!(
+        &key_page_audit(&page.body)[..3],
+        [
+            "admin:keys.reactivate",
+            "admin:keys.reactivate",
+            "admin:keys.revoke"
+        ]
+    );
     Ok(())
 }
 
@@ -9611,7 +9702,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 18, "every dialog is checked");
+    assert_eq!(dialogs, 19, "every dialog is checked");
     Ok(())
 }
 

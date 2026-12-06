@@ -1,7 +1,7 @@
 //! The API keys page: every key with its grants, creation, last use and
 //! state; each key's own page (JD-102 REQ-04) with its details, earlier
 //! names, grants and last audit entries; and the `joedocs key` commands
-//! (create, grant, ungrant, rotate, revoke, rename) with their rules and
+//! (create, grant, ungrant, rotate, revoke, reactivate, rename) with their rules and
 //! messages. A new or rotated token is shown once, on the reply to that
 //! `POST`, and nowhere else: not in a URL, a redirect, the audit log or a
 //! log line.
@@ -405,6 +405,39 @@ pub(crate) fn revoke(
 ) -> Result<Response, WebError> {
     match store.revoke(name) {
         Ok(key) => Ok(redirect(&format!("{}?revoked=1", key_path(&key.name)))),
+        Err(error) => on_key_page(store, session, name, WebError::from_store(&error), None),
+    }
+}
+
+/// `POST /admin/keys/{name}/reactivate`: a revoked key back with a new
+/// token, shown once (JD-103).
+pub(crate) fn reactivate(
+    store: &mut Store,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    match store.reactivate_key(name, &OsRandom) {
+        Ok(back) => {
+            let grants: Vec<String> = back.key.grants.iter().map(ToString::to_string).collect();
+            let grants = if grants.is_empty() {
+                "none".to_owned()
+            } else {
+                grants.join(", ")
+            };
+            let message = format!(
+                "Reactivated API key {} (id {}); its grants are back: {grants}. The revoked token never works again.",
+                back.key.name, back.key.id
+            );
+            let path = key_path(&back.key.name);
+            let back_link = (path, format!("Back to API key {}", back.key.name));
+            Ok(token_page(
+                session,
+                "API key reactivated",
+                message,
+                &back,
+                back_link,
+            ))
+        }
         Err(error) => on_key_page(store, session, name, WebError::from_store(&error), None),
     }
 }
