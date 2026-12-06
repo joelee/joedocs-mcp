@@ -2892,7 +2892,8 @@ async fn each_key_has_a_page_with_its_details_grants_actions_and_audit() -> Test
         "action=\"/admin/keys/ci/grant\"",
         "commandfor=\"key-rename\"",
         "commandfor=\"key-rotate\"",
-        "commandfor=\"key-revoke\"",
+        // Revoke is the menu's danger item, red as Archive document is.
+        "commandfor=\"key-revoke\" command=\"show-modal\" class=\"menu-danger\">Revoke</button>",
         "action=\"/admin/keys/ci/rename\"",
         "action=\"/admin/keys/ci/rotate\"",
         "action=\"/admin/keys/ci/revoke\"",
