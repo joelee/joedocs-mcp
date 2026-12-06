@@ -76,6 +76,8 @@ struct DocumentPage<'a> {
     file: Option<&'a str>,
     source: bool,
     rendered: String,
+    /// `admin.web_text_width` for the text's cap (`app.js`); 0 for none.
+    text_width: u32,
     needs_pele: bool,
     markdown: &'a str,
     tags: Vec<String>,
@@ -257,6 +259,7 @@ pub(crate) fn view(
         source,
         needs_pele: rendered.needs_pele,
         rendered: rendered.html,
+        text_width: state.options.text_width,
         markdown: &fetched.markdown,
         tags: strings(fields.get("tags")),
         aliases: strings(fields.get("aliases")),

@@ -82,6 +82,10 @@ board_refresh_ms = 1000
 # before its preview opens, in milliseconds (0 to 10000; 0 turns hover and
 # focus previews off, the card menu still has Preview).
 board_preview_ms = 2000
+# The longest line of a document's text in the web interface, in characters
+# (40 to 400; 0 turns the cap off). Paragraphs, lists, headings and quotes
+# stop there; tables, code and diagrams use the page's whole width.
+web_text_width = 100
 
 [client]
 # The server whose admin API this machine uses, e.g.

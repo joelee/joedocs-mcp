@@ -5999,6 +5999,84 @@ async fn the_navigation_folds_behind_a_menu_control_that_works_without_scripts()
 }
 
 #[tokio::test]
+async fn a_documents_text_is_capped_at_the_configured_width() -> TestResult<()> {
+    for (width, expected) in [
+        (
+            None,
+            Some("<div class=\"markdown\" data-text-width=\"100\">"),
+        ),
+        (
+            Some(72),
+            Some("<div class=\"markdown\" data-text-width=\"72\">"),
+        ),
+        (Some(0), None),
+    ] {
+        let server = start_full(
+            |config| {
+                if let Some(width) = width {
+                    config.admin.web_text_width = width;
+                }
+            },
+            fixture,
+        )
+        .await?;
+        let cookie = server.login().await?;
+        let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+        assert_eq!(page.status, 200);
+        if let Some(div) = expected {
+            assert!(page.body.contains(div), "{width:?}: {}", page.body);
+        } else {
+            assert!(
+                page.body.contains("<div class=\"markdown\">"),
+                "{}",
+                page.body
+            );
+            assert!(!page.body.contains("data-text-width"), "{}", page.body);
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_width_button_sits_before_the_theme_button_on_every_layout_page() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let button = "<button type=\"button\" class=\"icon-button\" data-width-toggle aria-pressed=\"false\" aria-label=\"Full width\" title=\"Fixed or full width\">";
+    for path in [
+        "/admin/",
+        "/admin/documents/JD-1",
+        "/admin/audit",
+        "/admin/board",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert_eq!(page.body.matches("data-width-toggle").count(), 1, "{path}");
+        let width = page
+            .body
+            .find(button)
+            .ok_or(format!("{path}: no width button"))?;
+        let theme = page
+            .body
+            .find("<button type=\"button\" class=\"icon-button\" data-theme-toggle")
+            .ok_or("no theme button")?;
+        let between = &page.body[width..theme];
+        assert_eq!(
+            between.matches("<button").count(),
+            1,
+            "{path}: the width button comes just before the theme button"
+        );
+        assert!(between.contains("</svg>"), "{path}: it has an icon");
+    }
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert_eq!(print.status, 200);
+    assert!(!print.body.contains("data-width-toggle"), "{}", print.body);
+    server.stop().await
+}
+
+#[tokio::test]
 async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;
     let cookie = server.login().await?;

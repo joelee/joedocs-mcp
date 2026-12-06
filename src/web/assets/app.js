@@ -9,6 +9,7 @@
   document.documentElement.classList.add("js");
 
   const THEME_KEY = "joedocs-theme";
+  const WIDTH_KEY = "joedocs-width";
   // Whether buttons open dialogs by themselves (invoker commands).
   const NATIVE_COMMANDS = "command" in HTMLButtonElement.prototype;
 
@@ -40,9 +41,43 @@
     }
   };
 
-  // The print page (JD-84) is always light: the theme choice is not applied.
+  // The width choice (JD-103): "full" fills the window beside the menu;
+  // anything else is the fixed width. Kept in the browser as the theme is.
+  const storedWidth = () => {
+    try {
+      return localStorage.getItem(WIDTH_KEY);
+    } catch {
+      return null;
+    }
+  };
+
+  const applyWidth = (width) => {
+    const full = width === "full";
+    if (full) {
+      document.documentElement.dataset.width = "full";
+    } else {
+      delete document.documentElement.dataset.width;
+    }
+    for (const button of document.querySelectorAll("[data-width-toggle]")) {
+      button.setAttribute("aria-pressed", String(full));
+    }
+  };
+
+  // A document's text stops at admin.web_text_width characters (JD-103):
+  // the server gives the number, and the style sheet uses it as
+  // --text-width (an inline style attribute would break the CSP).
+  for (const text of document.querySelectorAll("[data-text-width]")) {
+    const width = Number(text.dataset.textWidth);
+    if (width > 0) {
+      text.style.setProperty("--text-width", `${width}ch`);
+    }
+  }
+
+  // The print page (JD-84) is always light and its own width: neither
+  // choice is applied.
   if (!document.documentElement.hasAttribute("data-print")) {
     applyTheme(storedTheme());
+    applyWidth(storedWidth());
   }
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-print-button]")) {
@@ -403,6 +438,16 @@
     }
   };
 
+  const toggleWidth = () => {
+    const next = document.documentElement.dataset.width === "full" ? "fixed" : "full";
+    applyWidth(next);
+    try {
+      localStorage.setItem(WIDTH_KEY, next);
+    } catch {
+      // The choice lasts for this page only.
+    }
+  };
+
   const announce = (text) => {
     const region = document.getElementById("live-region");
     if (region) {
@@ -417,6 +462,10 @@
     }
     if (target.closest("[data-theme-toggle]")) {
       toggleTheme();
+      return;
+    }
+    if (target.closest("[data-width-toggle]")) {
+      toggleWidth();
       return;
     }
     if (target.closest("[data-to-top]")) {

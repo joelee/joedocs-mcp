@@ -124,6 +124,9 @@ pub struct WebOptions {
     pub diagram_timeout: std::time::Duration,
     /// The Board's settings.
     pub board: BoardOptions,
+    /// `admin.web_text_width`: the longest line of a document's text, in
+    /// characters; 0 for no cap.
+    pub text_width: u32,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).

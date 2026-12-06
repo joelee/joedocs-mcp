@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - `joedocs key reactivate NAME` and `POST /admin/v1/keys/{name}/reactivate` (`keys.reactivate`) bring a revoked API key back with a new token, printed once, alone on the last line. The key keeps its ID, name, grants and past names; the revoked token never works again. An active key is refused with `invalid_argument` (JD-103).
+- A fixed or full width button beside the light or dark button in the web interface's top bar: full width lets every page fill the window beside the menu, as the Board does. It is off by default, remembered by the browser like the theme, and not shown on narrow screens (JD-103). A document's text still stops at a readable line, 100 characters, while its tables, code and diagrams use the whole width; the new key `admin.web_text_width` (`JOEDOCS__ADMIN__WEB_TEXT_WIDTH`) sets that cap, from 40 to 400 characters, or turns it off with `0`.
 - A revoked API key's page in the web interface has an Actions menu with **Reactivate**, which shows the new token once, as Rotate does (JD-103).
 
 ### Changed
