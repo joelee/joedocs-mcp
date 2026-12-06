@@ -150,9 +150,11 @@ main:focus { outline: none; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
 .sidenav a:hover { background: var(--surface-2); }
 .sidenav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-/* The Menu control shows only on narrow screens; on wide ones the list is
-   always there. */
+/* The menu's own summary never shows: on wide screens the list is always
+   there, and on narrow ones the top bar's "JoeDocs menu" button (JD-103)
+   opens it. */
 .nav-toggle { display: none; }
+.nav-button { display: none; }
 
 main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem; }
 /* Full width (JD-103): the page fills the window beside the menu, by the
@@ -192,6 +194,17 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "nav" "main"; }
   .topbar { flex-wrap: wrap; }
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }
+  /* Two rows (JD-103): "☰ JoeDocs", the theme toggle and the username,
+     then the search box. The title becomes the menu's button. */
+  .topbar .brand { display: none; }
+  .nav-button {
+    display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px;
+    padding: 0 var(--space-2); margin-left: calc(-1 * var(--space-2));
+    background: none; border: 0; border-radius: var(--radius);
+    color: var(--text); font: inherit; font-weight: 700; cursor: pointer;
+  }
+  .nav-button:hover { background: var(--surface-2); }
+  .nav-button > span { font-size: 1.1em; }
   /* The page is the window's width here anyway, so no width toggle. */
   .topbar [data-width-toggle] { display: none; }
   .topbar [data-theme-toggle] { margin-left: auto; }
@@ -206,16 +219,9 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
     padding-bottom: var(--space-4);
   }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
+  /* Folded, the menu's row takes no room: nothing shows under the top bar. */
+  .sidenav:not(:has(.nav-menu[open])) { display: none; }
   .nav-menu { position: static; max-height: none; overflow-y: visible; }
-  .nav-toggle {
-    display: flex; align-items: center; gap: var(--space-2); min-height: 44px;
-    padding: 0 var(--space-2); cursor: pointer; font-weight: 600; list-style: none;
-  }
-  .nav-toggle::-webkit-details-marker { display: none; }
-  /* The glyph is decoration: the empty alternative text keeps it out of
-     the control's name, which stays "Menu". */
-  .nav-toggle::before { content: "\2630"; content: "\2630" / ""; font-size: 1.1em; }
-  .nav-menu[open] > .nav-toggle::before { content: "\2715"; content: "\2715" / ""; }
   .sidenav ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: var(--space-1); padding-bottom: var(--space-2); }
   .sidenav a { padding: var(--space-2); min-height: 44px; display: flex; align-items: center; }
   main { padding: var(--space-4); }

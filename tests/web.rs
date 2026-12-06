@@ -5985,7 +5985,7 @@ async fn the_navigation_folds_behind_a_menu_control_that_works_without_scripts()
         let at = positions(
             nav,
             &[
-                "<details class=\"nav-menu\" open>",
+                "<details class=\"nav-menu\" id=\"main-nav\" open>",
                 "<summary class=\"nav-toggle\">Menu</summary>",
                 "<ul>",
                 "href=\"/admin/documents\"",
@@ -5994,6 +5994,43 @@ async fn the_navigation_folds_behind_a_menu_control_that_works_without_scripts()
             ],
         )?;
         assert!(at.windows(2).all(|w| w[0] < w[1]), "{path}: {nav}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_joedocs_menu_button_in_the_top_bar_controls_the_navigation() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let button = "<button type=\"button\" class=\"nav-button\" aria-expanded=\"false\" aria-controls=\"main-nav\" aria-label=\"JoeDocs menu\" data-nav-button>";
+    for path in [
+        "/admin/",
+        "/admin/documents/JD-1",
+        "/admin/audit",
+        "/admin/board",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        let topbar = page
+            .body
+            .split("<header class=\"topbar\">")
+            .nth(1)
+            .and_then(|rest| rest.split("</header>").next())
+            .ok_or("no top bar")?;
+        // The title still leads to the Overview (wide screens); the button
+        // beside it opens the menu (narrow screens), its glyph decorative.
+        let at = positions(
+            topbar,
+            &[
+                "<a class=\"brand\" href=\"/admin/\">JoeDocs</a>",
+                button,
+                "<span aria-hidden=\"true\">&#9776;</span>",
+                "JoeDocs</button>",
+                "role=\"search\"",
+            ],
+        )?;
+        assert!(at.windows(2).all(|w| w[0] < w[1]), "{path}: {topbar}");
+        assert_eq!(page.body.matches("id=\"main-nav\"").count(), 1, "{path}");
     }
     server.stop().await
 }

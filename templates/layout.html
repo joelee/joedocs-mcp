@@ -5,6 +5,7 @@
 <div class="shell">
   <header class="topbar">
     <a class="brand" href="/admin/">JoeDocs</a>
+    <button type="button" class="nav-button" aria-expanded="false" aria-controls="main-nav" aria-label="JoeDocs menu" data-nav-button><span aria-hidden="true">&#9776;</span> JoeDocs</button>
     <form class="topbar-search" method="get" action="/admin/search" role="search">
       <label for="global-search" class="visually-hidden">Search documents</label>
       <input id="global-search" name="q" type="search" placeholder="Search documents" value="{{ chrome.query }}" autocomplete="off">
@@ -35,7 +36,7 @@
     </div>
   </header>
   <nav class="sidenav" aria-label="Main">
-    <details class="nav-menu" open>
+    <details class="nav-menu" id="main-nav" open>
       <summary class="nav-toggle">Menu</summary>
       <ul>
         {% for item in chrome.nav %}

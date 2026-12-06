@@ -86,17 +86,40 @@
   });
 
   // The navigation is open in the page, so it shows without this script;
-  // on a narrow screen it folds behind its Menu control, and opens again
-  // when the screen is wide enough to show it beside the page. It is looked
-  // up each time: Back and Forward between pages htmx added to the history
-  // swap in a new body, with a new navigation.
+  // on a narrow screen it folds behind the top bar's "JoeDocs menu" button
+  // (JD-103), and opens again when the screen is wide enough to show it
+  // beside the page. Both are looked up each time: Back and Forward between
+  // pages htmx added to the history swap in a new body, with a new
+  // navigation.
   const narrow = matchMedia("(max-width: 720px)");
-  const fitNav = () => {
-    const navMenu = document.querySelector(".nav-menu");
-    if (navMenu instanceof HTMLDetailsElement) {
-      navMenu.open = !narrow.matches;
+  const navParts = () => {
+    const menu = document.querySelector(".nav-menu");
+    const button = document.querySelector("[data-nav-button]");
+    return menu instanceof HTMLDetailsElement ? { menu, button } : null;
+  };
+  const setNav = (open) => {
+    const parts = navParts();
+    if (parts) {
+      parts.menu.open = open;
+      parts.button?.setAttribute("aria-expanded", String(open && narrow.matches));
     }
   };
+  const fitNav = () => setNav(!narrow.matches);
+  const toggleNav = () => setNav(!navParts()?.menu.open);
+  // Escape closes the open menu on a narrow screen and returns focus to its
+  // button, while focus is on the button or in the menu.
+  document.addEventListener("keydown", (event) => {
+    const parts = navParts();
+    if (event.key !== "Escape" || event.defaultPrevented || !narrow.matches || !parts?.menu.open) {
+      return;
+    }
+    const at = document.activeElement;
+    if (at && (parts.menu.contains(at) || at === parts.button)) {
+      event.preventDefault();
+      setNav(false);
+      parts.button?.focus();
+    }
+  });
   fitNav();
   narrow.addEventListener("change", fitNav);
 
@@ -466,6 +489,10 @@
     }
     if (target.closest("[data-width-toggle]")) {
       toggleWidth();
+      return;
+    }
+    if (target.closest("[data-nav-button]")) {
+      toggleNav();
       return;
     }
     if (target.closest("[data-to-top]")) {
