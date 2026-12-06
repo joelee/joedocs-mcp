@@ -173,6 +173,86 @@ fn projects_and_keys_can_be_managed() {
 }
 
 #[test]
+fn a_revoked_key_can_be_reactivated_with_a_new_token() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let output = cmd(root.path())
+        .args(["key", "create", "laptop", "--grant", "joedocs:write"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(output).unwrap();
+    let token = stdout.lines().last().unwrap().to_owned();
+    let new_token = token.as_str();
+    cmd(root.path())
+        .args(["key", "revoke", "laptop"])
+        .assert()
+        .success();
+    // Reactivating gives the revoked key a new token and its grants back.
+    let output = cmd(root.path())
+        .args(["key", "reactivate", "laptop"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let reactivated = String::from_utf8(output).unwrap();
+    assert!(
+        reactivated.starts_with("Reactivated API key laptop (id "),
+        "{reactivated}"
+    );
+    assert!(
+        reactivated.contains("its grants are back: joedocs:write"),
+        "{reactivated}"
+    );
+    let back_token = reactivated.lines().last().unwrap();
+    assert_eq!(back_token.len(), 80);
+    assert_eq!(back_token[..16], token[..16], "the key ID is kept");
+    let store = library_store(root.path()).unwrap();
+    assert!(
+        store
+            .authenticate(&new_token.to_owned().into())
+            .unwrap()
+            .is_none(),
+        "the revoked token never works again"
+    );
+    assert!(
+        store
+            .authenticate(&back_token.to_owned().into())
+            .unwrap()
+            .is_some()
+    );
+    drop(store);
+    let listing = cmd(root.path())
+        .args(["key", "list"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let listing = String::from_utf8(listing).unwrap();
+    assert!(listing.contains("active  joedocs:write"), "{listing}");
+    // An active key is refused as rotate refuses a revoked one.
+    cmd(root.path())
+        .args(["key", "reactivate", "laptop"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains(
+            "API key laptop is not revoked; rotate it to get a new token",
+        ));
+    cmd(root.path())
+        .args(["key", "reactivate", "nobody"])
+        .assert()
+        .code(65);
+}
+
+#[test]
 fn key_rename_keeps_the_token_and_never_frees_the_old_name() {
     let root = TempDir::new().unwrap();
     browse_store(root.path()).unwrap();

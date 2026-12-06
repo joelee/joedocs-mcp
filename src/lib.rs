@@ -770,6 +770,15 @@ fn remote_key(
             None,
             out,
         ),
+        KeyCommand::Reactivate { name } => {
+            let path = format!("keys/{}/reactivate", percent_encode(name));
+            remote_text(remote, &Method::POST, &path, None, out).map_err(|e| match e {
+                Error::Client(error) => {
+                    newer_route(error, remote.server(), "key reactivate").into()
+                }
+                other => other,
+            })
+        }
         KeyCommand::Rename { name, new_name } => {
             let body = json!({"name": new_name});
             let path = format!("keys/{}/rename", percent_encode(name));

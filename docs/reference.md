@@ -19,7 +19,8 @@ joedocs [--config PATH] [--log-level LEVEL] [--server URL] [--user NAME] <COMMAN
 | `key list` | List keys and their grants (never the tokens). |
 | `key grant NAME PROJECT:PERMISSION...` | Add grants to a key, or change their permission. |
 | `key ungrant NAME PROJECT...` | Remove a key's grants on these projects, all or nothing, and print its remaining grants. Refuses (exit `65`, changing nothing) an unknown or revoked key, an unknown project, and a project the key has no grant on. The key stays active, even with no grants left; its next MCP request no longer reaches those projects. |
-| `key rotate NAME` | Print a new token for a key, alone on the last line. The old token stops working at once; the key keeps its name and grants. |
+| `key rotate NAME` | Print a new token for a key, alone on the last line. The old token stops working at once; the key keeps its name and grants. A revoked key is refused: reactivate it instead. |
+| `key reactivate NAME` | Bring a revoked key back with a new token, printed alone on the last line. The revoked token never works again; the key keeps its ID, name and grants. An active key is refused: rotate it instead. |
 | `key revoke NAME` | Revoke a key immediately and for good. |
 | `key rename NAME NEW_NAME` | Rename a key (0.6.4). Its token, ID and grants stay the same, so its clients keep working. What was written under the old name (front matter `created_by` and `updated_by`, history commit authors, the audit log) keeps it; later writes carry the new name. No key can take the old name again: names are never reused. A revoked key cannot be renamed. |
 | `archive list [-p\|--project NAME] [-t\|--type TYPE]` | List archived documents, most recently archived first, of one project or type (an unknown type exits `65`). |
@@ -184,6 +185,7 @@ Replies to requests with an admin token carry `Deprecation: @1794441600` and `Li
 | `POST /admin/v1/keys/{name}/grants` | `keys.grant` | `{"grants": [...]}` | `{"output"}` |
 | `POST /admin/v1/keys/{name}/ungrant` | `keys.ungrant` | `{"projects": ["project"]}` | `{"output"}` |
 | `POST /admin/v1/keys/{name}/rotate` | `keys.rotate` | | `{"output"}`, ending with the token |
+| `POST /admin/v1/keys/{name}/reactivate` | `keys.reactivate` | | `{"output"}`, ending with the token; a key that is not revoked is refused with `invalid_argument` |
 | `POST /admin/v1/keys/{name}/revoke` | `keys.revoke` | | `{"output"}` |
 | `POST /admin/v1/keys/{name}/rename` | `keys.rename` | `{"name": "new-name"}` | `{"output"}` (0.6.4) |
 | `GET /admin/v1/archive` | `archive.list` | `?project=NAME&type=TYPE` | `{"output"}` |

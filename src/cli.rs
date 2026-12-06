@@ -458,6 +458,9 @@ impl Command {
                 command: KeyCommand::Revoke { .. },
             } => "key revoke",
             Self::Key {
+                command: KeyCommand::Reactivate { .. },
+            } => "key reactivate",
+            Self::Key {
                 command: KeyCommand::Rename { .. },
             } => "key rename",
             Self::User { command } => command.name(),
@@ -632,6 +635,12 @@ pub enum KeyCommand {
     },
     /// Revoke a key immediately.
     Revoke {
+        /// Key name.
+        name: String,
+    },
+    /// Bring a revoked key back with a new token; the revoked token never
+    /// works again. The key keeps its ID, name and grants.
+    Reactivate {
         /// Key name.
         name: String,
     },
