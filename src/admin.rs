@@ -1052,6 +1052,14 @@ pub fn key(
             writeln!(out, "  Authorization: Bearer <token>")?;
             writeln!(out, "{}", rotated.token.expose_secret())?;
         }
+        KeyCommand::Rename { name, new_name } => {
+            let key = store.rename_key(name, new_name)?;
+            writeln!(
+                out,
+                "Renamed API key {name} to {} (id {}).",
+                key.name, key.id
+            )?;
+        }
         KeyCommand::Revoke { name } => {
             let key = store.revoke(name)?;
             writeln!(

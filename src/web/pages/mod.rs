@@ -286,6 +286,8 @@ pub(crate) fn page(
         Route::KeysUngrant(name) => keys::ungrant(store, request, session, name),
         Route::KeysRotate(name) => keys::rotate(store, session, name),
         Route::KeysRevoke(name) => keys::revoke(store, session, name),
+        Route::Key(name) => keys::key(store, request, session, name),
+        Route::KeysRename(name) => keys::rename(store, request, session, name),
         Route::Audit => audit::page(store, request, session),
         Route::ArchiveList => archive::list(store, request, session),
         Route::ArchiveRestore(id) => archive::restore(store, session, id),

@@ -457,6 +457,9 @@ impl Command {
             Self::Key {
                 command: KeyCommand::Revoke { .. },
             } => "key revoke",
+            Self::Key {
+                command: KeyCommand::Rename { .. },
+            } => "key rename",
             Self::User { command } => command.name(),
             Self::Auth { command } => command.name(),
             Self::AdminToken {
@@ -631,6 +634,14 @@ pub enum KeyCommand {
     Revoke {
         /// Key name.
         name: String,
+    },
+    /// Rename a key. Its token, ID and grants stay; what was written under
+    /// the old name keeps it, and no key can take the old name again.
+    Rename {
+        /// The key's name now.
+        name: String,
+        /// Its new name: lower-case letters, digits and '-'.
+        new_name: String,
     },
 }
 

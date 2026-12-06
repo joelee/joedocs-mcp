@@ -54,7 +54,9 @@ since the revision you last read. restore_document_version brings back an earlie
 a new one.
 - Front matter: id, title, project, type, revision, created*, updated*, client are set by the \
 server; status, tags and aliases are validated; other keys are yours. Values are strings, \
-numbers, booleans or lists of those.
+numbers, booleans or lists of those. In the strings you write, ${api_key_name}, ${client} and \
+${now} are filled by the server (the key's name, the client and the write's time); write $${ \
+for a literal ${. Any other ${ is refused.
 - A multi-file document (new_document with multifile: true) is a folder: its main file plus \
 files such as backlog/item-1 that new_document_file adds, each with its own front matter; \
 adding files to a single-file document makes it multi-file first. list_document_files lists them; get_document with file reads one. Pass file to \
@@ -425,6 +427,8 @@ pub struct NewDocumentFileParams {
     pub content: String,
     /// The file's own front matter: any keys but document, revision and
     /// updated (status here is yours, not checked).
+    /// String values may use `${api_key_name}`, `${client}` and `${now}`,
+    /// which the server fills for this write (`$${` writes a literal `${`).
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
     pub front_matter: Option<Fields>,
@@ -465,6 +469,8 @@ pub struct NewDocumentParams {
     /// Markdown body, without front matter.
     pub content: String,
     /// Extra front matter: tags, aliases and your own keys.
+    /// String values may use `${api_key_name}`, `${client}` and `${now}`,
+    /// which the server fills for this write (`$${` writes a literal `${`).
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
     pub front_matter: Option<Fields>,
@@ -488,6 +494,8 @@ pub struct UpdateDocumentParams {
     /// The revision you last read; the update is refused if it is stale.
     pub expected_revision: u64,
     /// Front matter keys to set at the same time (merged, not replaced).
+    /// String values may use `${api_key_name}`, `${client}` and `${now}`,
+    /// which the server fills for this write (`$${` writes a literal `${`).
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
     pub front_matter: Option<Fields>,
@@ -536,6 +544,8 @@ pub struct FileWriteParam {
     /// The file's Markdown body, without front matter.
     pub content: String,
     /// Front matter keys to set (merged into an existing file's).
+    /// String values may use `${api_key_name}`, `${client}` and `${now}`,
+    /// which the server fills for this write (`$${` writes a literal `${`).
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
     pub front_matter: Option<Fields>,
@@ -566,6 +576,8 @@ pub struct ChangeFrontMatterParams {
     /// Document ID, e.g. JD-42.
     pub document_id: String,
     /// Keys to set. Use remove (not null) to delete a key.
+    /// String values may use `${api_key_name}`, `${client}` and `${now}`,
+    /// which the server fills for this write (`$${` writes a literal `${`).
     #[serde(default)]
     #[schemars(with = "Option<serde_json::Map<String, serde_json::Value>>")]
     pub set: Option<Fields>,

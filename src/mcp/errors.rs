@@ -94,7 +94,7 @@ impl From<store::Error> for ToolError {
                 format!("{message}; an administrator can restore it"),
             )
             .with("document_id", id),
-            E::AlreadyExists(_) => Self::new("already_exists", message),
+            E::AlreadyExists(_) | E::KeyNameRetired(_) => Self::new("already_exists", message),
             E::Conflict { id, current, .. } => Self::new("conflict", message)
                 .with("document_id", id)
                 .with("current_revision", current),
@@ -176,6 +176,7 @@ mod tests {
             (store::Error::KeyNotFound("k".into()), "not_found"),
             (store::Error::Archived("JD-1".into()), "archived"),
             (store::Error::AlreadyExists("x".into()), "already_exists"),
+            (store::Error::KeyNameRetired("k".into()), "already_exists"),
             (
                 store::Error::Integrity {
                     id: "JD-1".into(),

@@ -708,8 +708,8 @@ You may still change only these main-file keys, each with
 
 - `attention`, as in The attention key;
 - `reviews` and `implementation_status: in-review`, as in Recording reviews;
-- `status` and `signed_off_by`, when the user signs the plan off or cancels
-  it (Closing and parking a plan, Superseding).
+- `status`, `signed_off_by` and `signed_off_via`, when the user signs the
+  plan off or cancels it (Closing and parking a plan, Superseding).
 
 Everything else after approval goes into amendment files. The builder's
 approval check accepts exactly these changes, so any other change to the main
@@ -891,14 +891,19 @@ sign-off, and only then:
 2. For each `approved` amendment, `change_document_front_matter` with `file`,
    `expected_revision` and `set: {"status": "done"}`.
 3. On the main file, `change_document_front_matter` with `expected_revision`,
-   `set: {"status": "done", "signed_off_by": "<the user's name, as they give it>"}`
-   and `remove: ["attention"]`.
+   `set: {"status": "done", "signed_off_by": "<the user's name, as they give it>", "signed_off_via": "${api_key_name}"}`
+   and `remove: ["attention"]`. JoeDocs 0.6.4 and later fill
+   `${api_key_name}` with the name of the key that wrote the sign-off. If
+   the front matter the call returns still holds the text
+   `${api_key_name}` (an older server stores it as written), remove
+   `signed_off_via` with one more `change_document_front_matter`.
 
 Leave every body unchanged: an approved plan's body is fixed, and the
 builder's files already record the completion. `implementation_status:
 completed` never closes a plan by itself, and neither does a passing review,
-a merge or a release. `signed_off_by` is recorded as stated, not verified; the
-history shows when the plan was closed and with which key.
+a merge or a release. `signed_off_by` is recorded as stated, not verified;
+`signed_off_via` is the server's record of the key that wrote it, and the
+history shows when the plan was closed.
 
 **Parking a plan.** When the user decides to set a `draft` or `review` plan
 aside, to do something more important first and come back to it later, set

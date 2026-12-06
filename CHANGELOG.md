@@ -4,6 +4,33 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.4] - 2026-12-06
+
+A page for each API key, renaming keys, server-filled `${...}` variables in front matter, the document page's right panel staying in view, the diagram viewer closing on a click outside, exclusive temporary files for document writes, and `just release`. Migration 0011 adds a table and an audit log column (database version 11), so going back to 0.6.3 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#063-to-064).
+
+### Added
+
+- `joedocs key rename NAME NEW_NAME` and `POST /admin/v1/keys/{name}/rename` (`keys.rename`) rename an API key. Its token, ID and grants stay, so its clients keep working; what was written under the old name keeps it, and later writes carry the new one. A name a key has had is never used again: creating or renaming a key to it is refused with `already_exists` (JD-102).
+- Server-filled variables in front matter: a string value a client writes (or a string in a list) may hold `${api_key_name}`, `${client}` or `${now}`, which the server replaces with the write's API key name, client name and time. They work in every MCP write that takes front matter, never in keys, bodies, titles or project files. `docs/reference.md` § Front matter lists them (JD-102).
+- Each API key has a page in the web interface, `/admin/keys/{name}`, laid out as a project's page: its details and earlier names, its grants (each linking its project, with Remove and a Grant form), its last 20 audit entries (its own calls and the admin actions done to it), and an Actions menu with Rename, Rotate and Revoke. A name the key had before redirects to its page (JD-102).
+- Developer tooling: `just release vX.Y.Z [--dry-run]` (`scripts/release.sh`) releases from a merged `main`: it checks the branch, the version, the dated changelog section, the first-run test's default, the tag, CI, crates.io and the advisories, stopping at the first problem with the step and the reason, then signs and pushes the tag, watches the Release run and approves each deployment only on the version typed back. `--dry-run` reports every check and changes nothing (JD-102).
+- The audit log records which API key an admin action on a key (grant, ungrant, rotate, revoke, rename) was done to, in a new `target_key_id` column (migration 0011). `joedocs audit` and `GET /admin/v1/audit` show the same fields as before.
+
+### Changed
+
+- The API keys table lists and creates keys only: each key's name links its page, where its grants, Rename, Rotate and Revoke now are, in place of the Manage controls in its row. A project's page links each of its keys there too (JD-102).
+- The diagram viewer closes on a click or tap outside the picture, as on Escape and Close, and gives focus back to the diagram's Expand button. A drag that ends outside, a pinch and the toolbar's buttons leave it open (JD-102).
+- **Skills:** `joedocs-planner` records `signed_off_via: "${api_key_name}"` when you sign a plan off, so the plan names the key that closed it (and removes it again on a server before 0.6.4, which stores the text as written). `joedocs-idea-architect` follows the history's `next_start` when it recovers an earlier critique round, and says so when a round is in none of the pages, rather than stopping at the first page (JD-95 R2-LOW-01).
+- A front matter string with `${` that is not a variable (an unknown name, capitals, spaces, or no closing `}`) is refused with `invalid_argument` (field `front_matter`, or `files` in `write_document_files`), naming the key. Write `$${` for a literal `${`. Values stored before 0.6.4 are not changed (JD-102).
+
+### Fixed
+
+- **A document page's right panel stays in view** (JD-101). Over 1000 px wide it scrolled away with a long document, leaving an empty column; now a panel shorter than the window stays under the top bar, and a taller one scrolls with the page until its last line shows, then stays there, measured again when a section folds or the window changes size. At 1000 px and below, where the panel sits under the document, nothing changes.
+
+### Security
+
+- Document writes go through a temporary file with a random name, created new (`O_CREAT|O_EXCL`), so a file or symbolic link already at the old fixed name (`.<name>.joedocs-tmp`) is never written through, and a failed write removes only the file it made (JD-85, JD-102).
+
 ## [0.6.3] - 2026-12-05
 
 Project sets and full filters: named sets of projects, each user's own, that the Board, Overview, Documents, Search and Archive show while one is active, switched from the username menu, which now closes like the other menus; Search and Archive filter by several projects, types and statuses with chips; and the Account page in two tabs of cards. Migration 0010 adds a column to the users table (database version 10), so going back to 0.6.2 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#062-to-063).
@@ -575,7 +602,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.4...HEAD
+[0.6.4]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/joelee/joedocs-mcp/compare/v0.6.1...v0.6.2
 [0.6.1]: https://github.com/joelee/joedocs-mcp/compare/v0.6.0...v0.6.1

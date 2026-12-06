@@ -3,7 +3,7 @@
 <div class="page-head page-head-actions">
   <div>
     <h1>API keys</h1>
-    <p class="lede">Keys let MCP clients read or write the projects they are granted.</p>
+    <p class="lede">Keys let MCP clients read or write the projects they are granted. Open a key to change its grants, rename, rotate or revoke it.</p>
   </div>
   <button type="button" commandfor="create-key" command="show-modal"{% if projects.is_empty() %} disabled{% endif %}>Create key</button>
 </div>
@@ -17,69 +17,19 @@
 <div class="table-wrap">
   <table data-sortable>
     <thead>
-      <tr><th scope="col" data-sort>Name</th><th scope="col">Grants</th><th scope="col" data-sort>Created (UTC)</th><th scope="col" data-sort>Last used (UTC)</th><th scope="col" data-sort>State</th><th scope="col">Actions</th></tr>
+      <tr><th scope="col" data-sort>Name</th><th scope="col">Grants</th><th scope="col" data-sort>Created (UTC)</th><th scope="col" data-sort>Last used (UTC)</th><th scope="col" data-sort>State</th></tr>
     </thead>
     <tbody>
       {% for key in keys %}
       <tr data-key="{{ key.name }}">
-        <td data-sort-value="{{ key.name }}"><strong>{{ key.name }}</strong> <code class="hint">{{ key.id }}</code></td>
+        <td data-sort-value="{{ key.name }}"><a href="/admin/keys/{{ key.name }}">{{ key.name }}</a> <code class="hint">{{ key.id }}</code></td>
         <td>
           {% if key.grants.is_empty() %}<span class="hint">none</span>{% endif %}
-          <ul class="grants">
-            {% for (project, grant) in key.grants %}
-            <li><span class="chip">{{ grant }}</span>{% if key.revoked.is_none() %}
-              <form method="post" action="/admin/keys/{{ key.name }}/ungrant" class="inline">
-                <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-                <input type="hidden" name="project" value="{{ project }}">
-                <button type="submit" class="link" aria-label="Remove the grant on {{ project }} from {{ key.name }}">Remove</button>
-              </form>{% endif %}</li>
-            {% endfor %}
-          </ul>
+          <ul class="grants">{% for grant in key.grants %}<li><span class="chip">{{ grant }}</span></li>{% endfor %}</ul>
         </td>
         <td class="nowrap" data-sort-value="{{ key.created }}">{{ key.created }}</td>
         <td class="nowrap" data-sort-value="{% if let Some(at) = key.last_used %}{{ at }}{% endif %}">{% if let Some(at) = key.last_used %}{{ at }}{% else %}<span class="hint">never</span>{% endif %}</td>
         <td>{% if let Some(at) = key.revoked %}<span class="badge badge-status-rejected">revoked</span> <span class="hint">{{ at }}</span>{% else %}<span class="badge badge-status-approved">active</span>{% endif %}</td>
-        <td>
-          {% if key.revoked.is_none() %}
-          <details class="key-actions">
-            <summary>Manage</summary>
-            <form method="post" action="/admin/keys/{{ key.name }}/grant" class="filters">
-              <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-              <div><label for="g-{{ key.name }}-project">Project</label>
-                <select id="g-{{ key.name }}-project" name="project">{% for project in projects %}<option value="{{ project }}">{{ project }}</option>{% endfor %}</select></div>
-              <div><label for="g-{{ key.name }}-permission">Permission</label>
-                <select id="g-{{ key.name }}-permission" name="permission"><option value="read">read</option><option value="write">write</option></select></div>
-              <div><button type="submit" class="secondary">Grant</button></div>
-            </form>
-            <p class="key-danger">
-              <button type="button" class="secondary" commandfor="rotate-{{ key.name }}" command="show-modal">Rotate</button>
-              <button type="button" class="danger" commandfor="revoke-{{ key.name }}" command="show-modal">Revoke</button>
-            </p>
-          </details>
-          <dialog id="rotate-{{ key.name }}" aria-labelledby="rotate-{{ key.name }}-heading">
-            <form method="post" action="/admin/keys/{{ key.name }}/rotate" class="stack">
-              <h2 id="rotate-{{ key.name }}-heading">Rotate API key {{ key.name }}?</h2>
-              <p>A new token is shown once. The old token stops working at once, so every client using it needs the new one.</p>
-              <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-              <div class="dialog-actions">
-                <button type="button" class="secondary" commandfor="rotate-{{ key.name }}" command="close">Cancel</button>
-                <button type="submit" autofocus>Rotate {{ key.name }}</button>
-              </div>
-            </form>
-          </dialog>
-          <dialog id="revoke-{{ key.name }}" aria-labelledby="revoke-{{ key.name }}-heading">
-            <form method="post" action="/admin/keys/{{ key.name }}/revoke" class="stack">
-              <h2 id="revoke-{{ key.name }}-heading">Revoke API key {{ key.name }}?</h2>
-              <p>Its token stops working at once. Revoking cannot be undone; create a new key instead.</p>
-              <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-              <div class="dialog-actions">
-                <button type="button" class="secondary" commandfor="revoke-{{ key.name }}" command="close">Cancel</button>
-                <button type="submit" autofocus class="danger">Revoke {{ key.name }}</button>
-              </div>
-            </form>
-          </dialog>
-          {% else %}<span class="hint">none</span>{% endif %}
-        </td>
       </tr>
       {% endfor %}
     </tbody>

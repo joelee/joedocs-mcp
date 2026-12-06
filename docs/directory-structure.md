@@ -30,6 +30,7 @@
 ├── scripts/docker-first-run-test.sh  just docker-first-run-test: the image's first run without Compose
 ├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image (image, image-publish)
 ├── scripts/image-layers-match.sh  image-publish: the pushed amd64 layers are the smoke-tested ones
+├── scripts/release.sh         just release vX.Y.Z: checks, signs and pushes the tag, watches the Release run, approves on the version typed back (--dry-run changes nothing)
 ├── .claude-plugin/marketplace.json  Claude Code plugin marketplace catalog (/plugin marketplace add)
 ├── plugins/joedocs/        The Claude Code plugin: .claude-plugin/plugin.json, .mcp.json, and skills/ (generated, do not edit)
 ├── examples/scratch_seed.rs   The scratch server's sample data, written over MCP (not published)
@@ -88,7 +89,7 @@
 │   │   ├── documents.rs    Document, listing and revision queries
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
 │   │   ├── search.rs       Search index upkeep and the search query
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
@@ -112,7 +113,7 @@
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it), and vendor/ (htmx, Pele and their licences)
 │   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML (tests in markdown_tests.rs)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
-│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys, users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
+│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
 │   │   ├── query.rs        Query grammar and FTS5 expressions
@@ -140,11 +141,12 @@
 │       ├── check.rs        Drift report for joedocs check
 │       ├── index_file.rs   INDEX.md, no longer maintained: retires the files left in a vault
 │       ├── project_files.rs A project's own AGENTS.md and ABOUT.md: their revisions from the history, writes and checks (JD-89)
-│       ├── registry.rs     Projects and API keys
+│       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
 │       ├── search.rs       Store::search
 │       ├── reindex.rs      Rebuilding the index from the history
 │       ├── relink.rs       Rewriting the links to a renamed document (rewrite_links)
 │       ├── journal.rs      Undoable vault file writes
+│       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)
 │       └── sign_in_tests.rs Store tests of user sign-in (a module of tests.rs)
 └── tests/

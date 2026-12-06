@@ -1,8 +1,10 @@
 //! The API keys page: every key with its grants, creation, last use and
-//! state, and the `joedocs key` commands (create, grant, ungrant, rotate,
-//! revoke) with their rules and messages. A new or rotated token is shown
-//! once, on the reply to that `POST`, and nowhere else: not in a URL, a
-//! redirect, the audit log or a log line.
+//! state; each key's own page (JD-102 REQ-04) with its details, earlier
+//! names, grants and last audit entries; and the `joedocs key` commands
+//! (create, grant, ungrant, rotate, revoke, rename) with their rules and
+//! messages. A new or rotated token is shown once, on the reply to that
+//! `POST`, and nowhere else: not in a URL, a redirect, the audit log or a
+//! log line.
 
 use std::str::FromStr as _;
 
@@ -13,10 +15,14 @@ use secrecy::ExposeSecret as _;
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, redirect, render};
-use super::{Chrome, Section, link};
+use super::{Chrome, Section};
 use crate::admin::grant_list;
 use crate::auth::{Grant, OsRandom};
+use crate::db::{AuditRow, KeyRow, PastName};
 use crate::store::{self, CreatedKey, Store};
+
+/// How many audit entries a key's page lists.
+const KEY_AUDIT_ENTRIES: u64 = 20;
 
 /// One key in the table.
 pub(crate) struct KeyLine {
@@ -25,8 +31,8 @@ pub(crate) struct KeyLine {
     pub(crate) created: String,
     pub(crate) last_used: Option<String>,
     pub(crate) revoked: Option<String>,
-    /// Each grant as `project:permission`, with its project.
-    pub(crate) grants: Vec<(String, String)>,
+    /// Each grant as `project:permission`.
+    pub(crate) grants: Vec<String>,
 }
 
 /// One project's permission in the Create key form.
@@ -61,6 +67,177 @@ struct TokenPage<'a> {
     chrome: Chrome<'a>,
     message: String,
     token: &'a str,
+    /// Where the page leads back to, and the link's text.
+    back: (String, String),
+}
+
+/// One API key's page.
+#[derive(Template)]
+#[template(path = "key.html")]
+struct KeyPage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    key: KeyRow,
+    /// The names it had before, newest first.
+    past: Vec<PastName>,
+    /// Each grant as `(project, permission)`.
+    grants: Vec<(String, String)>,
+    /// Every project, for the Grant form.
+    projects: Vec<String>,
+    /// Its last audit entries, newest first.
+    audit: Vec<AuditRow>,
+    notice: Option<String>,
+    error: Option<String>,
+    /// The Rename form's name, and whether its dialog opens with the page
+    /// (after a refusal).
+    new_name: String,
+    rename_open: bool,
+}
+
+/// `GET /admin/keys/{name}`. A name the key had before redirects to its
+/// page under its name now; the outcome of the last action shows when the
+/// URL names it (`granted`, `renamed` or `revoked`).
+pub(crate) fn key(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let Some(key) = find_key(store, name)? else {
+        if let Some(current) = store
+            .key_by_past_name(name)
+            .map_err(|e| WebError::from_store(&e))?
+        {
+            return Ok(redirect(&key_path(&current.name)));
+        }
+        return Err(WebError::from_store(&store::Error::KeyNotFound(
+            name.to_owned(),
+        )));
+    };
+    let past = store
+        .key_names(&key.id)
+        .map_err(|e| WebError::from_store(&e))?;
+    let notice = if request.query("granted").is_some() {
+        Some(format!(
+            "API key {} grants: {}",
+            key.name,
+            grant_list(&key.grants)
+        ))
+    } else if request.query("renamed").is_some() {
+        past.first()
+            .map(|old| format!("Renamed API key {} to {}.", old.name, key.name))
+    } else if request.query("revoked").is_some() {
+        key.revoked_at
+            .as_deref()
+            .map(|at| format!("API key {} is revoked (since {at}).", key.name))
+    } else {
+        None
+    };
+    key_page(store, session, StatusCode::OK, key, notice, None, None)
+}
+
+/// `POST /admin/keys/{name}/rename`: `name`, the new name.
+pub(crate) fn rename(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let new_name = request.form("name").unwrap_or("").trim().to_owned();
+    match store.rename_key(name, &new_name) {
+        Ok(key) => Ok(redirect(&format!("{}?renamed=1", key_path(&key.name)))),
+        Err(error) => on_key_page(
+            store,
+            session,
+            name,
+            WebError::from_store(&error),
+            Some(new_name),
+        ),
+    }
+}
+
+/// The address of the page of the key named `name`. Key names are slugs,
+/// so they need no escaping.
+fn key_path(name: &str) -> String {
+    format!("/admin/keys/{name}")
+}
+
+/// The key named `name` now, if there is one.
+fn find_key(store: &Store, name: &str) -> Result<Option<KeyRow>, WebError> {
+    Ok(store
+        .keys()
+        .map_err(|e| WebError::from_store(&e))?
+        .into_iter()
+        .find(|k| k.name == name))
+}
+
+/// The page of the key named `name` again with `refusal`'s message (the
+/// Rename dialog open with `new_name`, when it was a rename), or the keys
+/// page when there is no such key. The refusal stays the error, so the
+/// request is audited with its code.
+fn on_key_page(
+    store: &Store,
+    session: &Session,
+    name: &str,
+    refusal: WebError,
+    new_name: Option<String>,
+) -> Result<Response, WebError> {
+    let Some(key) = find_key(store, name)? else {
+        return refuse(store, session, refusal, Form::default());
+    };
+    let shown = key_page(
+        store,
+        session,
+        refusal.status,
+        key,
+        None,
+        Some(refusal.message.clone()),
+        new_name,
+    )?;
+    Err(refusal.with_page(shown))
+}
+
+fn key_page(
+    store: &Store,
+    session: &Session,
+    status: StatusCode,
+    key: KeyRow,
+    notice: Option<String>,
+    error: Option<String>,
+    new_name: Option<String>,
+) -> Result<Response, WebError> {
+    let stored = |e: store::Error| WebError::from_store(&e);
+    let past = store.key_names(&key.id).map_err(stored)?;
+    let audit = store
+        .key_audit(&key.id, KEY_AUDIT_ENTRIES)
+        .map_err(stored)?;
+    let projects = store
+        .projects()
+        .map_err(stored)?
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    let title = format!("API key {}", key.name);
+    let page = KeyPage {
+        title: &title,
+        assets: assets::urls(),
+        chrome: Chrome::new(session, Section::Keys, ""),
+        grants: key
+            .grants
+            .iter()
+            .map(|g| (g.project.clone(), g.permission.to_string()))
+            .collect(),
+        past,
+        projects,
+        audit,
+        notice,
+        error,
+        rename_open: new_name.is_some(),
+        new_name: new_name.unwrap_or_else(|| key.name.clone()),
+        key,
+    };
+    Ok(render(status, &page))
 }
 
 /// `GET /admin/keys`, with the outcome of the last action when the URL
@@ -140,7 +317,14 @@ pub(crate) fn create(
                 created.key.id,
                 grant_list(&created.key.grants)
             );
-            Ok(token_page(session, "API key created", message, &created))
+            let back = ("/admin/keys".to_owned(), "Back to API keys".to_owned());
+            Ok(token_page(
+                session,
+                "API key created",
+                message,
+                &created,
+                back,
+            ))
         }
         Err(error) => refused(store, session, &error, form),
     }
@@ -158,12 +342,12 @@ pub(crate) fn grant(
     let grant = match Grant::from_str(&format!("{project}:{permission}")) {
         Ok(grant) => grant,
         Err(message) => {
-            return refuse(store, session, invalid(message), Form::default());
+            return on_key_page(store, session, name, invalid(message), None);
         }
     };
     match store.grant(name, &[grant]) {
         Ok(key) => Ok(updated(&key.name)),
-        Err(error) => refused(store, session, &error, Form::default()),
+        Err(error) => on_key_page(store, session, name, WebError::from_store(&error), None),
     }
 }
 
@@ -181,7 +365,7 @@ pub(crate) fn ungrant(
         .collect();
     match store.ungrant(name, &projects) {
         Ok(key) => Ok(updated(&key.name)),
-        Err(error) => refused(store, session, &error, Form::default()),
+        Err(error) => on_key_page(store, session, name, WebError::from_store(&error), None),
     }
 }
 
@@ -197,9 +381,19 @@ pub(crate) fn rotate(
                 "Rotated API key {} (id {}); the old token no longer works.",
                 rotated.key.name, rotated.key.id
             );
-            Ok(token_page(session, "API key rotated", message, &rotated))
+            let back = (
+                key_path(&rotated.key.name),
+                format!("Back to API key {}", rotated.key.name),
+            );
+            Ok(token_page(
+                session,
+                "API key rotated",
+                message,
+                &rotated,
+                back,
+            ))
         }
-        Err(error) => refused(store, session, &error, Form::default()),
+        Err(error) => on_key_page(store, session, name, WebError::from_store(&error), None),
     }
 }
 
@@ -210,11 +404,8 @@ pub(crate) fn revoke(
     name: &str,
 ) -> Result<Response, WebError> {
     match store.revoke(name) {
-        Ok(key) => Ok(redirect(&link(
-            "/admin/keys",
-            &[("revoked", Some(&key.name))],
-        ))),
-        Err(error) => refused(store, session, &error, Form::default()),
+        Ok(key) => Ok(redirect(&format!("{}?revoked=1", key_path(&key.name)))),
+        Err(error) => on_key_page(store, session, name, WebError::from_store(&error), None),
     }
 }
 
@@ -226,18 +417,26 @@ fn parse_grants(chosen: &[(String, String)]) -> Result<Vec<Grant>, String> {
         .collect()
 }
 
+/// Back to the key's page after its grants changed.
 fn updated(name: &str) -> Response {
-    redirect(&link("/admin/keys", &[("updated", Some(name))]))
+    redirect(&format!("{}?granted=1", key_path(name)))
 }
 
 /// The reveal-once reply: the token is on this page only.
-fn token_page(session: &Session, title: &str, message: String, created: &CreatedKey) -> Response {
+fn token_page(
+    session: &Session,
+    title: &str,
+    message: String,
+    created: &CreatedKey,
+    back: (String, String),
+) -> Response {
     let page = TokenPage {
         title,
         assets: assets::urls(),
         chrome: Chrome::new(session, Section::Keys, ""),
         message,
         token: created.token.expose_secret(),
+        back,
     };
     render(StatusCode::OK, &page)
 }
@@ -299,11 +498,7 @@ fn page(
         keys: keys
             .into_iter()
             .map(|k| KeyLine {
-                grants: k
-                    .grants
-                    .iter()
-                    .map(|g| (g.project.clone(), g.to_string()))
-                    .collect(),
+                grants: k.grants.iter().map(ToString::to_string).collect(),
                 name: k.name,
                 id: k.id,
                 created: k.created_at,

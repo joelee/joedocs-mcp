@@ -92,7 +92,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.6.3 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.6.4 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -108,7 +108,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.6.3
+  joeworks/joedocs:0.6.4
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -216,9 +216,9 @@ flowchart LR
 
 ## Roadmap
 
-The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`; 0.6.1, the Overview's first panels; 0.6.2, project instructions; and 0.6.3, project sets and full filters on Search and Archive, have shipped):
+The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`; 0.6.1, the Overview's first panels; 0.6.2, project instructions; 0.6.3, project sets and full filters on Search and Archive; and 0.6.4, a page for each API key, key renames and server-filled variables, have shipped):
 
-- **0.6.4, themes:** common developer palettes (such as Catppuccin, Nord, Gruvbox and Tokyo Night) for the web interface, chosen per server and per user (an idea to explore first).
+- **0.6.5, themes and reactivating keys:** common developer palettes (such as Catppuccin, Nord, Gruvbox and Tokyo Night) for the web interface, chosen per server and per user (an idea to explore first); and reactivating a revoked API key with a new token, so the old one stays dead.
 - **0.6.x, more web interface work:** automated Chrome and Firefox tests of the page scripts.
 - **0.7.0, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.
 - **0.7.1, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project. Writers own their MCP keys, within the projects they are granted.
@@ -234,7 +234,6 @@ Not yet placed:
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).
 - A customisable Overview, with panels each user can show or hide and drag into place: parked until usability testing with people.
-- Safer document writes: each through a temporary file of its own, created exclusively, as the admin commands' writes already are.
 - From the design plan's "Later" list: per-type templates, documents as MCP resources, backlinks, embedding search, attachments, secret scanning on write.
 
 The detailed backlog is kept in JoeDocs itself, as a multi-file document; what has shipped is in the [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md).

@@ -352,8 +352,12 @@ it.
    `get_document_history` with `file: critique/<lens>`, read each write it
    lists with `get_document(file, version: <that revision>)`, and take each
    missing round's row (written revision, `idea_revision`, `origin`) and its
-   findings from the version that wrote it. A round written more than once
-   (a retried write) takes its latest write.
+   findings from the version that wrote it. The history comes in pages,
+   newest first: while a round is still missing and the reply has a
+   `next_start`, call again with `start` set to it. A round written more
+   than once (a retried write) takes its latest write. A round still
+   missing once the history has no `next_start` is not in the file: say so
+   to the user and in the revision, and never write a row for it.
 5. Critiques read has one row per file and round: a round already listed is
    never added again, and its findings get no second disposition.
 6. Never read a critique at its `idea_revision`: that is the idea revision

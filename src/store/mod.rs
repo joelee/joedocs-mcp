@@ -45,6 +45,7 @@ mod sign_in;
 mod summary;
 mod throttle;
 mod users;
+mod variables;
 mod vault;
 
 use std::fs::{self, File, OpenOptions};
@@ -134,6 +135,10 @@ pub enum Error {
     /// Something with this name already exists.
     #[error("{0} already exists")]
     AlreadyExists(String),
+    /// A key had this name before: names are never used again (JD-102
+    /// D-01). Refused as `already_exists`.
+    #[error("API key name {0} was used by a key before; names are never used again")]
+    KeyNameRetired(String),
     /// The document changed since the client read it.
     #[error(
         "document {id} is at revision {current}, not {expected}; read it again and reapply the change"
@@ -299,6 +304,7 @@ impl Error {
                 | Self::KeyNotFound(_)
                 | Self::UserNotFound(_)
                 | Self::AlreadyExists(_)
+                | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
                 | Self::ProjectConflict { .. }
                 | Self::TooLarge { .. }

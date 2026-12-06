@@ -326,7 +326,10 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .agents-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
-.project-file { margin-top: var(--space-6); }
+.project-file, .key-audit { margin-top: var(--space-6); }
+.key-cards { grid-template-columns: repeat(auto-fill, minmax(min(100%, 22rem), 1fr)); }
+.key-grant { margin-top: var(--space-4); }
+.key-audit .table-wrap { margin-bottom: var(--space-3); }
 .board-notices:empty { display: none; }
 .board-notices .agents-notice:last-child { margin-bottom: var(--space-4); }
 
@@ -448,6 +451,10 @@ code.nowrap, .nowrap { white-space: nowrap; }
 
 .doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-6); align-items: start; }
 @media (max-width: 1000px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }
+/* The right panel stays in view (JD-101): app.js sets --doc-side-top so a
+   panel taller than the window scrolls until its last line shows; without
+   it, a shorter panel stays under the top bar. */
+@media (min-width: 1001px) { .doc-side { position: sticky; top: var(--doc-side-top, calc(var(--topbar-h) + var(--space-4))); } }
 .doc-body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); min-width: 0; }
 .doc-side section { margin-bottom: var(--space-6); }
 /* A line above each section after the first (Files, On this page,

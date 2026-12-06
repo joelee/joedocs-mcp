@@ -149,7 +149,7 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         | E::KeyNotFound(_)
         | E::UserNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         E::Archived(_) => (StatusCode::CONFLICT, "archived"),
-        E::AlreadyExists(_) => (StatusCode::CONFLICT, "already_exists"),
+        E::AlreadyExists(_) | E::KeyNameRetired(_) => (StatusCode::CONFLICT, "already_exists"),
         E::Conflict { .. } | E::FileConflict { .. } | E::ProjectConflict { .. } => {
             (StatusCode::CONFLICT, "conflict")
         }
@@ -206,6 +206,9 @@ struct Call {
     device_days: u32,
     /// `admin.token_login`: whether an admin token may be used at all.
     token_login: bool,
+    /// The name of the API key the call acts on, for the audit log's
+    /// target (JD-102 D-02).
+    target_key: Option<String>,
 }
 
 impl Call {
@@ -236,6 +239,7 @@ impl Call {
             allowed: check_origin(state, headers),
             device_days: state.device_days,
             token_login: state.token_login,
+            target_key: None,
         }
     }
 }
@@ -367,6 +371,18 @@ const TOKENS_DEPRECATED: &str = "@1794441600";
 const DEPRECATION_LINK: &str =
     "<https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md>; rel=\"deprecation\"";
 
+/// `POST /admin/v1/keys/{name}/rename` with `{"name": "<new>"}`.
+async fn keys_rename(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
+    authorized(state, call, move |store, _, _| {
+        let command = crate::cli::KeyCommand::Rename {
+            name,
+            new_name: field(&body_json(&body)?, "name")?,
+        };
+        text(|out| crate::admin::key(store, &command, &OsRandom, out))
+    })
+    .await
+}
+
 /// Marks a reply to an admin-token request as deprecated (RFC 9745).
 fn mark_deprecated(response: &mut Response) {
     let headers = response.headers_mut();
@@ -375,8 +391,15 @@ fn mark_deprecated(response: &mut Response) {
 }
 
 /// Writes the audit row for `call`.
-fn write_audit(store: &Store, who: Option<&Admin>, call: &Call, outcome: &str) {
-    if let Err(error) = store.audit_admin(who, &call.client, call.operation, outcome) {
+fn write_audit(
+    store: &Store,
+    who: Option<&Admin>,
+    call: &Call,
+    outcome: &str,
+    target_key_id: Option<&str>,
+) {
+    if let Err(error) = store.audit_admin(who, &call.client, call.operation, outcome, target_key_id)
+    {
         tracing::error!(%error, "cannot write the admin audit entry");
     }
 }
@@ -426,6 +449,12 @@ where
             )
             .into_response();
         };
+        // Resolved before the work, so a rename's entry names the key it
+        // renamed.
+        let target = call
+            .target_key
+            .as_deref()
+            .and_then(|name| store.key_id(name).ok().flatten());
         let (who, result) = match &call.allowed {
             Err(refused) => {
                 let who = call
@@ -444,7 +473,7 @@ where
             Ok(_) => "ok",
             Err(error) => error.code,
         };
-        write_audit(&store, who.as_ref(), &call, outcome);
+        write_audit(&store, who.as_ref(), &call, outcome, target.as_deref());
         result.unwrap_or_else(IntoResponse::into_response)
     });
     match task.await {
@@ -485,6 +514,7 @@ enum Route {
     KeysUngrant(String),
     KeysRotate(String),
     KeysRevoke(String),
+    KeysRename(String),
     ArchiveList,
     ArchiveRestore(String),
     Check,
@@ -534,6 +564,7 @@ impl Route {
             ["keys", name, "ungrant"] if post => Self::KeysUngrant(percent_decode(name)),
             ["keys", name, "rotate"] if post => Self::KeysRotate((*name).to_owned()),
             ["keys", name, "revoke"] if post => Self::KeysRevoke((*name).to_owned()),
+            ["keys", name, "rename"] if post => Self::KeysRename(percent_decode(name)),
             ["archive"] if get => Self::ArchiveList,
             ["archive", id, "restore"] if post => Self::ArchiveRestore((*id).to_owned()),
             ["check"] if get => Self::Check,
@@ -553,6 +584,18 @@ impl Route {
     }
 
     /// The audit log's tool name.
+    /// The API key a key action acts on, by the name in its path.
+    fn target_key(&self) -> Option<&str> {
+        match self {
+            Self::KeysGrant(name)
+            | Self::KeysUngrant(name)
+            | Self::KeysRotate(name)
+            | Self::KeysRevoke(name)
+            | Self::KeysRename(name) => Some(name),
+            _ => None,
+        }
+    }
+
     fn operation(&self) -> &'static str {
         match self {
             Self::Login => "admin:session.create",
@@ -574,6 +617,7 @@ impl Route {
             Self::KeysUngrant(_) => "admin:keys.ungrant",
             Self::KeysRotate(_) => "admin:keys.rotate",
             Self::KeysRevoke(_) => "admin:keys.revoke",
+            Self::KeysRename(_) => "admin:keys.rename",
             Self::ArchiveList => "admin:archive.list",
             Self::ArchiveRestore(_) => "admin:archive.restore",
             Self::Check => "admin:check",
@@ -637,7 +681,8 @@ impl UserRoute {
 async fn dispatch(State(state): State<Arc<ApiState>>, request: axum::extract::Request) -> Response {
     let (parts, body) = request.into_parts();
     let route = Route::of(&parts.method, parts.uri.path());
-    let call = Call::new(&state, route.operation(), &parts.headers);
+    let mut call = Call::new(&state, route.operation(), &parts.headers);
+    call.target_key = route.target_key().map(str::to_owned);
     let deprecated = call.token.is_some() && !user_api::has_device(&call);
     let mut response = route_call(state, route, call, parts.uri, body).await;
     if deprecated {
@@ -682,6 +727,7 @@ async fn route_call(
         Route::KeysUngrant(name) => keys_ungrant(state, call, name, body).await,
         Route::KeysRotate(name) => keys_rotate(state, call, name).await,
         Route::KeysRevoke(name) => keys_revoke(state, call, name).await,
+        Route::KeysRename(name) => keys_rename(state, call, name, body).await,
         Route::ArchiveList => archive_list(state, call, uri).await,
         Route::ArchiveRestore(id) => archive_restore(state, call, id).await,
         Route::Check => check(state, call).await,
@@ -1322,7 +1368,7 @@ fn backup_blocking(state: &ApiState, call: &Call) -> Response {
                 Ok(()) => authenticate(store, call),
             };
             checked.map_err(|refusal| {
-                write_audit(store, refusal.who.as_ref(), call, refusal.error.code);
+                write_audit(store, refusal.who.as_ref(), call, refusal.error.code, None);
                 Box::new(refusal.error.into_response())
             })
         },
@@ -1330,7 +1376,7 @@ fn backup_blocking(state: &ApiState, call: &Call) -> Response {
             let refused = from_crate(error);
             (refused.code, refused.into_response())
         },
-        |store, admin, outcome| write_audit(store, Some(admin), call, outcome),
+        |store, admin, outcome| write_audit(store, Some(admin), call, outcome, None),
         || {
             #[cfg(test)]
             if let Some(hook) = &state.after_staging {
@@ -1553,6 +1599,11 @@ mod tests {
             ),
             (
                 store::Error::AlreadyExists("x".into()),
+                StatusCode::CONFLICT,
+                "already_exists",
+            ),
+            (
+                store::Error::KeyNameRetired("k".into()),
                 StatusCode::CONFLICT,
                 "already_exists",
             ),

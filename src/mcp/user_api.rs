@@ -397,7 +397,7 @@ async fn finish_change(state: Arc<ApiState>, call: Call, asked: PasswordChange) 
             }
         };
         let outcome = reply.as_ref().map_or_else(|e| e.code, |_| "ok");
-        write_audit(store, who.as_ref(), &call, outcome);
+        write_audit(store, who.as_ref(), &call, outcome, None);
         reply
     })
     .await;
@@ -656,7 +656,7 @@ async fn refuse_now(
     error: ApiError,
 ) -> Response {
     let audited = under_lock(&state, move |store| {
-        write_audit(store, who.as_ref(), &call, error.code);
+        write_audit(store, who.as_ref(), &call, error.code, None);
         error
     })
     .await;
@@ -681,7 +681,7 @@ where
             .map_err(|e| ApiError::from(&e))
             .map(|signed| session_reply(&signed));
         let outcome = reply.as_ref().map_or_else(|e| e.code, |_| "ok");
-        write_audit(store, who.as_ref(), &call, outcome);
+        write_audit(store, who.as_ref(), &call, outcome, None);
         reply
     })
     .await;

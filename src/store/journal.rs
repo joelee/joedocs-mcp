@@ -117,26 +117,47 @@ impl Drop for Journal {
     }
 }
 
+/// Writes `bytes` to `path` through a temporary file beside it, renamed
+/// into place. The temporary file has a random name and is created new
+/// (`O_CREAT|O_EXCL`), so an entry already there, a symlink included, is
+/// never opened, followed or truncated; on failure only the file made here
+/// is removed (JD-85, JD-84 D-A02). A new file gets the mode
+/// `File::create` gives (`0o666` less the umask), as before.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let io = |source| Error::Io {
+        action: "write",
+        path: path.to_owned(),
+        source,
+    };
+    let mut random = [0_u8; 8];
+    getrandom::fill(&mut random).map_err(|e| io(std::io::Error::other(e.to_string())))?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let temp = path.with_file_name(format!(".{name}.joedocs-tmp"));
-    let result = (|| {
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        fs::rename(&temp, path)
-    })();
-    result.map_err(|source| {
-        drop(fs::remove_file(&temp));
-        Error::Io {
-            action: "write",
-            path: path.to_owned(),
-            source,
-        }
-    })
+    let temp = path.with_file_name(format!(".{name}.{}.joedocs-tmp", crate::auth::hex(&random)));
+    write_via(path, bytes, &temp).map_err(io)
+}
+
+/// [`write_atomic`] through the temporary file `temp`.
+fn write_via(path: &Path, bytes: &[u8], temp: &Path) -> std::io::Result<()> {
+    // `create_new` fails on any existing entry without following it, and
+    // then there is nothing of ours to remove.
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| {
+            drop(file);
+            fs::rename(temp, path)
+        });
+    if written.is_err() {
+        drop(fs::remove_file(temp));
+    }
+    written
 }
 
 #[cfg(test)]
@@ -207,6 +228,78 @@ mod tests {
         journal.complete();
         assert_eq!(fs::read_to_string(&path).unwrap(), "x");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn entries_at_the_old_temporary_name_are_left_alone() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        fs::write(&target, "precious").unwrap();
+        let doc = dir.path().join("a.md");
+        let link = dir.path().join(".a.md.joedocs-tmp");
+        symlink(&target, &link).unwrap();
+        let other = dir.path().join("b.md");
+        let planted = dir.path().join(".b.md.joedocs-tmp");
+        fs::write(&planted, "planted").unwrap();
+
+        let mut journal = Journal::default();
+        journal.write(&doc, b"doc").unwrap();
+        journal.write(&other, b"other").unwrap();
+        journal.complete();
+
+        assert_eq!(fs::read_to_string(&doc).unwrap(), "doc");
+        assert!(!fs::symlink_metadata(&doc).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "precious");
+        assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&planted).unwrap(), "planted");
+    }
+
+    #[test]
+    fn a_failed_write_removes_only_its_own_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // Renaming a file over a directory fails, after the temporary file
+        // was written.
+        let doc = dir.path().join("d.md");
+        fs::create_dir(&doc).unwrap();
+        let planted = dir.path().join(".d.md.joedocs-tmp");
+        fs::write(&planted, "planted").unwrap();
+        let err = write_atomic(&doc, b"x").unwrap_err();
+        assert!(err.to_string().starts_with("cannot write "), "{err}");
+        assert_eq!(fs::read_to_string(&planted).unwrap(), "planted");
+        let names: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+    }
+
+    #[test]
+    fn an_existing_temporary_entry_is_never_opened() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target.txt");
+        fs::write(&target, "precious").unwrap();
+        let temp = dir.path().join(".a.md.fixed.tmp");
+        symlink(&target, &temp).unwrap();
+        let doc = dir.path().join("a.md");
+        assert!(write_via(&doc, b"x", &temp).is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "precious");
+        assert!(fs::symlink_metadata(&temp).unwrap().is_symlink());
+        assert!(!doc.exists());
+    }
+
+    #[test]
+    fn new_files_get_the_mode_file_create_gives() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("reference");
+        fs::File::create(&reference).unwrap();
+        let doc = dir.path().join("a.md");
+        write_atomic(&doc, b"x").unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&doc), mode(&reference));
     }
 
     #[test]

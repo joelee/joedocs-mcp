@@ -19,6 +19,7 @@ use super::documents::{
 use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
 use super::files::{folder, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
+use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow};
 use crate::document::FilePath;
@@ -88,8 +89,16 @@ impl FileDraft {
         })
     }
 
-    fn set(&mut self, set: &Fields, remove: &[String], field: &'static str) -> Result<(), Error> {
-        front_matter::apply_file(&mut self.extra, set, remove)
+    /// Sets `set` (its variables filled for the write `vars`) and removes
+    /// `remove` in the file's front matter.
+    fn set(
+        &mut self,
+        set: &Fields,
+        remove: &[String],
+        field: &'static str,
+        vars: &WriteContext<'_>,
+    ) -> Result<(), Error> {
+        front_matter::apply_file(&mut self.extra, &variables::fill(set, vars)?, remove)
             .map_err(|e| Error::invalid(field, e.0))
     }
 }
@@ -282,9 +291,9 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
         };
-        self.revise_file(actor, &edit, |draft| {
+        self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
-            draft.set(front_matter, &[], "front_matter")?;
+            draft.set(front_matter, &[], "front_matter", vars)?;
             content.clone_into(&mut draft.body);
             unchanged(
                 draft,
@@ -324,7 +333,7 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
         };
-        self.revise_file(actor, &edit, |draft| {
+        self.revise_file(actor, &edit, |draft, _| {
             let body = apply_edits(&draft.body, edits)?;
             if body == draft.body {
                 return Err(Error::invalid(
@@ -362,7 +371,7 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
         };
-        self.revise_file(actor, &edit, |draft| {
+        self.revise_file(actor, &edit, |draft, _| {
             draft.body = appended(&draft.body, content);
             Ok(())
         })
@@ -396,9 +405,9 @@ impl Store {
             summary: None,
             new_file: None,
         };
-        self.revise_file(actor, &edit, |draft| {
+        self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
-            draft.set(set, remove, "front_matter")?;
+            draft.set(set, remove, "front_matter", vars)?;
             unchanged(
                 draft,
                 &before,
@@ -431,7 +440,7 @@ impl Store {
             summary: None,
             new_file: Some(new_file),
         };
-        self.revise_file(actor, &edit, |_| Ok(()))
+        self.revise_file(actor, &edit, |_, _| Ok(()))
     }
 
     /// Writes a new revision of one sub-file: `edit` changes its draft (and
@@ -441,7 +450,7 @@ impl Store {
         &mut self,
         actor: &Actor,
         request: &FileEdit<'_>,
-        edit: impl FnOnce(&mut FileDraft) -> Result<(), Error>,
+        edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Changed, Error> {
         let id = parse_id(request.id)?;
         let at = self.clock.now();
@@ -476,7 +485,7 @@ impl Store {
             id: row.id.clone(),
             path: old_vault.clone(),
         })?;
-        edit(&mut draft)?;
+        edit(&mut draft, &WriteContext { actor, now: &now })?;
         let from = match request.new_file {
             Some(new_file) => Some(rename_to(&paths.home, &row, &live, &mut file, new_file)?),
             None => None,
@@ -549,6 +558,7 @@ impl Store {
         let id = parse_id(&request.document_id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        let vars = WriteContext { actor, now: &now };
         let Self {
             paths,
             settings,
@@ -563,7 +573,7 @@ impl Store {
             // Every entry is checked first, against the row it would have
             // once converted; then the convert revision, then the files'.
             let mut future = converted_row(&tx, &paths.home, &row)?;
-            let planned = plan_writes(&paths.home, settings, &future, &[], request)?;
+            let planned = plan_writes(&paths.home, settings, &future, &[], request, &vars)?;
             future.revision += 2;
             for (_, draft) in &planned {
                 render(&future, &now, draft, settings)?;
@@ -574,7 +584,7 @@ impl Store {
             row = live_row(&tx, &id)?;
         }
         let live = db::live_files(&tx, &row.id)?;
-        let planned = plan_writes(&paths.home, settings, &row, &live, request)?;
+        let planned = plan_writes(&paths.home, settings, &row, &live, request, &vars)?;
         verify_all(&paths.home, &row, &live)?;
 
         bump(&tx, &mut row, actor, &now)?;
@@ -719,6 +729,7 @@ fn plan_writes(
     row: &DocumentRow,
     live: &[FileRow],
     request: &WriteFiles,
+    vars: &WriteContext<'_>,
 ) -> Result<Vec<(FileRow, FileDraft)>, Error> {
     if request.files.is_empty() || request.files.len() as u64 > settings.max_files {
         return Err(Error::invalid(
@@ -782,8 +793,11 @@ fn plan_writes(
             (new_row(row, &path), draft)
         };
         let before = (file.id != 0).then(|| draft.clone());
-        front_matter::apply_file(&mut draft.extra, &entry.front_matter, &[])
-            .map_err(|e| entry_error(e.0))?;
+        let set = variables::fill(&entry.front_matter, vars).map_err(|e| match e {
+            Error::Invalid { message, .. } => entry_error(message),
+            other => other,
+        })?;
+        front_matter::apply_file(&mut draft.extra, &set, &[]).map_err(|e| entry_error(e.0))?;
         entry.content.clone_into(&mut draft.body);
         if before.as_ref() != Some(&draft) {
             planned.push((file, draft));

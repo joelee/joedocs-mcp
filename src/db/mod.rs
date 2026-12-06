@@ -34,8 +34,9 @@ pub use files::{
     insert_file, insert_revision_file, live_files, revision_files, save_file,
 };
 pub use keys::{
-    KeyRow, find_key_by_id, find_key_by_name, insert_key, key_secret, list_keys, remove_grant,
-    revoke_key, set_grant, set_key_secret, touch_key,
+    KeyRow, PastName, find_key_by_id, find_key_by_name, find_key_by_past_name, insert_key,
+    insert_past_name, key_name_taken, key_secret, list_keys, past_names, remove_grant, revoke_key,
+    set_grant, set_key_name, set_key_secret, touch_key,
 };
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
@@ -79,6 +80,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0008_sign_in_lock.sql"),
     include_str!("migrations/0009_user_marks.sql"),
     include_str!("migrations/0010_web_ui_config.sql"),
+    include_str!("migrations/0011_key_names.sql"),
 ];
 
 /// The schema version this build expects.
@@ -197,12 +199,13 @@ pub fn insert_admin_audit(
     conn: &Connection,
     entry: &AuditEntry<'_>,
     user: Option<(&str, &str)>,
+    target_key_id: Option<&str>,
 ) -> rusqlite::Result<()> {
     let (user_id, user_name) = user.unzip();
     conn.execute(
         "INSERT INTO audit_log (at, api_key_id, key_name, client, tool, document_id, outcome,
-             user_id, user_name)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             user_id, user_name, target_key_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             entry.at,
             entry.api_key_id,
@@ -212,10 +215,43 @@ pub fn insert_admin_audit(
             entry.document_id,
             entry.outcome,
             user_id,
-            user_name
+            user_name,
+            target_key_id
         ],
     )?;
     Ok(())
+}
+
+/// The newest `limit` audit entries of the key `key_id`: its own calls and
+/// the admin actions done to it (migration 11, JD-102 D-02).
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn key_audit(conn: &Connection, key_id: &str, limit: u64) -> rusqlite::Result<Vec<AuditRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT at, api_key_id, key_name, client, tool, document_id, outcome, user_name,
+                rowid AS seq
+         FROM audit_log WHERE api_key_id = ?1
+         UNION ALL
+         SELECT at, api_key_id, key_name, client, tool, document_id, outcome, user_name, rowid
+         FROM audit_log WHERE target_key_id = ?1 AND api_key_id <> ?1
+         ORDER BY at DESC, seq DESC LIMIT ?2",
+    )?;
+    stmt.query_map(params![key_id, limit], audit_row)?.collect()
+}
+
+fn audit_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuditRow> {
+    Ok(AuditRow {
+        at: row.get(0)?,
+        api_key_id: row.get(1)?,
+        key_name: row.get(2)?,
+        client: row.get(3)?,
+        tool: row.get(4)?,
+        document_id: row.get(5)?,
+        outcome: row.get(6)?,
+        user_name: row.get(7)?,
+    })
 }
 
 /// Conditions of an audit log read; `None` means any.
@@ -578,7 +614,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -601,6 +637,98 @@ mod tests {
             .unwrap();
         assert_eq!(audit, ("laptop".to_owned(), None, None));
         assert_eq!(list_users(&conn).unwrap(), []);
+    }
+
+    #[test]
+    fn a_version_10_database_gains_key_names_and_audit_targets_with_its_rows_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..10] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 10).unwrap();
+        tx.execute_batch(
+            "INSERT INTO projects (id, name, key, title, created_at)
+                 VALUES (1, 'joedocs', 'JD', 'JoeDocs', 't');
+             INSERT INTO api_keys (id, name, secret_sha256, created_at, revoked_at)
+                 VALUES ('k1', 'laptop', x'01', 't', NULL), ('k2', 'old', x'02', 't', 'r');
+             INSERT INTO grants (api_key_id, project_id, permission) VALUES ('k1', 1, 'write');
+             INSERT INTO audit_log (at, api_key_id, key_name, client, tool, document_id, outcome)
+                 VALUES ('t', 'k1', 'laptop', 'c', 'new_document', 'JD-1', 'ok');",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 11);
+        let key = find_key_by_name(&conn, "laptop").unwrap().unwrap();
+        assert_eq!(key.id, "k1");
+        assert_eq!(key.grants.len(), 1);
+        assert_eq!(list_keys(&conn).unwrap().len(), 2);
+        let audit: (String, Option<String>) = conn
+            .query_row("SELECT key_name, target_key_id FROM audit_log", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(audit, ("laptop".to_owned(), None));
+        assert_eq!(past_names(&conn, "k1").unwrap(), []);
+        assert!(
+            key_name_taken(&conn, "old").unwrap(),
+            "a revoked key's name"
+        );
+        assert!(!key_name_taken(&conn, "new").unwrap());
+    }
+
+    #[test]
+    fn a_keys_audit_is_its_own_entries_and_those_aimed_at_it_newest_first() {
+        let conn = open_in_memory().unwrap();
+        let entry = |at: &'static str, key: &'static str, tool: &'static str| AuditEntry {
+            at,
+            api_key_id: key,
+            key_name: key,
+            client: "c",
+            tool,
+            document_id: None,
+            outcome: "ok",
+        };
+        insert_audit(&conn, &entry("t1", "k1", "new_document")).unwrap();
+        insert_audit(&conn, &entry("t2", "k2", "new_document")).unwrap();
+        insert_admin_audit(
+            &conn,
+            &entry("t3", "a1", "admin:keys.rotate"),
+            None,
+            Some("k1"),
+        )
+        .unwrap();
+        insert_admin_audit(
+            &conn,
+            &entry("t4", "a1", "admin:keys.revoke"),
+            None,
+            Some("k2"),
+        )
+        .unwrap();
+        insert_admin_audit(&conn, &entry("t5", "a1", "admin:status"), None, None).unwrap();
+        let tools = |limit| -> Vec<(String, String)> {
+            key_audit(&conn, "k1", limit)
+                .unwrap()
+                .into_iter()
+                .map(|row| (row.at, row.tool))
+                .collect()
+        };
+        assert_eq!(
+            tools(20),
+            [
+                ("t3".to_owned(), "admin:keys.rotate".to_owned()),
+                ("t1".to_owned(), "new_document".to_owned()),
+            ]
+        );
+        assert_eq!(tools(1).len(), 1);
     }
 
     #[test]
@@ -627,7 +755,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, SCHEMA_VERSION);
         // 0010 (0.6.3, JD-100): an existing user's settings are `{}`.
         assert_eq!(
             web_ui_config(&conn, &list_users(&conn).unwrap()[0].id)
@@ -677,8 +805,8 @@ mod tests {
             outcome: "ok",
         };
         insert_audit(&conn, &entry("k1")).unwrap();
-        insert_admin_audit(&conn, &entry("a1"), None).unwrap();
-        insert_admin_audit(&conn, &entry("u1"), Some(("u1", "alice"))).unwrap();
+        insert_admin_audit(&conn, &entry("a1"), None, None).unwrap();
+        insert_admin_audit(&conn, &entry("u1"), Some(("u1", "alice")), None).unwrap();
         let mut stmt = conn
             .prepare("SELECT api_key_id, user_id, user_name FROM audit_log ORDER BY rowid")
             .unwrap();

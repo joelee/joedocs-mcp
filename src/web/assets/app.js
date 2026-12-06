@@ -154,6 +154,35 @@
     announce(open ? "Every section expanded" : "Every section collapsed");
   });
 
+  // The document page's right panel is sticky above 1000 px (JD-101). Its
+  // `top` keeps a panel shorter than the window under the top bar, and lets
+  // a taller one scroll with the page until its last line shows, then stay.
+  // Measured again whenever the panel (a fold, the Files list), the top bar
+  // or the window changes size.
+  const side = document.querySelector(".doc-side");
+  if (side instanceof HTMLElement) {
+    const wide = matchMedia("(min-width: 1001px)");
+    const topbar = document.querySelector(".topbar");
+    const gap = 16;
+    const placeSide = () => {
+      if (!wide.matches) {
+        side.style.removeProperty("--doc-side-top");
+        return;
+      }
+      const under = (topbar ? topbar.getBoundingClientRect().height : 0) + gap;
+      const top = Math.min(under, window.innerHeight - side.offsetHeight - gap);
+      side.style.setProperty("--doc-side-top", `${Math.round(top)}px`);
+    };
+    const watch = new ResizeObserver(placeSide);
+    watch.observe(side);
+    if (topbar) {
+      watch.observe(topbar);
+    }
+    window.addEventListener("resize", placeSide);
+    wide.addEventListener("change", placeSide);
+    placeSide();
+  }
+
   // The Files panel of a multi-file document: each directory folds. What
   // was opened or closed is kept for the tab (sessionStorage), per
   // document, as `{ "<dir path>": true | false }`; a directory holding the
@@ -585,10 +614,13 @@
   // The diagram viewer (JD-84 REQ-09): a drawn Mermaid diagram or a
   // PlantUML image opens full-window, from its Expand button or a click,
   // to zoom (buttons, wheel, pinch, + and -) and move (drag, arrow keys);
-  // 0 resets and Escape closes. One dialog, built on first use; its
+  // 0 resets and Escape closes, as does a click outside the picture
+  // (JD-102 REQ-08), never a drag or a pinch. One dialog, built on first use; its
   // transform is set through the CSSOM (the CSP allows no style attribute).
   const printing = document.documentElement.hasAttribute("data-print");
   let viewer = null;
+  // The Expand button of the diagram shown, given focus back on close.
+  let opener = null;
   const view = { scale: 1, x: 0, y: 0, fit: 1 };
   const clampScale = (s) => Math.min(Math.max(s, view.fit / 4), view.fit * 16);
   const paint = () => {
@@ -674,13 +706,43 @@
       },
       { passive: false },
     );
-    // One pointer drags; two pinch, around their midpoint.
+    // One pointer drags; two pinch, around their midpoint. A press that
+    // ends where it began (one pointer, moved under 5 px) outside the
+    // picture is a click outside: it closes. The stage holds the pointer,
+    // so where it is comes from coordinates, not the event's target.
     const pointers = new Map();
     let pinch = null;
+    let press = null;
     stage.addEventListener("pointerdown", (event) => {
       stage.setPointerCapture(event.pointerId);
       pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       stage.classList.add("dragging");
+      if (pointers.size === 1) {
+        press = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+      } else {
+        press = null;
+      }
+    });
+    const outsidePicture = (x, y) => {
+      const picture = content.firstElementChild;
+      if (!picture) {
+        return true;
+      }
+      const r = picture.getBoundingClientRect();
+      return x < r.left || x > r.right || y < r.top || y > r.bottom;
+    };
+    stage.addEventListener("pointerup", (event) => {
+      const start = pointers.size === 1 ? press : null;
+      press = null;
+      if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5 && outsidePicture(event.clientX, event.clientY)) {
+        dialog.close();
+      }
+    });
+    // The dialog itself is hit only on its backdrop.
+    dialog.addEventListener("click", (event) => {
+      if (event.target === dialog) {
+        dialog.close();
+      }
     });
     stage.addEventListener("pointermove", (event) => {
       const last = pointers.get(event.pointerId);
@@ -733,12 +795,17 @@
     });
     dialog.addEventListener("close", () => {
       content.replaceChildren();
+      if (opener?.isConnected) {
+        opener.focus();
+      }
+      opener = null;
     });
     return dialog;
   };
   // Opens `picture` (a drawn SVG, or an image) in the viewer.
-  const openViewer = (picture, label) => {
+  const openViewer = (picture, label, from) => {
     viewer = viewer || buildViewer();
+    opener = from;
     const copy = picture.cloneNode(true);
     if (copy instanceof SVGSVGElement) {
       const box = copy.viewBox?.baseVal;
@@ -796,7 +863,7 @@
     const block = hit?.closest(".diagram-expand, .diagram-zoomable")?.closest(".diagram");
     const picture = block ? pictureOf(block) : null;
     if (picture) {
-      openViewer(picture, block.matches(".mermaid") ? "Mermaid diagram" : "PlantUML diagram");
+      openViewer(picture, block.matches(".mermaid") ? "Mermaid diagram" : "PlantUML diagram", block.querySelector(".diagram-expand"));
     }
   });
   // A PlantUML drawing gets Expand only once its image has loaded: one

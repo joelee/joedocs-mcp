@@ -19,6 +19,7 @@ use super::documents::{
     parse_id, revision_with_content, sha256, tidy_line,
 };
 use super::journal::Journal;
+use super::variables::{self, WriteContext};
 use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionFileRow};
 use crate::document::FilePath;
@@ -262,17 +263,21 @@ fn check_new_path(
 fn new_file_text(
     row: &DocumentRow,
     revision: u64,
-    now: &str,
+    vars: &WriteContext<'_>,
     request: &NewFile,
     max_document_bytes: u64,
 ) -> Result<String, Error> {
     let mut extra = Fields::new();
-    front_matter::apply_file(&mut extra, &request.front_matter, &[])
-        .map_err(|e| Error::invalid("front_matter", e.0))?;
+    front_matter::apply_file(
+        &mut extra,
+        &variables::fill(&request.front_matter, vars)?,
+        &[],
+    )
+    .map_err(|e| Error::invalid("front_matter", e.0))?;
     let header = FileHeader {
         document: row.id.clone(),
         revision,
-        updated: now.to_owned(),
+        updated: vars.now.to_owned(),
     };
     let text = front_matter::render_file(&header, &extra, &request.content)
         .map_err(|e| Error::invalid("front_matter", e.0))?;
@@ -361,7 +366,7 @@ impl Store {
             new_file_text(
                 &future,
                 future.revision + 2,
-                &now,
+                &WriteContext { actor, now: &now },
                 request,
                 settings.max_document_bytes,
             )?;
@@ -380,7 +385,7 @@ impl Store {
         let text = new_file_text(
             &row,
             row.revision,
-            &now,
+            &WriteContext { actor, now: &now },
             request,
             settings.max_document_bytes,
         )?;
