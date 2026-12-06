@@ -260,7 +260,7 @@ No production release while a RustSec advisory is active: `just advisories` (`ca
    - `Cargo.toml`'s `version` is `X.Y.Z`, and `CHANGELOG.md` has `## [X.Y.Z] - <today, UTC>` (otherwise it names the line to change);
    - `just docker-first-run-test`'s default release is the newest version on crates.io before this one;
    - the tag exists neither here nor on `origin`;
-   - CI succeeded on `origin/main`'s head commit;
+   - CI succeeded on `origin/main`'s head commit. While that run is still going (queued or in progress) it says so, with the run's link, and to run `just release vX.Y.Z` again when it passes; a run that ended otherwise is named by its conclusion and link, to fix on `main`; and it says when it finds no run for the commit;
    - `X.Y.Z` is not on crates.io;
    - `cargo deny check advisories` passes.
 

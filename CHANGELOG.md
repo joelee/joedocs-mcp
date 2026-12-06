@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Each item of the web interface's side menu has an icon before its label, in both themes and the system's (JD-103).
 - On a phone, the web interface's top bar is two rows: `☰ JoeDocs`, the light or dark button and the username menu, then the search box. `☰ JoeDocs` opens and closes the menu, which no longer takes a row of its own while folded, and Escape closes it (JD-103).
+- `just release` says when CI on `main`'s head is still running, with the run's link and to run it again once CI passes, instead of calling the run "not a success"; a failed run is named by its conclusion and link (JD-103).
 - The refusals for a revoked API key (grant, ungrant, rotate, rename) say to reactivate it, not to create a new key. Their codes are unchanged. The Revoke dialog no longer says revoking cannot be undone (JD-103).
 
 - Developer tooling: `just release` asks for the version once. Typed back at the first `release` deployment (the crates.io publish), it approves that and, after the GitHub release, the container images, instead of asking at each.

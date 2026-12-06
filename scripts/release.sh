@@ -175,14 +175,22 @@ else
     pass "$tag exists on neither side"
 fi
 
-# 7. CI passed on origin/main's head.
+# 7. CI passed on origin/main's head. A run still going (queued, waiting or
+# in progress) is told apart from one that ended badly, with its link.
 if [ -n "$remote_main" ]; then
+    short=${remote_main:0:7}
     ci=$(gh run list -R "$repo" --workflow ci.yml --commit "$remote_main" --limit 1 \
-        --json status,conclusion --jq '.[0] | "\(.status) \(.conclusion)"' 2>/dev/null || true)
-    if [ "$ci" = "completed success" ]; then
+        --json status,conclusion,url \
+        --jq '.[0] // empty | "\(.status)|\(.conclusion // "")|\(.url)"' 2>/dev/null || true)
+    IFS='|' read -r ci_status ci_conclusion ci_url <<<"$ci"
+    if [ -z "$ci" ]; then
+        fail "CI" "no CI run found for origin/main's head $short"
+    elif [ "$ci_status" != completed ]; then
+        fail "CI" "CI on origin/main's head $short is still running: $ci_url. Run \`just release $tag\` again when it passes."
+    elif [ "$ci_conclusion" = success ]; then
         pass "CI succeeded on $remote_main"
     else
-        fail "CI" "the CI run on origin/main's head $remote_main is \"${ci:-not found}\", not a success"
+        fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\": $ci_url. Fix it on main, then run \`just release $tag\` again."
     fi
 fi
 
