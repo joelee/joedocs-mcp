@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Developer tooling: `just release` asks for the version once. Typed back at the first `release` deployment (the crates.io publish), it approves that and, after the GitHub release, the container images, instead of asking at each.
+
 ## [0.6.4] - 2026-12-06
 
 A page for each API key, renaming keys, server-filled `${...}` variables in front matter, the document page's right panel staying in view, the diagram viewer closing on a click outside, exclusive temporary files for document writes, and `just release`. Migration 0011 adds a table and an audit log column (database version 11), so going back to 0.6.3 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#063-to-064).

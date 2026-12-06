@@ -5,7 +5,8 @@
 # login (a reviewer of the `release` environment). Checks everything first
 # and stops at the first problem, naming the step and the reason; then signs
 # and pushes the tag, watches the Release run, and asks for the version typed
-# back before approving each `release` deployment. It never deletes or moves
+# back once, which approves both of the run's `release` deployments (the
+# crates.io publish, then the container images). It never deletes or moves
 # a pushed tag. See docs/developer-guide.md, Releasing.
 #
 # --dry-run runs every check, reports each one, and prints the commands it
@@ -207,7 +208,7 @@ if $dry; then
     run git tag -s "$tag" -m "JoeDocs $version"
     run git tag -v "$tag"
     run git push origin "$tag"
-    echo "release: would watch the Release run for $tag, and before each 'release' deployment show the run and ask you to type $version to approve it"
+    echo "release: would watch the Release run for $tag, and at its first 'release' deployment show the run and ask you to type $version, which approves the crates.io publish and then the container images"
     echo "release: would check crates.io, the GitHub release's three archives and SHA256SUMS, and the tap's pull request"
     if [ "$failures" -gt 0 ]; then
         echo "release: dry run: $failures check(s) failed" >&2
@@ -243,8 +244,12 @@ done
 [ -n "$run_id" ] || pushed "the Release run" "no run of release.yml for $tag after 5 minutes"
 echo "release: watching https://github.com/$repo/actions/runs/$run_id"
 
-# Watch until it waits for an approval, fails or ends; approve each
-# deployment only on the version typed back.
+# Watch until it waits for an approval, fails or ends. The run asks the
+# `release` environment twice: publish (crates.io), then image-publish (the
+# container images, after the GitHub release). The version typed back once,
+# at the first, approves the release: the second is approved on that answer,
+# and anything past the second is left to the Actions tab.
+approvals=0
 while true; do
     state=$(gh run view "$run_id" -R "$repo" --json status,conclusion --jq '"\(.status) \(.conclusion)"')
     if gh run view "$run_id" -R "$repo" --json jobs \
@@ -263,16 +268,30 @@ while true; do
                 sleep 15
                 continue
             fi
-            gh run view "$run_id" -R "$repo"
-            echo
-            printf 'release: the run waits for the "release" environment. Type %s to approve this deployment: ' "$version"
-            read -r answer
-            if [ "$answer" != "$version" ]; then
-                pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
-            fi
+            case "$approvals" in
+                0)
+                    gh run view "$run_id" -R "$repo"
+                    echo
+                    printf 'release: the run waits for the "release" environment. Type %s to approve the release: the crates.io publish now, and the container images after the GitHub release: ' "$version"
+                    read -r answer
+                    if [ "$answer" != "$version" ]; then
+                        pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
+                    fi
+                    comment="Approved with just release $tag"
+                    ;;
+                1)
+                    echo "release: the container images wait for the \"release\" environment; approving them on the version you typed"
+                    comment="Approved with just release $tag (the version typed back at the first approval)"
+                    ;;
+                *)
+                    gh run view "$run_id" -R "$repo"
+                    pushed "the approval" "the run asks the \"release\" environment a third time, which it should not; approve or reject it in the Actions tab"
+                    ;;
+            esac
             gh api -X POST "repos/$repo/actions/runs/$run_id/pending_deployments" \
                 -F "environment_ids[]=$pending" -f state=approved \
-                -f comment="Approved with just release $tag" >/dev/null
+                -f comment="$comment" >/dev/null
+            approvals=$((approvals + 1))
             echo "release: approved"
             ;;
     esac

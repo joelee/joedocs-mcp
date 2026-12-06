@@ -36,7 +36,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just docker-test [port]` | Build a throwaway Compose stack, run the deployment tests against it before and after a restart, then remove it (default port 18750). |
 | `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.3), then remove what it made. CI runs it after `docker-test`. |
 | `just ci` | Everything above, in CI order. |
-| `just release vX.Y.Z [--dry-run]` | Release from a merged `main` (see Each release): checks, then signs and pushes the tag, watches the Release run and approves each deployment on the version typed back. `--dry-run` reports every check and prints the commands, changing nothing. Not part of `just ci`. |
+| `just release vX.Y.Z [--dry-run]` | Release from a merged `main` (see Each release): checks, then signs and pushes the tag, watches the Release run and approves its two deployments on the version typed back once. `--dry-run` reports every check and prints the commands, changing nothing. Not part of `just ci`. |
 
 ## Testing
 
@@ -264,7 +264,7 @@ No production release while a RustSec advisory is active: `just advisories` (`ca
    - `X.Y.Z` is not on crates.io;
    - `cargo deny check advisories` passes.
 
-   Then it signs the tag (`git tag -s vX.Y.Z -m "JoeDocs X.Y.Z"`), checks it with `git tag -v`, pushes it, and watches the Release run. Each time the run waits for the `release` environment (the publish, then the container images), it shows the run and asks you to type `X.Y.Z` before it approves; anything else stops it, and you approve or reject in the Actions tab. It stops if a job fails or is cancelled, and never deletes or moves a pushed tag (see When the release fails). Last, it checks crates.io, the GitHub release's three archives and `SHA256SUMS`, and the tap's pull request, and prints what is left: the container images, the backlog items, the issues and the plan.
+   Then it signs the tag (`git tag -s vX.Y.Z -m "JoeDocs X.Y.Z"`), checks it with `git tag -v`, pushes it, and watches the Release run. When the run first waits for the `release` environment (the publish), it shows the run and asks you to type `X.Y.Z`, which approves the release: it approves the publish, and later, after the GitHub release, the container images (`image-publish`) without asking again. Anything else typed stops it, and you approve or reject in the Actions tab; so does a third wait for the environment, which the run should not have. It stops if a job fails or is cancelled, and never deletes or moves a pushed tag (see When the release fails). Last, it checks crates.io, the GitHub release's three archives and `SHA256SUMS`, and the tap's pull request, and prints what is left: the container images, the backlog items, the issues and the plan.
 6. Check the result (the recipe has checked the first three):
    - the version on crates.io;
    - the GitHub release, with the three archives and `SHA256SUMS`, checked with `gh release download vX.Y.Z -p '*' -D /tmp/jd-X.Y.Z && (cd /tmp/jd-X.Y.Z && shasum -a 256 -c SHA256SUMS)` and `gh attestation verify /tmp/jd-X.Y.Z/joedocs-X.Y.Z-<target>.tar.gz -R joelee/joedocs-mcp`;
