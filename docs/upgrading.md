@@ -106,6 +106,14 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.3 to 0.6.4
+
+- **Migration 11** runs on the first start, making the database version 11: it adds a table of the names each API key gave up by a rename, and a `target_key_id` column on the audit log, the key an admin action was done to. Nothing existing changes; audit entries from before have no target. **Take the backup in step 1 first:** going back to 0.6.3 means restoring it, because 0.6.3 refuses a version 11 database (`database schema version 11 is newer than this build supports (10)`), and changes made after the backup are lost ([going back](#4-going-back)).
+- **`${` in front matter:** a string value an MCP client writes may now hold `${api_key_name}`, `${client}` or `${now}`, which the server fills in. Any other `${` (an unknown name, capitals, spaces, no closing `}`) is refused with `invalid_argument`, naming the key; write `$${` for a literal `${`. A client that wrote `${` as plain text before gets this error now. Values already stored are not changed ([front matter](reference.md#front-matter)).
+- **API keys can be renamed** (`joedocs key rename`, `POST /admin/v1/keys/{name}/rename`, the key's page). The token keeps working, so nothing on the client changes. A name a key has had is never used again, by any key.
+- **The web interface:** each API key has a page (`/admin/keys/{name}`), where its grants, Rename, Rotate and Revoke now are; the API keys table only lists and creates keys. A document page's right panel stays in view on wide screens, and the diagram viewer closes on a click outside the picture.
+- **Reinstall the agent skills** from `docs/skills` (or update the plugin): the planner records `signed_off_via` at sign-off, and the idea architect pages through a critique file's history.
+
 ### 0.6.2 to 0.6.3
 
 - **Migration 10** runs on the first start, making the database version 10: it adds a `web_ui_config` column to the users table, which holds each signed-in user's project sets and which one is active. Nothing existing changes. **Take the backup in step 1 first:** going back to 0.6.2 means restoring it, because 0.6.2 refuses a version 10 database (`database schema version 10 is newer than this build supports (9)`), and changes made after the backup are lost ([going back](#4-going-back)).
