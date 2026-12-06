@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.5] - 2026-12-06
+
+Reactivating a revoked API key with a new token, icons in the side menu, a fixed or full width button (with document text kept to a readable line, set by the new key `admin.web_text_width`), a two-row top bar on phones with `☰ JoeDocs` as the menu's button, and two `just release` changes: one typed version approves both deployments, and a CI run still in progress is named as such. No migration: the database stays at version 11, so going back to 0.6.4 is a reinstall, after removing `admin.web_text_width` from the configuration if you set it. See [upgrading](docs/upgrading.md#064-to-065).
+
 ### Added
 
 - `joedocs key reactivate NAME` and `POST /admin/v1/keys/{name}/reactivate` (`keys.reactivate`) bring a revoked API key back with a new token, printed once, alone on the last line. The key keeps its ID, name, grants and past names; the revoked token never works again. An active key is refused with `invalid_argument` (JD-103).
@@ -16,7 +20,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - On a phone, the web interface's top bar is two rows: `☰ JoeDocs`, the light or dark button and the username menu, then the search box. `☰ JoeDocs` opens and closes the menu, which no longer takes a row of its own while folded, and Escape closes it (JD-103).
 - `just release` says when CI on `main`'s head is still running, with the run's link and to run it again once CI passes, instead of calling the run "not a success"; a failed run is named by its conclusion and link (JD-103).
 - The refusals for a revoked API key (grant, ungrant, rotate, rename) say to reactivate it, not to create a new key. Their codes are unchanged. The Revoke dialog no longer says revoking cannot be undone (JD-103).
-
 - Developer tooling: `just release` asks for the version once. Typed back at the first `release` deployment (the crates.io publish), it approves that and, after the GitHub release, the container images, instead of asking at each.
 
 ## [0.6.4] - 2026-12-06
@@ -617,7 +620,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.4...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...HEAD
+[0.6.5]: https://github.com/joelee/joedocs-mcp/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...v0.6.3
 [0.6.2]: https://github.com/joelee/joedocs-mcp/compare/v0.6.1...v0.6.2

@@ -34,7 +34,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just secrets` | Scan git history for secrets: gitleaks' built-in rules plus a `.gitleaks.toml` rule for JoeDocs API keys (checked by `tests/secrets.rs`). |
 | `just msrv` | Check the declared MSRV builds (library profile). |
 | `just docker-test [port]` | Build a throwaway Compose stack, run the deployment tests against it before and after a restart, then remove it (default port 18750). |
-| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.3), then remove what it made. CI runs it after `docker-test`. |
+| `just docker-first-run-test [release]` | Check the image's first run without Compose (the sign-in banner, a restart, `JOEDOCS_INITIAL_ADMIN`, a passed-through command) for the source build and for the `release` target built from that GitHub release's musl archive (default 0.6.4), then remove what it made. CI runs it after `docker-test`. |
 | `just ci` | Everything above, in CI order. |
 | `just release vX.Y.Z [--dry-run]` | Release from a merged `main` (see Each release): checks, then signs and pushes the tag, watches the Release run and approves its two deployments on the version typed back once. `--dry-run` reports every check and prints the commands, changing nothing. Not part of `just ci`. |
 

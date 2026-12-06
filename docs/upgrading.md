@@ -106,6 +106,14 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.4 to 0.6.5
+
+- **No migration:** the database stays at version 11. Going back to 0.6.4 is a reinstall of the 0.6.4 binary, with no restore, once the configuration has nothing 0.6.4 does not know (next item).
+- **A new configuration key, `admin.web_text_width`** (`JOEDOCS__ADMIN__WEB_TEXT_WIDTH`, default `100`): the widest a document's text runs in the web interface, in characters, from 40 to 400, or `0` for no cap. You need not set it. **Before going back to 0.6.4**, remove it from `config.toml` and drop the environment variable, if you set either: 0.6.4 does not know the key and refuses to start ([configuration](configuration.md)).
+- **API keys can be reactivated** (`joedocs key reactivate NAME`, `POST /admin/v1/keys/{name}/reactivate`, the revoked key's page): the key comes back with a new token, shown once, and its grants; the revoked token never works again. The refusals for a revoked key now say to reactivate it; their codes are unchanged.
+- **The web interface:** icons in the side menu; a fixed or full width button beside the light or dark one, remembered per browser; and on a phone a two-row top bar, where `☰ JoeDocs` opens the menu.
+- **No change** to the MCP tools or the agent skills.
+
 ### 0.6.3 to 0.6.4
 
 - **Migration 11** runs on the first start, making the database version 11: it adds a table of the names each API key gave up by a rename, and a `target_key_id` column on the audit log, the key an admin action was done to. Nothing existing changes; audit entries from before have no target. **Take the backup in step 1 first:** going back to 0.6.3 means restoring it, because 0.6.3 refuses a version 11 database (`database schema version 11 is newer than this build supports (10)`), and changes made after the backup are lost ([going back](#4-going-back)).
