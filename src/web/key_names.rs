@@ -6,12 +6,16 @@
 //! host changes them from another process (D-05). A recorded name is
 //! matched through the key ID a document records (`created_by_key`,
 //! `updated_by_key`), or else through the names keys gave up, but never
-//! when a user or admin token has that name (D-08). Names are never reused
-//! (JD-102 D-01), so an earlier name leads to one key.
+//! when a user or admin token has that name (D-08), nor for `admin`, the
+//! name admin commands record. Names are never reused (JD-102 D-01), so an
+//! earlier name leads to one key. A key ID counts only for the revision its
+//! main file was written in: a sub-file write leaves the main file, and its
+//! key, as they were (JD-108 amendment 01).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use crate::admin::ADMIN_AUTHOR;
 use crate::db::KeyNameRows;
 use crate::store::{self, Store};
 
@@ -22,10 +26,12 @@ pub(crate) struct KeyNames {
     by_id: HashMap<String, String>,
     /// An earlier key name to its key's current name.
     by_past: HashMap<String, String>,
-    /// The names of users and admin tokens, which are never mapped by name.
+    /// The names of users and admin tokens, and `admin` (the command
+    /// line's), which are never mapped by name.
     people: HashSet<String>,
-    /// Document ID to the key ID that wrote its latest revision
-    /// (`updated_by_key`), for the list pages ([`KeyNames::load_with_writers`]).
+    /// Document ID to the key ID that wrote its latest revision (its main
+    /// file's `updated_by_key`, when the main file was written in that
+    /// revision), for the list pages ([`KeyNames::load_with_writers`]).
     writers: HashMap<String, String>,
 }
 
@@ -61,13 +67,13 @@ impl KeyNames {
         }
     }
 
-    /// As [`KeyNames::load`], with each live document's `updated_by_key`
-    /// read from the index in one more query, for pages that list many
-    /// documents and do not read their front matter.
+    /// As [`KeyNames::load`], with the key that wrote each live document's
+    /// latest revision read from the index in one more query, for pages
+    /// that list many documents and do not read their front matter.
     pub(crate) fn load_with_writers(store: &Store, on: bool) -> Result<Self, store::Error> {
         let mut names = Self::load(store, on)?;
         if on {
-            names.writers = store.field_values("updated_by_key")?.into_iter().collect();
+            names.writers = store.main_writer_keys()?.into_iter().collect();
         }
         Ok(names)
     }
@@ -85,10 +91,12 @@ impl KeyNames {
             .into_iter()
             .filter_map(|(id, name)| by_id.get(&id).map(|current| (name, current.clone())))
             .collect();
+        let mut people: HashSet<String> = rows.people.into_iter().collect();
+        people.insert(ADMIN_AUTHOR.to_owned());
         Self {
             by_id,
             by_past,
-            people: rows.people.into_iter().collect(),
+            people,
             writers: HashMap::new(),
         }
     }
@@ -178,6 +186,21 @@ mod tests {
         assert_eq!(
             names.author("alice", Some("k2")),
             renamed("desktop", "alice")
+        );
+    }
+
+    #[test]
+    fn the_command_lines_author_maps_only_through_the_id() {
+        // No user or admin token is named `admin`, but a key once was.
+        let names = KeyNames::from_rows(KeyNameRows {
+            keys: vec![("k1".into(), "laptop".into())],
+            past: vec![("k1".into(), "admin".into())],
+            people: vec![],
+        });
+        assert_eq!(names.author("admin", None), as_recorded("admin"));
+        assert_eq!(
+            names.author("admin", Some("k1")),
+            renamed("laptop", "admin")
         );
     }
 

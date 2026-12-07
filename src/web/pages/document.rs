@@ -195,6 +195,18 @@ fn facts(
     }
 }
 
+/// The key ID that wrote `revision`, from a main file's `fields`: only when
+/// the main file was written in that revision, since a sub-file write leaves
+/// it, and its key, as they were (JD-108 amendment 01).
+fn revision_key(fields: &front_matter::Fields, sub_file: bool, revision: u64) -> Option<&str> {
+    fields
+        .get("revision")
+        .and_then(Value::as_u64)
+        .filter(|written| !sub_file && *written == revision)
+        .and(fields.get("updated_by_key"))
+        .and_then(Value::as_str)
+}
+
 /// The URL of this page with `file`, `version` and `view`.
 pub(crate) fn href(id: &str, file: Option<&str>, version: Option<u64>, source: bool) -> String {
     let version = version.map(|v| v.to_string());
@@ -222,6 +234,16 @@ fn version(request: &WebRequest) -> Result<Option<u64>, WebError> {
     }
 }
 
+/// Adds `id` to a signed-in user's recently viewed list (JD-88 REQ-03): a
+/// failure is logged and never fails the page.
+fn record_view(store: &Store, session: &Session, id: &str) {
+    if let Some(user) = session.admin.user()
+        && let Err(error) = store.record_view(&user.id, id)
+    {
+        tracing::warn!(%error, %id, "cannot record a recently viewed document");
+    }
+}
+
 /// `GET /admin/documents/{id}`.
 pub(crate) fn view(
     store: &Store,
@@ -235,13 +257,7 @@ pub(crate) fn view(
     let source = request.query("view") == Some("source");
     let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
-    // A signed-in user's recently viewed list (JD-88 REQ-03): a failure is
-    // logged and never fails the page.
-    if let Some(user) = session.admin.user()
-        && let Err(error) = store.record_view(&user.id, &document.id)
-    {
-        tracing::warn!(%error, id = %document.id, "cannot record a recently viewed document");
-    }
+    record_view(store, session, &document.id);
     let files = if document.multifile {
         store
             .list_files(&document.id, version)
@@ -272,7 +288,10 @@ pub(crate) fn view(
     let names = KeyNames::load(store, state.options.current_key_names)
         .map_err(|e| WebError::from_store(&e))?;
     let facts = facts(document, &fields, file.is_some(), pinned.is_some(), &names);
-    let revision_author = names.author(&fetched.revision.author, None);
+    let revision_author = names.author(
+        &fetched.revision.author,
+        revision_key(&fields, file.is_some(), shown_version),
+    );
     let page = DocumentPage {
         revision_author,
         title: &facts.title,

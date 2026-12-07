@@ -389,8 +389,12 @@ pub(crate) fn preview(
     let attention = attention_reason(&fetched.markdown);
     let names = KeyNames::load(store, state.options.current_key_names)
         .map_err(|e| WebError::from_store(&e))?;
+    let d = fetched.document;
+    // The main file's key wrote the latest revision only when the main file
+    // was written in it: a sub-file write leaves it as it was.
     let writer = crate::document::front_matter::parse(&fetched.markdown)
         .ok()
+        .filter(|parsed| parsed.fields.get("revision").and_then(Value::as_u64) == Some(d.revision))
         .and_then(|parsed| {
             parsed
                 .fields
@@ -399,7 +403,6 @@ pub(crate) fn preview(
                 .map(str::to_owned)
         });
     let (_, body) = split_front_matter(&fetched.markdown);
-    let d = fetched.document;
     let updated_by = names.author(&d.updated_by, writer.as_deref());
     let (mut paragraphs, cut) = opening_text(body);
     if paragraphs.first().is_some_and(|p| p == &d.title) {

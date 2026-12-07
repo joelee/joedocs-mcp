@@ -348,14 +348,15 @@ impl Store {
         Ok(db::key_name_rows(&self.conn)?)
     }
 
-    /// `(document ID, value)` of the front matter key `key` on every live
-    /// document that has it, from the index, in one query.
+    /// `(document ID, updated_by_key)` for every live document whose main
+    /// file was written in its latest revision by an API key, from the
+    /// index, in one query ([`db::main_writer_keys`]).
     ///
     /// # Errors
     ///
     /// Returns database errors.
-    pub fn field_values(&self, key: &str) -> Result<Vec<(String, String)>, Error> {
-        Ok(db::field_values(&self.conn, key)?)
+    pub fn main_writer_keys(&self) -> Result<Vec<(String, String)>, Error> {
+        Ok(db::main_writer_keys(&self.conn)?)
     }
 
     /// The key that once had the name `name`, if one did.

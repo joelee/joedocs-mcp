@@ -6869,6 +6869,162 @@ async fn renamed_keys_show_their_current_names_only_with_the_option() -> TestRes
     Ok(())
 }
 
+/// A multi-file note "Shared note" whose main file the key `desk-key`
+/// wrote (its ID recorded) before it was renamed `desk-2`; then `stage`
+/// more writes: 1, the key `phone-key` adds the file `parts/one`, with a
+/// custom `updated_by_key` holding `desk-key`'s ID; 2, also a keyless edit
+/// of that file by `ci-bot`; 3, also a keyless update of the main file by
+/// `ci-bot` (JD-108 amendment 01, AMD01-REQ-05).
+fn sub_file_writer_fixture(store: &mut Store, stage: u8) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile, Update};
+    fixture(store)?;
+    let scopes = ["joedocs:write".parse()?];
+    let desk = store.create_key("desk-key", &scopes, &joedocs::auth::CountingRandom(11))?;
+    let phone = store.create_key("phone-key", &scopes, &joedocs::auth::CountingRandom(23))?;
+    let shared = store.create(
+        &Actor::new("desk-key", "claude-code").with_key(desk.key.id.clone()),
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Shared note".into(),
+            content: "The main file.\n".into(),
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    store.rename_key("desk-key", "desk-2")?;
+    let mut custom = joedocs::document::front_matter::Fields::new();
+    custom.insert("updated_by_key".into(), desk.key.id.clone().into());
+    store.create_file(
+        &Actor::new("phone-key", "claude-code").with_key(phone.key.id.clone()),
+        &NewFile {
+            document_id: shared.id.clone(),
+            file: "parts/one".into(),
+            content: "A part.\n".into(),
+            front_matter: custom.clone(),
+            expected_revision: None,
+            summary: None,
+        },
+    )?;
+    let bot = Actor::new("ci-bot", "joedocs-cli");
+    if stage >= 2 {
+        store.update_file(
+            &bot,
+            &shared.id,
+            "parts/one",
+            "A part, edited.\n",
+            &custom,
+            None,
+            None,
+        )?;
+    }
+    if stage >= 3 {
+        store.update(
+            &bot,
+            Update {
+                id: shared.id.clone(),
+                content: "The main file, edited.\n".into(),
+                expected_revision: 3,
+                front_matter: joedocs::document::front_matter::Fields::new(),
+                summary: None,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// With current key names on, the list pages credit a document's latest
+/// revision to the key that wrote it: a sub-file write never shows the
+/// main file's earlier writer, and a sub-file's own `updated_by_key` is
+/// never read as one (JD-108 amendment 01, AMD01-REQ-05, AMD01-AC-05).
+#[tokio::test]
+async fn a_sub_file_write_is_credited_to_its_own_writer() -> TestResult<()> {
+    for (stage, writer) in [(1, "phone-key"), (2, "ci-bot"), (3, "ci-bot")] {
+        let server = start_full(
+            |c| c.admin.web_current_key_names = true,
+            |store| sub_file_writer_fixture(store, stage),
+        )
+        .await?;
+        let cookie = server.login().await?;
+        let list = server
+            .get("/admin/documents?q=Shared", Some(&cookie))
+            .await?
+            .body;
+        let id = list
+            .split("<code>")
+            .nth(1)
+            .and_then(|rest| rest.split("</code>").next())
+            .ok_or("no shared note")?
+            .to_owned();
+        let board = server.get("/admin/board", Some(&cookie)).await?.body;
+        let preview = server
+            .get(&format!("/admin/board/preview/{id}"), Some(&cookie))
+            .await?
+            .body;
+        for (name, page) in [("list", &list), ("board", &board), ("preview", &preview)] {
+            assert!(!page.contains("desk-2"), "stage {stage}, {name}: {page}");
+            assert!(page.contains(writer), "stage {stage}, {name}: {page}");
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+/// A document page's header names its revision's writer as "Updated by"
+/// does: through the key ID the main file records for that revision, even
+/// when the key's earlier name is also a user's (AMD01-REQ-05,
+/// AMD01-AC-06).
+#[tokio::test]
+async fn the_header_and_updated_by_agree_on_a_renamed_key() -> TestResult<()> {
+    let server = start_full(
+        |c| c.admin.web_current_key_names = true,
+        |store| {
+            renamed_key_fixture(store)?;
+            store.create_user(
+                "laptop-key",
+                "initial-hash",
+                &joedocs::auth::CountingRandom(31),
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let keyed = server
+        .get("/admin/documents?q=Keyed", Some(&cookie))
+        .await?
+        .body;
+    let id = keyed
+        .split("<code>")
+        .nth(1)
+        .and_then(|rest| rest.split("</code>").next())
+        .ok_or("no keyed note")?
+        .to_owned();
+    let note = server
+        .get(&format!("/admin/documents/{id}"), Some(&cookie))
+        .await?
+        .body;
+    let header = note
+        .split("<span class=\"hint\">updated ")
+        .nth(1)
+        .and_then(|rest| rest.split("</span>").next())
+        .ok_or("no header line")?;
+    assert!(
+        header.contains("by laptop-2 (recorded as laptop-key) (claude-code)"),
+        "{header}"
+    );
+    let updated = note
+        .split("<dt>Updated</dt>")
+        .nth(1)
+        .and_then(|rest| rest.split("</dd>").next())
+        .ok_or("no Updated fact")?;
+    assert!(
+        updated.contains("by laptop-2 (recorded as laptop-key) (claude-code)"),
+        "{updated}"
+    );
+    server.stop().await?;
+    Ok(())
+}
+
 /// The STEP-08 vault plus files in two more directories of the backlog
 /// JD-3: `sources/S-001-one`, `sources/S-002-two` and
 /// `critiques/methodology`, beside `items/one`.
