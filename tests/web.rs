@@ -6700,6 +6700,32 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
     server.stop().await
 }
 
+/// A title's icon draws in the title's text colour, its cut-outs in the
+/// page's background, while the menu's icons keep their colours (JD-108
+/// REQ-05; amendment 01, AMD01-REQ-07).
+#[tokio::test]
+async fn title_icons_take_the_titles_text_colour() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let (_, path) = asset_link(&page.body, "app.css").ok_or("app.css not linked")?;
+    let css = server.get(&path, None).await?.body;
+    let rule = css
+        .split(".title-icon {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .ok_or("no .title-icon rule")?;
+    for token in ["--icon-primary", "--icon-secondary", "--icon-accent"] {
+        assert!(
+            rule.contains(&format!("{token}: currentColor;")),
+            "{token}: {rule}"
+        );
+    }
+    assert!(rule.contains("--icon-surface: var(--bg);"), "{rule}");
+    server.stop().await?;
+    Ok(())
+}
+
 /// Each menu page's title starts with its menu icon, `1em` square and
 /// hidden from assistive technology; other titles have none (JD-108
 /// REQ-05, D-10).
