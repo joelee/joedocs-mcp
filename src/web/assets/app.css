@@ -50,6 +50,8 @@
      the status and accent colours. */
   --callout-info: light-dark(var(--l-callout-info, #0b6bcb), var(--d-callout-info, #6fb8ff));
   --callout-example: light-dark(var(--l-callout-example, #7a3fc0), var(--d-callout-example, #c19bff));
+  --nav-bg: light-dark(var(--l-nav-bg, #efefee), var(--d-nav-bg, #1a1b1e));
+  --nav-hover: light-dark(var(--l-nav-hover, #e2e2e1), var(--d-nav-hover, #27282a));
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -142,7 +144,9 @@ main:focus { outline: none; }
 /* The width and theme toggles and the session menu sit at the right end. */
 .topbar [data-width-toggle] { margin-left: auto; }
 
-.sidenav { grid-area: nav; border-right: 1px solid var(--border); padding: var(--space-4) var(--space-2); }
+/* The menu's panel is a shade apart from the page (JD-108): --nav-bg is a
+   step towards the text colour, and a hovered link a step further. */
+.sidenav { grid-area: nav; border-right: 1px solid var(--border); padding: var(--space-4) var(--space-2); background: var(--nav-bg); }
 /* The menu stays in view as the page scrolls: it sticks below the top bar
    and scrolls on its own when it is taller than the window. The column's
    border still runs the page's full height. */
@@ -164,7 +168,7 @@ main:focus { outline: none; }
 /* A menu page's icon before its title (JD-108): the title's own size and
    colour, sitting on the text's baseline. */
 .title-icon { width: 1em; height: 1em; flex: none; vertical-align: -0.125em; margin-right: 0.35em; }
-.sidenav a:hover { background: var(--surface-2); }
+.sidenav a:hover { background: var(--nav-hover); }
 .sidenav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* The menu's own summary never shows: on wide screens the list is always
    there, and on narrow ones the top bar's "JoeDocs menu" button (JD-103)

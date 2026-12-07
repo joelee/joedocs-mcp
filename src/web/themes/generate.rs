@@ -51,11 +51,13 @@ pub(crate) enum Token {
     IconSurface,
     CalloutInfo,
     CalloutExample,
+    NavBg,
+    NavHover,
 }
 
 impl Token {
     /// Every token, in the order `app.css` declares them.
-    pub(crate) const ALL: [Self; 27] = [
+    pub(crate) const ALL: [Self; 29] = [
         Self::Bg,
         Self::Surface,
         Self::Surface2,
@@ -83,6 +85,8 @@ impl Token {
         Self::IconSurface,
         Self::CalloutInfo,
         Self::CalloutExample,
+        Self::NavBg,
+        Self::NavHover,
     ];
 
     /// The token's name, without the leading `--`.
@@ -115,6 +119,8 @@ impl Token {
             Self::IconSurface => "icon-surface",
             Self::CalloutInfo => "callout-info",
             Self::CalloutExample => "callout-example",
+            Self::NavBg => "nav-bg",
+            Self::NavHover => "nav-hover",
         }
     }
 
@@ -177,7 +183,7 @@ const fn pair(text: Token, ground: Ground, needs: f64, used: &'static str) -> Pa
 /// The pair list (JD-104 r7 § 9, read again against 0.6.5's `app.css` for
 /// JD-105). The numbers in errors are positions in this list, from 1.
 #[rustfmt::skip]
-pub(crate) const PAIRS: [Pair; 58] = [
+pub(crate) const PAIRS: [Pair; 62] = [
     pair(T::Text, On(T::Bg), TEXT, "body; headings and text outside cards"),
     pair(T::Text, On(T::Surface), TEXT, "cards, the top bar, tables, inputs, dialogs, menus, the document body"),
     pair(T::Text, On(T::Surface2), TEXT, "code and pre, table heads, a hovered row or menu item, the draft badge"),
@@ -236,6 +242,10 @@ pub(crate) const PAIRS: [Pair; 58] = [
     pair(T::CalloutInfo, Callout(T::CalloutInfo), TEXT, "an abstract, info or todo callout's title"),
     pair(T::CalloutExample, Callout(T::CalloutExample), TEXT, "an example callout's title"),
     pair(T::PillEdge, On(T::Surface), EDGE, "a pill's edge against the filter panel (WCAG 1.4.11)"),
+    pair(T::Text, On(T::NavBg), TEXT, "the side menu's links (JD-108)"),
+    pair(T::Muted, On(T::NavBg), TEXT, "muted text in the side menu (JD-108)"),
+    pair(T::Accent, On(T::NavBg), TEXT, "links and the collapse button's icon in the side menu (JD-108)"),
+    pair(T::Text, On(T::NavHover), TEXT, "a hovered link in the side menu (JD-108)"),
 ];
 
 /// The six colours that are the palette's own, and the key each comes from.
@@ -248,6 +258,11 @@ const SOURCES: [(Token, &str); 6] = [
     (T::CalloutExample, "purple"),
 ];
 
+/// The share of the foreground mixed into the background for the side
+/// menu's panel, and for a hovered link in it (JD-108): a step towards the
+/// foreground, darker on light themes and lighter on dark ones.
+const NAV: f64 = 0.03;
+const NAV_HOVER: f64 = 0.09;
 /// The share of a colour mixed into `--surface` for its soft form.
 const SOFT: f64 = 0.10;
 /// The share of green or red mixed into `--surface` for a diff's lines.
@@ -259,7 +274,7 @@ const ROUNDS: usize = 6;
 
 /// A full set of token values for one mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Tokens([Rgb; 27]);
+pub(crate) struct Tokens([Rgb; 29]);
 
 impl Tokens {
     /// A token's value.
@@ -353,7 +368,7 @@ pub(crate) fn generate(palette: &Palette) -> Result<Tokens, Refused> {
         Mode::Dark => Towards::Light,
         Mode::Light => Towards::Dark,
     };
-    let mut tokens = Tokens([bg; 27]);
+    let mut tokens = Tokens([bg; 29]);
     tokens.set(T::Text, fg);
     if let Some(first) = PAIRS.first()
         && tokens.contrast(first) < first.needs
@@ -366,6 +381,8 @@ pub(crate) fn generate(palette: &Palette) -> Result<Tokens, Refused> {
     tokens.set(T::Surface, surface);
     tokens.set(T::Surface2, mix(bg, fg, 0.08));
     tokens.set(T::Border, mix(bg, fg, 0.15));
+    tokens.set(T::NavBg, mix(bg, fg, NAV));
+    tokens.set(T::NavHover, mix(bg, fg, NAV_HOVER));
     let pill_all = mix(bg, fg, 0.12);
     tokens.set(T::PillAll, pill_all);
     tokens.set(T::PillAllOn, mix(pill_all, colour(palette, "accent"), 0.18));
@@ -462,8 +479,8 @@ pub(crate) mod tests {
     /// The built-in light and dark values, read from `app.css`.
     pub(crate) fn joedocs() -> (Tokens, Tokens) {
         let css = include_str!("../assets/app.css");
-        let mut light = Tokens([Rgb::BLACK; 27]);
-        let mut dark = Tokens([Rgb::BLACK; 27]);
+        let mut light = Tokens([Rgb::BLACK; 29]);
+        let mut dark = Tokens([Rgb::BLACK; 29]);
         for token in Token::ALL {
             let start = format!("--{}:", token.name());
             let line = css
@@ -517,17 +534,17 @@ pub(crate) mod tests {
     /// `lch`), the rest as this generator gave them when they were bundled
     /// (JD-105 amendment 01, recorded in its work log).
     #[rustfmt::skip]
-    const EXPECTED: [(&str, [&str; 27]); 10] = [
-        ("catppuccin", ["#1e1e2e", "#252536", "#2c2d3e", "#cdd6f4", "#9ca2bd", "#383a4c", "#89b4fa", "#1e1e2e", "#2f334a", "#a6e3a1", "#323841", "#f9e2af", "#3a3842", "#f38ba8", "#3a2f41", "#374045", "#423346", "#625c59", "#333446", "#424b66", "#6b6f85", "#89b4fa", "#9ca2bd", "#f9e2af", "#252536", "#89b4fa", "#f5c2e7"]),
-        ("catppuccin-latte", ["#eff1f5", "#e8ebef", "#e2e4ea", "#4c4f69", "#5b5e76", "#d7d9e0", "#0853e1", "#eff1f5", "#d4def0", "#1b7200", "#d7e4db", "#8b5501", "#e7e2da", "#c00532", "#e6d5dd", "#d0e0d4", "#e5ccd6", "#e5cfb0", "#dbdee4", "#b9c8e7", "#838699", "#0853e1", "#5b5e76", "#df8e1d", "#e8ebef", "#0a55e3", "#a5368b"]),
-        ("nord", ["#2e3440", "#353b47", "#3c424e", "#d8dee9", "#b3b9c4", "#484e59", "#9abbdc", "#2e3440", "#3d4553", "#a3be8c", "#40484e", "#ebcb8b", "#47494e", "#f9959d", "#433f4a", "#444d51", "#48404c", "#646059", "#424854", "#4d5868", "#808691", "#9abbdc", "#b3b9c4", "#ebcb8b", "#353b47", "#94b5d6", "#cca5c4"]),
-        ("gruvbox-material", ["#282828", "#2f2e2c", "#363431", "#d4be98", "#b5a384", "#423e39", "#7daea3", "#282828", "#373b38", "#a9b665", "#3b3c32", "#d8a657", "#403a30", "#ff7b73", "#423431", "#404134", "#493634", "#5b4d37", "#3d3a35", "#494f49", "#817662", "#7daea3", "#b5a384", "#d8a657", "#2f2e2c", "#7daea3", "#d6899e"]),
-        ("tokyo-night", ["#1a1b26", "#20212d", "#252734", "#a9b1d6", "#9198b8", "#2f3240", "#7aa2f7", "#1a1b26", "#292e41", "#9ece6a", "#2d3233", "#e0af68", "#332f33", "#f7768e", "#362a37", "#323936", "#3e2d3b", "#4e433b", "#2b2d3b", "#39425d", "#666a83", "#7aa2f7", "#9198b8", "#e0af68", "#20212d", "#7aa2f7", "#ad8ee6"]),
-        ("flexoki-light", ["#fffcf0", "#f5f3e7", "#ece9de", "#100f0f", "#666460", "#dbd8ce", "#205ea6", "#fffcf0", "#e0e4e0", "#5e6e00", "#eaead6", "#806309", "#f1ebd2", "#b8352c", "#f1e2d6", "#e6e7cf", "#f0dcd0", "#eadba8", "#e2e0d5", "#bfc9cd", "#8c8a84", "#205ea6", "#666460", "#d0a215", "#f5f3e7", "#205ea6", "#ac3d79"]),
-        ("jade-horse", ["#142620", "#1c2e28", "#243630", "#dfede5", "#98a7a0", "#32443e", "#8bcbb1", "#142620", "#273e36", "#8bcbb1", "#273e36", "#c5cc91", "#2d3e32", "#d98e92", "#2f3832", "#2c443b", "#363b37", "#4f5d48", "#2c3e38", "#3d574e", "#677871", "#8bcbb1", "#98a7a0", "#c5cc91", "#1c2e28", "#96b7d0", "#b7a1c8"]),
-        ("lupine", ["#fafafa", "#f1f1f1", "#e9e9e9", "#212121", "#626262", "#d9d9d9", "#2857de", "#fafafa", "#dee3f0", "#4a2fd0", "#e0deee", "#0363c6", "#d9e4ef", "#b100ad", "#edd9ec", "#dad6ec", "#ebcfeb", "#a9caeb", "#e0e0e0", "#c1cae2", "#8b8b8b", "#2857de", "#626262", "#026fde", "#f1f1f1", "#2b5be1", "#8343cf"]),
-        ("rose-pine", ["#faf4ed", "#f3eee8", "#ede7e4", "#575279", "#645f82", "#e2dcdc", "#2f6e79", "#faf4ed", "#e3e5e1", "#286983", "#dfe1de", "#8f5a04", "#f2e6d6", "#9b4c64", "#ede0dd", "#d7dbda", "#eadbd9", "#f0d6b2", "#e6e1df", "#ccd3d3", "#8b869e", "#2f6e79", "#645f82", "#ea9d34", "#f3eee8", "#2f6e79", "#715c89"]),
-        ("white", ["#ffffff", "#f5f5f5", "#ebebeb", "#000000", "#636363", "#d9d9d9", "#636363", "#ffffff", "#e8e8e8", "#3a3a3a", "#e2e2e2", "#4a4a4a", "#e4e4e4", "#2a2a2a", "#e1e1e1", "#dbdbdb", "#d9d9d9", "#c2c2c2", "#e0e0e0", "#cbcbcb", "#8c8c8c", "#636363", "#636363", "#4a4a4a", "#f5f5f5", "#1a1a1a", "#2e2e2e"]),
+    const EXPECTED: [(&str, [&str; 29]); 10] = [
+        ("catppuccin", ["#1e1e2e", "#252536", "#2c2d3e", "#cdd6f4", "#9ca2bd", "#383a4c", "#89b4fa", "#1e1e2e", "#2f334a", "#a6e3a1", "#323841", "#f9e2af", "#3a3842", "#f38ba8", "#3a2f41", "#374045", "#423346", "#625c59", "#333446", "#424b66", "#6b6f85", "#89b4fa", "#9ca2bd", "#f9e2af", "#252536", "#89b4fa", "#f5c2e7", "#232434", "#2e2f40"]),
+        ("catppuccin-latte", ["#eff1f5", "#e8ebef", "#e2e4ea", "#4c4f69", "#5b5e76", "#d7d9e0", "#0853e1", "#eff1f5", "#d4def0", "#1b7200", "#d7e4db", "#8b5501", "#e7e2da", "#c00532", "#e6d5dd", "#d0e0d4", "#e5ccd6", "#e5cfb0", "#dbdee4", "#b9c8e7", "#838699", "#0853e1", "#5b5e76", "#df8e1d", "#e8ebef", "#0a55e3", "#a5368b", "#eaecf1", "#e0e2e8"]),
+        ("nord", ["#2e3440", "#353b47", "#3c424e", "#d8dee9", "#b3b9c4", "#484e59", "#9abbdc", "#2e3440", "#3d4553", "#a3be8c", "#40484e", "#ebcb8b", "#47494e", "#f9959d", "#433f4a", "#444d51", "#48404c", "#646059", "#424854", "#4d5868", "#808691", "#9abbdc", "#b3b9c4", "#ebcb8b", "#353b47", "#94b5d6", "#cca5c4", "#333945", "#3d434f"]),
+        ("gruvbox-material", ["#282828", "#2f2e2c", "#363431", "#d4be98", "#b5a384", "#423e39", "#7daea3", "#282828", "#373b38", "#a9b665", "#3b3c32", "#d8a657", "#403a30", "#ff7b73", "#423431", "#404134", "#493634", "#5b4d37", "#3d3a35", "#494f49", "#817662", "#7daea3", "#b5a384", "#d8a657", "#2f2e2c", "#7daea3", "#d6899e", "#2d2c2b", "#373632"]),
+        ("tokyo-night", ["#1a1b26", "#20212d", "#252734", "#a9b1d6", "#9198b8", "#2f3240", "#7aa2f7", "#1a1b26", "#292e41", "#9ece6a", "#2d3233", "#e0af68", "#332f33", "#f7768e", "#362a37", "#323936", "#3e2d3b", "#4e433b", "#2b2d3b", "#39425d", "#666a83", "#7aa2f7", "#9198b8", "#e0af68", "#20212d", "#7aa2f7", "#ad8ee6", "#1e1f2b", "#272836"]),
+        ("flexoki-light", ["#fffcf0", "#f5f3e7", "#ece9de", "#100f0f", "#666460", "#dbd8ce", "#205ea6", "#fffcf0", "#e0e4e0", "#5e6e00", "#eaead6", "#806309", "#f1ebd2", "#b8352c", "#f1e2d6", "#e6e7cf", "#f0dcd0", "#eadba8", "#e2e0d5", "#bfc9cd", "#8c8a84", "#205ea6", "#666460", "#d0a215", "#f5f3e7", "#205ea6", "#ac3d79", "#f8f5e9", "#e9e7dc"]),
+        ("jade-horse", ["#142620", "#1c2e28", "#243630", "#dfede5", "#98a7a0", "#32443e", "#8bcbb1", "#142620", "#273e36", "#8bcbb1", "#273e36", "#c5cc91", "#2d3e32", "#d98e92", "#2f3832", "#2c443b", "#363b37", "#4f5d48", "#2c3e38", "#3d574e", "#677871", "#8bcbb1", "#98a7a0", "#c5cc91", "#1c2e28", "#96b7d0", "#b7a1c8", "#1a2c26", "#263832"]),
+        ("lupine", ["#fafafa", "#f1f1f1", "#e9e9e9", "#212121", "#626262", "#d9d9d9", "#2857de", "#fafafa", "#dee3f0", "#4a2fd0", "#e0deee", "#0363c6", "#d9e4ef", "#b100ad", "#edd9ec", "#dad6ec", "#ebcfeb", "#a9caeb", "#e0e0e0", "#c1cae2", "#8b8b8b", "#2857de", "#626262", "#026fde", "#f1f1f1", "#2b5be1", "#8343cf", "#f3f3f3", "#e6e6e6"]),
+        ("rose-pine", ["#faf4ed", "#f3eee8", "#ede7e4", "#575279", "#645f82", "#e2dcdc", "#2f6e79", "#faf4ed", "#e3e5e1", "#286983", "#dfe1de", "#8f5a04", "#f2e6d6", "#9b4c64", "#ede0dd", "#d7dbda", "#eadbd9", "#f0d6b2", "#e6e1df", "#ccd3d3", "#8b869e", "#2f6e79", "#645f82", "#ea9d34", "#f3eee8", "#2f6e79", "#715c89", "#f5efea", "#ebe5e3"]),
+        ("white", ["#ffffff", "#f5f5f5", "#ebebeb", "#000000", "#636363", "#d9d9d9", "#636363", "#ffffff", "#e8e8e8", "#3a3a3a", "#e2e2e2", "#4a4a4a", "#e4e4e4", "#2a2a2a", "#e1e1e1", "#dbdbdb", "#d9d9d9", "#c2c2c2", "#e0e0e0", "#cbcbcb", "#8c8c8c", "#636363", "#636363", "#4a4a4a", "#f5f5f5", "#1a1a1a", "#2e2e2e", "#f7f7f7", "#e8e8e8"]),
     ];
 
     #[test]
@@ -717,9 +734,47 @@ pub(crate) mod tests {
         for bundled in &BUNDLED {
             assert_eq!(tokens_of(bundled.name), tokens_of(bundled.name));
         }
-        assert_eq!(Token::ALL.len(), 27);
+        assert_eq!(Token::ALL.len(), 29);
         for (i, token) in Token::ALL.iter().enumerate() {
             assert_eq!(token.index(), i);
+        }
+    }
+
+    /// The side menu panel is a shade apart from the page, a step towards
+    /// the foreground (darker on light themes, lighter on dark ones), and
+    /// its hover a further step, in the built-in colours and every bundled
+    /// theme (JD-108 REQ-06).
+    #[test]
+    fn the_menu_panel_is_a_shade_towards_the_foreground() {
+        let (light, dark) = joedocs();
+        let mut all: Vec<(String, Tokens)> = vec![
+            ("joedocs light".into(), light),
+            ("joedocs dark".into(), dark),
+        ];
+        for bundled in &BUNDLED {
+            all.push((bundled.name.to_owned(), tokens_of(bundled.name)));
+        }
+        for (name, tokens) in all {
+            let text = tokens.get(T::Text);
+            let on = |token| contrast(text, tokens.get(token));
+            assert!(
+                on(T::NavBg) < on(T::Bg),
+                "{name}: --nav-bg is not towards the text"
+            );
+            assert!(
+                on(T::NavHover) < on(T::NavBg),
+                "{name}: --nav-hover is not past --nav-bg"
+            );
+            assert!(
+                contrast(tokens.get(T::Bg), tokens.get(T::NavBg)) < 1.15,
+                "{name}: --nav-bg is more than a shade"
+            );
+            for pair in PAIRS
+                .iter()
+                .filter(|p| matches!(p.ground, On(T::NavBg | T::NavHover)))
+            {
+                assert!(tokens.contrast(pair) >= pair.needs, "{name}: {}", pair.used);
+            }
         }
     }
 }
