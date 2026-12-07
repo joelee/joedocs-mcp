@@ -106,6 +106,11 @@ pub enum Error {
     /// `check` found problems (already reported on standard output).
     #[error("check found {0} problems")]
     Problems(usize),
+    /// The web interface's themes cannot be loaded (`admin.web_theme_*`,
+    /// `admin.web_themes_dir` or a file in the themes directory), so the
+    /// server does not start.
+    #[error(transparent)]
+    Themes(#[from] web::themes::Problems),
     /// The MCP server could not start or failed while running.
     #[error("cannot serve on {addr}: {source}")]
     Serve {
@@ -121,7 +126,7 @@ impl Error {
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Config(_) => EXIT_CONFIG,
+            Self::Config(_) | Self::Themes(_) => EXIT_CONFIG,
             Self::Client(error) => error.exit_code(),
             Self::Store(error) if error.is_user_error() => EXIT_DATA,
             Self::Backup(error) if error.is_user_error() => EXIT_DATA,
@@ -247,6 +252,7 @@ pub fn execute(
         Command::Check => admin::check(
             &open_store(loaded, ctx)?,
             &config::warning_lines(loaded.config()),
+            &theme_problems(loaded, ctx.fs),
             out,
         )?,
         Command::Systemd { command } => systemd_command(command, loaded, ctx, out)?,
@@ -1185,7 +1191,16 @@ pub fn restore(
     )?;
     let manifest = extracted.commit();
     admin::report_restore(&manifest, &paths, &configured, out)?;
-    admin::check(&store, &config::warning_lines(loaded.config()), out)
+    admin::check(&store, &config::warning_lines(loaded.config()), &[], out)
+}
+
+/// What stops the themes loading, one line each; none when they load.
+fn theme_problems(loaded: &Loaded, fs: &dyn FileSystem) -> Vec<String> {
+    let settings = web::themes::Settings::of(&loaded.config().admin);
+    web::themes::Catalogue::load(&settings, loaded.resolved.file.as_deref(), fs)
+        .err()
+        .map(|problems| problems.0)
+        .unwrap_or_default()
 }
 
 /// Rebuilds the index when it is behind the history (an interrupted write,

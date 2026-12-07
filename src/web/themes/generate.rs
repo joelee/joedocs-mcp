@@ -55,6 +55,10 @@ pub(crate) enum Token {
 
 impl Token {
     /// Every token, in the order `app.css` declares them.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the stylesheet uses it from JD-105 STEP-04 on")
+    )]
     pub(crate) const ALL: [Self; 27] = [
         Self::Bg,
         Self::Surface,
@@ -153,6 +157,10 @@ pub(crate) struct Pair {
     /// The contrast it needs.
     pub(crate) needs: f64,
     /// Where `app.css` puts them together.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "it documents the pair; the tests print it")
+    )]
     pub(crate) used: &'static str,
 }
 

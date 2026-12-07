@@ -35,6 +35,16 @@ pub(crate) enum Mode {
     Dark,
 }
 
+impl Mode {
+    /// `light` or `dark`.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
 /// A palette: its mode and its colours by key (`background`, `red`, ...).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Palette {

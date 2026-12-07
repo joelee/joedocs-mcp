@@ -16,6 +16,7 @@ impl Rgb {
     /// Black.
     pub(crate) const BLACK: Self = Self([0, 0, 0]);
     /// White.
+    #[cfg(test)]
     pub(crate) const WHITE: Self = Self([255, 255, 255]);
 
     /// Parses `#rrggbb` (exactly six hex digits, either case).

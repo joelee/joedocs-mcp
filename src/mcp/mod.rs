@@ -66,6 +66,9 @@ pub struct ServerOptions {
     /// Configuration problems that did not stop the server, as
     /// `key: message`: logged at start-up, reported by `check` and `status`.
     pub config_warnings: Vec<String>,
+    /// The theme keys, for the admin API's `check`, which reads the themes
+    /// directory again.
+    pub themes: crate::web::themes::Settings,
 }
 
 impl ServerOptions {
@@ -109,6 +112,7 @@ impl ServerOptions {
                 text_width: config.admin.web_text_width,
             }),
             config_warnings: crate::config::warning_lines(config),
+            themes: crate::web::themes::Settings::of(&config.admin),
         }
     }
 }
@@ -300,6 +304,15 @@ pub fn run(
     let mut options = ServerOptions::from_config(config);
     if let Some(admin) = &mut options.admin {
         admin.config_file = config_file.map(std::path::Path::to_path_buf);
+    }
+    let themes = crate::web::themes::Catalogue::load(&options.themes, config_file, fs)?;
+    let added = themes.from_directory();
+    if !added.is_empty() {
+        tracing::info!(
+            "themes: {} from the themes directory: {}",
+            added.len(),
+            added.join(", ")
+        );
     }
     options.choose_diagrams(config, env, fs);
     let addr = options.bind;

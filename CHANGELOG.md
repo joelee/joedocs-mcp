@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Themes for the web interface (JD-105), part one: three configuration keys, `admin.web_theme_light` and `admin.web_theme_dark` (the server's default light and dark themes, `joedocs` by default) and `admin.web_themes_dir` (a directory of theme palettes, by default `themes` beside the config file). Five palettes are bundled (`catppuccin`, `catppuccin-latte`, `gruvbox-material`, `nord`, `tokyo-night`); the directory adds `<name>.css` files in the format `omarchy-theme-css` prints, read as data. A key naming no theme of its mode, or a bad file, stops `serve` with an error naming the key or file; `joedocs check` reports them as problems first.
+
 ## [0.6.5] - 2026-12-06
 
 Reactivating a revoked API key with a new token, icons in the side menu, a fixed or full width button (with document text kept to a readable line, set by the new key `admin.web_text_width`), a two-row top bar on phones with `☰ JoeDocs` as the menu's button, and two `just release` changes: one typed version approves both deployments, and a CI run still in progress is named as such. No migration: the database stays at version 11, so going back to 0.6.4 is a reinstall, after removing `admin.web_text_width` from the configuration if you set it. See [upgrading](docs/upgrading.md#064-to-065).

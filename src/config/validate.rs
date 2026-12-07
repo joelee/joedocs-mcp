@@ -124,6 +124,7 @@ impl Config {
         }
         absolute_or_empty("storage.home", &self.storage.home)?;
         absolute_or_empty("storage.state_dir", &self.storage.state_dir)?;
+        absolute_or_empty("admin.web_themes_dir", &self.admin.web_themes_dir)?;
 
         let docs = &self.documents;
         slug_list("documents.types", &docs.types)?;
@@ -601,6 +602,21 @@ mod tests {
         let mut config = Config::default();
         config.storage.home = PathBuf::from("/srv/joedocs");
         config.storage.state_dir = PathBuf::from("/var/lib/joedocs");
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn the_themes_directory_must_be_absolute_when_set() {
+        let v = violation(|c| c.admin.web_themes_dir = PathBuf::from("themes"));
+        assert_eq!(
+            v,
+            Violation::new(
+                "admin.web_themes_dir",
+                "\"themes\" must be an absolute path"
+            )
+        );
+        let mut config = Config::default();
+        config.admin.web_themes_dir = PathBuf::from("/etc/joedocs/themes");
         assert_eq!(config.validate(), Ok(()));
     }
 

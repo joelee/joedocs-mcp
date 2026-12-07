@@ -65,6 +65,8 @@ struct ApiState {
     diagrams: String,
     /// `ServerOptions::config_warnings`, for `check` and `status`.
     config_warnings: Vec<String>,
+    /// The theme keys, for `check`.
+    themes: crate::web::themes::Settings,
 }
 
 /// The routes, to be nested under `/admin/v1`.
@@ -93,6 +95,7 @@ pub(super) fn routes(
             .map(|web| web.diagrams.describe())
             .unwrap_or_default(),
         config_warnings: options.config_warnings.clone(),
+        themes: options.themes.clone(),
     });
     Router::new()
         .route("/", axum::routing::any(dispatch))
@@ -1294,7 +1297,17 @@ async fn document_command(
 
 async fn check(state: Arc<ApiState>, call: Call) -> Response {
     authorized(state, call, |store, state, _| {
-        text(|out| crate::admin::check(store, &state.config_warnings, out))
+        // The themes directory is read again, so a file changed since the
+        // server started is found before the next restart.
+        let themes = crate::web::themes::Catalogue::load(
+            &state.themes,
+            state.config_file.as_deref(),
+            &crate::fs::RealFs,
+        )
+        .err()
+        .map(|problems| problems.0)
+        .unwrap_or_default();
+        text(|out| crate::admin::check(store, &state.config_warnings, &themes, out))
     })
     .await
 }
@@ -1531,6 +1544,7 @@ mod tests {
             web_ui: false,
             diagrams: String::new(),
             config_warnings: Vec::new(),
+            themes: crate::web::themes::Settings::of(&crate::config::AdminConfig::default()),
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1"));
@@ -1694,6 +1708,7 @@ mod tests {
             web_ui: false,
             diagrams: String::new(),
             config_warnings: Vec::new(),
+            themes: crate::web::themes::Settings::of(&crate::config::AdminConfig::default()),
         });
         (dir, state, password.expose_secret().to_owned(), clock)
     }

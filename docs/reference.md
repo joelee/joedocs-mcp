@@ -304,6 +304,31 @@ The streams need the web session and the page's own origin (`403` otherwise), an
 
 Only `/admin/` is a stable entry point: the other page paths, the HTML and the cookie may change in any release. Scripts use the [admin API](#admin-api).
 
+### Themes
+
+A theme (0.6.6) is a palette for one mode, light or dark, from which JoeDocs makes the web interface's colours. JoeDocs' own colours are the theme `joedocs`, in both modes. Five palettes are bundled:
+
+| Name | Shown as | Mode | Colours from |
+| --- | --- | --- | --- |
+| `catppuccin` | Catppuccin | dark | Catppuccin Mocha |
+| `catppuccin-latte` | Catppuccin Latte | light | Catppuccin Latte |
+| `gruvbox-material` | Gruvbox Material | dark | Gruvbox Material (Omarchy's "gruvbox") |
+| `nord` | Nord | dark | Nord |
+| `tokyo-night` | Tokyo Night | dark | Tokyo Night |
+
+Each is the palette [Omarchy](https://github.com/basecamp/omarchy) ships, as `omarchy-theme-css <name>` prints it; their licence notices are beside them in the source (`src/web/themes/palettes/<name>.LICENSE`).
+
+**Contrast.** Every text colour in every theme reaches 4.5:1 against what it sits on (3:1 for a pill's edge). A palette's colours are used as they are where they pass; one that would not, such as Nord's red, is made lighter (in a dark theme) or darker (in a light one) in OKLCH lightness, 1% at a time, until it does, keeping its hue. Muted text is a mix of the palette's foreground into its background, as close to the background as passes. A palette whose own foreground is under 4.5:1 on its background is refused.
+
+**The server's default** for each mode is `admin.web_theme_light` and `admin.web_theme_dark` (both `joedocs`). A name that is not a theme of that mode stops `serve` with an error naming the key and listing the themes of that mode.
+
+**The themes directory** adds themes: `admin.web_themes_dir`, or, when that is empty, the directory `themes` beside the config file in use (none when no config file is). A default directory that does not exist is fine; a set one that does not exist, or is not a directory, stops `serve`. It is read when the server starts (restart it to pick up a change) and by `joedocs check`:
+
+- Each `<name>.css` file is one theme, named `<name>`: 1 to 40 of `a-z`, `0-9` and `-`, and not `joedocs` or a bundled name. Files not ending in `.css`, hidden files (starting with `.`) and sub-directories are ignored; a symbolic link is followed.
+- A file is read as data, never served or copied: only lines of the form `color-scheme: light;` (or `dark;`) and `--oc-<key>: #rrggbb;` are read, and every other line is ignored. It must name its mode and the colours `background`, `foreground`, `accent`, `red`, `green`, `yellow`, `blue` and `purple`. An `--oc-` value starting with `#` must be six hex digits. At most 64 KiB.
+- `omarchy-theme-css <theme> -o <dir>/<name>.css` writes one from an Omarchy theme; any file in that form works.
+- A file that breaks a rule stops `serve`, with an error naming the file and the fault, such as `/etc/joedocs/themes/dim.css: refused: pair 1, --text on --bg, cannot reach 4.5:1 (it is 4.41:1)`. Run `joedocs check` after changing the directory and before restarting: it reports each such fault as a problem, under "Theme problems (the server does not start)", and exits 1. On a client machine, `joedocs check` asks the server, which reads its directory again.
+
 ## Search
 
 `search_documents` takes a text `query`, front matter `filters`, or both.

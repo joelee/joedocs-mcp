@@ -93,7 +93,7 @@ pub(crate) mod markdown;
 mod pages;
 pub mod plantuml;
 mod session;
-pub(crate) mod themes;
+pub mod themes;
 
 use std::sync::Arc;
 
