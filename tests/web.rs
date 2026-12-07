@@ -6700,6 +6700,51 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
     server.stop().await
 }
 
+/// Each menu page's title starts with its menu icon, `1em` square and
+/// hidden from assistive technology; other titles have none (JD-108
+/// REQ-05, D-10).
+#[tokio::test]
+async fn each_menu_page_title_starts_with_its_icon() -> TestResult<()> {
+    // The Users page is for signed-in users, so the pages are read as one.
+    let (server, initial) = start_themed(|_| {}).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let pages = [
+        ("/admin/", "overview", "Overview"),
+        ("/admin/board", "board", "Board"),
+        ("/admin/documents", "documents", "Documents"),
+        ("/admin/projects", "projects", "Projects"),
+        ("/admin/keys", "api_keys", "API keys"),
+        ("/admin/users", "users", "Users"),
+        ("/admin/audit", "audit", "Audit"),
+        ("/admin/archive", "archive", "Archive"),
+        ("/admin/maintenance", "maintenance", "Maintenance"),
+    ];
+    for (path, icon, title) in pages {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        let want = format!(
+            "<h1><svg class=\"title-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{icon}\"/></svg>{title}</h1>"
+        );
+        assert!(page.body.contains(&want), "{path}: {want}");
+        assert_eq!(
+            page.body.matches("class=\"title-icon\"").count(),
+            1,
+            "{path}"
+        );
+    }
+    for path in [
+        "/admin/documents/JD-1",
+        "/admin/search?q=alpha",
+        "/admin/documents/JD-1/history",
+        "/admin/account",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert!(!page.body.contains("title-icon"), "{path}");
+    }
+    server.stop().await
+}
+
 /// The STEP-08 vault plus files in two more directories of the backlog
 /// JD-3: `sources/S-001-one`, `sources/S-002-two` and
 /// `critiques/methodology`, beside `items/one`.

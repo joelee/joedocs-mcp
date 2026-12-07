@@ -5,7 +5,7 @@
 <div class="board-page">
 <div class="page-head board-head-bar">
   <div class="board-title">
-    <h1>Board</h1>
+    <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Board</h1>
     <button type="button" class="bcard-menu board-actions" data-board-actions aria-haspopup="menu" aria-expanded="false" aria-label="Board actions" title="Board actions"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="3" cy="8" r="1.5" fill="currentColor"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/><circle cx="13" cy="8" r="1.5" fill="currentColor"/></svg></button>
   </div>
   <div class="board-status">

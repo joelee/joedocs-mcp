@@ -161,6 +161,9 @@ main:focus { outline: none; }
    takes no room. */
 .nav-icon { flex: none; width: 24px; height: 24px; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+/* A menu page's icon before its title (JD-108): the title's own size and
+   colour, sitting on the text's baseline. */
+.title-icon { width: 1em; height: 1em; flex: none; vertical-align: -0.125em; margin-right: 0.35em; }
 .sidenav a:hover { background: var(--surface-2); }
 .sidenav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 /* The menu's own summary never shows: on wide screens the list is always

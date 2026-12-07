@@ -3,7 +3,7 @@
 {% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Documents</h1>
+  <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Documents</h1>
 </div>
 
 {% if panel.empty %}

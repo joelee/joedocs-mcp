@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="page-head">
-  <h1>Audit</h1>
+  <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Audit</h1>
   <p class="lede">Every MCP call that changes a document, every admin API call and every web request, newest first.</p>
 </div>
 

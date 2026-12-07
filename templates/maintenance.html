@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="page-head">
-  <h1>Maintenance</h1>
+  <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Maintenance</h1>
   <p class="lede">Check the store, rebuild the index from the history, and download a backup.</p>
 </div>
 

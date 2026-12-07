@@ -3,7 +3,7 @@
 {% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head">
-  <h1>Archive</h1>
+  <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Archive</h1>
   <p class="lede">Archived documents keep their history and can be restored. Archived files of a multi-file document are restored from its History.</p>
 </div>
 
