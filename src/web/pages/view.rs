@@ -163,7 +163,7 @@ struct OutsidePage<'a> {
 fn outside_page(session: &Session, section: Section) -> OutsidePage<'_> {
     OutsidePage {
         title: "Outside your project set",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, section, ""),
         all_name: ALL_PROJECTS,
     }
@@ -318,6 +318,13 @@ mod tests {
             token: secrecy::SecretString::from("t".to_owned()),
             view,
             path: path.into(),
+            look: crate::web::assets::Look {
+                themes: "/admin/assets/0/themes.css".into(),
+                slots: crate::web::themes::Slots {
+                    light: "joedocs".into(),
+                    dark: "joedocs".into(),
+                },
+            },
         }
     }
 

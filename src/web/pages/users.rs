@@ -322,7 +322,7 @@ fn account_page(
         status,
         &AccountPage {
             title: "Your account",
-            assets: assets::urls(),
+            assets: assets::urls(&session.look),
             chrome: Chrome::new(session, Section::Account, ""),
             user: &user.name,
             enrolled: user.totp_enrolled_at.clone(),
@@ -627,7 +627,7 @@ fn users_page(
         status,
         &UsersPage {
             title: "Users",
-            assets: assets::urls(),
+            assets: assets::urls(&session.look),
             chrome: Chrome::new(session, Section::Users, ""),
             users,
             notice,
@@ -856,7 +856,7 @@ fn reveal(
         StatusCode::OK,
         &PasswordPage {
             title: "One-time password",
-            assets: assets::urls(),
+            assets: assets::urls(&session.look),
             chrome: Chrome::new(session, Section::Users, ""),
             message,
             user,
@@ -976,6 +976,7 @@ where
     H: FnOnce(A) -> B + Send + 'static,
     F: FnOnce(&mut Store, &Session, &UserRow, B) -> Result<Response, WebError> + Send + 'static,
 {
+    let look = state.default_look();
     let (first_state, first_request) = (Arc::clone(&state), request.clone());
     let checked = tokio::task::spawn_blocking(move || {
         let store = first_state
@@ -994,7 +995,7 @@ where
     .unwrap_or_else(|_| Err(internal_refusal()));
     let (checked, who) = match checked {
         Ok(checked) => checked,
-        Err(error) => return error.into_response(),
+        Err(error) => return error.into_response(&look),
     };
     let Ok(hashed) = state.shared.hashing().run(move || hash(checked)).await else {
         let shared = Arc::clone(&state.shared);
@@ -1009,36 +1010,37 @@ where
             "busy",
             password::Busy.to_string(),
         )
-        .into_response();
+        .into_response(&look);
         busy.headers_mut().insert(
             axum::http::header::RETRY_AFTER,
             axum::http::HeaderValue::from_static("1"),
         );
         return busy;
     };
+    let fallback = look.clone();
     tokio::task::spawn_blocking(move || {
         let Ok(mut store) = state.shared.store().lock() else {
-            return internal_refusal().into_response();
+            return internal_refusal().into_response(&look);
         };
         let session = match signed_in(&store, &state, &request) {
             Ok(session) => session,
             Err(refusal) => {
                 let (who, error) = *refusal;
                 write_audit(&store, who.as_ref(), tool, error.code);
-                return error.into_response();
+                return error.into_response(&look);
             }
         };
         let Some(user) = session.admin.user().cloned() else {
             write_audit(&store, Some(&session.admin), tool, "user_required");
-            return user_required().into_response();
+            return user_required().into_response(&session.look);
         };
         let result = finish(&mut store, &session, &user, hashed);
         let outcome = result.as_ref().map_or_else(|e| e.code, |_| "ok");
         write_audit(&store, Some(&Admin::User(user)), tool, outcome);
-        result.unwrap_or_else(WebError::into_response)
+        result.unwrap_or_else(|refused| refused.into_response(&session.look))
     })
     .await
-    .unwrap_or_else(|_| internal_refusal().into_response())
+    .unwrap_or_else(|_| internal_refusal().into_response(&fallback))
 }
 
 /// A refused request and who made it, when known.

@@ -253,17 +253,7 @@ pub(crate) fn actor(session: &Session) -> crate::store::Actor {
 
 /// The refusal for a store error, shown with a link back to `href`.
 pub(crate) fn refused_with_link(error: &crate::store::Error, href: &str, label: &str) -> WebError {
-    let refusal = WebError::from_store(error);
-    let page = ErrorPage {
-        title: "Refused",
-        assets: super::assets::urls(),
-        status: refusal.status.as_u16(),
-        message: &refusal.message,
-        link: Some((href, label)),
-        reset_view: None,
-    };
-    let page = super::render(refusal.status, &page);
-    refusal.with_page(page)
+    WebError::from_store(error).with_link("Refused", (href, label), None)
 }
 
 /// A route anyone may use.

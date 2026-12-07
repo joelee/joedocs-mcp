@@ -102,7 +102,7 @@ pub(crate) fn history(
     };
     let view = HistoryPage {
         title: &document.title,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Documents, ""),
         document,
         file,
@@ -204,7 +204,7 @@ pub(crate) fn diff(
     .map_err(|e| refused(&e))?;
     let page = DiffPage {
         title: &document.title,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Documents, ""),
         document: &document,
         file,

@@ -127,7 +127,7 @@ pub(crate) fn page(
     };
     let mut page = AuditPage {
         title: "Audit",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Audit, ""),
         quick: quick_filters(store, &values),
         chips: Vec::new(),

@@ -538,6 +538,164 @@ async fn replies_carry_the_security_headers_and_assets_are_cached() -> TestResul
     server.stop().await
 }
 
+/// The `data-light` and `data-dark` names on a page's `<html>`, each
+/// `None` when the attribute is missing.
+fn slots(body: &str) -> (Option<String>, Option<String>) {
+    let tag = body
+        .find("<html")
+        .and_then(|start| Some(&body[start..start + body[start..].find('>')?]))
+        .unwrap_or_default();
+    let attr = |name: &str| {
+        let key = format!(" {name}=\"");
+        let at = tag.find(&key)? + key.len();
+        Some(tag[at..at + tag[at..].find('"')?].to_owned())
+    };
+    (attr("data-light"), attr("data-dark"))
+}
+
+/// The page's link to `name` under `/admin/assets/`, and where it is in
+/// the page.
+fn asset_link(body: &str, name: &str) -> Option<(usize, String)> {
+    let at = body.find(&format!("/{name}\""))?;
+    let start = body[..at].rfind("/admin/assets/")?;
+    Some((start, body[start..=(at + name.len())].to_owned()))
+}
+
+/// Every page kind's slots, with the server's defaults `light` and `dark`.
+async fn assert_every_page_has(
+    server: &Server,
+    initial: &str,
+    light: &str,
+    dark: &str,
+) -> TestResult<()> {
+    let want = (Some(light.to_owned()), Some(dark.to_owned()));
+    let login = server.get("/admin/login", None).await?;
+    assert_eq!(slots(&login.body), want, "the sign-in page");
+    let token = server.login().await?;
+    for path in [
+        "/admin/",
+        "/admin/board",
+        "/admin/documents/JD-1",
+        "/admin/documents/JD-999",
+    ] {
+        let page = server.get(path, Some(&token)).await?;
+        assert_eq!(slots(&page.body), want, "{path} with an admin token");
+    }
+    let missing = server.get("/admin/documents/JD-999", Some(&token)).await?;
+    assert_eq!(missing.status, 404, "an error page");
+    let signed = server
+        .post_public(
+            "/admin/sign-in",
+            None,
+            &[("user", "alice"), ("password", initial)],
+        )
+        .await?;
+    let ticket = set_cookie(&signed, "joedocs_setup").ok_or("no setup cookie")?;
+    let setup = server.get("/admin/setup", Some(&ticket)).await?;
+    assert_eq!(slots(&setup.body), want, "the set-up page");
+    let (user, _, _) = signed_in_user(server, initial).await?;
+    for path in ["/admin/", "/admin/account", "/admin/documents/JD-1"] {
+        let page = server.get(path, Some(&user)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert_eq!(slots(&page.body), want, "{path} for a user");
+    }
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&user))
+        .await?;
+    assert_eq!(print.status, 200);
+    assert_eq!(
+        slots(&print.body),
+        (None, None),
+        "the print page has no slots"
+    );
+    assert!(
+        print.body.contains("data-theme=\"light\""),
+        "{}",
+        print.body
+    );
+    Ok(())
+}
+
+/// A server with the documents of [`fixture`] and the user `alice`, whose
+/// one-time password it returns.
+async fn start_themed(edit: impl FnOnce(&mut Config)) -> TestResult<(Server, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(edit, move |store| {
+        fixture(store)?;
+        let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+        let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+        store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
+        if let Ok(mut slot) = keep.lock() {
+            password.expose_secret().clone_into(&mut slot);
+        }
+        Ok(())
+    })
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    Ok((server, password))
+}
+
+#[tokio::test]
+async fn every_page_carries_the_server_default_themes() -> TestResult<()> {
+    let (server, initial) = start_themed(|_| {}).await?;
+    assert_every_page_has(&server, &initial, "joedocs", "joedocs").await?;
+    server.stop().await?;
+    let (server, initial) = start_themed(|config| {
+        config.admin.web_theme_light = "catppuccin-latte".to_owned();
+        config.admin.web_theme_dark = "tokyo-night".to_owned();
+    })
+    .await?;
+    assert_every_page_has(&server, &initial, "catppuccin-latte", "tokyo-night").await?;
+    server.stop().await
+}
+
+#[tokio::test]
+async fn themes_css_follows_app_css_and_holds_each_bundled_theme() -> TestResult<()> {
+    let server = start().await?;
+    let page = server.get("/admin/login", None).await?;
+    let (app_at, _) = asset_link(&page.body, "app.css").ok_or("app.css not linked")?;
+    let (themes_at, path) = asset_link(&page.body, "themes.css").ok_or("themes.css not linked")?;
+    assert!(app_at < themes_at, "themes.css comes after app.css");
+    assert!(
+        page.body
+            .contains(&format!("<link rel=\"stylesheet\" href=\"{path}\">")),
+        "{}",
+        page.body
+    );
+    let css = server.get(&path, None).await?;
+    assert_eq!(css.status, 200, "{path}");
+    assert_eq!(css.header("content-type"), Some("text/css; charset=utf-8"));
+    assert_eq!(
+        css.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    assert_eq!(css.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(css.header("content-security-policy"), Some(CSP));
+    assert!(
+        css.body
+            .contains(":root[data-dark=\"nord\"] {\n  --d-bg: #2e3440;\n"),
+        "{}",
+        css.body
+    );
+    assert!(
+        css.body
+            .contains(":root[data-light=\"catppuccin-latte\"] {\n  --l-bg: #eff1f5;\n"),
+        "{}",
+        css.body
+    );
+    assert!(!css.body.contains("joedocs\""), "no block for joedocs");
+    assert!(
+        !css.body.contains("data-light=\"nord\""),
+        "nord is dark only"
+    );
+    let stale = server
+        .get("/admin/assets/0000000000000000/themes.css", None)
+        .await?;
+    assert_eq!(stale.status, 404);
+    server.stop().await
+}
+
 #[tokio::test]
 async fn logout_ends_the_session_and_an_expired_one_returns_to_login() -> TestResult<()> {
     let server = start_with(|c| c.admin.session_hours = 1).await?;

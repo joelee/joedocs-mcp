@@ -124,7 +124,7 @@ fn page(
     };
     let page = ProjectsPage {
         title: "Projects",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, ""),
         projects: projects
             .into_iter()
@@ -341,7 +341,7 @@ fn project_page(
     let open = error.is_some();
     let page = ProjectPage {
         title: &files.project.title,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, ""),
         files,
         archived,
@@ -473,7 +473,7 @@ pub(crate) fn history(store: &Store, session: &Session, name: &str) -> Result<Re
         .collect();
     let page = HistoryPage {
         title: &files.project.title,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, ""),
         project: &files.project.name,
         project_title: &files.project.title,
@@ -531,7 +531,7 @@ pub(crate) fn diff(
         .map_err(|e| WebError::from_store(&e))?;
     let page = DiffPage {
         title: &project.title,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, ""),
         project: &project.name,
         project_title: &project.title,

@@ -221,7 +221,7 @@ fn key_page(
     let title = format!("API key {}", key.name);
     let page = KeyPage {
         title: &title,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Keys, ""),
         grants: key
             .grants
@@ -465,7 +465,7 @@ fn token_page(
 ) -> Response {
     let page = TokenPage {
         title,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Keys, ""),
         message,
         token: created.token.expose_secret(),
@@ -526,7 +526,7 @@ fn page(
     let open = error.is_some() && !form.name.is_empty();
     let page = KeysPage {
         title: "API keys",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Keys, ""),
         keys: keys
             .into_iter()

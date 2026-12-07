@@ -72,7 +72,7 @@ fn show(
     let summary = store.summary().map_err(|e| WebError::from_store(&e))?;
     let page = MaintenancePage {
         title: "Maintenance",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Maintenance, ""),
         documents: summary.projects.iter().map(|p| p.live + p.archived).sum(),
         check,

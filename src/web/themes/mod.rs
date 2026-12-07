@@ -12,11 +12,12 @@ pub(crate) mod colour;
 pub(crate) mod generate;
 pub(crate) mod palette;
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::config::AdminConfig;
 use crate::fs::FileSystem;
-use generate::{Tokens, generate};
+use generate::{Token, Tokens, generate};
 use palette::{MAX_BYTES, Mode, parse};
 
 /// A palette compiled into the binary (JD-105 REQ-04): the output of
@@ -254,6 +255,53 @@ impl Catalogue {
             .map(|t| t.name.as_str())
             .collect()
     }
+}
+
+impl Catalogue {
+    /// `themes.css`: for each theme but `joedocs`, its tokens as
+    /// `--l-<token>` under `:root[data-light="<name>"]` (a light theme) or
+    /// `--d-<token>` under `:root[data-dark="<name>"]` (a dark one), which
+    /// `app.css`'s tokens read before their own values.
+    #[must_use]
+    pub(crate) fn stylesheet(&self) -> String {
+        let mut css = String::from(
+            "/* JoeDocs themes, generated from their palettes when the server started. */\n",
+        );
+        for theme in &self.themes {
+            let Some(tokens) = &theme.tokens else {
+                continue;
+            };
+            let (slot, prefix) = match theme.mode {
+                Mode::Light => ("data-light", "l"),
+                Mode::Dark => ("data-dark", "d"),
+            };
+            let _ = writeln!(css, ":root[{slot}=\"{}\"] {{", theme.name);
+            for token in Token::ALL {
+                let _ = writeln!(css, "  --{prefix}-{}: {};", token.name(), tokens.get(token));
+            }
+            css.push_str("}\n");
+        }
+        css
+    }
+
+    /// The server's default slots.
+    #[must_use]
+    pub(crate) fn default_slots(&self) -> Slots {
+        Slots {
+            light: self.light.clone(),
+            dark: self.dark.clone(),
+        }
+    }
+}
+
+/// The theme names a page carries on `<html>`, as `data-light` and
+/// `data-dark`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Slots {
+    /// The light theme's name.
+    pub(crate) light: String,
+    /// The dark theme's name.
+    pub(crate) dark: String,
 }
 
 /// `joedocs` in both modes, then the bundled themes.
@@ -552,6 +600,41 @@ mod tests {
         assert_eq!(catalogue.default_name(Mode::Light), "catppuccin-latte");
         assert_eq!(catalogue.default_name(Mode::Dark), "joedocs");
         assert_eq!(Settings::of(&AdminConfig::default()), settings());
+    }
+
+    #[test]
+    fn the_stylesheet_sets_each_themes_slot_variables() {
+        let fs = MemFs::new()
+            .with_dir(DIR)
+            .with(format!("{DIR}/arctic.css"), nord());
+        let catalogue = load(&settings(), &fs).unwrap();
+        let css = catalogue.stylesheet();
+        let nord = catalogue
+            .find("nord", Mode::Dark)
+            .unwrap()
+            .tokens
+            .clone()
+            .unwrap();
+        let mut block = String::from(":root[data-dark=\"nord\"] {\n");
+        for token in Token::ALL {
+            let _ = writeln!(block, "  --d-{}: {};", token.name(), nord.get(token));
+        }
+        block.push_str("}\n");
+        assert!(css.contains(&block), "{css}");
+        assert!(css.contains(":root[data-light=\"catppuccin-latte\"] {\n  --l-bg: #eff1f5;\n"));
+        assert!(css.contains(":root[data-dark=\"arctic\"] {\n"));
+        assert!(!css.contains("joedocs\""));
+        // One block per theme with tokens: four bundled dark, one bundled
+        // light, and the directory's.
+        assert_eq!(css.matches(" {\n").count(), 6);
+        assert_eq!(css.matches(";\n").count(), 6 * 27);
+        assert_eq!(
+            catalogue.default_slots(),
+            Slots {
+                light: "joedocs".to_owned(),
+                dark: "joedocs".to_owned()
+            }
+        );
     }
 
     #[test]

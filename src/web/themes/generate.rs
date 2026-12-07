@@ -55,10 +55,6 @@ pub(crate) enum Token {
 
 impl Token {
     /// Every token, in the order `app.css` declares them.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the stylesheet uses it from JD-105 STEP-04 on")
-    )]
     pub(crate) const ALL: [Self; 27] = [
         Self::Bg,
         Self::Surface,
@@ -466,15 +462,6 @@ pub(crate) mod tests {
                 .lines()
                 .map(str::trim)
                 .find(|line| line.starts_with(&start))
-                .or_else(|| {
-                    // 0.6.5 writes the two callout colours in their rules.
-                    let rule = match token {
-                        T::CalloutInfo => ".callout-abstract, .callout-info",
-                        T::CalloutExample => ".callout-example {",
-                        _ => return None,
-                    };
-                    css.lines().find(|line| line.starts_with(rule))
-                })
                 .unwrap_or_else(|| panic!("app.css has no --{}", token.name()));
             let hexes: Vec<Rgb> = line
                 .match_indices('#')
@@ -485,6 +472,28 @@ pub(crate) mod tests {
             dark.set(token, hexes[1]);
         }
         (light, dark)
+    }
+
+    #[test]
+    fn app_css_declares_every_token_in_both_slots() {
+        let css = include_str!("../assets/app.css");
+        let (light, dark) = joedocs();
+        for token in Token::ALL {
+            let name = token.name();
+            let line = format!(
+                "  --{name}: light-dark(var(--l-{name}, {}), var(--d-{name}, {}));\n",
+                light.get(token),
+                dark.get(token)
+            );
+            assert_eq!(css.matches(&line).count(), 1, "{line}");
+        }
+        // Nothing else in app.css sets a slot variable.
+        assert_eq!(css.matches("var(--l-").count(), Token::ALL.len());
+        assert_eq!(css.matches("var(--d-").count(), Token::ALL.len());
+        assert!(css.contains(
+            ".callout-abstract, .callout-info, .callout-todo { --callout: var(--callout-info); }"
+        ));
+        assert!(css.contains(".callout-example { --callout: var(--callout-example); }"));
     }
 
     fn bundled(name: &str) -> &'static Bundled {

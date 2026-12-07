@@ -314,7 +314,7 @@ pub(super) async fn stream(
     .await;
     let (place, current) = match opened {
         Ok(Ok(opened)) => opened,
-        Ok(Err(refused)) => return refused.into_response(),
+        Ok(Err(refused)) => return refused.into_response(&state.default_look()),
         Err(error) => {
             tracing::error!(%error, "stream task failed");
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();

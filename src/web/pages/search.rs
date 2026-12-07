@@ -270,7 +270,7 @@ pub(crate) fn page(
     }
     let page = SearchPage {
         title: "Search",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Search, asked.query),
         query: asked.query,
         projects: filters::group(&projects, &project_names, &asked.projects, true),

@@ -15,7 +15,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::assets::{self, Urls};
+use super::super::assets::{self, Look, Urls};
 use super::super::session::{self, safe_next};
 use super::super::{Route, WebError, WebRequest, WebState, redirect, render, write_audit};
 use super::login;
@@ -55,7 +55,7 @@ pub(crate) fn page(
     };
     match store.setup_view(&ticket) {
         Ok(view) => {
-            let shown = setup_page(request, &view, None, StatusCode::OK);
+            let shown = setup_page(&state.default_look(), request, &view, None, StatusCode::OK);
             (Some(Admin::User(view.user)), Ok(shown))
         }
         Err(_) => (None, Err(lapsed(state, request))),
@@ -64,6 +64,7 @@ pub(crate) fn page(
 
 /// The setup page for a ticket's `view`.
 fn setup_page(
+    look: &Look,
     request: &WebRequest,
     view: &crate::store::SetupView,
     error: Option<&str>,
@@ -82,7 +83,7 @@ fn setup_page(
         status,
         &SetupPage {
             title: "Set up your sign-in",
-            assets: assets::urls(),
+            assets: assets::urls(look),
             user: &view.user.name,
             expires_at: &view.expires_at,
             next: &next,
@@ -152,7 +153,7 @@ pub(crate) async fn sign_in(state: Arc<WebState>, request: WebRequest) -> Respon
     let begin = match phase_one {
         Some(Ok(found)) => found,
         Some(Err(error)) => return refused_form(&state, &request, None, tool, &error).await,
-        None => return internal(),
+        None => return internal(&state.default_look()),
     };
     let who = begin.user().cloned().map(Admin::User);
     if let Some(locked) = begin.locked() {
@@ -179,7 +180,7 @@ pub(crate) async fn sign_in(state: Arc<WebState>, request: WebRequest) -> Respon
     let (state_for, request_for) = (Arc::clone(&state), request);
     let reply = tokio::task::spawn_blocking(move || {
         let Ok(mut store) = state_for.shared.store().lock() else {
-            return internal();
+            return internal(&state_for.default_look());
         };
         let asked = SignInRequest {
             code: code.as_deref(),
@@ -199,7 +200,7 @@ pub(crate) async fn sign_in(state: Arc<WebState>, request: WebRequest) -> Respon
         )
     })
     .await;
-    reply.unwrap_or_else(|_| internal())
+    reply.unwrap_or_else(|_| internal(&state.default_look()))
 }
 
 /// Phase 3's reply, audited: a session cookie and the page asked for, or
@@ -250,7 +251,7 @@ fn finish(
         Err(error) => {
             let refused = refusal(state, request, &error);
             write_audit(store, who, tool, refused.code);
-            refused.into_response()
+            refused.into_response(&state.default_look())
         }
     }
 }
@@ -282,7 +283,7 @@ pub(crate) async fn setup(state: Arc<WebState>, request: WebRequest) -> Response
             let refused = lapsed(&state, &request);
             return audited(&state, None, tool, refused).await;
         }
-        None => return internal(),
+        None => return internal(&state.default_look()),
     };
     let who = Some(Admin::User(user.clone()));
     let problem = if new_password.expose_secret() == again {
@@ -321,7 +322,7 @@ pub(crate) async fn setup(state: Arc<WebState>, request: WebRequest) -> Response
     let (state_for, request_for) = (Arc::clone(&state), request);
     let reply = tokio::task::spawn_blocking(move || {
         let Ok(mut store) = state_for.shared.store().lock() else {
-            return internal();
+            return internal(&state_for.default_look());
         };
         let asked = SignInRequest {
             code: code.as_deref(),
@@ -332,16 +333,16 @@ pub(crate) async fn setup(state: Arc<WebState>, request: WebRequest) -> Response
             Err(Error::AdminRefused(AdminRefusal::Unauthorized)) if store.setup_view(&ticket).is_ok() => {
                 write_audit(&store, who.as_ref(), tool, "unauthorized");
                 let Ok(view) = store.setup_view(&ticket) else {
-                    return internal();
+                    return internal(&state_for.default_look());
                 };
                 let message = "That code was not accepted; check the time on your device and try the next one.";
-                setup_page(&request_for, &view, Some(message), StatusCode::UNAUTHORIZED)
+                setup_page(&state_for.default_look(), &request_for, &view, Some(message), StatusCode::UNAUTHORIZED)
             }
             result => finish(&store, &state_for, &request_for, who.as_ref(), tool, secure, result),
         }
     })
     .await;
-    reply.unwrap_or_else(|_| internal())
+    reply.unwrap_or_else(|_| internal(&state.default_look()))
 }
 
 /// The setup page again with `problem`, audited.
@@ -357,18 +358,19 @@ async fn again_page(
     let shared = Arc::clone(&state.shared);
     let request_copy = request.clone();
     let problem = problem.to_owned();
+    let look = state.default_look();
     let reply = tokio::task::spawn_blocking(move || {
         let Ok(store) = shared.store().lock() else {
-            return internal();
+            return internal(&look);
         };
         write_audit(&store, who.as_ref(), tool, "invalid_argument");
         match store.setup_view(&ticket) {
-            Ok(view) => setup_page(&request_copy, &view, Some(&problem), status),
-            Err(_) => internal(),
+            Ok(view) => setup_page(&look, &request_copy, &view, Some(&problem), status),
+            Err(_) => internal(&look),
         }
     })
     .await;
-    reply.unwrap_or_else(|_| internal())
+    reply.unwrap_or_else(|_| internal(&state.default_look()))
 }
 
 /// The sign-in form with the refusal of `error`, audited.
@@ -433,7 +435,7 @@ async fn audited(
     if wrote.is_err() {
         tracing::error!("cannot write the web sign-in audit entry");
     }
-    refused.into_response()
+    refused.into_response(&state.default_look())
 }
 
 /// Runs `work` with the store on a blocking thread; `None` when the store
@@ -459,11 +461,11 @@ fn set(reply: &mut Response, cookie: &SecretString) {
     }
 }
 
-fn internal() -> Response {
+fn internal(look: &Look) -> Response {
     WebError::new(
         StatusCode::INTERNAL_SERVER_ERROR,
         "internal",
         "internal error",
     )
-    .into_response()
+    .into_response(look)
 }

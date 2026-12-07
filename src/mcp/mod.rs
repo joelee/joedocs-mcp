@@ -110,6 +110,9 @@ impl ServerOptions {
                     keep_alive: std::time::Duration::from_secs(15),
                 },
                 text_width: config.admin.web_text_width,
+                themes: std::sync::Arc::new(crate::web::themes::Catalogue::bundled(
+                    &crate::web::themes::Settings::of(&config.admin),
+                )),
             }),
             config_warnings: crate::config::warning_lines(config),
             themes: crate::web::themes::Settings::of(&config.admin),
@@ -313,6 +316,9 @@ pub fn run(
             added.len(),
             added.join(", ")
         );
+    }
+    if let Some(web) = &mut options.web {
+        web.themes = std::sync::Arc::new(themes);
     }
     options.choose_diagrams(config, env, fs);
     let addr = options.bind;

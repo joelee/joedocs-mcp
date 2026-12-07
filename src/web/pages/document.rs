@@ -253,7 +253,7 @@ pub(crate) fn view(
     let page = DocumentPage {
         title: &facts.title,
         facts: &facts,
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Documents, ""),
         file,
         source,
@@ -401,7 +401,7 @@ pub(crate) fn print(
     let facts = facts(document, &fields, file.is_some(), pinned.is_some());
     let page = PrintPage {
         facts: &facts,
-        assets: assets::urls(),
+        assets: assets::urls(&state.default_look()),
         id: &document.id,
         file,
         revision: shown,
@@ -439,16 +439,11 @@ pub(crate) fn with_pele_policy(mut response: Response, state: &WebState) -> Resp
 pub(crate) fn refused(error: &store::Error) -> WebError {
     let refusal = WebError::from_store(error);
     if matches!(error, store::Error::Archived(_)) {
-        let page = super::ErrorPage {
-            title: "Archived",
-            assets: assets::urls(),
-            status: refusal.status.as_u16(),
-            message: &refusal.message,
-            link: Some(("/admin/archive", "Find it in the Archive")),
-            reset_view: None,
-        };
-        let page = render(refusal.status, &page);
-        return refusal.with_page(page);
+        return refusal.with_link(
+            "Archived",
+            ("/admin/archive", "Find it in the Archive"),
+            None,
+        );
     }
     refusal
 }
