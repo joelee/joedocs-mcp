@@ -4,11 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-07
+
+Themes for the web interface: five bundled palettes (Catppuccin, Catppuccin Latte, Gruvbox Material, Nord and Tokyo Night) beside JoeDocs' own colours, more from a themes directory in the format `omarchy-theme-css` prints, a server default for each of light and dark set by two new keys, and each user's own choice on the Account page's new Appearance tab. Every colour reaches 4.5:1 contrast in every theme. With nothing set, every page looks as in 0.6.5. No migration: the database stays at version 11, so going back to 0.6.5 is a reinstall, after removing the three new keys from the configuration if you set them. Also `serde_json` 1.0.157, for two RustSec advisories. See [upgrading](docs/upgrading.md#065-to-066).
+
 ### Added
 
-- Themes for the web interface (JD-105), part one: three configuration keys, `admin.web_theme_light` and `admin.web_theme_dark` (the server's default light and dark themes, `joedocs` by default) and `admin.web_themes_dir` (a directory of theme palettes, by default `themes` beside the config file). Five palettes are bundled (`catppuccin`, `catppuccin-latte`, `gruvbox-material`, `nord`, `tokyo-night`); the directory adds `<name>.css` files in the format `omarchy-theme-css` prints, read as data. A key naming no theme of its mode, or a bad file, stops `serve` with an error naming the key or file; `joedocs check` reports them as problems first.
+- Themes for the web interface (JD-105): three configuration keys, `admin.web_theme_light` and `admin.web_theme_dark` (the server's default light and dark themes, `joedocs` by default) and `admin.web_themes_dir` (a directory of theme palettes, by default `themes` beside the config file). Five palettes are bundled (`catppuccin`, `catppuccin-latte`, `gruvbox-material`, `nord`, `tokyo-night`); the directory adds `<name>.css` files in the format `omarchy-theme-css` prints, read as data. A key naming no theme of its mode, or a bad file, stops `serve` with an error naming the key or file; `joedocs check` reports them as problems first.
 - Every page of the web interface carries the server's default light and dark themes (`data-light` and `data-dark` on `<html>`) and links the generated `themes.css` (JD-105). With both keys at `joedocs`, every colour is as in 0.6.5. The light or dark button and the system preference work as before; the print page stays JoeDocs light.
 - An Appearance tab on the web interface's Account page, where a signed-in user chooses their own light and dark themes, or the server's default (JD-105). The choice is theirs alone and follows them to every page; a theme the server no longer has falls back to the default.
+
+### Security
+
+- **`serde_json` 1.0.157**, for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (a `RawValue` read from a JSON map was not checked to be one JSON value; JoeDocs does not use `RawValue`) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) (parsing a JSON value from untrusted input could overflow the stack). `cargo deny check advisories` reports no advisory, with none ignored.
 
 ## [0.6.5] - 2026-12-06
 
@@ -626,7 +634,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/joelee/joedocs-mcp/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...v0.6.3
