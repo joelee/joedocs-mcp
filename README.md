@@ -218,6 +218,7 @@ flowchart LR
 
 The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`; 0.6.1, the Overview's first panels; 0.6.2, project instructions; 0.6.3, project sets and full filters on Search and Archive; 0.6.4, a page for each API key, key renames and server-filled variables; 0.6.5, menu icons, a full-width option, a two-row top bar on phones and reactivating API keys; and 0.6.6, themes for the web interface, have shipped):
 
+- **0.6.7, release fixes:** `just release` waits for the CI on `main` to finish, and re-runs jobs that no runner picked up; and a correction to the Docker guide on what `docker exec … joedocs check` sees.
 - **0.6.x, more web interface work:** automated Chrome and Firefox tests of the page scripts.
 - **0.7.0, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.
 - **0.7.1, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project. Writers own their MCP keys, within the projects they are granted.
