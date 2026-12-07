@@ -6745,6 +6745,43 @@ async fn each_menu_page_title_starts_with_its_icon() -> TestResult<()> {
     server.stop().await
 }
 
+/// The side menu has one round button that collapses it to its icons and
+/// expands it again (JD-108 REQ-07): a real button that names what it
+/// does, says whether the menu is expanded and which menu it controls,
+/// first in the menu so it comes before the links. Each link keeps its
+/// label as text, so its accessible name stays when the labels are hidden.
+#[tokio::test]
+async fn the_side_menu_has_a_collapse_button() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let button = "<button type=\"button\" class=\"menu-collapse\" data-menu-toggle aria-expanded=\"true\" aria-controls=\"main-nav\" aria-label=\"Collapse the menu\" title=\"Collapse the menu\">";
+    for path in ["/admin/", "/admin/documents/JD-1", "/admin/board"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert_eq!(page.body.matches("data-menu-toggle").count(), 1, "{path}");
+        let nav = page
+            .body
+            .split("<nav class=\"sidenav\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</nav>").next())
+            .ok_or("no navigation")?;
+        let at = nav
+            .find(button)
+            .ok_or(format!("{path}: no collapse button"))?;
+        let first_link = nav.find("<a href=").ok_or("no link")?;
+        assert!(at < first_link, "{path}: the button comes before the links");
+        assert!(
+            nav.contains("<span>Overview</span></a>"),
+            "{path}: the labels stay in the links"
+        );
+    }
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert!(!print.body.contains("data-menu-toggle"), "{}", print.body);
+    server.stop().await
+}
+
 /// The STEP-08 vault plus files in two more directories of the backlog
 /// JD-3: `sources/S-001-one`, `sources/S-002-two` and
 /// `critiques/methodology`, beside `items/one`.

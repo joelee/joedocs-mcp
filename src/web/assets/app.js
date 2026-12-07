@@ -10,6 +10,7 @@
 
   const THEME_KEY = "joedocs-theme";
   const WIDTH_KEY = "joedocs-width";
+  const MENU_KEY = "joedocs-menu";
   // Whether buttons open dialogs by themselves (invoker commands).
   const NATIVE_COMMANDS = "command" in HTMLButtonElement.prototype;
 
@@ -63,6 +64,37 @@
     }
   };
 
+  // The menu choice (JD-108): "collapsed" folds the side menu to its
+  // icons on the wide layout; anything else shows it whole. Kept in the
+  // browser as the width is, on <html>, which htmx's history swaps keep;
+  // the button's state is set again after each swap.
+  const storedMenu = () => {
+    try {
+      return localStorage.getItem(MENU_KEY);
+    } catch {
+      return null;
+    }
+  };
+
+  const syncMenuButtons = () => {
+    const collapsed = document.documentElement.dataset.menu === "collapsed";
+    const label = collapsed ? "Expand the menu" : "Collapse the menu";
+    for (const button of document.querySelectorAll("[data-menu-toggle]")) {
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    }
+  };
+
+  const applyMenu = (menu) => {
+    if (menu === "collapsed") {
+      document.documentElement.dataset.menu = "collapsed";
+    } else {
+      delete document.documentElement.dataset.menu;
+    }
+    syncMenuButtons();
+  };
+
   // A document's text stops at admin.web_text_width characters (JD-103):
   // the server gives the number, and the style sheet uses it as
   // --text-width (an inline style attribute would break the CSP).
@@ -78,7 +110,13 @@
   if (!document.documentElement.hasAttribute("data-print")) {
     applyTheme(storedTheme());
     applyWidth(storedWidth());
+    applyMenu(storedMenu());
+    // Folding moves only once the page shows as chosen.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => document.documentElement.classList.add("menu-ready")),
+    );
   }
+  document.addEventListener("htmx:after:swap", syncMenuButtons);
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-print-button]")) {
       window.print();
@@ -471,6 +509,16 @@
     }
   };
 
+  const toggleMenu = () => {
+    const next = document.documentElement.dataset.menu === "collapsed" ? "expanded" : "collapsed";
+    applyMenu(next);
+    try {
+      localStorage.setItem(MENU_KEY, next);
+    } catch {
+      // The choice lasts for this page only.
+    }
+  };
+
   const announce = (text) => {
     const region = document.getElementById("live-region");
     if (region) {
@@ -485,6 +533,10 @@
     }
     if (target.closest("[data-theme-toggle]")) {
       toggleTheme();
+      return;
+    }
+    if (target.closest("[data-menu-toggle]")) {
+      toggleMenu();
       return;
     }
     if (target.closest("[data-width-toggle]")) {

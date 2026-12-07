@@ -176,6 +176,52 @@ main:focus { outline: none; }
 .nav-toggle { display: none; }
 .nav-button { display: none; }
 
+/* The collapse button (JD-108): small and round, at the top right of the
+   menu, it folds the menu to its icons and opens it again. app.js keeps
+   the choice in the browser, as the width choice, on <html data-menu>. */
+.nav-head { display: flex; justify-content: flex-end; margin: calc(-1 * var(--space-2)) 0 var(--space-2); }
+.menu-collapse {
+  display: inline-grid; place-items: center;
+  width: 24px; height: 24px; padding: 0; border-radius: 50%;
+  background: var(--surface); color: var(--accent); border: 1px solid var(--border);
+  cursor: pointer;
+}
+.menu-collapse:hover { background: var(--surface-2); }
+.menu-collapse .icon { width: 12px; height: 12px; }
+:root[data-menu="collapsed"] .menu-collapse .icon { transform: rotate(180deg); }
+.sidenav a > span { white-space: nowrap; overflow: hidden; max-width: 12rem; }
+
+/* Folded, the column is as wide as an icon with an even margin of 6 px
+   around it (JD-108 D-02). Each label stays in its link, so the link keeps
+   its name, but takes no room and shows as a tooltip on hover and focus.
+   Only on the wide layout: on a narrow one the menu folds behind the top
+   bar's button instead (D-13). */
+@media (min-width: 721px) {
+  :root[data-menu="collapsed"] { --sidebar: calc(24px + 2 * 6px + 1px); }
+  :root[data-menu="collapsed"] .sidenav { padding-inline: 0; }
+  :root[data-menu="collapsed"] .nav-head { justify-content: center; margin-inline: 0; }
+  /* Tooltips reach past the column, so the menu may not clip them. */
+  :root[data-menu="collapsed"] .nav-menu { overflow: visible; max-height: none; }
+  :root[data-menu="collapsed"] .sidenav a { position: relative; justify-content: center; gap: 0; padding: 6px; }
+  :root[data-menu="collapsed"] .sidenav a > span { max-width: 0; opacity: 0; }
+  :root[data-menu="collapsed"] .sidenav a:is(:hover, :focus-visible) > span {
+    position: absolute; left: calc(100% + var(--space-2)); top: 50%; transform: translateY(-50%); z-index: 6;
+    max-width: none; opacity: 1; overflow: visible;
+    padding: var(--space-1) var(--space-2); border-radius: var(--radius);
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.15); font-weight: 400;
+  }
+  /* The column's width and the labels' fade move briefly; app.js adds
+     .menu-ready once the stored choice is applied, so a page never
+     animates as it loads. */
+  :root.menu-ready .shell { transition: grid-template-columns 180ms ease; }
+  :root.menu-ready .sidenav a > span { transition: opacity 150ms ease, max-width 180ms ease; }
+  :root.menu-ready .menu-collapse .icon { transition: transform 180ms ease; }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root.menu-ready .shell, :root.menu-ready .sidenav a > span, :root.menu-ready .menu-collapse .icon { transition: none; }
+}
+
 main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem; }
 /* Full width (JD-103): the page fills the window beside the menu, by the
    width toggle's choice, kept in the browser as the theme is. */
@@ -239,6 +285,8 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
     padding-bottom: var(--space-4);
   }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
+  /* The menu folds behind the top bar's button here, so no collapse button. */
+  .nav-head { display: none; }
   /* Folded, the menu's row takes no room: nothing shows under the top bar. */
   .sidenav:not(:has(.nav-menu[open])) { display: none; }
   .nav-menu { position: static; max-height: none; overflow-y: visible; }
