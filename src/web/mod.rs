@@ -90,6 +90,7 @@
 mod assets;
 mod board_signal;
 mod icons;
+mod key_names;
 pub(crate) mod markdown;
 mod pages;
 pub mod plantuml;
@@ -137,6 +138,9 @@ pub struct WebOptions {
     pub theme_settings: themes::Settings,
     /// `ServerOptions::config_warnings`, for Maintenance's check.
     pub config_warnings: Vec<String>,
+    /// `admin.web_current_key_names`: whether pages show a renamed key's
+    /// current name (JD-108).
+    pub current_key_names: bool,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).

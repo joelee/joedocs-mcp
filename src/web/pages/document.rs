@@ -14,6 +14,7 @@ use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
 use crate::document::is_project_key;
 use crate::store::{self, Fetched, FileInfo, Store};
+use crate::web::key_names::{Author, KeyNames};
 
 /// Most revisions the picker links; the History tab has the rest.
 const PICKER_REVISIONS: u64 = 30;
@@ -69,6 +70,8 @@ pub(crate) struct Link {
 struct DocumentPage<'a> {
     title: &'a str,
     facts: &'a Facts,
+    /// The shown revision's author, with a renamed key's current name.
+    revision_author: Author,
     assets: Urls,
     chrome: Chrome<'a>,
     fetched: &'a Fetched,
@@ -139,9 +142,11 @@ pub(crate) struct Facts {
     pub(crate) status: String,
     pub(crate) doc_type: String,
     pub(crate) created: String,
-    pub(crate) created_by: String,
+    /// Who created it, with a renamed key's current name (JD-108).
+    pub(crate) created_by: Author,
     pub(crate) updated: String,
-    pub(crate) updated_by: String,
+    /// Who wrote the revision, as `created_by`.
+    pub(crate) updated_by: Author,
     pub(crate) client: String,
     /// Whether these are the current values on an older revision's page.
     pub(crate) current: bool,
@@ -152,6 +157,7 @@ fn facts(
     fields: &front_matter::Fields,
     sub_file: bool,
     pinned: bool,
+    names: &KeyNames,
 ) -> Facts {
     // A key the stored front matter lacks falls back to the current value.
     let stored = |key: &str, now: &str| {
@@ -162,14 +168,28 @@ fn facts(
             .unwrap_or(now)
             .to_owned()
     };
+    // The key IDs a main file records (JD-108); a file of a multi-file
+    // document shows the document's names, whose IDs it lacks.
+    let key = |name: &str| {
+        fields
+            .get(name)
+            .filter(|_| !sub_file)
+            .and_then(Value::as_str)
+    };
     Facts {
         title: stored("title", &document.title),
         status: stored("status", &document.status),
         doc_type: stored("type", &document.doc_type),
         created: stored("created", &document.created),
-        created_by: stored("created_by", &document.created_by),
+        created_by: names.author(
+            &stored("created_by", &document.created_by),
+            key("created_by_key"),
+        ),
         updated: stored("updated", &document.updated),
-        updated_by: stored("updated_by", &document.updated_by),
+        updated_by: names.author(
+            &stored("updated_by", &document.updated_by),
+            key("updated_by_key"),
+        ),
         client: stored("client", &document.client),
         current: sub_file && pinned,
     }
@@ -249,8 +269,12 @@ pub(crate) fn view(
     // too, so a later write cannot change what they give (JD-84 amendment
     // 01, AMD01-REQ-07).
     let shown_text = shown_version.to_string();
-    let facts = facts(document, &fields, file.is_some(), pinned.is_some());
+    let names = KeyNames::load(store, state.options.current_key_names)
+        .map_err(|e| WebError::from_store(&e))?;
+    let facts = facts(document, &fields, file.is_some(), pinned.is_some(), &names);
+    let revision_author = names.author(&fetched.revision.author, None);
     let page = DocumentPage {
+        revision_author,
         title: &facts.title,
         facts: &facts,
         assets: assets::urls(&session.look),
@@ -398,7 +422,14 @@ pub(crate) fn print(
         .unwrap_or_default();
     let shown = fetched.revision.revision;
     let pinned = (shown != document.revision).then_some(shown);
-    let facts = facts(document, &fields, file.is_some(), pinned.is_some());
+    // The print page names no authors, so it reads no key names.
+    let facts = facts(
+        document,
+        &fields,
+        file.is_some(),
+        pinned.is_some(),
+        &KeyNames::default(),
+    );
     let page = PrintPage {
         facts: &facts,
         assets: assets::urls(&state.default_look()),

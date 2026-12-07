@@ -12,7 +12,7 @@
     <span class="badge badge-status-{{ facts.status }}">{{ facts.status }}</span>
     <span>{{ facts.doc_type }}</span>
     <span>revision {{ fetched.revision.revision }}{% if fetched.revision.revision != fetched.document.revision %} of {{ fetched.document.revision }}{% endif %}</span>
-    <span class="hint">updated {{ fetched.revision.at }} by {{ fetched.revision.author }} ({{ fetched.revision.client }})</span>
+    <span class="hint">updated {{ fetched.revision.at }} by {{ revision_author }} ({{ fetched.revision.client }})</span>
   </p>
   {% if facts.current %}<p class="hint" data-facts="current">The title and status shown are the document's current ones: a file of a multi-file document does not record them.</p>{% endif %}
   {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}

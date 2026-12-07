@@ -25,7 +25,7 @@
         <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
         <td class="num">{{ doc.revision }}</td>
         <td class="num">{% if doc.multifile %}{{ doc.files + 1 }}{% else %}1{% endif %}</td>
-        <td><time datetime="{{ doc.updated }}">{{ doc.updated }}</time> <span class="hint">by {{ doc.updated_by }}</span></td>
+        <td><time datetime="{{ doc.updated }}">{{ doc.updated }}</time> {% let author = self.author(doc) %}<span class="hint">by {% if let Some(recorded) = author.recorded %}<span title="Recorded as {{ recorded }}">{{ author.name }}</span>{% else %}{{ author.name }}{% endif %}</span></td>
       </tr>
       {% endfor %}
     </tbody>

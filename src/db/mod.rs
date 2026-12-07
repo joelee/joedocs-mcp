@@ -34,9 +34,9 @@ pub use files::{
     insert_file, insert_revision_file, live_files, revision_files, save_file,
 };
 pub use keys::{
-    KeyRow, PastName, find_key_by_id, find_key_by_name, find_key_by_past_name, insert_key,
-    insert_past_name, key_name_taken, key_secret, list_keys, past_names, reactivate_key,
-    remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
+    KeyNameRows, KeyRow, PastName, find_key_by_id, find_key_by_name, find_key_by_past_name,
+    insert_key, insert_past_name, key_name_rows, key_name_taken, key_secret, list_keys, past_names,
+    reactivate_key, remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
@@ -49,8 +49,8 @@ pub use projects::{
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};
 pub use search::{
-    SearchQuery, SearchRow, clear_documents, file_fts_rowid, files_mentioning, fts_rowid,
-    index_document, index_file, search_documents, unindex_document, unindex_file,
+    SearchQuery, SearchRow, clear_documents, field_values, file_fts_rowid, files_mentioning,
+    fts_rowid, index_document, index_file, search_documents, unindex_document, unindex_file,
 };
 pub use settings::{
     MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,

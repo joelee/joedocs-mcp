@@ -106,6 +106,14 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.6 to 0.6.7
+
+- **No migration:** the database stays at version 11. Going back to 0.6.6 is a reinstall of the 0.6.6 binary, with no restore, once the configuration has nothing 0.6.6 does not know (next item).
+- **A new configuration key, `admin.web_current_key_names`** (`JOEDOCS__ADMIN__WEB_CURRENT_KEY_NAMES`, default `false`): set it to `true` to have the web interface show a renamed API key's current name beside the name documents and history recorded. 0.6.6 refuses to start with a key it does not know, so remove it before going back.
+- **Two reserved front matter names:** documents an API key writes now record its ID in `created_by_key` and `updated_by_key`, server-owned keys that clients cannot set. A client write that sets either key is refused; use another name for it. Going back to 0.6.6 keeps the two keys in the documents as ordinary ones.
+- **The web interface:** each menu page's icon in its title, a side menu panel in its own shade, and a button that folds the menu to its icons. The panel's colours are generated from each theme's palette, so theme files need no change (see [the themes guide](theme.md)).
+- **No change** to the MCP tools' names and parameters, the admin API or the agent skills.
+
 ### 0.6.5 to 0.6.6
 
 - **No migration:** the database stays at version 11. Going back to 0.6.5 is a reinstall of the 0.6.5 binary, with no restore, once the configuration has nothing 0.6.5 does not know (next item).

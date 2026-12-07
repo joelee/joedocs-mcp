@@ -300,6 +300,46 @@ pub fn key_name_taken(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
     )
 }
 
+/// Every name in use for writing, read in one query (JD-108 D-05): each
+/// key's ID and current name, each name a key gave up with its key's ID,
+/// and the names of users and admin tokens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyNameRows {
+    /// `(key ID, current name)` for every key, revoked ones too.
+    pub keys: Vec<(String, String)>,
+    /// `(key ID, earlier name)` for every name a key gave up.
+    pub past: Vec<(String, String)>,
+    /// The names of users and admin tokens.
+    pub people: Vec<String>,
+}
+
+/// Reads [`KeyNameRows`] in one query.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn key_name_rows(conn: &Connection) -> rusqlite::Result<KeyNameRows> {
+    let mut stmt = conn.prepare(
+        "SELECT 'k', id, name FROM api_keys
+         UNION ALL SELECT 'p', api_key_id, name FROM key_names
+         UNION ALL SELECT 'u', '', name FROM users
+         UNION ALL SELECT 'a', '', name FROM admin_tokens",
+    )?;
+    let mut rows = KeyNameRows::default();
+    let mut query = stmt.query([])?;
+    while let Some(row) = query.next()? {
+        let kind: String = row.get(0)?;
+        let id: String = row.get(1)?;
+        let name: String = row.get(2)?;
+        match kind.as_str() {
+            "k" => rows.keys.push((id, name)),
+            "p" => rows.past.push((id, name)),
+            _ => rows.people.push(name),
+        }
+    }
+    Ok(rows)
+}
+
 /// The key that once had the name `name`, with its grants.
 ///
 /// # Errors

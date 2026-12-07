@@ -6782,6 +6782,93 @@ async fn the_side_menu_has_a_collapse_button() -> TestResult<()> {
     server.stop().await
 }
 
+/// The documents of [`fixture`], written as `laptop-key` with no key ID as
+/// before 0.6.7, then a note the key writes with its ID (JD-108), then the
+/// key renamed `laptop-2`.
+fn renamed_key_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    fixture(store)?;
+    let key = store.create_key(
+        "laptop-key",
+        &["joedocs:write".parse()?],
+        &joedocs::auth::CountingRandom(7),
+    )?;
+    store.create(
+        &Actor::new("laptop-key", "claude-code").with_key(key.key.id.clone()),
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Keyed note".into(),
+            content: "Written with the key's ID.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    store.rename_key("laptop-key", "laptop-2")?;
+    Ok(())
+}
+
+/// `admin.web_current_key_names` (JD-108 REQ-09): off, pages show the
+/// names documents recorded; on, a renamed key's current name, with the
+/// recorded one kept in view (D-09), on the document page, History, the
+/// Board and its preview, and the Documents list.
+#[tokio::test]
+async fn renamed_keys_show_their_current_names_only_with_the_option() -> TestResult<()> {
+    for on in [false, true] {
+        let server =
+            start_full(|c| c.admin.web_current_key_names = on, renamed_key_fixture).await?;
+        let cookie = server.login().await?;
+        let get = |path: &'static str| {
+            let server = &server;
+            let cookie = &cookie;
+            async move {
+                let page = server.get(path, Some(cookie)).await?;
+                assert_eq!(page.status, 200, "{path}");
+                TestResult::Ok(page.body)
+            }
+        };
+        let keyed = server
+            .get("/admin/documents?q=Keyed", Some(&cookie))
+            .await?
+            .body;
+        let keyed_id = keyed
+            .split("<code>")
+            .nth(1)
+            .and_then(|rest| rest.split("</code>").next())
+            .ok_or("no keyed note")?
+            .to_owned();
+        let document = get("/admin/documents/JD-1").await?;
+        let history = get("/admin/documents/JD-1/history").await?;
+        let board = get("/admin/board").await?;
+        let list = get("/admin/documents").await?;
+        let preview = server
+            .get(&format!("/admin/board/preview/{keyed_id}"), Some(&cookie))
+            .await?
+            .body;
+        let note = server
+            .get(&format!("/admin/documents/{keyed_id}"), Some(&cookie))
+            .await?
+            .body;
+        let both = "laptop-2 (recorded as laptop-key)";
+        let titled = "title=\"Recorded as laptop-key\">laptop-2</span>";
+        if on {
+            assert!(document.contains(&format!("by {both}")), "{document}");
+            assert!(history.contains(both), "{history}");
+            assert!(board.contains(titled), "{board}");
+            assert!(list.contains(titled), "{list}");
+            assert!(preview.contains(titled), "{preview}");
+            assert!(note.contains(&format!("by {both}")), "{note}");
+        } else {
+            for page in [&document, &history, &board, &list, &preview, &note] {
+                assert!(!page.contains("laptop-2"), "{page}");
+                assert!(!page.contains("recorded as"), "{page}");
+                assert!(!page.contains("Recorded as"), "{page}");
+            }
+            assert!(document.contains("by laptop-key"), "{document}");
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
 /// The STEP-08 vault plus files in two more directories of the backlog
 /// JD-3: `sources/S-001-one`, `sources/S-002-two` and
 /// `critiques/methodology`, beside `items/one`.

@@ -30,6 +30,23 @@ pub fn file_fts_rowid(file_id: i64) -> i64 {
     -file_id
 }
 
+/// The value of the front matter key `key` of every live document that has
+/// it, as the index holds it: `(document ID, value)`. The Board and the
+/// Documents list read `updated_by_key` this way, in one query (JD-108).
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn field_values(conn: &Connection, key: &str) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.document_id, f.value FROM doc_fields f
+         JOIN documents d ON d.id = f.document_id
+         WHERE f.key = ?1 AND d.archived_at IS NULL",
+    )?;
+    let rows = stmt.query_map([key], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 /// Replaces the main file's search entries with `fields` (its whole front
 /// matter) and `body`.
 ///

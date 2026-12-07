@@ -70,6 +70,9 @@ state_dir = "$scratch/state"
 enabled = true
 web_ui = true
 use_plantuml_cli = true
+# A renamed key's current name beside the recorded one (0.6.7), on so a
+# rename can be tried here.
+web_current_key_names = true
 TOML
 }
 

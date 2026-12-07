@@ -10,13 +10,14 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
-use super::super::{Session, WebError, WebRequest, render};
+use super::super::{Session, WebError, WebRequest, WebState, render};
 use super::filters::{self, Group};
 use super::view::{self, SetCheck};
 use super::{Chrome, Section};
 use crate::cli::DEFAULT_LIST_LIMIT;
 use crate::db::{ProjectRow, Sort};
 use crate::store::{DocumentInfo, ListAcross, STARRED, Store};
+use crate::web::key_names::{Author, KeyNames};
 
 /// A column the library sorts by, as its header and the `sort` value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +255,9 @@ struct DocumentsResults {
     /// Which of the listed documents the signed-in user starred, for the ★
     /// on their rows.
     stars: HashSet<String>,
+    /// The key names for the rows' authors (JD-108); empty when
+    /// `admin.web_current_key_names` is off.
+    names: KeyNames,
     total: u64,
     start: u64,
     shown_to: u64,
@@ -262,6 +266,11 @@ struct DocumentsResults {
 }
 
 impl DocumentsResults {
+    /// Who wrote `doc`'s latest revision, with a renamed key's current name.
+    fn author(&self, doc: &DocumentInfo) -> Author {
+        self.names.last_writer(&doc.id, &doc.updated_by)
+    }
+
     /// Whether the user starred `id` (the ★ on its row).
     fn is_starred(&self, id: &str) -> bool {
         self.stars.contains(id)
@@ -413,6 +422,7 @@ pub(crate) fn number(request: &WebRequest, key: &str, default: u64) -> Result<u6
 /// `GET /admin/documents`.
 pub(crate) fn list(
     store: &Store,
+    state: &WebState,
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
@@ -486,6 +496,8 @@ pub(crate) fn list(
             }
             None => HashSet::new(),
         },
+        names: KeyNames::load_with_writers(store, state.options.current_key_names)
+            .map_err(|e| WebError::from_store(&e))?,
         items: listing.items,
         empty_set,
     };
@@ -615,6 +627,7 @@ fn empty(session: &Session) -> Response {
             items: Vec::new(),
             empty_set: false,
             stars: HashSet::new(),
+            names: KeyNames::default(),
             total: 0,
             start: 1,
             shown_to: 0,

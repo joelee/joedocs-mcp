@@ -338,6 +338,26 @@ impl Store {
         Ok(db::past_names(&self.conn, key_id)?)
     }
 
+    /// Every key's ID and names, and the names of users and admin tokens,
+    /// in one query (JD-108 D-05).
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn key_name_rows(&self) -> Result<db::KeyNameRows, Error> {
+        Ok(db::key_name_rows(&self.conn)?)
+    }
+
+    /// `(document ID, value)` of the front matter key `key` on every live
+    /// document that has it, from the index, in one query.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn field_values(&self, key: &str) -> Result<Vec<(String, String)>, Error> {
+        Ok(db::field_values(&self.conn, key)?)
+    }
+
     /// The key that once had the name `name`, if one did.
     ///
     /// # Errors
