@@ -306,7 +306,7 @@ Only `/admin/` is a stable entry point: the other page paths, the HTML and the c
 
 ### Themes
 
-A theme (0.6.6) is a palette for one mode, light or dark, from which JoeDocs makes the web interface's colours. JoeDocs' own colours are the theme `joedocs`, in both modes. Ten palettes are bundled, five light and five dark:
+A theme (0.6.6) is a palette for one mode, light or dark, from which JoeDocs makes the web interface's colours. The [themes guide](theme.md) explains them at more length, with how to add your own. JoeDocs' own colours are the theme `joedocs`, in both modes. Ten palettes are bundled, five light and five dark:
 
 | Name | Shown as | Mode | Colours from |
 | --- | --- | --- | --- |
@@ -333,7 +333,7 @@ Each is the palette [Omarchy](https://github.com/basecamp/omarchy) ships, as `om
 
 - Each `<name>.css` file is one theme, named `<name>`: 1 to 40 of `a-z`, `0-9` and `-`, and not `joedocs` or a bundled name. Files not ending in `.css`, hidden files (starting with `.`) and sub-directories are ignored; a symbolic link is followed.
 - A file is read as data, never served or copied: only lines of the form `color-scheme: light;` (or `dark;`) and `--oc-<key>: #rrggbb;` are read, and every other line is ignored. It must name its mode and the colours `background`, `foreground`, `accent`, `red`, `green`, `yellow`, `blue` and `purple`. An `--oc-` value starting with `#` must be six hex digits. At most 64 KiB.
-- `omarchy-theme-css <theme> -o <dir>/<name>.css` writes one from an Omarchy theme; any file in that form works.
+- [The themes guide](theme.md#5-adding-your-own-theme) has an example file and a script that writes one from an Omarchy theme's `colors.toml`; any file in that form works.
 - A file that breaks a rule stops `serve`, with an error naming the file and the fault, such as `/etc/joedocs/themes/dim.css: refused: pair 1, --text on --bg, cannot reach 4.5:1 (it is 4.41:1)`. Run `joedocs check` after changing the directory and before restarting: it reports each such fault as a problem, under "Theme problems (the server does not start)", and exits 1. On a client machine, `joedocs check` asks the server, which reads its directory again.
 
 ## Search

@@ -141,7 +141,7 @@ docker run ... \
   joeworks/joedocs:0.6.6
 ```
 
-The files must be readable by uid 10001. They are read when the container starts: after changing them, run `docker exec joedocs joedocs check` (a bad file is reported there, and would stop the server), then `docker restart joedocs`.
+The files must be readable by uid 10001; the [themes guide](theme.md#5-adding-your-own-theme) has their format. They are read when the container starts: after changing them, run `docker exec joedocs joedocs check` (a bad file is reported there, and would stop the server), then `docker restart joedocs`.
 
 ## 7. Ports, host names and HTTPS
 

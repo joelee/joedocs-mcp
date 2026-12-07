@@ -244,6 +244,7 @@ The detailed backlog is kept in JoeDocs itself, as a multi-file document; what h
 - [Upgrading](https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md): backing up, each install method, going back, notes for each version
 - [Reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference.md): commands, MCP tools, search syntax, front matter, errors
 - [Configuration](https://github.com/joelee/joedocs-mcp/blob/main/docs/configuration.md): every key, its default and its environment override
+- [Themes](https://github.com/joelee/joedocs-mcp/blob/main/docs/theme.md): the web interface's bundled themes, choosing them, and adding your own
 - [Skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md): agent skills built on JoeDocs
 - [Architecture](https://github.com/joelee/joedocs-mcp/blob/main/docs/architecture.md) and [design plan](https://github.com/joelee/joedocs-mcp/blob/main/docs/plan.md)
 - [Developer guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/developer-guide.md) and [directory structure](https://github.com/joelee/joedocs-mcp/blob/main/docs/directory-structure.md)
