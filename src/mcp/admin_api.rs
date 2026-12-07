@@ -1299,14 +1299,11 @@ async fn check(state: Arc<ApiState>, call: Call) -> Response {
     authorized(state, call, |store, state, _| {
         // The themes directory is read again, so a file changed since the
         // server started is found before the next restart.
-        let themes = crate::web::themes::Catalogue::load(
+        let themes = crate::web::themes::problems(
             &state.themes,
             state.config_file.as_deref(),
             &crate::fs::RealFs,
-        )
-        .err()
-        .map(|problems| problems.0)
-        .unwrap_or_default();
+        );
         text(|out| crate::admin::check(store, &state.config_warnings, &themes, out))
     })
     .await

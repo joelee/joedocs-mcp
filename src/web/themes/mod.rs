@@ -333,6 +333,21 @@ pub(crate) struct Slots {
     pub(crate) dark: String,
 }
 
+/// What stops the themes loading with `settings`, one line each, read
+/// from the directory now; none when they load. `joedocs check`, the
+/// admin API's `check` and Maintenance's **Run check** report these.
+#[must_use]
+pub fn problems(
+    settings: &Settings,
+    config_file: Option<&Path>,
+    fs: &dyn FileSystem,
+) -> Vec<String> {
+    Catalogue::load(settings, config_file, fs)
+        .err()
+        .map(|problems| problems.0)
+        .unwrap_or_default()
+}
+
 /// `joedocs` in both modes, then the bundled themes.
 fn built_in() -> Vec<Theme> {
     let mut themes = vec![

@@ -15,6 +15,10 @@ Themes for the web interface: ten bundled palettes, five light (Catppuccin Latte
 - A themes guide, [`docs/theme.md`](docs/theme.md): the bundled themes, how contrast is kept, choosing themes, and adding your own, with an example file, a script that converts an Omarchy theme's `colors.toml`, and what each error means (JD-105).
 - An Appearance tab on the web interface's Account page, where a signed-in user chooses their own light and dark themes, or the server's default (JD-105). The choice is theirs alone and follows them to every page; a theme the server no longer has falls back to the default.
 
+### Fixed
+
+- The Maintenance page's **Run check** gives the same report as `joedocs check` on the server: it now reports the configuration warnings, and, with themes, reads the themes directory again, so a palette that would stop the next start is found first (JD-106 MED-03).
+
 ### Security
 
 - **`serde_json` 1.0.157**, for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (a `RawValue` read from a JSON map was not checked to be one JSON value; JoeDocs does not use `RawValue`) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) (parsing a JSON value from untrusted input could overflow the stack). `cargo deny check advisories` reports no advisory, with none ignored.

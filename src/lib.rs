@@ -1197,10 +1197,7 @@ pub fn restore(
 /// What stops the themes loading, one line each; none when they load.
 fn theme_problems(loaded: &Loaded, fs: &dyn FileSystem) -> Vec<String> {
     let settings = web::themes::Settings::of(&loaded.config().admin);
-    web::themes::Catalogue::load(&settings, loaded.resolved.file.as_deref(), fs)
-        .err()
-        .map(|problems| problems.0)
-        .unwrap_or_default()
+    web::themes::problems(&settings, loaded.resolved.file.as_deref(), fs)
 }
 
 /// Rebuilds the index when it is behind the history (an interrupted write,

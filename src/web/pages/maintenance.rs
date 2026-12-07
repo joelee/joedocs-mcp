@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
-use super::super::{Session, WebError, render};
+use super::super::{Session, WebError, WebState, render};
 use super::{Chrome, Section};
 use crate::store::Store;
 
@@ -41,14 +41,28 @@ pub(crate) fn page(store: &Store, session: &Session) -> Result<Response, WebErro
     show(store, session, None, None)
 }
 
-/// `POST /admin/maintenance/check`.
-pub(crate) fn check(store: &Store, session: &Session) -> Result<Response, WebError> {
-    let report = store.check().map_err(|e| WebError::from_store(&e))?;
+/// `POST /admin/maintenance/check`: the report the admin API's `check`
+/// gives, with the themes directory read again and the configuration
+/// warnings.
+pub(crate) fn check(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+) -> Result<Response, WebError> {
+    let options = &state.options;
+    let themes = crate::web::themes::problems(
+        &options.theme_settings,
+        state.config_file.as_deref(),
+        &crate::fs::RealFs,
+    );
     let mut text = Vec::new();
-    crate::admin::report_check(&report, store.paths(), &mut text)
-        .map_err(|e| WebError::from_crate(&e))?;
+    let problems = match crate::admin::check(store, &options.config_warnings, &themes, &mut text) {
+        Ok(()) => 0,
+        Err(crate::Error::Problems(count)) => count,
+        Err(error) => return Err(WebError::from_crate(&error)),
+    };
     let result = CheckResult {
-        problems: report.problems(),
+        problems,
         text: String::from_utf8_lossy(&text).into_owned(),
     };
     show(store, session, Some(result), None)

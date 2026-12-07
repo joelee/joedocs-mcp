@@ -132,6 +132,11 @@ pub struct WebOptions {
     /// The themes: the built-in and bundled ones, and the themes
     /// directory's when the server loaded it, with the server's defaults.
     pub themes: Arc<themes::Catalogue>,
+    /// The theme keys, for Maintenance's check, which reads the themes
+    /// directory again as the admin API's `check` does.
+    pub theme_settings: themes::Settings,
+    /// `ServerOptions::config_warnings`, for Maintenance's check.
+    pub config_warnings: Vec<String>,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).

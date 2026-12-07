@@ -113,6 +113,8 @@ impl ServerOptions {
                 themes: std::sync::Arc::new(crate::web::themes::Catalogue::bundled(
                     &crate::web::themes::Settings::of(&config.admin),
                 )),
+                theme_settings: crate::web::themes::Settings::of(&config.admin),
+                config_warnings: crate::config::warning_lines(config),
             }),
             config_warnings: crate::config::warning_lines(config),
             themes: crate::web::themes::Settings::of(&config.admin),

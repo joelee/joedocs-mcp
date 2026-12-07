@@ -326,7 +326,7 @@ pub(crate) fn page(
         Route::DeviceRevoke(name) => users::revoke_device(store, session, name),
         Route::UsersList => users::users(store, request, session),
         Route::UserAction(name, action) => users::act(store, session, name, *action),
-        Route::Check => maintenance::check(store, session),
+        Route::Check => maintenance::check(store, state, session),
         Route::Reindex => maintenance::reindex(store, session),
         _ => Err(WebError::new(
             StatusCode::NOT_FOUND,

@@ -4368,6 +4368,69 @@ async fn restore_file_brings_back_a_file_as_at_a_revision() -> TestResult<()> {
 // --- STEP-12: maintenance ----------------------------------------------------------
 
 #[tokio::test]
+async fn check_reads_the_themes_directory_again_as_the_admin_api_does() -> TestResult<()> {
+    let themes = TempDir::new()?;
+    let dir = themes.path().to_path_buf();
+    let server = start_full(|config| config.admin.web_themes_dir = dir, fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let clean = server
+        .post_form("/admin/maintenance/check", &cookie, Some(&csrf), &[])
+        .await?;
+    assert!(clean.body.contains("0 problems"), "{}", clean.body);
+
+    let bad = themes.path().join("harbour.css");
+    std::fs::write(
+        &bad,
+        ":root {\n  color-scheme: light;\n  --oc-background: #f7f5f0;\n  --oc-foreground: #2b2f36;\n  --oc-accent: #2f6f9f;\n  --oc-red: #b3412f;\n  --oc-green: #3f7f3a;\n  --oc-yellow: #9a6a00;\n  --oc-blue: #2f6f9f;\n}\n",
+    )?;
+    let found = server
+        .post_form("/admin/maintenance/check", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(found.status, 200, "{}", found.body);
+    for expected in [
+        "Theme problems (the server does not start):".to_owned(),
+        format!("{}: no `--oc-purple` colour", bad.display()),
+        "1 problem".to_owned(),
+    ] {
+        assert!(
+            found.body.contains(&escaped(&expected)),
+            "{expected}: {}",
+            found.body
+        );
+    }
+    assert!(!found.body.contains("0 problems"), "{}", found.body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn check_reports_the_configuration_warnings() -> TestResult<()> {
+    let server = start_full(
+        |config| config.documents.closed_statuses = Vec::new(),
+        fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let report = server
+        .post_form("/admin/maintenance/check", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(report.status, 200, "{}", report.body);
+    for expected in [
+        "Configuration warnings (the server still starts):",
+        "documents.closed_statuses",
+        "1 problem",
+    ] {
+        assert!(
+            report.body.contains(&escaped(expected)),
+            "{expected}: {}",
+            report.body
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn check_reports_problems_with_the_advice_joedocs_check_prints() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;
     let cookie = server.login().await?;
