@@ -6,6 +6,7 @@
 
 use std::sync::{Arc, LazyLock};
 
+use axum::body::Bytes;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use sha2::{Digest as _, Sha256};
@@ -159,7 +160,8 @@ pub(crate) struct Look {
 #[derive(Debug)]
 pub(crate) struct Generated {
     path: Arc<str>,
-    bytes: Vec<u8>,
+    /// Shared, so serving it clones a reference count, not the text.
+    bytes: Bytes,
 }
 
 impl Generated {
@@ -169,7 +171,7 @@ impl Generated {
         let hash = crate::auth::hex(&digest[..8]);
         Self {
             path: format!("/admin/assets/{hash}/{name}").into(),
-            bytes: text.into_bytes(),
+            bytes: Bytes::from(text.into_bytes()),
         }
     }
 
@@ -196,11 +198,12 @@ pub(crate) fn serve(path: &str, generated: &Generated) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     };
     let asset = &FILES[i];
-    reply(asset.bytes.to_vec(), asset.content_type)
+    reply(Bytes::from_static(asset.bytes), asset.content_type)
 }
 
-/// `bytes` with the asset headers.
-fn reply(bytes: Vec<u8>, content_type: &'static str) -> Response {
+/// `bytes` with the asset headers. An embedded file's bytes are borrowed
+/// from the binary and the stylesheet's are shared, so neither is copied.
+fn reply(bytes: Bytes, content_type: &'static str) -> Response {
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
@@ -265,6 +268,29 @@ mod tests {
             serve("/admin/assets/x/app.css", &generated).status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    /// The body of `reply`, as the server sends it.
+    async fn body(reply: Response) -> axum::body::Bytes {
+        axum::body::to_bytes(reply.into_body(), usize::MAX)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn assets_are_served_without_copying_their_bytes() {
+        // Two replies held at once share one buffer; copies would need two.
+        let generated = Generated::new("themes.css", ":root {}\n".to_owned());
+        let embedded = PATHS[0].as_str();
+        let one = body(serve(embedded, &generated)).await;
+        let two = body(serve(embedded, &generated)).await;
+        assert_eq!(&one[..], FILES[0].bytes);
+        assert_eq!(one.as_ptr(), two.as_ptr(), "the embedded bytes, borrowed");
+        let path = generated.path().to_string();
+        let first = body(serve(&path, &generated)).await;
+        let second = body(serve(&path, &generated)).await;
+        assert_eq!(&first[..], b":root {}\n");
+        assert_eq!(first.as_ptr(), second.as_ptr(), "one stylesheet, shared");
     }
 
     #[test]
