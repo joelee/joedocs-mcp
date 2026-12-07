@@ -395,7 +395,10 @@ impl Store {
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let vars = WriteContext { actor, now: &now };
-        let (doc_type, status, title, extra) = self.check_new(&request, &vars)?;
+        let (doc_type, status, title, mut extra) = self.check_new(&request, &vars)?;
+        if let Some(key) = actor.key_id() {
+            extra.insert("created_by_key".to_owned(), key.into());
+        }
         let summary = tidy_line(request.summary.as_deref()).unwrap_or_else(|| title.clone());
 
         let Self {
@@ -458,6 +461,7 @@ impl Store {
             &extra,
             &request.content,
             None,
+            actor.key_id(),
         )?;
         let changed = Changed {
             id: row.id.clone(),
@@ -947,6 +951,7 @@ impl Store {
             &draft.extra,
             &draft.body,
             &old_path,
+            actor.key_id(),
         )?;
         let (relinked_journal, relinked) =
             super::relink::write(&tx, &paths.home, settings, actor, &now, plans)?;
@@ -1024,10 +1029,15 @@ struct Revision<'a> {
     relink: bool,
 }
 
-/// Renders `row` with `extra` and `body`, checks the size, saves and
+/// Renders `row` with `extra` and `body` (`updated_by_key` set to `key`, the
+/// writing API key's ID, or removed when there is none), checks the size, saves and
 /// indexes the row (inserting it when there is no `old_path`), and writes
 /// the file (moving it from `old_path` if given and different). The returned journal undoes the file changes if it is
 /// dropped before [`finish`] completes it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the revision's row, its parts, where it was and who writes it"
+)]
 pub(super) fn write_revision(
     conn: &Connection,
     home: &Path,
@@ -1036,9 +1046,20 @@ pub(super) fn write_revision(
     extra: &Fields,
     body: &str,
     old_path: Option<&str>,
+    key: Option<&str>,
 ) -> Result<(DocumentRow, Fields, Journal), Error> {
+    // The key writing this revision, or none (JD-108 D-07).
+    let mut extra = extra.clone();
+    match key {
+        Some(key) => {
+            extra.insert("updated_by_key".to_owned(), key.into());
+        }
+        None => {
+            extra.shift_remove("updated_by_key");
+        }
+    }
     let header = header(&row);
-    let text = front_matter::render(&header, extra, body)
+    let text = front_matter::render(&header, &extra, body)
         .map_err(|e| Error::invalid("front_matter", e.0))?;
     let size = text.len() as u64;
     if size > settings.max_document_bytes {

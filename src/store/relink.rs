@@ -223,9 +223,17 @@ pub(super) fn write(
             actor.name().clone_into(&mut row.updated_by);
             actor.client().clone_into(&mut row.client);
             let path = row.path.clone();
-            let (new_row, _, main_journal) =
-                write_revision(conn, home, settings, row, &extra, &body, Some(&path))
-                    .map_err(too_large)?;
+            let (new_row, _, main_journal) = write_revision(
+                conn,
+                home,
+                settings,
+                row,
+                &extra,
+                &body,
+                Some(&path),
+                actor.key_id(),
+            )
+            .map_err(too_large)?;
             row = new_row;
             journal = journal.then(main_journal);
             vaults.push(path);

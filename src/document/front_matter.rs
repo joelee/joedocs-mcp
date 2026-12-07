@@ -15,7 +15,7 @@ use serde_json::Value;
 pub type Fields = IndexMap<String, Value>;
 
 /// Keys only the server writes, in the order they are serialised.
-pub const SERVER_OWNED: [&str; 10] = [
+pub const SERVER_OWNED: [&str; 12] = [
     "id",
     "title",
     "project",
@@ -23,10 +23,20 @@ pub const SERVER_OWNED: [&str; 10] = [
     "revision",
     "created",
     "created_by",
+    "created_by_key",
     "updated",
     "updated_by",
+    "updated_by_key",
     "client",
 ];
+
+/// The server-owned keys that hold the ID of the API key that created the
+/// document and that wrote its latest revision (JD-108). Unlike the other
+/// server keys they live in a document's front matter only, not in its
+/// database row, so they travel with its other keys ([`extras`]) and
+/// [`render`] puts each right after its name key. A document written with
+/// no API key has neither.
+pub const KEY_IDS: [&str; 2] = ["created_by_key", "updated_by_key"];
 
 /// Keys clients may set but never remove.
 pub const VALIDATED: [&str; 3] = ["status", "tags", "aliases"];
@@ -91,15 +101,28 @@ impl Header {
     }
 }
 
-/// Serialises a whole document: `---`, the header keys, `aliases` and
-/// `tags` if present, the other `extra` keys in their order, `---`, then
-/// `body` unchanged. Reserved names in `extra` are ignored.
+/// Serialises a whole document: `---`, the header keys (with the
+/// [`KEY_IDS`] in `extra` each after its name key), `aliases` and `tags` if
+/// present, the other `extra` keys in their order, `---`, then `body`
+/// unchanged. Other reserved names in `extra` are ignored.
 ///
 /// # Errors
 ///
 /// Returns an error if the YAML serialiser fails.
 pub fn render(header: &Header, extra: &Fields, body: &str) -> Result<String, FrontMatterError> {
-    let mut map = header.fields();
+    let mut map = Fields::new();
+    for (key, value) in header.fields() {
+        let id = match key.as_str() {
+            "created_by" => extra.get("created_by_key").cloned(),
+            "updated_by" => extra.get("updated_by_key").cloned(),
+            _ => None,
+        };
+        let id_key = format!("{key}_key");
+        map.insert(key, value);
+        if let Some(id) = id {
+            map.insert(id_key, id);
+        }
+    }
     for key in ["aliases", "tags"] {
         if let Some(value) = extra.get(key) {
             map.insert(key.to_owned(), value.clone());
@@ -173,7 +196,10 @@ pub fn parse(text: &str) -> Result<Parsed<'_>, FrontMatterError> {
 pub fn extras(fields: &Fields) -> Fields {
     fields
         .iter()
-        .filter(|(key, _)| !SERVER_OWNED.contains(&key.as_str()) && *key != "status")
+        .filter(|(key, _)| {
+            (!SERVER_OWNED.contains(&key.as_str()) || KEY_IDS.contains(&key.as_str()))
+                && *key != "status"
+        })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect()
 }

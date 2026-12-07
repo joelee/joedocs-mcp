@@ -1061,7 +1061,7 @@ fn identify(ctx: &RequestContext<RoleServer>) -> Result<(Caller, Actor), ToolErr
                 .map(|info| info.client_info.name.clone())
         })
         .unwrap_or_default();
-    let actor = Actor::new(caller.name.clone(), &client);
+    let actor = Actor::new(caller.name.clone(), &client).with_key(caller.key_id.clone());
     Ok((caller, actor))
 }
 
