@@ -334,5 +334,29 @@ run_release "$tag" --dry-run
 check "a dry run tags the checked commit by its hash" \
     '[ $status = 0 ] && grep -q "would run: git tag -s $tag $(git -C "$repo_dir" rev-parse HEAD) -m" "$case_dir/out"'
 
+# 18. The pending deployments cannot be read while the run waits (every
+# other read succeeds): the watch stops after 5 polls, approving nothing.
+new_case release-pending-unreadable
+answer ci "100|completed|success|1|$ci_url"
+answer state-900 "waiting||1"
+answer jobs-900 ""
+answer pending.exit 1
+run_release "$tag"
+check "pending deployments that cannot be read stop the watch after 5 polls" \
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "the run'"'"'s pending deployments 5 times" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
+
+# 19. The publish was approved in the Actions tab: the prompt for the
+# version names the container images, the deployment waiting now.
+new_case release-publish-approved-elsewhere
+answer ci "100|completed|success|1|$ci_url"
+answer state-900.1 "waiting||1"
+answer state-900.2 "completed|success|1"
+answer jobs-900 ""
+answer approvals-900 1
+answer pending 1234
+run_release "$tag"
+check "after an outside approval the prompt names the container images" \
+    '[ $status = 0 ] && [ "$(calls "X POST")" = 1 ] && grep -q "Type $version to approve the container images" "$case_dir/out" && ! grep -q "crates.io publish now" "$case_dir/out"'
+
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

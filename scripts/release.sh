@@ -394,12 +394,14 @@ echo "release: watching https://github.com/$repo/actions/runs/$run_id"
 approvals=0
 expected=1
 read_failures=0
+poll_failed=0
 max_read_failures=5
 run_url="https://github.com/$repo/actions/runs/$run_id"
-# Counts a failed read of $1 (the next poll tries again), and stops after
-# $max_read_failures in a row.
+# Counts a poll with a failed read of $1 (the next poll tries again), and
+# stops after $max_read_failures such polls in a row, whichever read failed.
 read_failed() {
     read_failures=$((read_failures + 1))
+    poll_failed=1
     if [ "$read_failures" -ge "$max_read_failures" ]; then
         pushed "the Release run" "could not read $1 $max_read_failures times in a row; nothing more was approved or re-run here. Watch the run in the Actions tab: $run_url"
     fi
@@ -417,6 +419,9 @@ pending_release() {
         --jq '.[] | select(.environment.name == "release") | .environment.id' 2>/dev/null
 }
 while true; do
+    # Only a poll whose reads all succeeded ends a run of failed polls.
+    [ "$poll_failed" = 1 ] || read_failures=0
+    poll_failed=0
     if ! state=$(gh run view "$run_id" -R "$repo" \
         --json status,conclusion,attempt --jq '"\(.status)|\(.conclusion)|\(.attempt)"' 2>/dev/null) ||
         [ -z "$state" ]; then
@@ -437,7 +442,6 @@ while true; do
         read_failed "the run's approvals"
         continue
     fi
-    read_failures=0
     # The script's own approvals count even before GitHub lists them.
     approved=$recorded
     [ "$approvals" -gt "$approved" ] && approved=$approvals
@@ -496,7 +500,12 @@ while true; do
                 # approval was made in the Actions tab.
                 gh run view "$run_id" -R "$repo" || true
                 echo
-                printf 'release: the run waits for the "release" environment. Type %s to approve the release: the crates.io publish now, and the container images after the GitHub release: ' "$version"
+                if [ "$approved" = 0 ]; then
+                    waiting_for="the release: the crates.io publish now, and the container images after the GitHub release"
+                else
+                    waiting_for="the container images (the crates.io publish was approved in the Actions tab)"
+                fi
+                printf 'release: the run waits for the "release" environment. Type %s to approve %s: ' "$version" "$waiting_for"
                 read -r answer
                 if [ "$answer" != "$version" ]; then
                     pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
