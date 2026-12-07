@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 26);
+        assert_eq!(resolved.sources.len(), 29);
     }
 
     #[test]
@@ -545,6 +545,9 @@ mod tests {
                     std::io::ErrorKind::PermissionDenied,
                     "denied",
                 ))
+            }
+            fn read_to_string_limited(&self, path: &Path, _: usize) -> std::io::Result<String> {
+                self.read_to_string(path)
             }
         }
         let err = resolve(&app(), None, &[], &MapEnv::new(), &ListedButUnreadable).unwrap_err();

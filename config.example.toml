@@ -86,6 +86,18 @@ board_preview_ms = 2000
 # (40 to 400; 0 turns the cap off). Paragraphs, lists, headings and quotes
 # stop there; tables, code and diagrams use the page's whole width.
 web_text_width = 100
+# The web interface's light and dark themes for anyone who has not chosen
+# their own on the Account page (0.6.6): "joedocs", a bundled theme
+# ("catppuccin-latte", "flexoki-light", "lupine", "rose-pine" and "white" are
+# light; "catppuccin", "gruvbox-material", "jade-horse", "nord" and
+# "tokyo-night" are dark), or a theme from the themes directory.
+web_theme_light = "joedocs"
+web_theme_dark = "joedocs"
+# A directory of theme palettes, each <name>.css in the format
+# docs/theme.md describes, read when the server starts. Empty means the
+# "themes" directory beside this config file. A bad file stops the server;
+# `joedocs check` reports it first.
+web_themes_dir = ""
 
 [client]
 # The server whose admin API this machine uses, e.g.

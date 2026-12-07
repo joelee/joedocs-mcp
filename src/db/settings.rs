@@ -2,7 +2,8 @@
 //! migration 10, JD-100): one JSON object per user. 0.6.3 keeps project
 //! sets in it, under `project_sets` (an object keyed by set ID, each
 //! `{"name": ..., "projects": [...]}`) and `active_project_set` (a set ID,
-//! absent for All Projects).
+//! absent for All Projects). 0.6.6 adds `theme_light` and `theme_dark`
+//! (a theme's name each, absent for the server's default, JD-105).
 //!
 //! Every save is one `BEGIN IMMEDIATE` transaction that reads the row,
 //! checks its limits against the row as it is, and changes one path with
@@ -186,6 +187,42 @@ pub fn set_active_project_set(
                 [user_id],
             )?;
         }
+    }
+    tx.commit()?;
+    Ok(Ok(()))
+}
+
+/// Saves the user's two themes in one transaction: each key set to its
+/// name with `json_set`, or removed with `json_remove` for `None` (the
+/// server's default). The names are the caller's to check.
+///
+/// # Errors
+///
+/// Returns database errors; a refusal is the inner `Err`.
+pub fn set_themes(
+    conn: &mut Connection,
+    user_id: &str,
+    light: Option<&str>,
+    dark: Option<&str>,
+) -> rusqlite::Result<Saved<()>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Err(refusal) = read_object(&tx, user_id)? {
+        return Ok(Err(refusal));
+    }
+    for (path, name) in [("$.theme_light", light), ("$.theme_dark", dark)] {
+        match name {
+            Some(name) => tx.execute(
+                "UPDATE users SET web_ui_config = json_set(web_ui_config, ?2, ?3) WHERE id = ?1",
+                params![user_id, path, name],
+            )?,
+            None => tx.execute(
+                "UPDATE users SET web_ui_config = json_remove(web_ui_config, ?2) WHERE id = ?1",
+                params![user_id, path],
+            )?,
+        };
+    }
+    if let Err(refusal) = within_limit(&tx, user_id)? {
+        return Ok(Err(refusal));
     }
     tx.commit()?;
     Ok(Ok(()))

@@ -155,7 +155,7 @@ pub(crate) fn list(
     }
     let page = ArchivePage {
         title: "Archive",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Archive, ""),
         active: usize::from(!projects.is_empty()) + usize::from(!types.is_empty()),
         projects: filters::group(&all, &names, &projects, true),

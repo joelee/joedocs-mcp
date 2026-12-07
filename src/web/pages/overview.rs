@@ -154,7 +154,7 @@ pub(crate) fn page(
     let page = OverviewPage {
         notices,
         title: "Overview",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Overview, ""),
         health,
         health_ok,

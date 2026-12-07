@@ -841,15 +841,26 @@ fn write_via(path: &Path, bytes: &[u8], temp: &Path) -> std::io::Result<()> {
 ///
 /// Returns [`Error::Problems`] when it finds any, store errors, and
 /// [`Error::Output`].
-pub fn check(store: &Store, config_warnings: &[String], out: &mut dyn Write) -> Result<(), Error> {
+pub fn check(
+    store: &Store,
+    config_warnings: &[String],
+    theme_problems: &[String],
+    out: &mut dyn Write,
+) -> Result<(), Error> {
     let report = store.check()?;
+    if !theme_problems.is_empty() {
+        writeln!(out, "Theme problems (the server does not start):")?;
+        for problem in theme_problems {
+            writeln!(out, "  {problem}")?;
+        }
+    }
     if !config_warnings.is_empty() {
         writeln!(out, "Configuration warnings (the server still starts):")?;
         for warning in config_warnings {
             writeln!(out, "  {warning}")?;
         }
     }
-    let problems = report.problems() + config_warnings.len();
+    let problems = report.problems() + config_warnings.len() + theme_problems.len();
     if report.problems() > 0 || problems == 0 {
         report_check(&report, store.paths(), out)?;
     }

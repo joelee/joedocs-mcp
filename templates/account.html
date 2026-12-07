@@ -14,8 +14,9 @@
 {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
 
 <nav class="tabs" aria-label="Account">
-  <a href="/admin/account"{% if !security %} aria-current="page"{% endif %}>Project Sets</a>
+  <a href="/admin/account"{% if !security && !appearance %} aria-current="page"{% endif %}>Project Sets</a>
   <a href="/admin/account?tab=security"{% if security %} aria-current="page"{% endif %}>Security</a>
+  <a href="/admin/account?tab=appearance"{% if appearance %} aria-current="page"{% endif %}>Appearance</a>
 </nav>
 
 {% if security %}
@@ -89,6 +90,21 @@
     </div>
   </form>
 </dialog>
+{% else if appearance %}
+{% if let Some(message) = page_error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
+<section class="card theme-card" aria-labelledby="themes-heading">
+  <h2 id="themes-heading">Themes</h2>
+  <p>Pages show your light theme or your dark theme: <span class="showing-light">the light one is showing now.</span><span class="showing-dark">the dark one is showing now.</span> The light or dark button at the top switches between them.</p>
+  <form method="post" action="/admin/account/theme" class="stack">
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="theme-light">Light theme</label>
+    <select id="theme-light" name="light">{% for option in light_themes %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
+    <label for="theme-dark">Dark theme</label>
+    <select id="theme-dark" name="dark">{% for option in dark_themes %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
+    <p class="hint">Only you see your choice. The server's default applies to anyone who has not chosen.</p>
+    <div><button type="submit">Save</button></div>
+  </form>
+</section>
 {% else %}
 {% if let Some(message) = page_error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
 <div class="account-grid">

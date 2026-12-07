@@ -4,39 +4,52 @@
 
 /* --- Tokens ---------------------------------------------------------- */
 
+/* Every text colour and what it sits on is a pair in PAIRS
+   (src/web/themes/generate.rs), held to 4.5:1 by its tests in these
+   colours and every bundled theme: a new colour use adds its pair.
+   Each colour token reads the theme's --l-<token> (light) and
+   --d-<token> (dark) first, with these values as fallbacks. A theme
+   (themes.css, generated when the server starts) sets --l-* under
+   :root[data-light="<name>"] and --d-* under :root[data-dark="<name>"];
+   JoeDocs' own theme sets none, so these values apply. Theme colours come
+   only from the generator. */
 :root {
   color-scheme: light dark;
 
-  --bg: light-dark(#f6f6f4, #141518);
-  --surface: light-dark(#ffffff, #1c1e22);
-  --surface-2: light-dark(#f0f0ed, #24272c);
-  --text: light-dark(#1b1d21, #e7e7e4);
-  --muted: light-dark(#575c64, #a5a9b0);
-  --border: light-dark(#d8d9db, #33363c);
-  --accent: light-dark(#2f4fc9, #93a6ff);
-  --accent-text: light-dark(#ffffff, #10131d);
-  --accent-soft: light-dark(#e8ecfb, #232a45);
-  --ok: light-dark(#1e6b3a, #7fd69c);
-  --ok-soft: light-dark(#e4f3e9, #1d3326);
-  --warn: light-dark(#8a5a00, #f2c86b);
-  --warn-soft: light-dark(#fbf0d9, #3a2f17);
-  --bad: light-dark(#a8261b, #ff9a8f);
-  --bad-soft: light-dark(#fbe6e3, #3d2220);
-  --added: light-dark(#e3f4e7, #1a3323);
-  --removed: light-dark(#fbe7e5, #3b2121);
-  --mark: light-dark(#fff1a8, #5a4b10);
+  --bg: light-dark(var(--l-bg, #f6f6f4), var(--d-bg, #141518));
+  --surface: light-dark(var(--l-surface, #ffffff), var(--d-surface, #1c1e22));
+  --surface-2: light-dark(var(--l-surface-2, #f0f0ed), var(--d-surface-2, #24272c));
+  --text: light-dark(var(--l-text, #1b1d21), var(--d-text, #e7e7e4));
+  --muted: light-dark(var(--l-muted, #575c64), var(--d-muted, #a5a9b0));
+  --border: light-dark(var(--l-border, #d8d9db), var(--d-border, #33363c));
+  --accent: light-dark(var(--l-accent, #2f4fc9), var(--d-accent, #93a6ff));
+  --accent-text: light-dark(var(--l-accent-text, #ffffff), var(--d-accent-text, #10131d));
+  --accent-soft: light-dark(var(--l-accent-soft, #e8ecfb), var(--d-accent-soft, #232a45));
+  --ok: light-dark(var(--l-ok, #1e6b3a), var(--d-ok, #7fd69c));
+  --ok-soft: light-dark(var(--l-ok-soft, #e4f3e9), var(--d-ok-soft, #1d3326));
+  --warn: light-dark(var(--l-warn, #8a5a00), var(--d-warn, #f2c86b));
+  --warn-soft: light-dark(var(--l-warn-soft, #fbf0d9), var(--d-warn-soft, #3a2f17));
+  --bad: light-dark(var(--l-bad, #a8261b), var(--d-bad, #ff9a8f));
+  --bad-soft: light-dark(var(--l-bad-soft, #fbe6e3), var(--d-bad-soft, #3d2220));
+  --added: light-dark(var(--l-added, #e3f4e7), var(--d-added, #1a3323));
+  --removed: light-dark(var(--l-removed, #fbe7e5), var(--d-removed, #3b2121));
+  --mark: light-dark(var(--l-mark, #fff1a8), var(--d-mark, #5a4b10));
   /* The filter panel's All pill stands apart from the value pills
      (JD-71): darker than a pill in the light theme, lighter in the dark. */
-  --pill-all: light-dark(#e4e5e1, #2e3138);
-  --pill-all-on: light-dark(#d3d6e2, #3a4152);
+  --pill-all: light-dark(var(--l-pill-all, #e4e5e1), var(--d-pill-all, #2e3138));
+  --pill-all-on: light-dark(var(--l-pill-all-on, #d3d6e2), var(--d-pill-all-on, #3a4152));
   /* A pill's edge, at least 3:1 against the panel (WCAG 1.4.11). */
-  --pill-edge: light-dark(#878b92, #6b7079);
+  --pill-edge: light-dark(var(--l-pill-edge, #878b92), var(--d-pill-edge, #6b7079));
   /* The menu icons' colours (JD-103): each icon's shapes take these by
      name, so they follow the theme, the system's included. */
-  --icon-primary: light-dark(#1e3a8a, #60a5fa);
-  --icon-secondary: light-dark(#64748b, #94a3b8);
-  --icon-accent: light-dark(#f59e0b, #fbbf24);
-  --icon-surface: light-dark(#ffffff, #0f172a);
+  --icon-primary: light-dark(var(--l-icon-primary, #1e3a8a), var(--d-icon-primary, #60a5fa));
+  --icon-secondary: light-dark(var(--l-icon-secondary, #64748b), var(--d-icon-secondary, #94a3b8));
+  --icon-accent: light-dark(var(--l-icon-accent, #f59e0b), var(--d-icon-accent, #fbbf24));
+  --icon-surface: light-dark(var(--l-icon-surface, #ffffff), var(--d-icon-surface, #0f172a));
+  /* Callouts: info (with abstract and todo) and example; the others take
+     the status and accent colours. */
+  --callout-info: light-dark(var(--l-callout-info, #0b6bcb), var(--d-callout-info, #6fb8ff));
+  --callout-example: light-dark(var(--l-callout-example, #7a3fc0), var(--d-callout-example, #c19bff));
 
   --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --mono: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, Consolas, monospace;
@@ -469,6 +482,16 @@ code.nowrap, .nowrap { white-space: nowrap; }
 .account-protects-heading { font-size: var(--text-sm); margin: var(--space-4) 0 var(--space-2); }
 .account-set-name { overflow-wrap: anywhere; }
 .account-grid tbody th { font-weight: 400; }
+/* The Appearance tab (JD-105): which slot shows now, from the light or
+   dark button (data-theme) or, with no choice stored, the system's. */
+.theme-card { max-width: 34rem; }
+.showing-dark { display: none; }
+:root[data-theme="dark"] .showing-light { display: none; }
+:root[data-theme="dark"] .showing-dark { display: inline; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .showing-light { display: none; }
+  :root:not([data-theme="light"]) .showing-dark { display: inline; }
+}
 .account-unused { margin-top: var(--space-2); }
 .set-projects { display: grid; gap: var(--space-1); }
 .set-projects .flabel { font-weight: 600; font-size: var(--text-sm); }
@@ -563,11 +586,11 @@ pre.diff code { display: block; min-width: max-content; }
 summary.callout-title { cursor: pointer; }
 .callout-body { padding: 0 var(--space-3) var(--space-1); }
 .callout-body > :last-child { margin-bottom: var(--space-2); }
-.callout-abstract, .callout-info, .callout-todo { --callout: light-dark(#0b6bcb, #6fb8ff); }
+.callout-abstract, .callout-info, .callout-todo { --callout: var(--callout-info); }
 .callout-tip, .callout-success { --callout: var(--ok); }
 .callout-question, .callout-warning { --callout: var(--warn); }
 .callout-failure, .callout-danger, .callout-bug { --callout: var(--bad); }
-.callout-example { --callout: light-dark(#7a3fc0, #c19bff); }
+.callout-example { --callout: var(--callout-example); }
 .callout-quote { --callout: var(--muted); }
 
 /* Diagrams: Mermaid drawn by Pele, PlantUML from the configured server. */

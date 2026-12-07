@@ -227,6 +227,34 @@ async fn the_admin_api_is_off_by_default() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn check_reads_the_themes_directory_again() -> TestResult<()> {
+    let themes = TempDir::new()?;
+    let mut config = Config::default();
+    config.admin.web_themes_dir = themes.path().to_owned();
+    let server = start_with(true, config).await?;
+    let session = server.login().await?;
+    let check = server
+        .send("GET", "/admin/v1/check", &server.auth(Some(&session)), "")
+        .await?;
+    assert_eq!(check.json["problems"], 0, "{}", check.text);
+    // A file added after the start would stop the next one.
+    std::fs::write(themes.path().join("dim.css"), "color-scheme: dark;\n")?;
+    let check = server
+        .send("GET", "/admin/v1/check", &server.auth(Some(&session)), "")
+        .await?;
+    assert_eq!(check.json["problems"], 1, "{}", check.text);
+    let output = check.json["output"].as_str().unwrap_or_default();
+    assert!(
+        output.starts_with(&format!(
+            "Theme problems (the server does not start):\n  {}: no `--oc-background` colour\n",
+            themes.path().join("dim.css").display()
+        )),
+        "{output}"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
 async fn configuration_warnings_are_logged_and_reported_by_check_and_status() -> TestResult<()> {
     let logs = Logs::default();
     let writer = logs.clone();

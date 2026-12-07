@@ -1242,6 +1242,122 @@ fn check_and_status_report_configuration_warnings() {
         .stdout("No problems found.\n");
 }
 
+/// Writes `~/.config/joedocs/config.toml` under `root` and returns the
+/// themes directory beside it (not created).
+fn user_config(root: &Path) -> std::io::Result<PathBuf> {
+    let dir = root.join(".config/joedocs");
+    std::fs::create_dir_all(&dir)?;
+    std::fs::write(
+        dir.join("config.toml"),
+        "[admin]\nweb_theme_light = \"joedocs\"\n",
+    )?;
+    Ok(dir.join("themes"))
+}
+
+/// A bind address nothing listens on.
+fn free_address() -> std::io::Result<String> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    Ok(listener.local_addr()?.to_string())
+}
+
+#[test]
+fn a_bad_theme_file_is_a_check_problem_and_stops_serve() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    let themes = user_config(root.path()).unwrap();
+    // No themes directory beside the config file: nothing to report.
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+
+    std::fs::create_dir(&themes).unwrap();
+    let nord = include_str!("../src/web/themes/palettes/nord.css");
+    std::fs::write(themes.join("arctic.css"), nord).unwrap();
+    std::fs::write(themes.join("notes.txt"), "not a theme").unwrap();
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+
+    let bad = themes.join("bad.css");
+    std::fs::write(&bad, nord.replace("color-scheme: dark;", "")).unwrap();
+    let fault = format!(
+        "{}: no `color-scheme: light;` or `color-scheme: dark;` line",
+        bad.display()
+    );
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with(format!(
+            "Theme problems (the server does not start):\n  {fault}\n"
+        )))
+        .stdout(predicate::str::contains("No problems found.").not())
+        .stderr("error: check found 1 problems\n");
+    cmd(root.path())
+        .env("JOEDOCS__SERVER__BIND", free_address().unwrap())
+        .arg("serve")
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .code(78)
+        .stdout(predicate::str::contains("http://").not())
+        .stderr(predicate::str::contains(fault));
+
+    std::fs::remove_file(&bad).unwrap();
+    cmd(root.path())
+        .env("JOEDOCS__ADMIN__WEB_THEME_DARK", "arctic")
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+}
+
+#[test]
+fn a_theme_key_naming_no_theme_of_its_mode_stops_serve() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    let fault = "admin.web_theme_dark: \"catppuccin-latte\" is a light theme; \
+                 the dark themes are joedocs, catppuccin, gruvbox-material, jade-horse, nord, \
+                 tokyo-night";
+    cmd(root.path())
+        .env("JOEDOCS__ADMIN__WEB_THEME_DARK", "catppuccin-latte")
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(format!(
+            "Theme problems (the server does not start):\n  {fault}\n"
+        )));
+    cmd(root.path())
+        .env("JOEDOCS__SERVER__BIND", free_address().unwrap())
+        .env("JOEDOCS__ADMIN__WEB_THEME_DARK", "catppuccin-latte")
+        .arg("serve")
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .code(78)
+        .stderr(predicate::str::contains(fault));
+    // A relative directory is a configuration error, naming the key.
+    cmd(root.path())
+        .env("JOEDOCS__ADMIN__WEB_THEMES_DIR", "themes")
+        .arg("serve")
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .code(78)
+        .stderr(predicate::str::contains("admin.web_themes_dir"));
+    // A set directory that does not exist.
+    cmd(root.path())
+        .env("JOEDOCS__ADMIN__WEB_THEMES_DIR", root.path().join("none"))
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(format!(
+            "  admin.web_themes_dir: \"{}\" does not exist\n",
+            root.path().join("none").display()
+        )));
+}
+
 #[test]
 fn get_prints_a_document_or_one_part_of_it() {
     use joedocs::store::{Actor, NewDocument};

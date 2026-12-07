@@ -6,8 +6,7 @@
 
 use axum::http::StatusCode;
 
-use super::super::assets;
-use super::super::{WebError, WebRequest, render};
+use super::super::{WebError, WebRequest};
 use crate::store::ProjectRow;
 
 /// The most values a type or status group shows as pills; a longer list
@@ -156,14 +155,9 @@ pub(crate) fn unknown_refusal(page: &Refusing<'_>, unknown: &[String]) -> WebErr
         page.address,
         unknown.join("; ")
     );
-    let shown = super::ErrorPage {
-        title: "Refused",
-        assets: assets::urls(),
-        status: StatusCode::BAD_REQUEST.as_u16(),
-        message: &message,
-        link: Some((page.path, page.reset)),
-        reset_view: Some(page.view),
-    };
-    let shown = render(StatusCode::BAD_REQUEST, &shown);
-    WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message).with_page(shown)
+    WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message).with_link(
+        "Refused",
+        (page.path, page.reset),
+        Some(page.view),
+    )
 }

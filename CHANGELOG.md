@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-07
+
+Themes for the web interface: ten bundled palettes, five light (Catppuccin Latte, Flexoki Light, Lupine, Rosé Pine Dawn and White) and five dark (Catppuccin, Gruvbox Material, Jade Horse, Nord and Tokyo Night), beside JoeDocs' own colours, more from a themes directory of palette files (the themes guide has the format and a converter for Omarchy themes), a server default for each of light and dark set by two new keys, and each user's own choice on the Account page's new Appearance tab. Every colour reaches 4.5:1 contrast in every theme. With nothing set, every page looks as in 0.6.5. No migration: the database stays at version 11, so going back to 0.6.5 is a reinstall, after removing the three new keys from the configuration if you set them. Also `serde_json` 1.0.157, for two RustSec advisories. See [upgrading](docs/upgrading.md#065-to-066).
+
+### Added
+
+- Themes for the web interface (JD-105): three configuration keys, `admin.web_theme_light` and `admin.web_theme_dark` (the server's default light and dark themes, `joedocs` by default) and `admin.web_themes_dir` (a directory of theme palettes, by default `themes` beside the config file). Ten palettes from Omarchy are bundled: light `catppuccin-latte`, `flexoki-light`, `lupine`, `rose-pine` and `white`, and dark `catppuccin`, `gruvbox-material`, `jade-horse`, `nord` and `tokyo-night`; the directory adds `<name>.css` palette files in the format the themes guide describes, read as data. A key naming no theme of its mode, or a bad file, stops `serve` with an error naming the key or file; `joedocs check` reports them as problems first.
+- Every page of the web interface carries the server's default light and dark themes (`data-light` and `data-dark` on `<html>`) and links the generated `themes.css` (JD-105). With both keys at `joedocs`, every colour is as in 0.6.5. The light or dark button and the system preference work as before; the print page stays JoeDocs light.
+- A themes guide, [`docs/theme.md`](docs/theme.md): the bundled themes, how contrast is kept, choosing themes, and adding your own, with an example file, a script that converts an Omarchy theme's `colors.toml`, and what each error means (JD-105).
+- An Appearance tab on the web interface's Account page, where a signed-in user chooses their own light and dark themes, or the server's default (JD-105). The choice is theirs alone and follows them to every page; a theme the server no longer has falls back to the default.
+
+### Fixed
+
+- The Maintenance page's **Run check** gives the same report as `joedocs check` on the server: it now reports the configuration warnings, and, with themes, reads the themes directory again, so a palette that would stop the next start is found first (JD-106 MED-03).
+
+### Security
+
+- **`serde_json` 1.0.157**, for [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (a `RawValue` read from a JSON map was not checked to be one JSON value; JoeDocs does not use `RawValue`) and [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) (parsing a JSON value from untrusted input could overflow the stack). `cargo deny check advisories` reports no advisory, with none ignored.
+
 ## [0.6.5] - 2026-12-06
 
 Reactivating a revoked API key with a new token, icons in the side menu, a fixed or full width button (with document text kept to a readable line, set by the new key `admin.web_text_width`), a two-row top bar on phones with `☰ JoeDocs` as the menu's button, and two `just release` changes: one typed version approves both deployments, and a CI run still in progress is named as such. No migration: the database stays at version 11, so going back to 0.6.4 is a reinstall, after removing `admin.web_text_width` from the configuration if you set it. See [upgrading](docs/upgrading.md#064-to-065).
@@ -620,7 +639,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/joelee/joedocs-mcp/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...v0.6.4
 [0.6.3]: https://github.com/joelee/joedocs-mcp/compare/v0.6.2...v0.6.3

@@ -34,7 +34,7 @@ pub(crate) fn form(
         status,
         &LoginPage {
             title: "Sign in",
-            assets: assets::urls(),
+            assets: assets::urls(&state.default_look()),
             next: &next,
             error,
             token_login: state.token_login,

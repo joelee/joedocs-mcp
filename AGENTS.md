@@ -167,6 +167,7 @@ Follow `docs/AGENTS.md` for documentation rules. The maintained set is:
 - `docs/deployment.md`
 - `docs/docker.md` (the Docker installation guide)
 - `docs/upgrading.md`
+- `docs/theme.md` (the themes guide)
 - `docs/reference.md`
 - `docs/skills/` (agent skills that use JoeDocs)
 - `docs/architecture.md`

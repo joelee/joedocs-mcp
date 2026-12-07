@@ -106,6 +106,13 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.5 to 0.6.6
+
+- **No migration:** the database stays at version 11. Going back to 0.6.5 is a reinstall of the 0.6.5 binary, with no restore, once the configuration has nothing 0.6.5 does not know (next item).
+- **Three new configuration keys** for the web interface's themes: `admin.web_theme_light` and `admin.web_theme_dark` (`JOEDOCS__ADMIN__WEB_THEME_LIGHT`, `JOEDOCS__ADMIN__WEB_THEME_DARK`, both `joedocs` by default), the server's default light and dark themes, and `admin.web_themes_dir` (`JOEDOCS__ADMIN__WEB_THEMES_DIR`, empty by default: the `themes` directory beside the config file), a directory of extra palettes. You need not set any of them: with none set, every page looks as in 0.6.5. A key naming no theme of its mode, or a bad file in the directory, stops `serve`, so run `joedocs check` after changing them and before restarting. Run it on the server, with the service's config file and environment: a `joedocs check` on a client machine asks the running server, which does not see a key changed since it started. **Before going back to 0.6.5**, remove the three keys from `config.toml` and drop their environment variables, if you set any: 0.6.5 does not know them and refuses to start ([configuration](configuration.md)).
+- **Users' own themes:** each signed-in user can choose their light and dark themes on the Account page's new Appearance tab. The choice is kept in their web interface settings (`theme_light` and `theme_dark`); 0.6.5 ignores those, so going back needs nothing done to them ([themes](reference.md#themes)).
+- **No change** to the MCP tools, the admin API or the agent skills.
+
 ### 0.6.4 to 0.6.5
 
 - **No migration:** the database stays at version 11. Going back to 0.6.4 is a reinstall of the 0.6.4 binary, with no restore, once the configuration has nothing 0.6.4 does not know (next item).

@@ -54,8 +54,8 @@ pub use search::{
 };
 pub use settings::{
     MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,
-    create_project_set, delete_project_set, is_set_id, set_active_project_set, update_project_set,
-    web_ui_config,
+    create_project_set, delete_project_set, is_set_id, set_active_project_set, set_themes,
+    update_project_set, web_ui_config,
 };
 pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,

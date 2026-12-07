@@ -253,17 +253,7 @@ pub(crate) fn actor(session: &Session) -> crate::store::Actor {
 
 /// The refusal for a store error, shown with a link back to `href`.
 pub(crate) fn refused_with_link(error: &crate::store::Error, href: &str, label: &str) -> WebError {
-    let refusal = WebError::from_store(error);
-    let page = ErrorPage {
-        title: "Refused",
-        assets: super::assets::urls(),
-        status: refusal.status.as_u16(),
-        message: &refusal.message,
-        link: Some((href, label)),
-        reset_view: None,
-    };
-    let page = super::render(refusal.status, &page);
-    refusal.with_page(page)
+    WebError::from_store(error).with_link("Refused", (href, label), None)
 }
 
 /// A route anyone may use.
@@ -329,13 +319,14 @@ pub(crate) fn page(
         Route::Maintenance => maintenance::page(store, session),
         Route::Account => users::account(store, state, request, session),
         Route::ProjectSetSwitch => users::switch_project_set(store, request, session),
+        Route::AccountTheme => users::save_theme(store, state, request, session),
         Route::SetCreate => users::save_project_set(store, state, request, session, None),
         Route::SetUpdate(id) => users::save_project_set(store, state, request, session, Some(id)),
         Route::SetDelete(id) => users::delete_project_set(store, state, session, id),
         Route::DeviceRevoke(name) => users::revoke_device(store, session, name),
         Route::UsersList => users::users(store, request, session),
         Route::UserAction(name, action) => users::act(store, session, name, *action),
-        Route::Check => maintenance::check(store, session),
+        Route::Check => maintenance::check(store, state, session),
         Route::Reindex => maintenance::reindex(store, session),
         _ => Err(WebError::new(
             StatusCode::NOT_FOUND,

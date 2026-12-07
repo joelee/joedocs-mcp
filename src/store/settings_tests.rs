@@ -249,3 +249,98 @@ fn removing_a_user_clears_their_settings() {
     fx.store.remove_user("alice").unwrap();
     assert_eq!(field(&fx, &user), "{}");
 }
+
+// --- Themes (JD-105 STEP-05) ---------------------------------------------
+
+#[test]
+fn themes_are_saved_one_key_each_keeping_sets_and_unknown_keys() {
+    let (mut fx, user) = with_user();
+    assert_eq!(fx.store.themes(&user).unwrap(), ThemeChoice::default());
+    write_field(&fx, &user, r#"{"later": 1}"#);
+    let id = fx
+        .store
+        .create_project_set(&user, "Mine", &names(&["alpha"]), &OsRandom)
+        .unwrap();
+    fx.store.set_active_project_set(&user, Some(&id)).unwrap();
+    fx.store.set_themes(&user, None, Some("nord")).unwrap();
+    assert_eq!(
+        fx.store.themes(&user).unwrap(),
+        ThemeChoice {
+            light: None,
+            dark: Some("nord".to_owned())
+        }
+    );
+    fx.store
+        .set_themes(&user, Some("catppuccin-latte"), Some("nord"))
+        .unwrap();
+    let text = field(&fx, &user);
+    let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(stored["later"], 1);
+    assert_eq!(stored["active_project_set"], id.as_str());
+    assert_eq!(stored["theme_light"], "catppuccin-latte");
+    assert_eq!(stored["theme_dark"], "nord");
+    assert_eq!(fx.store.project_sets(&user).unwrap().active, Some(id));
+    // Server default removes the key.
+    fx.store.set_themes(&user, None, Some("nord")).unwrap();
+    let stored: serde_json::Value = serde_json::from_str(&field(&fx, &user)).unwrap();
+    assert!(stored.get("theme_light").is_none(), "{stored}");
+    assert_eq!(stored["theme_dark"], "nord");
+}
+
+#[test]
+fn a_stored_theme_that_is_not_a_name_reads_as_the_default() {
+    let (fx, user) = with_user();
+    write_field(
+        &fx,
+        &user,
+        r#"{"theme_light": 3, "theme_dark": "Not A Name"}"#,
+    );
+    assert_eq!(fx.store.themes(&user).unwrap(), ThemeChoice::default());
+    write_field(&fx, &user, r#"{"theme_dark": "arctic"}"#);
+    assert_eq!(
+        fx.store.themes(&user).unwrap().dark.as_deref(),
+        Some("arctic"),
+        "a name the catalogue may not have is the web interface's to judge"
+    );
+    write_field(&fx, &user, "[1, 2]");
+    assert_eq!(fx.store.themes(&user).unwrap(), ThemeChoice::default());
+    assert!(matches!(
+        fx.store.themes("nobody"),
+        Err(Error::UserNotFound(_))
+    ));
+}
+
+#[test]
+fn a_theme_save_that_breaks_a_rule_changes_nothing() {
+    let (mut fx, user) = with_user();
+    for bad in ["Nord", "", "a b", &"a".repeat(41)] {
+        assert!(
+            matches!(
+                fx.store.set_themes(&user, Some(bad), None),
+                Err(Error::Invalid { .. })
+            ),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(field(&fx, &user), "{}");
+    let pad = format!(
+        r#"{{"pad": "{}"}}"#,
+        "x".repeat(usize::try_from(crate::db::MAX_WEB_UI_CONFIG_BYTES).unwrap() - 20)
+    );
+    write_field(&fx, &user, &pad);
+    assert!(matches!(
+        fx.store
+            .set_themes(&user, Some("catppuccin-latte"), Some("tokyo-night")),
+        Err(Error::Invalid { .. })
+    ));
+    assert_eq!(field(&fx, &user), pad);
+    write_field(&fx, &user, "[1]");
+    assert!(matches!(
+        fx.store.set_themes(&user, None, Some("nord")),
+        Err(Error::Invalid { .. })
+    ));
+    assert!(matches!(
+        fx.store.set_themes("nobody", None, None),
+        Err(Error::UserNotFound(_))
+    ));
+}

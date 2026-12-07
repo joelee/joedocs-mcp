@@ -321,6 +321,18 @@ pub struct AdminConfig {
     /// quotes stop there, while tables, code and diagrams use the page's
     /// whole width. 0 turns the cap off.
     pub web_text_width: u32,
+    /// The web interface's light theme when a user has not chosen one
+    /// (0.6.6): `joedocs`, a bundled light theme, or one from the themes
+    /// directory.
+    pub web_theme_light: String,
+    /// The web interface's dark theme when a user has not chosen one
+    /// (0.6.6), as `web_theme_light`.
+    pub web_theme_dark: String,
+    /// A directory of theme palettes (0.6.6), each a `<name>.css` file in
+    /// the format `docs/theme.md` describes, read when the server starts.
+    /// Empty means the `themes` directory beside the selected config file,
+    /// and none without a config file.
+    pub web_themes_dir: PathBuf,
 }
 
 impl Default for AdminConfig {
@@ -336,6 +348,9 @@ impl Default for AdminConfig {
             board_refresh_ms: 1000,
             board_preview_ms: 2000,
             web_text_width: 100,
+            web_theme_light: "joedocs".to_owned(),
+            web_theme_dark: "joedocs".to_owned(),
+            web_themes_dir: PathBuf::new(),
         }
     }
 }

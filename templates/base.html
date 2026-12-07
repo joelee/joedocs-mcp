@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-light="{{ assets.slots.light }}" data-dark="{{ assets.slots.dark }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -9,6 +9,7 @@
 <link rel="icon" href="{{ assets.icon_svg|safe }}" type="image/svg+xml">
 <link rel="apple-touch-icon" href="{{ assets.touch_icon|safe }}">
 <link rel="stylesheet" href="{{ assets.css|safe }}">
+<link rel="stylesheet" href="{{ assets.themes|safe }}">
 <script src="{{ assets.htmx|safe }}" defer></script>
 {% block scripts %}{% endblock %}
 <script src="{{ assets.js|safe }}" defer></script>

@@ -92,7 +92,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.6.5 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.6.6 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -108,7 +108,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.6.5
+  joeworks/joedocs:0.6.6
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -216,9 +216,9 @@ flowchart LR
 
 ## Roadmap
 
-The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`; 0.6.1, the Overview's first panels; 0.6.2, project instructions; 0.6.3, project sets and full filters on Search and Archive; 0.6.4, a page for each API key, key renames and server-filled variables; and 0.6.5, menu icons, a full-width option, a two-row top bar on phones and reactivating API keys, have shipped):
+The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`; 0.6.1, the Overview's first panels; 0.6.2, project instructions; 0.6.3, project sets and full filters on Search and Archive; 0.6.4, a page for each API key, key renames and server-filled variables; 0.6.5, menu icons, a full-width option, a two-row top bar on phones and reactivating API keys; and 0.6.6, themes for the web interface, have shipped):
 
-- **0.6.x, themes and more web interface work:** common developer palettes (such as Catppuccin, Nord, Gruvbox and Tokyo Night) for the web interface, chosen per server and per user (an idea being explored first); and automated Chrome and Firefox tests of the page scripts.
+- **0.6.x, more web interface work:** automated Chrome and Firefox tests of the page scripts.
 - **0.7.0, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.
 - **0.7.1, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project. Writers own their MCP keys, within the projects they are granted.
 - **0.7.x:** ways to stop hand edits of the vault, so every change is in the history.
@@ -244,6 +244,7 @@ The detailed backlog is kept in JoeDocs itself, as a multi-file document; what h
 - [Upgrading](https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md): backing up, each install method, going back, notes for each version
 - [Reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference.md): commands, MCP tools, search syntax, front matter, errors
 - [Configuration](https://github.com/joelee/joedocs-mcp/blob/main/docs/configuration.md): every key, its default and its environment override
+- [Themes](https://github.com/joelee/joedocs-mcp/blob/main/docs/theme.md): the web interface's bundled themes, choosing them, and adding your own
 - [Skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md): agent skills built on JoeDocs
 - [Architecture](https://github.com/joelee/joedocs-mcp/blob/main/docs/architecture.md) and [design plan](https://github.com/joelee/joedocs-mcp/blob/main/docs/plan.md)
 - [Developer guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/developer-guide.md) and [directory structure](https://github.com/joelee/joedocs-mcp/blob/main/docs/directory-structure.md)

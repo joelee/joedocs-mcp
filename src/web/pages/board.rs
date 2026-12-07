@@ -301,7 +301,7 @@ pub(crate) fn page(
     };
     let page = BoardPage {
         title: "Board",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Board, ""),
         panel,
         view,

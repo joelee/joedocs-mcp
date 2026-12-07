@@ -80,7 +80,7 @@ pub use reindex::Reindexed;
 pub use relink::{Relinked, RenameOptions, Renamed};
 pub use revisions::{Diff, HistoryPage, MAX_DIFF_CONTEXT, MAX_HISTORY_LIMIT};
 pub use search::{MAX_SEARCH_LIMIT, SearchHit, SearchRequest, SearchResults};
-pub use settings::{ALL_PROJECTS, MAX_SET_NAME_CHARS, ProjectSet, ProjectSets};
+pub use settings::{ALL_PROJECTS, MAX_SET_NAME_CHARS, ProjectSet, ProjectSets, ThemeChoice};
 pub use sign_in::{
     NewDevice, NewTotp, SETUP_MINUTES, SetupBegin, SetupView, SignInBegin, SignInRequest, SignedIn,
     UserSession,

@@ -508,7 +508,7 @@ pub(crate) fn list(
     };
     let page = DocumentsPage {
         title: "Documents",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Documents, ""),
         panel,
         view,
@@ -594,7 +594,7 @@ fn empty(session: &Session) -> Response {
     let none = || filters::group(&[], &[], &[], false);
     let page = DocumentsPage {
         title: "Documents",
-        assets: assets::urls(),
+        assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Documents, ""),
         panel: Panel {
             projects: none(),

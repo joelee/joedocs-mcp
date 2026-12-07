@@ -1,13 +1,17 @@
 //! The interface's static files, compiled into the binary. Each is served at
 //! `/admin/assets/<hash>/<name>`, where `<hash>` is the first 16 hex digits
 //! of its SHA-256, so a file can be cached for a year and a new release
-//! still loads its own copy.
+//! still loads its own copy. `themes.css` is made when the server starts
+//! ([`Generated`]) and served the same way.
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
+use axum::body::Bytes;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use sha2::{Digest as _, Sha256};
+
+use super::themes::Slots;
 
 /// One embedded file.
 struct Asset {
@@ -91,11 +95,16 @@ pub fn url(name: &str) -> &'static str {
         .map_or("", String::as_str)
 }
 
-/// The URLs the base template links.
-#[derive(Debug, Clone, Copy)]
+/// The URLs the base template links, and the theme names it puts on
+/// `<html>`.
+#[derive(Debug, Clone)]
 pub struct Urls {
     /// `app.css`.
     pub css: &'static str,
+    /// `themes.css`, generated when the server started.
+    pub themes: Arc<str>,
+    /// The page's `data-light` and `data-dark`.
+    pub(crate) slots: Slots,
     /// `app.js`.
     pub js: &'static str,
     /// `htmx.min.js`.
@@ -117,11 +126,13 @@ pub struct Urls {
     pub touch_icon: &'static str,
 }
 
-/// The URLs of the files every page links.
+/// The URLs of the files every page links, with `look`'s themes.
 #[must_use]
-pub fn urls() -> Urls {
+pub(crate) fn urls(look: &Look) -> Urls {
     Urls {
         css: url("app.css"),
+        themes: Arc::clone(&look.themes),
+        slots: look.slots.clone(),
         js: url("app.js"),
         htmx: url("htmx.min.js"),
         pele: url("pele.global.js"),
@@ -134,6 +145,42 @@ pub fn urls() -> Urls {
     }
 }
 
+/// How a page looks: the address of `themes.css` and the page's theme
+/// names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Look {
+    /// Where `themes.css` is served.
+    pub(crate) themes: Arc<str>,
+    /// The page's `data-light` and `data-dark`.
+    pub(crate) slots: Slots,
+}
+
+/// A stylesheet made when the server starts (`themes.css`), served at
+/// `/admin/assets/<hash>/<name>` as the embedded files are.
+#[derive(Debug)]
+pub(crate) struct Generated {
+    path: Arc<str>,
+    /// Shared, so serving it clones a reference count, not the text.
+    bytes: Bytes,
+}
+
+impl Generated {
+    /// `text`, served as `name`.
+    pub(crate) fn new(name: &str, text: String) -> Self {
+        let digest = Sha256::digest(text.as_bytes());
+        let hash = crate::auth::hex(&digest[..8]);
+        Self {
+            path: format!("/admin/assets/{hash}/{name}").into(),
+            bytes: Bytes::from(text.into_bytes()),
+        }
+    }
+
+    /// Where it is served.
+    pub(crate) fn path(&self) -> &Arc<str> {
+        &self.path
+    }
+}
+
 /// Whether `path` is under the assets prefix.
 #[must_use]
 pub fn is_asset_path(path: &str) -> bool {
@@ -143,17 +190,23 @@ pub fn is_asset_path(path: &str) -> bool {
 /// The reply for an asset `path`: the file with a year-long immutable cache,
 /// or `404` for an unknown file or a stale hash.
 #[must_use]
-pub fn serve(path: &str) -> Response {
+pub(crate) fn serve(path: &str, generated: &Generated) -> Response {
+    if path == &*generated.path {
+        return reply(generated.bytes.clone(), "text/css; charset=utf-8");
+    }
     let Some(i) = PATHS.iter().position(|p| p == path) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let asset = &FILES[i];
-    let mut response = asset.bytes.into_response();
+    reply(Bytes::from_static(asset.bytes), asset.content_type)
+}
+
+/// `bytes` with the asset headers. An embedded file's bytes are borrowed
+/// from the binary and the stylesheet's are shared, so neither is copied.
+fn reply(bytes: Bytes, content_type: &'static str) -> Response {
+    let mut response = bytes.into_response();
     let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static(asset.content_type),
-    );
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -183,9 +236,20 @@ mod tests {
         }
     }
 
+    fn look(generated: &Generated) -> Look {
+        Look {
+            themes: Arc::clone(generated.path()),
+            slots: Slots {
+                light: "joedocs".to_owned(),
+                dark: "nord".to_owned(),
+            },
+        }
+    }
+
     #[test]
     fn every_file_has_a_hashed_url() {
-        let urls = urls();
+        let generated = Generated::new("themes.css", ":root {}\n".to_owned());
+        let urls = urls(&look(&generated));
         for (url, name) in [
             (urls.css, "app.css"),
             (urls.js, "app.js"),
@@ -197,12 +261,66 @@ mod tests {
             assert!(url.starts_with("/admin/assets/"), "{url}");
             assert!(url.ends_with(&format!("/{name}")), "{url}");
             assert_eq!(url.len(), "/admin/assets/".len() + 16 + 1 + name.len());
-            assert_eq!(serve(url).status(), StatusCode::OK);
+            assert_eq!(serve(url, &generated).status(), StatusCode::OK);
         }
         assert_eq!(url("nope"), "");
         assert_eq!(
-            serve("/admin/assets/x/app.css").status(),
+            serve("/admin/assets/x/app.css", &generated).status(),
             StatusCode::NOT_FOUND
+        );
+    }
+
+    /// The body of `reply`, as the server sends it.
+    async fn body(reply: Response) -> axum::body::Bytes {
+        axum::body::to_bytes(reply.into_body(), usize::MAX)
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn assets_are_served_without_copying_their_bytes() {
+        // Two replies held at once share one buffer; copies would need two.
+        let generated = Generated::new("themes.css", ":root {}\n".to_owned());
+        let embedded = PATHS[0].as_str();
+        let one = body(serve(embedded, &generated)).await;
+        let two = body(serve(embedded, &generated)).await;
+        assert_eq!(&one[..], FILES[0].bytes);
+        assert_eq!(one.as_ptr(), two.as_ptr(), "the embedded bytes, borrowed");
+        let path = generated.path().to_string();
+        let first = body(serve(&path, &generated)).await;
+        let second = body(serve(&path, &generated)).await;
+        assert_eq!(&first[..], b":root {}\n");
+        assert_eq!(first.as_ptr(), second.as_ptr(), "one stylesheet, shared");
+    }
+
+    #[test]
+    fn a_generated_stylesheet_is_served_at_its_hash() {
+        let generated = Generated::new("themes.css", ":root {}\n".to_owned());
+        let path = generated.path().to_string();
+        assert!(path.starts_with("/admin/assets/"), "{path}");
+        assert!(path.ends_with("/themes.css"), "{path}");
+        assert_eq!(
+            path.len(),
+            "/admin/assets/".len() + 16 + "/themes.css".len()
+        );
+        let other = Generated::new("themes.css", ":root { }\n".to_owned());
+        assert_ne!(other.path(), generated.path(), "the hash follows the text");
+        let urls = urls(&look(&generated));
+        assert_eq!(&*urls.themes, path);
+        assert_eq!(urls.slots.dark, "nord");
+        let reply = serve(&path, &generated);
+        assert_eq!(reply.status(), StatusCode::OK);
+        assert_eq!(
+            reply
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .map(HeaderValue::as_bytes),
+            Some(&b"text/css; charset=utf-8"[..])
+        );
+        assert_eq!(
+            serve(&path, &other).status(),
+            StatusCode::NOT_FOUND,
+            "another server's stylesheet"
         );
     }
 }

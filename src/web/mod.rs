@@ -30,6 +30,7 @@
 //! | `POST /admin/account/password` | `admin:me.password` |
 //! | `POST /admin/account/devices/{name}/revoke` | `admin:devices.revoke` |
 //! | `POST /admin/account/project-set` | `admin:me.project_set`, only when refused |
+//! | `POST /admin/account/theme` | `admin:me.theme`, only when refused |
 //! | `POST /admin/account/sets` | `admin:me.sets.create`, only when refused |
 //! | `POST /admin/account/sets/{id}` | `admin:me.sets.update`, only when refused |
 //! | `POST /admin/account/sets/{id}/delete` | `admin:me.sets.delete`, only when refused |
@@ -93,6 +94,7 @@ pub(crate) mod markdown;
 mod pages;
 pub mod plantuml;
 mod session;
+pub mod themes;
 
 use std::sync::Arc;
 
@@ -127,6 +129,14 @@ pub struct WebOptions {
     /// `admin.web_text_width`: the longest line of a document's text, in
     /// characters; 0 for no cap.
     pub text_width: u32,
+    /// The themes: the built-in and bundled ones, and the themes
+    /// directory's when the server loaded it, with the server's defaults.
+    pub themes: Arc<themes::Catalogue>,
+    /// The theme keys, for Maintenance's check, which reads the themes
+    /// directory again as the admin API's `check` does.
+    pub theme_settings: themes::Settings,
+    /// `ServerOptions::config_warnings`, for Maintenance's check.
+    pub config_warnings: Vec<String>,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).
@@ -166,6 +176,24 @@ pub(crate) struct WebState {
     board_signal: Arc<board_signal::BoardSignal>,
     /// [`plantuml::DRAW_SLOTS`] places for drawing `PlantUML` diagrams.
     diagram_slots: Arc<tokio::sync::Semaphore>,
+    /// `themes.css`, made from `options.themes` at start.
+    stylesheet: assets::Generated,
+}
+
+impl WebState {
+    /// How a page with the server's default themes looks: pages with no
+    /// session, and errors.
+    pub(crate) fn default_look(&self) -> assets::Look {
+        self.look(self.options.themes.default_slots())
+    }
+
+    /// How a page with `slots` looks.
+    pub(crate) fn look(&self, slots: themes::Slots) -> assets::Look {
+        assets::Look {
+            themes: Arc::clone(self.stylesheet.path()),
+            slots,
+        }
+    }
 }
 
 /// The routes: `/` and `/admin` redirect to `/admin/`, and everything under
@@ -197,6 +225,7 @@ pub(crate) fn routes(
             shutdown.child_token(),
         ),
         diagram_slots: Arc::new(tokio::sync::Semaphore::new(plantuml::DRAW_SLOTS)),
+        stylesheet: assets::Generated::new("themes.css", web.themes.stylesheet()),
     });
     Router::new()
         .route("/", any(dispatch))
@@ -238,6 +267,9 @@ pub(crate) enum Route {
     /// `POST /admin/account/project-set` (JD-100): a signed-in user's
     /// switch of their active project set; never audited when it succeeds.
     ProjectSetSwitch,
+    /// `POST /admin/account/theme` (JD-105): a signed-in user's own light
+    /// and dark themes; never audited when it succeeds.
+    AccountTheme,
     /// `POST /admin/account/sets` (JD-100 D-14): a new project set.
     SetCreate,
     /// `POST /admin/account/sets/{id}`: a set's new name and projects.
@@ -324,6 +356,7 @@ impl Route {
             ("/admin/account", _) if get => Self::Account,
             ("/admin/account/password", _) if post => Self::AccountPassword,
             ("/admin/account/project-set", _) if post => Self::ProjectSetSwitch,
+            ("/admin/account/theme", _) if post => Self::AccountTheme,
             ("/admin/account/sets", _) if post => Self::SetCreate,
             (_, ["account", "sets", id]) if post && !id.is_empty() => {
                 Self::SetUpdate(percent_decode(id))
@@ -459,6 +492,7 @@ impl Route {
             Self::Account => "admin:me.status",
             Self::AccountPassword => "admin:me.password",
             Self::ProjectSetSwitch => "admin:me.project_set",
+            Self::AccountTheme => "admin:me.theme",
             Self::SetCreate => "admin:me.sets.create",
             Self::SetUpdate(_) => "admin:me.sets.update",
             Self::SetDelete(_) => "admin:me.sets.delete",
@@ -518,6 +552,7 @@ impl Route {
             self,
             Self::Star(_)
                 | Self::ProjectSetSwitch
+                | Self::AccountTheme
                 | Self::SetCreate
                 | Self::SetUpdate(_)
                 | Self::SetDelete(_)
@@ -676,6 +711,9 @@ pub(crate) struct Session {
     /// The request's path, without its query: where the project set
     /// switch returns to.
     pub(crate) path: String,
+    /// How its pages look: a user's own themes, else the server's
+    /// defaults (JD-105).
+    pub(crate) look: assets::Look,
 }
 
 /// A refused or failed request: its status, its audit outcome, and the page
@@ -685,6 +723,19 @@ pub(crate) struct WebError {
     code: &'static str,
     message: String,
     page: Option<Box<Response>>,
+    /// The error page's title and link, when not the plain error page.
+    shown: Option<Box<Shown>>,
+    /// How the error page looks: the session's, when there is one.
+    look: Option<Box<assets::Look>>,
+}
+
+/// An error page's title, and a link to where the thing can be found
+/// instead.
+struct Shown {
+    title: &'static str,
+    link: (String, String),
+    /// The remembered view the link forgets (`data-reset-view`).
+    reset_view: Option<String>,
 }
 
 impl WebError {
@@ -694,7 +745,33 @@ impl WebError {
             code,
             message: message.into(),
             page: None,
+            shown: None,
+            look: None,
         }
+    }
+
+    /// Shows the error page titled `title`, with a link to `href` named
+    /// `label` that forgets the remembered view `reset_view`, if any.
+    pub(crate) fn with_link(
+        mut self,
+        title: &'static str,
+        (href, label): (&str, &str),
+        reset_view: Option<&str>,
+    ) -> Self {
+        self.shown = Some(Box::new(Shown {
+            title,
+            link: (href.to_owned(), label.to_owned()),
+            reset_view: reset_view.map(str::to_owned),
+        }));
+        self
+    }
+
+    /// Shows the error page as `look` says, unless one is set already.
+    pub(crate) fn looking(mut self, look: &assets::Look) -> Self {
+        if self.look.is_none() {
+            self.look = Some(Box::new(look.clone()));
+        }
+        self
     }
 
     pub(crate) fn forbidden(message: impl Into<String>) -> Self {
@@ -739,17 +816,21 @@ impl WebError {
         self
     }
 
-    fn into_response(self) -> Response {
+    /// The reply: the handler's own page, or the error page as the
+    /// session's look, else `look`, says.
+    pub(crate) fn into_response(self, look: &assets::Look) -> Response {
         if let Some(page) = self.page {
             return *page;
         }
+        let look = self.look.as_deref().unwrap_or(look);
+        let shown = self.shown.as_deref();
         let page = pages::ErrorPage {
-            title: "Error",
-            assets: assets::urls(),
+            title: shown.map_or("Error", |s| s.title),
+            assets: assets::urls(look),
             status: self.status.as_u16(),
             message: &self.message,
-            link: None,
-            reset_view: None,
+            link: shown.map(|s| (s.link.0.as_str(), s.link.1.as_str())),
+            reset_view: shown.and_then(|s| s.reset_view.as_deref()),
         };
         render(self.status, &page)
     }
@@ -795,7 +876,7 @@ async fn dispatch(State(state): State<Arc<WebState>>, request: axum::extract::Re
     let host_ok = host_allowed(&state.allowed_hosts, &parts.headers);
     if assets::is_asset_path(path) {
         let mut response = if host_ok {
-            assets::serve(path)
+            assets::serve(path, &state.stylesheet)
         } else {
             StatusCode::FORBIDDEN.into_response()
         };
@@ -879,6 +960,8 @@ async fn run(
             _ => {}
         }
     }
+    let look = state.default_look();
+    let fallback = look.clone();
     let task = tokio::task::spawn_blocking(move || {
         let Ok(mut store) = state.shared.store().lock() else {
             return WebError::new(
@@ -886,7 +969,7 @@ async fn run(
                 "internal",
                 "internal error",
             )
-            .into_response();
+            .into_response(&look);
         };
         // Resolved before the action, so a rename's entry names the key it
         // renamed.
@@ -915,7 +998,7 @@ async fn run(
                 target.as_deref(),
             );
         }
-        result.unwrap_or_else(WebError::into_response)
+        result.unwrap_or_else(|refused| refused.into_response(&look))
     });
     let response = match task.await {
         Ok(response) => response,
@@ -926,7 +1009,7 @@ async fn run(
                 "internal",
                 "internal error",
             )
-            .into_response()
+            .into_response(&fallback)
         }
     };
     secured(response, &csp)
@@ -938,12 +1021,13 @@ async fn run(
 /// lock held, at most [`plantuml::DRAW_SLOTS`] at once. The SVG gets its
 /// own strict policy, so opened on its own it runs nothing.
 async fn diagram(state: Arc<WebState>, request: WebRequest, key: String) -> Response {
+    let look = state.default_look();
     let operation = Route::Diagram(String::new()).operation();
     let checked = {
         let state = Arc::clone(&state);
         tokio::task::spawn_blocking(move || {
             let Ok(store) = state.shared.store().lock() else {
-                return Err(Box::new(internal().into_response()));
+                return Err(Box::new(internal().into_response(&state.default_look())));
             };
             match signed_in(&store, &state, &request) {
                 Ok(session) => Ok((
@@ -953,7 +1037,7 @@ async fn diagram(state: Arc<WebState>, request: WebRequest, key: String) -> Resp
                 Err(refusal) => {
                     let (who, refused) = *refusal;
                     write_audit(&store, who.as_ref(), operation, refused.code);
-                    Err(Box::new(refused.into_response()))
+                    Err(Box::new(refused.into_response(&state.default_look())))
                 }
             }
         })
@@ -964,12 +1048,12 @@ async fn diagram(state: Arc<WebState>, request: WebRequest, key: String) -> Resp
         Ok(Err(refused)) => return secured(*refused, &state.csp),
         Err(error) => {
             tracing::error!(%error, "web interface task failed");
-            return secured(internal().into_response(), &state.csp);
+            return secured(internal().into_response(&look), &state.csp);
         }
     };
     let (outcome, response) = match draw_diagram(&state, &cache, &key).await {
         Ok(svg) => ("ok", svg_response(svg)),
-        Err(refused) => (refused.code, refused.into_response()),
+        Err(refused) => (refused.code, refused.into_response(&look)),
     };
     let audit = Arc::clone(&state);
     let _ = tokio::task::spawn_blocking(move || {
@@ -1056,6 +1140,7 @@ fn internal() -> WebError {
 /// (`backup_download`), so the archive is compressed without holding the
 /// store and other requests are answered meanwhile; saved as a file.
 async fn backup(state: Arc<WebState>, request: WebRequest) -> Response {
+    let look = state.default_look();
     let operation = Route::Backup.operation();
     let task = tokio::task::spawn_blocking(move || {
         crate::mcp::backup_download(
@@ -1066,12 +1151,12 @@ async fn backup(state: Arc<WebState>, request: WebRequest) -> Response {
                     .map_err(|refusal| {
                         let (who, refused) = *refusal;
                         write_audit(store, who.as_ref(), operation, refused.code);
-                        Box::new(refused.into_response())
+                        Box::new(refused.into_response(&state.default_look()))
                     })
             },
             |error| {
                 let refused = WebError::from_crate(error);
-                (refused.code, refused.into_response())
+                (refused.code, refused.into_response(&state.default_look()))
             },
             |store, admin, outcome| write_audit(store, Some(admin), operation, outcome),
             || {},
@@ -1084,7 +1169,7 @@ async fn backup(state: Arc<WebState>, request: WebRequest) -> Response {
             "internal",
             "internal error",
         )
-        .into_response()
+        .into_response(&look)
     });
     if response.status() == StatusCode::OK {
         response.headers_mut().insert(
@@ -1110,7 +1195,8 @@ fn handle(
         Access::Session => match signed_in(store, state, request) {
             Ok(session) => (
                 Some(session.admin.clone()),
-                pages::page(store, state, route, request, &session),
+                pages::page(store, state, route, request, &session)
+                    .map_err(|refused| refused.looking(&session.look)),
             ),
             Err(refusal) => {
                 let (who, refused) = *refusal;
@@ -1132,18 +1218,21 @@ fn signed_in(
         open_session(store, state, request).map_err(|refused| Box::new((None, refused)))?;
     if request.method == Method::POST {
         let who = Some(session.admin.clone());
+        // A refusal of a valid session's form shows in that session's look.
         if !session::same_origin(&request.headers, &state.allowed_origins) {
             return Err(Box::new((
                 who,
                 WebError::forbidden(
                     "this form was not sent from this site; reload the page and try again",
-                ),
+                )
+                .looking(&session.look),
             )));
         }
         if !session::csrf_matches(&session.token, request.form("csrf")) {
             return Err(Box::new((
                 who,
-                WebError::forbidden("this form has expired; reload the page and try again"),
+                WebError::forbidden("this form has expired; reload the page and try again")
+                    .looking(&session.look),
             )));
         }
     }
@@ -1178,10 +1267,19 @@ fn open_session(
         });
     match (checked, cookie) {
         (Ok((admin, expires_at)), Some(token)) => {
-            let view = match &admin {
-                Admin::User(user) => pages::view::SessionView::of_user(store, &user.id)
-                    .map_err(|error| WebError::from_store(&error))?,
-                Admin::Token(_) => pages::view::SessionView::all(),
+            let (view, look) = match &admin {
+                Admin::User(user) => (
+                    pages::view::SessionView::of_user(store, &user.id)
+                        .map_err(|error| WebError::from_store(&error))?,
+                    state.look(
+                        state.options.themes.slots(
+                            &store
+                                .themes(&user.id)
+                                .map_err(|error| WebError::from_store(&error))?,
+                        ),
+                    ),
+                ),
+                Admin::Token(_) => (pages::view::SessionView::all(), state.default_look()),
             };
             Ok(Session {
                 csrf: session::csrf_token(&token),
@@ -1190,6 +1288,7 @@ fn open_session(
                 token,
                 view,
                 path: request.path.clone(),
+                look,
             })
         }
         (Err(error), cookie) => {
