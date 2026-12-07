@@ -696,6 +696,267 @@ async fn themes_css_follows_app_css_and_holds_each_bundled_theme() -> TestResult
     server.stop().await
 }
 
+/// The options of the select `id` on a page: `(value, label, selected)`.
+fn select_options(body: &str, id: &str) -> Vec<(String, String, bool)> {
+    let Some(start) = body.find(&format!("<select id=\"{id}\"")) else {
+        return Vec::new();
+    };
+    let end = start + body[start..].find("</select>").unwrap_or(0);
+    body[start..end]
+        .split("<option ")
+        .skip(1)
+        .filter_map(|option| {
+            let value = option
+                .split("value=\"")
+                .nth(1)?
+                .split('"')
+                .next()?
+                .to_owned();
+            let label = option.split('>').nth(1)?.split('<').next()?.to_owned();
+            Some((value, label, option.contains(" selected")))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_appearance_tab_lists_the_themes_of_each_mode() -> TestResult<()> {
+    let (server, initial) = start_themed(|config| {
+        config.admin.web_theme_dark = "tokyo-night".to_owned();
+    })
+    .await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server
+        .get("/admin/account?tab=appearance", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let tabs = page
+        .body
+        .split("<nav class=\"tabs\"")
+        .nth(1)
+        .ok_or("no tabs")?;
+    let tabs = &tabs[..tabs.find("</nav>").ok_or("no end")?];
+    assert_eq!(
+        tabs.matches("<a ").count(),
+        3,
+        "Project Sets, Security, Appearance: {tabs}"
+    );
+    let sets = tabs.find(">Project Sets<").ok_or("no Project Sets")?;
+    let security = tabs.find(">Security<").ok_or("no Security")?;
+    let appearance = tabs
+        .find("<a href=\"/admin/account?tab=appearance\" aria-current=\"page\">Appearance</a>")
+        .ok_or(format!("Appearance is not current: {tabs}"))?;
+    assert!(sets < security && security < appearance);
+    assert_eq!(tabs.matches("aria-current").count(), 1);
+    assert!(
+        page.body
+            .contains("<label for=\"theme-light\">Light theme</label>")
+    );
+    assert!(
+        page.body
+            .contains("<label for=\"theme-dark\">Dark theme</label>")
+    );
+    let light = select_options(&page.body, "theme-light");
+    let as_pairs = |options: &[(String, String, bool)]| {
+        options
+            .iter()
+            .map(|(v, l, s)| (v.clone(), l.clone(), *s))
+            .collect::<Vec<_>>()
+    };
+    let own =
+        |value: &str, label: &str, selected: bool| (value.to_owned(), label.to_owned(), selected);
+    assert_eq!(
+        as_pairs(&light),
+        [
+            own("", "Server default (JoeDocs)", true),
+            own("joedocs", "JoeDocs", false),
+            own("catppuccin-latte", "Catppuccin Latte", false),
+        ]
+    );
+    let dark = select_options(&page.body, "theme-dark");
+    assert_eq!(
+        as_pairs(&dark),
+        [
+            own("", "Server default (Tokyo Night)", true),
+            own("joedocs", "JoeDocs", false),
+            own("catppuccin", "Catppuccin", false),
+            own("gruvbox-material", "Gruvbox Material", false),
+            own("nord", "Nord", false),
+            own("tokyo-night", "Tokyo Night", false),
+        ]
+    );
+    assert!(page.body.contains("action=\"/admin/account/theme\""));
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    // The other tabs leave Appearance unmarked.
+    let sets_tab = server.get("/admin/account", Some(&cookie)).await?;
+    assert!(
+        sets_tab
+            .body
+            .contains("<a href=\"/admin/account?tab=appearance\">Appearance</a>")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_user_saves_their_own_themes() -> TestResult<()> {
+    let (server, initial) = start_themed(|_| {}).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let audited = server.audit()?.len();
+    let saved = server
+        .post_form(
+            "/admin/account/theme",
+            &cookie,
+            Some(&csrf),
+            &[("light", ""), ("dark", "nord")],
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert_eq!(
+        saved.header("location"),
+        Some("/admin/account?tab=appearance&saved_themes=1")
+    );
+    assert_eq!(server.audit()?.len(), audited, "a save is not audited");
+    let page = server
+        .get(
+            "/admin/account?tab=appearance&saved_themes=1",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(
+        slots(&page.body),
+        (Some("joedocs".to_owned()), Some("nord".to_owned()))
+    );
+    assert!(
+        page.body
+            .contains("<p class=\"notice ok\" role=\"status\">Saved your themes.</p>"),
+        "{}",
+        page.body
+    );
+    let dark = select_options(&page.body, "theme-dark");
+    assert!(dark.iter().any(|(v, _, s)| v == "nord" && *s), "{dark:?}");
+    for path in [
+        "/admin/",
+        "/admin/documents/JD-1",
+        "/admin/documents/JD-999",
+    ] {
+        let other = server.get(path, Some(&cookie)).await?;
+        assert_eq!(slots(&other.body).1.as_deref(), Some("nord"), "{path}");
+    }
+    // An admin token's pages keep the server's default.
+    let token = server.login().await?;
+    let theirs = server.get("/admin/", Some(&token)).await?;
+    assert_eq!(slots(&theirs.body).1.as_deref(), Some("joedocs"));
+    server.stop().await
+}
+
+/// A server with `alice` signed in and her dark theme saved as `nord`:
+/// the server, her cookie and her CSRF token.
+async fn with_nord_saved() -> TestResult<(Server, String, String)> {
+    let (server, initial) = start_themed(|_| {}).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let saved = server
+        .post_form(
+            "/admin/account/theme",
+            &cookie,
+            Some(&csrf),
+            &[("light", ""), ("dark", "nord")],
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    Ok((server, cookie, csrf))
+}
+
+#[tokio::test]
+async fn a_theme_save_that_breaks_a_rule_saves_nothing_and_is_audited() -> TestResult<()> {
+    let (server, cookie, csrf) = with_nord_saved().await?;
+    let token = server.login().await?;
+    let wrong = server
+        .post_form(
+            "/admin/account/theme",
+            &cookie,
+            Some(&csrf),
+            &[("light", "nord"), ("dark", "")],
+        )
+        .await?;
+    assert_eq!(wrong.status, 400, "{}", wrong.body);
+    assert!(
+        wrong
+            .body
+            .contains("role=\"alert\">There is no light theme named nord."),
+        "{}",
+        wrong.body
+    );
+    let unknown = server
+        .post_form(
+            "/admin/account/theme",
+            &cookie,
+            Some(&csrf),
+            &[("light", ""), ("dark", "arctic")],
+        )
+        .await?;
+    assert_eq!(unknown.status, 400, "{}", unknown.body);
+    let no_csrf = server
+        .post_form("/admin/account/theme", &cookie, None, &[("dark", "")])
+        .await?;
+    assert_eq!(no_csrf.status, 403);
+    let token_csrf = server.csrf(&token).await?;
+    let by_token = server
+        .post_form(
+            "/admin/account/theme",
+            &token,
+            Some(&token_csrf),
+            &[("dark", "nord")],
+        )
+        .await?;
+    assert_eq!(by_token.status, 403, "{}", by_token.body);
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(
+        slots(&page.body),
+        (Some("joedocs".to_owned()), Some("nord".to_owned()))
+    );
+    let refusals: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:me.theme")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(
+        refusals,
+        [
+            "invalid_argument",
+            "invalid_argument",
+            "forbidden",
+            "user_required"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_stored_theme_the_server_lacks_shows_the_default() -> TestResult<()> {
+    let (server, cookie, _) = with_nord_saved().await?;
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    conn.execute(
+        "UPDATE users SET web_ui_config = json_set(web_ui_config, '$.theme_dark', 'arctic', '$.theme_light', 7)",
+        [],
+    )?;
+    drop(conn);
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(
+        slots(&page.body),
+        (Some("joedocs".to_owned()), Some("joedocs".to_owned()))
+    );
+    let tab = server
+        .get("/admin/account?tab=appearance", Some(&cookie))
+        .await?;
+    assert!(
+        select_options(&tab.body, "theme-dark")
+            .iter()
+            .any(|(v, _, s)| v.is_empty() && *s),
+        "an unknown stored theme selects the server default"
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn logout_ends_the_session_and_an_expired_one_returns_to_login() -> TestResult<()> {
     let server = start_with(|c| c.admin.session_hours = 1).await?;
@@ -10300,7 +10561,7 @@ fn has_card(body: &str, heading: &str) -> bool {
 }
 
 #[tokio::test]
-async fn the_account_page_is_cards_in_two_tabs() -> TestResult<()> {
+async fn the_account_page_is_cards_in_three_tabs() -> TestResult<()> {
     let (server, initial) = start_with_sets(&[], None).await?;
     let (cookie, _, _) = signed_in_user(&server, &initial).await?;
     let sets = server.get("/admin/account", Some(&cookie)).await?;
@@ -10331,6 +10592,7 @@ async fn the_account_page_is_cards_in_two_tabs() -> TestResult<()> {
         [
             ("/admin/account".to_owned(), true),
             ("/admin/account?tab=security".to_owned(), false),
+            ("/admin/account?tab=appearance".to_owned(), false),
         ]
     );
     assert!(has_card(&sets.body, "Project sets"), "{}", sets.body);

@@ -9,6 +9,10 @@
 //! means the defaults, with a warning that names the user and not the
 //! content. Saves go through `crate::db`, one path each, with the limits
 //! checked in the same transaction.
+//!
+//! The same field holds the user's own light and dark themes (JD-105),
+//! read as leniently: a value that is not a theme name is the server's
+//! default.
 
 use std::collections::BTreeSet;
 
@@ -37,6 +41,15 @@ pub struct ProjectSet {
     pub name: String,
     /// Its projects that exist, sorted.
     pub projects: Vec<String>,
+}
+
+/// A user's own themes; `None` is the server's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThemeChoice {
+    /// The light theme's name.
+    pub light: Option<String>,
+    /// The dark theme's name.
+    pub dark: Option<String>,
 }
 
 /// A user's project sets and which is active.
@@ -148,6 +161,72 @@ impl Store {
     pub fn delete_project_set(&mut self, user_id: &str, id: &str) -> Result<bool, Error> {
         db::delete_project_set(&mut self.conn, user_id, id)?
             .map_err(|refusal| refused(refusal, "", user_id))
+    }
+
+    /// The user's own themes. A missing key, a value that is not a theme
+    /// name, or a field that is not an object means the server's default;
+    /// whether a name is a theme of its mode is the web interface's to
+    /// judge.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UserNotFound`] for no such user, and database
+    /// errors.
+    pub fn themes(&self, user_id: &str) -> Result<ThemeChoice, Error> {
+        let text = db::web_ui_config(&self.conn, user_id)?
+            .ok_or_else(|| Error::UserNotFound(user_id.to_owned()))?;
+        let Ok(Value::Object(config)) = serde_json::from_str::<Value>(&text) else {
+            return Ok(ThemeChoice::default());
+        };
+        let name = |key: &str| {
+            config
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|name| crate::web::themes::is_theme_name(name))
+                .map(str::to_owned)
+        };
+        Ok(ThemeChoice {
+            light: name("theme_light"),
+            dark: name("theme_dark"),
+        })
+    }
+
+    /// Saves the user's own themes, `None` for the server's default, in
+    /// one transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a value that is not a theme name or
+    /// a field that would be over its limit or cannot be read,
+    /// [`Error::UserNotFound`] for no such user, and database errors.
+    pub fn set_themes(
+        &mut self,
+        user_id: &str,
+        light: Option<&str>,
+        dark: Option<&str>,
+    ) -> Result<(), Error> {
+        for name in [light, dark].into_iter().flatten() {
+            if !crate::web::themes::is_theme_name(name) {
+                return Err(Error::invalid(
+                    "theme",
+                    "a theme's name is 1 to 40 of a-z, 0-9 and -",
+                ));
+            }
+        }
+        db::set_themes(&mut self.conn, user_id, light, dark)?.map_err(|refusal| match refusal {
+            SetRefusal::TooLarge => Error::invalid(
+                "theme",
+                format!(
+                    "your settings would be over {} KiB; remove a project set first",
+                    MAX_WEB_UI_CONFIG_BYTES / 1024
+                ),
+            ),
+            SetRefusal::NoSuchUser => Error::UserNotFound(user_id.to_owned()),
+            _ => Error::invalid(
+                "theme",
+                "your settings cannot be read, so nothing can be saved; ask an administrator",
+            ),
+        })
     }
 
     /// Makes the user's set `id` active, or All Projects for `None`.

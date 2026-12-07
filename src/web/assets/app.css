@@ -482,6 +482,16 @@ code.nowrap, .nowrap { white-space: nowrap; }
 .account-protects-heading { font-size: var(--text-sm); margin: var(--space-4) 0 var(--space-2); }
 .account-set-name { overflow-wrap: anywhere; }
 .account-grid tbody th { font-weight: 400; }
+/* The Appearance tab (JD-105): which slot shows now, from the light or
+   dark button (data-theme) or, with no choice stored, the system's. */
+.theme-card { max-width: 34rem; }
+.showing-dark { display: none; }
+:root[data-theme="dark"] .showing-light { display: none; }
+:root[data-theme="dark"] .showing-dark { display: inline; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .showing-light { display: none; }
+  :root:not([data-theme="light"]) .showing-dark { display: inline; }
+}
 .account-unused { margin-top: var(--space-2); }
 .set-projects { display: grid; gap: var(--space-1); }
 .set-projects .flabel { font-weight: 600; font-size: var(--text-sm); }

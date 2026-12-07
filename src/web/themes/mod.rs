@@ -217,28 +217,16 @@ impl Catalogue {
 
     /// The themes of a mode, `joedocs` first, then the bundled ones, then
     /// the directory's, each by name.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the pages use it from JD-105 STEP-04 on")
-    )]
     pub(crate) fn of_mode(&self, mode: Mode) -> impl Iterator<Item = &Theme> {
         self.themes.iter().filter(move |t| t.mode == mode)
     }
 
     /// The theme `name` of a mode.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the pages use it from JD-105 STEP-04 on")
-    )]
     pub(crate) fn find(&self, name: &str, mode: Mode) -> Option<&Theme> {
         self.of_mode(mode).find(|t| t.name == name)
     }
 
     /// The server's default theme for a mode.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the pages use it from JD-105 STEP-04 on")
-    )]
     pub(crate) fn default_name(&self, mode: Mode) -> &str {
         match mode {
             Mode::Light => &self.light,
@@ -282,6 +270,22 @@ impl Catalogue {
             css.push_str("}\n");
         }
         css
+    }
+
+    /// The slots for a user's own choice: each a theme of its mode when
+    /// the user chose one the server has, else the server's default.
+    #[must_use]
+    pub(crate) fn slots(&self, choice: &crate::store::ThemeChoice) -> Slots {
+        let pick = |chosen: Option<&str>, mode: Mode| {
+            chosen
+                .filter(|name| self.find(name, mode).is_some())
+                .unwrap_or(self.default_name(mode))
+                .to_owned()
+        };
+        Slots {
+            light: pick(choice.light.as_deref(), Mode::Light),
+            dark: pick(choice.dark.as_deref(), Mode::Dark),
+        }
     }
 
     /// The server's default slots.
@@ -634,6 +638,38 @@ mod tests {
                 light: "joedocs".to_owned(),
                 dark: "joedocs".to_owned()
             }
+        );
+    }
+
+    #[test]
+    fn a_users_choice_takes_a_slot_only_when_it_names_a_theme_of_its_mode() {
+        let mut set = settings();
+        set.dark = "tokyo-night".to_owned();
+        let catalogue = load(&set, &MemFs::new()).unwrap();
+        let choice = |light: Option<&str>, dark: Option<&str>| crate::store::ThemeChoice {
+            light: light.map(str::to_owned),
+            dark: dark.map(str::to_owned),
+        };
+        let slots = |light: &str, dark: &str| Slots {
+            light: light.to_owned(),
+            dark: dark.to_owned(),
+        };
+        assert_eq!(
+            catalogue.slots(&choice(None, None)),
+            slots("joedocs", "tokyo-night")
+        );
+        assert_eq!(
+            catalogue.slots(&choice(Some("catppuccin-latte"), Some("nord"))),
+            slots("catppuccin-latte", "nord")
+        );
+        assert_eq!(
+            catalogue.slots(&choice(Some("nord"), Some("arctic"))),
+            slots("joedocs", "tokyo-night"),
+            "nord is dark only; arctic is no theme"
+        );
+        assert_eq!(
+            catalogue.slots(&choice(Some("joedocs"), Some("joedocs"))),
+            slots("joedocs", "joedocs")
         );
     }
 

@@ -25,6 +25,7 @@ use crate::auth::OsRandom;
 use crate::db::UserRow;
 use crate::password;
 use crate::store::{ALL_PROJECTS, Admin, AdminRefusal, Error, ProjectRow, Store, UserState};
+use crate::web::themes::palette::Mode;
 
 /// One device on the Account page.
 pub(crate) struct DeviceLine {
@@ -50,8 +51,14 @@ struct AccountPage<'a> {
     error: Option<String>,
     /// A refusal with no dialog of its own, shown at the top of the tab.
     page_error: Option<String>,
-    /// The Security tab (`?tab=security`); else the Project Sets tab.
+    /// The Security tab (`?tab=security`).
     security: bool,
+    /// The Appearance tab (`?tab=appearance`, JD-105).
+    appearance: bool,
+    /// The Appearance tab's choices: "Server default (<title>)", then the
+    /// themes of each mode.
+    light_themes: Vec<ThemeOption>,
+    dark_themes: Vec<ThemeOption>,
     /// All Projects' name and how many projects it has: every one.
     all_name: &'a str,
     all_count: usize,
@@ -62,6 +69,22 @@ struct AccountPage<'a> {
     editors: Vec<SetEditor>,
     /// The line under the table on the projects in no set.
     unused: String,
+}
+
+/// One choice in a theme select.
+pub(crate) struct ThemeOption {
+    /// The theme's name; empty for the server's default.
+    pub(crate) value: String,
+    pub(crate) label: String,
+    pub(crate) selected: bool,
+}
+
+/// The Account page's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Sets,
+    Security,
+    Appearance,
 }
 
 /// One of the user's project sets in the Account page's table.
@@ -105,6 +128,8 @@ enum Outcome {
     /// A refused set save or delete: the Project Sets tab, with the
     /// set's editor open on the values sent when there is one.
     SetRefused(StatusCode, String, Option<SetForm>),
+    /// A refused theme save: the Appearance tab, with the message.
+    ThemeRefused(StatusCode, String),
 }
 
 /// The values a set editor sent: the set's ID (`None` for a new set),
@@ -240,6 +265,8 @@ pub(crate) fn account(
         ))
     } else if let Some(name) = request.query("saved") {
         Some(format!("Saved the set {name}."))
+    } else if request.query("saved_themes").is_some() {
+        Some("Saved your themes.".to_owned())
     } else {
         request.query("deleted").map(|name| {
             if request.query("active").is_some() {
@@ -249,15 +276,12 @@ pub(crate) fn account(
             }
         })
     };
-    let security = request.query("tab") == Some("security");
-    account_page(
-        store,
-        state,
-        session,
-        user,
-        security,
-        Outcome::Shown(notice),
-    )
+    let tab = match request.query("tab") {
+        Some("security") => Tab::Security,
+        Some("appearance") => Tab::Appearance,
+        _ => Tab::Sets,
+    };
+    account_page(store, state, session, user, tab, Outcome::Shown(notice))
 }
 
 /// The Account page. A refused password change is always on the Security
@@ -267,16 +291,19 @@ fn account_page(
     state: &WebState,
     session: &Session,
     user: &UserRow,
-    security: bool,
+    tab: Tab,
     outcome: Outcome,
 ) -> Result<Response, WebError> {
-    let (status, notice, error, page_error, refused, security) = match outcome {
-        Outcome::Shown(notice) => (StatusCode::OK, notice, None, None, None, security),
+    let (status, notice, error, page_error, refused, tab) = match outcome {
+        Outcome::Shown(notice) => (StatusCode::OK, notice, None, None, None, tab),
         Outcome::PasswordRefused(status, message) => {
-            (status, None, Some(message), None, None, true)
+            (status, None, Some(message), None, None, Tab::Security)
         }
         Outcome::SetRefused(status, message, form) => {
-            (status, None, None, Some(message), form, false)
+            (status, None, None, Some(message), form, Tab::Sets)
+        }
+        Outcome::ThemeRefused(status, message) => {
+            (status, None, None, Some(message), None, Tab::Appearance)
         }
     };
     let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
@@ -331,7 +358,10 @@ fn account_page(
             notice,
             error,
             page_error,
-            security,
+            security: tab == Tab::Security,
+            appearance: tab == Tab::Appearance,
+            light_themes: theme_options(store, state, user, Mode::Light)?,
+            dark_themes: theme_options(store, state, user, Mode::Dark)?,
             all_name: ALL_PROJECTS,
             all_count: projects.len(),
             all_active: session.view.active().is_none(),
@@ -340,6 +370,97 @@ fn account_page(
             unused,
         },
     ))
+}
+
+/// A theme select's choices for `mode`: the server's default, then every
+/// theme of the mode, the user's own choice selected (the default when it
+/// is none, or no theme of the mode).
+fn theme_options(
+    store: &Store,
+    state: &WebState,
+    user: &UserRow,
+    mode: Mode,
+) -> Result<Vec<ThemeOption>, WebError> {
+    let choice = store
+        .themes(&user.id)
+        .map_err(|e| WebError::from_store(&e))?;
+    let catalogue = &state.options.themes;
+    let chosen = match mode {
+        Mode::Light => choice.light,
+        Mode::Dark => choice.dark,
+    }
+    .filter(|name| catalogue.find(name, mode).is_some());
+    let default = catalogue.default_name(mode);
+    let title = catalogue
+        .find(default, mode)
+        .map_or(default, |theme| theme.title.as_str());
+    let mut options = vec![ThemeOption {
+        value: String::new(),
+        label: format!("Server default ({title})"),
+        selected: chosen.is_none(),
+    }];
+    options.extend(catalogue.of_mode(mode).map(|theme| ThemeOption {
+        value: theme.name.clone(),
+        label: theme.title.clone(),
+        selected: chosen.as_deref() == Some(theme.name.as_str()),
+    }));
+    Ok(options)
+}
+
+/// `POST /admin/account/theme` (JD-105 REQ-09): saves the user's light and
+/// dark themes (`light`, `dark`: a theme's name, or empty for the server's
+/// default) and returns to the Appearance tab. A name that is no theme of
+/// its mode is refused, and nothing is saved.
+pub(crate) fn save_theme(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    let user = user_of(session)?;
+    let catalogue = &state.options.themes;
+    let mut chosen = [None, None];
+    for (slot, (field, mode)) in [("light", Mode::Light), ("dark", Mode::Dark)]
+        .into_iter()
+        .enumerate()
+    {
+        let value = request.form(field).unwrap_or("").trim();
+        if value.is_empty() {
+            continue;
+        }
+        if catalogue.find(value, mode).is_none() {
+            let message = format!("There is no {} theme named {value}.", mode.as_str());
+            let refusal = WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+            let page = account_page(
+                store,
+                state,
+                session,
+                user,
+                Tab::Appearance,
+                Outcome::ThemeRefused(refusal.status, refusal.message.clone()),
+            )?;
+            return Err(refusal.with_page(page));
+        }
+        if let Some(place) = chosen.get_mut(slot) {
+            *place = Some(value.to_owned());
+        }
+    }
+    let [light, dark] = chosen;
+    match store.set_themes(&user.id, light.as_deref(), dark.as_deref()) {
+        Ok(()) => Ok(redirect("/admin/account?tab=appearance&saved_themes=1")),
+        Err(error) => {
+            let refusal = WebError::from_store(&error);
+            let page = account_page(
+                store,
+                state,
+                session,
+                user,
+                Tab::Appearance,
+                Outcome::ThemeRefused(refusal.status, refusal.message.clone()),
+            )?;
+            Err(refusal.with_page(page))
+        }
+    }
 }
 
 /// The table's lines for the session's sets, and the editors: New set,
@@ -469,7 +590,7 @@ pub(crate) fn save_project_set(
                 state,
                 session,
                 user,
-                false,
+                Tab::Sets,
                 Outcome::SetRefused(refusal.status, refusal.message.clone(), Some(form)),
             )?;
             Err(refusal.with_page(page))
@@ -508,7 +629,7 @@ pub(crate) fn delete_project_set(
                 state,
                 session,
                 user,
-                false,
+                Tab::Sets,
                 Outcome::SetRefused(refusal.status, refusal.message.clone(), None),
             )?;
             Err(refusal.with_page(page))
@@ -894,7 +1015,7 @@ pub(crate) async fn change_password(state: Arc<WebState>, request: WebRequest) -
                     &page_state,
                     session,
                     user,
-                    true,
+                    Tab::Security,
                     Outcome::PasswordRefused(StatusCode::BAD_REQUEST, problem.clone()),
                 )?;
                 return Err(
@@ -920,7 +1041,7 @@ pub(crate) async fn change_password(state: Arc<WebState>, request: WebRequest) -
                     state,
                     session,
                     user,
-                    true,
+                    Tab::Security,
                     Outcome::PasswordRefused(StatusCode::UNAUTHORIZED, message.to_owned()),
                 );
                 let refusal =

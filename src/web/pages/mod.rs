@@ -319,6 +319,7 @@ pub(crate) fn page(
         Route::Maintenance => maintenance::page(store, session),
         Route::Account => users::account(store, state, request, session),
         Route::ProjectSetSwitch => users::switch_project_set(store, request, session),
+        Route::AccountTheme => users::save_theme(store, state, request, session),
         Route::SetCreate => users::save_project_set(store, state, request, session, None),
         Route::SetUpdate(id) => users::save_project_set(store, state, request, session, Some(id)),
         Route::SetDelete(id) => users::delete_project_set(store, state, session, id),

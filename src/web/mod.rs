@@ -30,6 +30,7 @@
 //! | `POST /admin/account/password` | `admin:me.password` |
 //! | `POST /admin/account/devices/{name}/revoke` | `admin:devices.revoke` |
 //! | `POST /admin/account/project-set` | `admin:me.project_set`, only when refused |
+//! | `POST /admin/account/theme` | `admin:me.theme`, only when refused |
 //! | `POST /admin/account/sets` | `admin:me.sets.create`, only when refused |
 //! | `POST /admin/account/sets/{id}` | `admin:me.sets.update`, only when refused |
 //! | `POST /admin/account/sets/{id}/delete` | `admin:me.sets.delete`, only when refused |
@@ -261,6 +262,9 @@ pub(crate) enum Route {
     /// `POST /admin/account/project-set` (JD-100): a signed-in user's
     /// switch of their active project set; never audited when it succeeds.
     ProjectSetSwitch,
+    /// `POST /admin/account/theme` (JD-105): a signed-in user's own light
+    /// and dark themes; never audited when it succeeds.
+    AccountTheme,
     /// `POST /admin/account/sets` (JD-100 D-14): a new project set.
     SetCreate,
     /// `POST /admin/account/sets/{id}`: a set's new name and projects.
@@ -347,6 +351,7 @@ impl Route {
             ("/admin/account", _) if get => Self::Account,
             ("/admin/account/password", _) if post => Self::AccountPassword,
             ("/admin/account/project-set", _) if post => Self::ProjectSetSwitch,
+            ("/admin/account/theme", _) if post => Self::AccountTheme,
             ("/admin/account/sets", _) if post => Self::SetCreate,
             (_, ["account", "sets", id]) if post && !id.is_empty() => {
                 Self::SetUpdate(percent_decode(id))
@@ -482,6 +487,7 @@ impl Route {
             Self::Account => "admin:me.status",
             Self::AccountPassword => "admin:me.password",
             Self::ProjectSetSwitch => "admin:me.project_set",
+            Self::AccountTheme => "admin:me.theme",
             Self::SetCreate => "admin:me.sets.create",
             Self::SetUpdate(_) => "admin:me.sets.update",
             Self::SetDelete(_) => "admin:me.sets.delete",
@@ -541,6 +547,7 @@ impl Route {
             self,
             Self::Star(_)
                 | Self::ProjectSetSwitch
+                | Self::AccountTheme
                 | Self::SetCreate
                 | Self::SetUpdate(_)
                 | Self::SetDelete(_)
@@ -699,7 +706,8 @@ pub(crate) struct Session {
     /// The request's path, without its query: where the project set
     /// switch returns to.
     pub(crate) path: String,
-    /// How its pages look: the server's default themes (JD-105).
+    /// How its pages look: a user's own themes, else the server's
+    /// defaults (JD-105).
     pub(crate) look: assets::Look,
 }
 
@@ -1251,10 +1259,19 @@ fn open_session(
         });
     match (checked, cookie) {
         (Ok((admin, expires_at)), Some(token)) => {
-            let view = match &admin {
-                Admin::User(user) => pages::view::SessionView::of_user(store, &user.id)
-                    .map_err(|error| WebError::from_store(&error))?,
-                Admin::Token(_) => pages::view::SessionView::all(),
+            let (view, look) = match &admin {
+                Admin::User(user) => (
+                    pages::view::SessionView::of_user(store, &user.id)
+                        .map_err(|error| WebError::from_store(&error))?,
+                    state.look(
+                        state.options.themes.slots(
+                            &store
+                                .themes(&user.id)
+                                .map_err(|error| WebError::from_store(&error))?,
+                        ),
+                    ),
+                ),
+                Admin::Token(_) => (pages::view::SessionView::all(), state.default_look()),
             };
             Ok(Session {
                 csrf: session::csrf_token(&token),
@@ -1263,7 +1280,7 @@ fn open_session(
                 token,
                 view,
                 path: request.path.clone(),
-                look: state.default_look(),
+                look,
             })
         }
         (Err(error), cookie) => {
