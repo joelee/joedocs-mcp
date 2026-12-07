@@ -1218,18 +1218,21 @@ fn signed_in(
         open_session(store, state, request).map_err(|refused| Box::new((None, refused)))?;
     if request.method == Method::POST {
         let who = Some(session.admin.clone());
+        // A refusal of a valid session's form shows in that session's look.
         if !session::same_origin(&request.headers, &state.allowed_origins) {
             return Err(Box::new((
                 who,
                 WebError::forbidden(
                     "this form was not sent from this site; reload the page and try again",
-                ),
+                )
+                .looking(&session.look),
             )));
         }
         if !session::csrf_matches(&session.token, request.form("csrf")) {
             return Err(Box::new((
                 who,
-                WebError::forbidden("this form has expired; reload the page and try again"),
+                WebError::forbidden("this form has expired; reload the page and try again")
+                    .looking(&session.look),
             )));
         }
     }

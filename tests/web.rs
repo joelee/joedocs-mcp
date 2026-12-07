@@ -802,6 +802,56 @@ async fn the_appearance_tab_lists_the_themes_of_each_mode() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn a_refused_form_keeps_the_users_themes() -> TestResult<()> {
+    let (server, initial) = start_themed(|_| {}).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let saved = server
+        .post_form(
+            "/admin/account/theme",
+            &cookie,
+            Some(&csrf),
+            &[("light", "rose-pine"), ("dark", "nord")],
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let mine = (Some("rose-pine".to_owned()), Some("nord".to_owned()));
+    let own = server.origin();
+    for (origin, body) in [
+        (format!("Origin: {own}\r\n"), "csrf=wrong".to_owned()),
+        (
+            "Origin: https://evil.example\r\n".to_owned(),
+            format!("csrf={csrf}"),
+        ),
+    ] {
+        let headers = format!("Cookie: {cookie}\r\n{origin}");
+        let reply = server
+            .send("POST", "/admin/account/theme", &headers, &body)
+            .await?;
+        assert_eq!(reply.status, 403, "{origin} {body}: {}", reply.body);
+        assert_eq!(slots(&reply.body), mine, "{origin} {body}");
+    }
+    let nobody = server
+        .send(
+            "POST",
+            "/admin/account/theme",
+            &format!("Origin: {own}\r\n"),
+            "csrf=wrong",
+        )
+        .await?;
+    // With no session there is no page to dress: the browser is sent to
+    // sign in, as before.
+    assert_eq!(nobody.status, 303, "{}", nobody.body);
+    assert!(
+        nobody
+            .header("location")
+            .is_some_and(|to| to.starts_with("/admin/login")),
+        "{:?}",
+        nobody.header("location")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
 async fn a_user_saves_their_own_themes() -> TestResult<()> {
     let (server, initial) = start_themed(|_| {}).await?;
     let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
