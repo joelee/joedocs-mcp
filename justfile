@@ -148,9 +148,13 @@ docker-test port="18750":
 docker-first-run-test release="0.6.5":
     scripts/docker-first-run-test.sh {{release}}
 
-# Release vX.Y.Z from a merged main: check, sign and push the tag, watch the Release run, and approve its two deployments on the version typed back once (args: --dry-run checks and prints the commands, changing nothing). Run it in your own terminal
+# Release vX.Y.Z from a merged main: check (waiting for CI on main last, re-running jobs no runner picked up), sign and push the tag, watch the Release run, and approve its two deployments on the version typed back once (args: --dry-run checks and prints the commands, changing nothing). Run it in your own terminal
 release version *args:
     scripts/release.sh {{version}} {{args}}
+
+# Check scripts/release.sh against a fake gh, in temporary repositories with a throwaway signing key
+release-test:
+    scripts/release-test.sh
 
 # A throwaway server from the working tree with sample data, kept in .local/scratch, for trying the web interface on other devices (args: fresh, --port N, --https-port N, --no-tailscale)
 [continue]

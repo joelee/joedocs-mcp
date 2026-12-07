@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# Checks scripts/release.sh (`just release`) against a fake `gh`
+# (`just release-test`).
+#
+# Each case copies the release script into a new git repository in a
+# temporary directory, with a bare `origin` beside it, a throwaway SSH
+# signing key, and fakes of `gh`, `curl` and `cargo` first on PATH. The fake
+# `gh` answers from the case's files and records every call. Nothing touches
+# this repository, the network, your git configuration or your signing key.
+#
+# Needs: bash, git, ssh-keygen. Linux and macOS.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+source_script=$PWD/scripts/release.sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/joedocs-release-test.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+command -v ssh-keygen >/dev/null || {
+    echo "release-test: needs ssh-keygen (for a throwaway signing key)" >&2
+    exit 1
+}
+
+version=9.9.9
+previous=9.9.8
+tag=v$version
+today=$(date -u +%Y-%m-%d)
+passed=0
+failed=0
+
+# The fakes, shared by every case. The fake gh reads $FAKE (the case's
+# directory): for each kind of call it keeps a counter, answers with the file
+# <key>.<n> (or the nearest lower n, or <key>), runs <key>.<n>.hook first when
+# there is one, and exits with <key>.exit when there is one.
+bin=$work/bin
+mkdir -p "$bin"
+cat >"$bin/gh" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >>"$FAKE/calls.log"
+all="$*"
+case "$1 $2" in
+    "run list") if [[ $all == *ci.yml* ]]; then key=ci; else key=relrun; fi ;;
+    "run view") if [[ $all == *--json* ]]; then key="state-$3"; else key=show; fi ;;
+    "run rerun") key="rerun-$3" ;;
+    "release view") key=assets ;;
+    "pr list") key=tap ;;
+    *)
+        if [[ $1 == api && $all == *"-X POST"* ]]; then
+            key=approve
+        elif [[ $1 == api && $all =~ runs/([0-9]+)/jobs ]]; then
+            key="jobs-${BASH_REMATCH[1]}"
+        elif [[ $1 == api ]]; then
+            key=pending
+        else
+            echo "fake gh: unexpected call: $all" >&2
+            exit 3
+        fi
+        ;;
+esac
+count=$(( $(cat "$FAKE/$key.count" 2>/dev/null || echo 0) + 1 ))
+echo "$count" >"$FAKE/$key.count"
+if [ -x "$FAKE/$key.$count.hook" ]; then "$FAKE/$key.$count.hook"; fi
+answer=""
+for ((n = count; n >= 1; n--)); do
+    if [ -f "$FAKE/$key.$n" ]; then answer="$FAKE/$key.$n"; break; fi
+done
+if [ -z "$answer" ] && [ -f "$FAKE/$key" ]; then answer="$FAKE/$key"; fi
+if [ -n "$answer" ]; then cat "$answer"; fi
+if [ -f "$FAKE/$key.exit" ]; then exit "$(cat "$FAKE/$key.exit")"; fi
+exit 0
+EOF
+cat >"$bin/curl" <<EOF
+#!/usr/bin/env bash
+echo '{"name":"joedocs","vers":"$previous","deps":[],"yanked":false}'
+EOF
+cat >"$bin/cargo" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$bin/gh" "$bin/curl" "$bin/cargo"
+
+# Git sees only the case's own configuration.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME="Release Test" GIT_AUTHOR_EMAIL=release-test@example.invalid
+export GIT_COMMITTER_NAME="Release Test" GIT_COMMITTER_EMAIL=release-test@example.invalid
+
+ssh-keygen -q -t ed25519 -N "" -C release-test -f "$work/signing-key"
+echo "release-test@example.invalid $(cat "$work/signing-key.pub")" >"$work/allowed-signers"
+
+# A new case: a repository on main with origin, ready for v9.9.9.
+new_case() {
+    case_dir=$work/cases/$1
+    repo_dir=$case_dir/repo
+    FAKE=$case_dir/fake
+    export FAKE
+    mkdir -p "$FAKE" "$repo_dir/scripts"
+    git init -q --bare -b main "$case_dir/origin.git"
+    git -C "$repo_dir" init -q -b main
+    git -C "$repo_dir" config gpg.format ssh
+    git -C "$repo_dir" config user.signingkey "$work/signing-key"
+    git -C "$repo_dir" config gpg.ssh.allowedSignersFile "$work/allowed-signers"
+    git -C "$repo_dir" config user.name "Release Test"
+    git -C "$repo_dir" config user.email release-test@example.invalid
+    cp "$source_script" "$repo_dir/scripts/release.sh"
+    printf '[package]\nname = "joedocs"\nversion = "%s"\n' "$version" >"$repo_dir/Cargo.toml"
+    printf '# Changelog\n\n## [%s] - %s\n\n- Test.\n' "$version" "$today" >"$repo_dir/CHANGELOG.md"
+    printf 'docker-first-run-test release="%s":\n    true\n' "$previous" >"$repo_dir/justfile"
+    printf '#!/usr/bin/env bash\nrelease="${1:-%s}"\n' "$previous" >"$repo_dir/scripts/docker-first-run-test.sh"
+    git -C "$repo_dir" add -A
+    git -C "$repo_dir" commit -q -m "Release $version"
+    git -C "$repo_dir" remote add origin "$case_dir/origin.git"
+    git -C "$repo_dir" push -q -u origin main
+    # The Release run, unless a case says otherwise: it succeeds at once.
+    echo 900 >"$FAKE/relrun"
+    echo "completed|success|1" >"$FAKE/state-900"
+}
+
+# Writes the fake answer $2 for the key $1.
+answer() { printf '%s\n' "$2" >"$FAKE/$1"; }
+
+# Runs the release script in the case's repository, answering the version
+# on stdin; $@ are its arguments, and $ci_limit (when set) its CI wait limit.
+run_release() {
+    set +e
+    (cd "$repo_dir" && printf '%s\n' "$version" |
+        env PATH="$bin:$PATH" JOEDOCS_RELEASE_TEST=1 JOEDOCS_RELEASE_PAUSE=0 \
+            ${ci_limit:+JOEDOCS_RELEASE_CI_LIMIT=$ci_limit} \
+            bash scripts/release.sh "$@") >"$case_dir/out" 2>&1
+    status=$?
+    set -e
+}
+ci_limit=""
+
+calls() { grep -c "$1" "$FAKE/calls.log" 2>/dev/null || true; }
+tagged() { [ -n "$(git -C "$case_dir/origin.git" tag -l "$tag")" ]; }
+
+# Records the case's result; $2 is the check, a command that must succeed.
+check() {
+    if eval "$2"; then
+        passed=$((passed + 1))
+        echo "release-test: ok   $1"
+    else
+        failed=$((failed + 1))
+        echo "release-test: FAIL $1 (check: $2; exit $status)" >&2
+        sed 's/^/    | /' "$case_dir/out" >&2
+    fi
+}
+
+ci_url="https://github.com/joelee/joedocs-mcp/actions/runs/100"
+
+# 1. CI in progress, then a success: waits, then tags and pushes.
+new_case progress-then-success
+answer ci.1 "100|in_progress||1|$ci_url"
+answer ci.3 "100|completed|success|1|$ci_url"
+run_release "$tag"
+check "CI in progress, then success: waits, then tags" \
+    '[ $status = 0 ] && grep -q "waiting for CI on origin/main" "$case_dir/out" && tagged && grep -q "the Release run succeeded" "$case_dir/out"'
+
+# 2. CI in progress, then a failure of a job that ran: stops, no tag.
+new_case progress-then-failure
+answer ci.1 "100|in_progress||1|$ci_url"
+answer ci.2 "100|completed|failure|1|$ci_url"
+answer jobs-100 "false|just ci (ubuntu-24.04)"
+run_release "$tag"
+check "CI in progress, then failure: stops without a tag" \
+    '[ $status = 1 ] && grep -q "ended as \"failure\"" "$case_dir/out" && ! tagged && [ "$(calls "run rerun")" = 0 ]'
+
+# 3. No run at first; it appears late, and succeeds.
+new_case late-run
+answer ci.3 "100|completed|success|1|$ci_url"
+run_release "$tag"
+check "a CI run that appears late is waited for" \
+    '[ $status = 0 ] && [ "$(calls "ci.yml")" -ge 3 ] && tagged'
+
+# 4. Still running at the time limit: stops, no tag.
+new_case time-limit
+answer ci "100|in_progress||1|$ci_url"
+ci_limit=0
+run_release "$tag"
+ci_limit=""
+check "the time limit stops the wait without a tag" \
+    '[ $status = 1 ] && grep -q "still running after 0 minutes" "$case_dir/out" && ! tagged'
+
+# 5. main moves while CI runs: stops before tagging.
+new_case main-moves
+git clone -q "$case_dir/origin.git" "$case_dir/other"
+cat >"$FAKE/ci.1.hook" <<EOF
+#!/usr/bin/env bash
+git -C "$case_dir/other" commit -q --allow-empty -m moved
+git -C "$case_dir/other" push -q origin main
+EOF
+chmod +x "$FAKE/ci.1.hook"
+answer ci.1 "100|in_progress||1|$ci_url"
+answer ci.2 "100|completed|success|1|$ci_url"
+run_release "$tag"
+check "main moving while waiting stops before the tag" \
+    '[ $status = 1 ] && grep -q "main moved to" "$case_dir/out" && ! tagged'
+
+# 6. A job no runner picked up is re-run once, then CI succeeds. The first
+# look after the re-run still shows attempt 1, which must not re-run again.
+new_case no-runner-rerun
+answer ci.1 "100|completed|cancelled|1|$ci_url"
+answer ci.2 "100|completed|cancelled|1|$ci_url"
+answer ci.3 "100|completed|success|2|$ci_url"
+answer jobs-100 "true|just ci (macos-15)"
+run_release "$tag"
+check "a job no runner picked up is re-run once, then CI passes" \
+    '[ $status = 0 ] && [ "$(calls "run rerun 100")" = 1 ] && grep -q "re-running the failed jobs (attempt 2 of 3)" "$case_dir/out" && tagged'
+
+# 7. No runner on any attempt: re-runs twice, then stops at 3 attempts.
+new_case never-a-runner
+answer ci.1 "100|completed|cancelled|1|$ci_url"
+answer ci.2 "100|completed|cancelled|2|$ci_url"
+answer ci.3 "100|completed|cancelled|3|$ci_url"
+answer jobs-100 "true|just ci (macos-15)"
+run_release "$tag"
+check "no runner on any attempt stops after 3 attempts" \
+    '[ $status = 1 ] && [ "$(calls "run rerun 100")" = 2 ] && grep -q "after 3 attempts" "$case_dir/out" && ! tagged'
+
+# 8. A real failure beside a no-runner job: no re-run.
+new_case real-failure
+answer ci "100|completed|failure|1|$ci_url"
+printf 'true|just ci (macos-15)\nfalse|just ci (ubuntu-24.04)\n' >"$FAKE/jobs-100"
+run_release "$tag"
+check "a job that ran and failed is not re-run" \
+    '[ $status = 1 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "ended as \"failure\"" "$case_dir/out" && ! tagged'
+
+# 9. A dry run with CI running: reports it, looks once, never waits.
+new_case dry-run-running
+answer ci "100|in_progress||1|$ci_url"
+run_release "$tag" --dry-run
+check "a dry run reports a running CI without waiting" \
+    '[ $status = 1 ] && grep -q "still running" "$case_dir/out" && [ "$(calls "ci.yml")" = 1 ] && grep -q "dry run: 1 check(s) failed" "$case_dir/out" && ! tagged'
+
+# 10. The Release run: a binary job no runner picked up, before any
+# approval, is re-run; then the run waits, is approved twice, and succeeds.
+new_case release-rerun-before-approval
+answer ci "100|completed|success|1|$ci_url"
+answer state-900.1 "completed|failure|1"
+answer jobs-900.1 "true|Binary (aarch64-apple-darwin)"
+answer state-900.2 "waiting||2"
+answer jobs-900.2 ""
+answer state-900.4 "completed|success|2"
+answer pending 1234
+run_release "$tag"
+check "the Release run re-runs a no-runner job before the first approval" \
+    '[ $status = 0 ] && [ "$(calls "run rerun 900")" = 1 ] && [ "$(calls "X POST")" = 2 ] && grep -q "the Release run succeeded" "$case_dir/out"'
+
+# 11. The Release run: a job no runner picked up after an approval is not
+# re-run; the script stops, leaving the tag.
+new_case release-no-rerun-after-approval
+answer ci "100|completed|success|1|$ci_url"
+answer state-900.1 "waiting||1"
+answer jobs-900.1 ""
+answer state-900.2 "completed|failure|1"
+answer jobs-900.2 "true|Publish the container images"
+answer pending 1234
+run_release "$tag"
+check "the Release run re-runs nothing after an approval" \
+    '[ $status = 1 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "after an approval" "$case_dir/out" && tagged'
+
+echo "release-test: $passed passed, $failed failed"
+[ "$failed" = 0 ]
