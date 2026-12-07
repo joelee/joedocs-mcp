@@ -1,0 +1,656 @@
+//! Generates the interface's colour tokens from a palette (JD-104 r7 § 9), and
+//! keeps the pair list: which text token sits on which background token,
+//! and the contrast it needs.
+//!
+//! Most tokens are mixes of the palette's background, foreground and
+//! colours. Six colours are the palette's own (`--accent`, `--ok`,
+//! `--warn`, `--bad`, `--callout-info`, `--callout-example`): each is kept
+//! exactly when every pair it is in passes, and otherwise moved along
+//! OKLCH lightness, 1% of the way at a time, until they all do. `--muted`
+//! is the mix of foreground into background nearest the background that
+//! passes. A palette for which that cannot be done is refused.
+//!
+//! **A new colour use adds its pair here** (`DESIGN.md` § Themes): the
+//! unit tests hold every pair, in the built-in colours and every bundled
+//! theme, to its figure.
+
+use std::fmt;
+
+use super::colour::{Rgb, Towards, contrast, mix, move_lightness};
+use super::palette::{Mode, Palette};
+use Ground::{Callout, On};
+use Token as T;
+
+/// A colour token of `app.css`, `--<name>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Token {
+    Bg,
+    Surface,
+    Surface2,
+    Text,
+    Muted,
+    Border,
+    Accent,
+    AccentText,
+    AccentSoft,
+    Ok,
+    OkSoft,
+    Warn,
+    WarnSoft,
+    Bad,
+    BadSoft,
+    Added,
+    Removed,
+    Mark,
+    PillAll,
+    PillAllOn,
+    PillEdge,
+    IconPrimary,
+    IconSecondary,
+    IconAccent,
+    IconSurface,
+    CalloutInfo,
+    CalloutExample,
+}
+
+impl Token {
+    /// Every token, in the order `app.css` declares them.
+    pub(crate) const ALL: [Self; 27] = [
+        Self::Bg,
+        Self::Surface,
+        Self::Surface2,
+        Self::Text,
+        Self::Muted,
+        Self::Border,
+        Self::Accent,
+        Self::AccentText,
+        Self::AccentSoft,
+        Self::Ok,
+        Self::OkSoft,
+        Self::Warn,
+        Self::WarnSoft,
+        Self::Bad,
+        Self::BadSoft,
+        Self::Added,
+        Self::Removed,
+        Self::Mark,
+        Self::PillAll,
+        Self::PillAllOn,
+        Self::PillEdge,
+        Self::IconPrimary,
+        Self::IconSecondary,
+        Self::IconAccent,
+        Self::IconSurface,
+        Self::CalloutInfo,
+        Self::CalloutExample,
+    ];
+
+    /// The token's name, without the leading `--`.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Bg => "bg",
+            Self::Surface => "surface",
+            Self::Surface2 => "surface-2",
+            Self::Text => "text",
+            Self::Muted => "muted",
+            Self::Border => "border",
+            Self::Accent => "accent",
+            Self::AccentText => "accent-text",
+            Self::AccentSoft => "accent-soft",
+            Self::Ok => "ok",
+            Self::OkSoft => "ok-soft",
+            Self::Warn => "warn",
+            Self::WarnSoft => "warn-soft",
+            Self::Bad => "bad",
+            Self::BadSoft => "bad-soft",
+            Self::Added => "added",
+            Self::Removed => "removed",
+            Self::Mark => "mark",
+            Self::PillAll => "pill-all",
+            Self::PillAllOn => "pill-all-on",
+            Self::PillEdge => "pill-edge",
+            Self::IconPrimary => "icon-primary",
+            Self::IconSecondary => "icon-secondary",
+            Self::IconAccent => "icon-accent",
+            Self::IconSurface => "icon-surface",
+            Self::CalloutInfo => "callout-info",
+            Self::CalloutExample => "callout-example",
+        }
+    }
+
+    /// The position in [`Token::ALL`].
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// What a pair's text sits on: a token, or a callout box of a colour
+/// (`color-mix(in srgb, <colour> 8%, var(--surface))`, `app.css` `.callout`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ground {
+    /// A token used as a background.
+    On(Token),
+    /// A callout box of this colour.
+    Callout(Token),
+}
+
+impl fmt::Display for Ground {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::On(token) => write!(f, "--{}", token.name()),
+            Self::Callout(token) => write!(f, "a callout box of --{}", token.name()),
+        }
+    }
+}
+
+/// One pair of the list.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pair {
+    /// The text colour.
+    pub(crate) text: Token,
+    /// What it sits on.
+    pub(crate) ground: Ground,
+    /// The contrast it needs.
+    pub(crate) needs: f64,
+    /// Where `app.css` puts them together.
+    pub(crate) used: &'static str,
+}
+
+/// The contrast text needs (WCAG 1.4.3).
+const TEXT: f64 = 4.5;
+/// The contrast a control's edge needs (WCAG 1.4.11).
+const EDGE: f64 = 3.0;
+
+const fn pair(text: Token, ground: Ground, needs: f64, used: &'static str) -> Pair {
+    Pair {
+        text,
+        ground,
+        needs,
+        used,
+    }
+}
+
+/// The pair list (JD-104 r7 § 9, read again against 0.6.5's `app.css` for
+/// JD-105). The numbers in errors are positions in this list, from 1.
+#[rustfmt::skip]
+pub(crate) const PAIRS: [Pair; 58] = [
+    pair(T::Text, On(T::Bg), TEXT, "body; headings and text outside cards"),
+    pair(T::Text, On(T::Surface), TEXT, "cards, the top bar, tables, inputs, dialogs, menus, the document body"),
+    pair(T::Text, On(T::Surface2), TEXT, "code and pre, table heads, a hovered row or menu item, the draft badge"),
+    pair(T::Text, On(T::AccentSoft), TEXT, "a hovered or focused menu item and picker row; .id-match; a card's flash"),
+    pair(T::Text, On(T::WarnSoft), TEXT, ".notice.warn (the AGENTS.md notice), .token-reveal"),
+    pair(T::Text, On(T::Mark), TEXT, "mark (a search hit's matched words)"),
+    pair(T::Text, On(T::Added), TEXT, ".diff-add"),
+    pair(T::Text, On(T::Removed), TEXT, ".diff-del"),
+    pair(T::Text, On(T::PillAll), TEXT, "button.pill-all"),
+    pair(T::Text, On(T::PillAllOn), TEXT, "button.pill-all, pressed"),
+    pair(T::Text, Callout(T::Accent), TEXT, "a callout's body (note and the default type)"),
+    pair(T::Text, Callout(T::CalloutInfo), TEXT, "a callout's body (abstract, info, todo)"),
+    pair(T::Text, Callout(T::Ok), TEXT, "a callout's body (tip, success)"),
+    pair(T::Text, Callout(T::Warn), TEXT, "a callout's body (question, warning)"),
+    pair(T::Text, Callout(T::Bad), TEXT, "a callout's body (failure, danger, bug)"),
+    pair(T::Text, Callout(T::CalloutExample), TEXT, "a callout's body (example)"),
+    pair(T::Text, Callout(T::Muted), TEXT, "a callout's body (quote)"),
+    pair(T::Muted, On(T::Bg), TEXT, ".lede, .hint, .crumbs, .tabs a, .board-row-title, .board-count, .doc-side h2"),
+    pair(T::Muted, On(T::Surface), TEXT, ".card h2, .facts dt, .pill, .bcard-meta, .flabel, .session-set, blockquote, .hint in a card"),
+    pair(T::Muted, On(T::Surface2), TEXT, ".code-lang on pre; .hint in a hovered row; a folded Board cell's count (draft)"),
+    pair(T::Muted, On(T::AccentSoft), TEXT, ".fchip-facet; .picker-meta in a hovered row; a folded Board cell's count (parked)"),
+    pair(T::Muted, On(T::WarnSoft), TEXT, ".hint in the AGENTS.md notice; a folded Board cell's count (review)"),
+    pair(T::Muted, On(T::OkSoft), TEXT, "a folded Board cell's count (approved, done)"),
+    pair(T::Muted, On(T::BadSoft), TEXT, "a folded Board cell's count (rejected, superseded)"),
+    pair(T::Muted, Callout(T::Muted), TEXT, ".callout-quote's title"),
+    pair(T::Accent, On(T::Bg), TEXT, "links on the page; the current tab"),
+    pair(T::Accent, On(T::Surface), TEXT, "links in cards, tables and the document body; button.link"),
+    pair(T::Accent, On(T::Surface2), TEXT, "links in a hovered row"),
+    pair(T::Accent, On(T::AccentSoft), TEXT, "the current menu item, .chip, .fchip, a ticked pill, .seg, .diff-hunk, the parked badge"),
+    pair(T::Accent, On(T::WarnSoft), TEXT, "links in the AGENTS.md notice"),
+    pair(T::Accent, Callout(T::Accent), TEXT, "a note callout's title, and links in it"),
+    pair(T::Accent, Callout(T::CalloutInfo), TEXT, "links in an info callout"),
+    pair(T::Accent, Callout(T::Ok), TEXT, "links in a tip callout"),
+    pair(T::Accent, Callout(T::Warn), TEXT, "links in a warning callout"),
+    pair(T::Accent, Callout(T::Bad), TEXT, "links in a danger callout"),
+    pair(T::Accent, Callout(T::CalloutExample), TEXT, "links in an example callout"),
+    pair(T::Accent, Callout(T::Muted), TEXT, "links in a quote callout"),
+    pair(T::AccentText, On(T::Accent), TEXT, "button, .skip-link, .fbar-count, a chip's x when hovered"),
+    pair(T::Surface, On(T::Bad), TEXT, "button.danger"),
+    pair(T::Ok, On(T::OkSoft), TEXT, ".badge-ok, the approved and done badges and pills, .notice.ok"),
+    pair(T::Ok, On(T::Surface), TEXT, ".report h3.ok (in a panel)"),
+    pair(T::Ok, On(T::Surface2), TEXT, "code in .notice.ok"),
+    pair(T::Ok, On(T::Bg), TEXT, "no rule today: a status colour passes on all three surfaces"),
+    pair(T::Ok, Callout(T::Ok), TEXT, "a tip or success callout's title"),
+    pair(T::Warn, On(T::WarnSoft), TEXT, ".badge-warn, the review badge and pill, .switch-count"),
+    pair(T::Warn, On(T::Surface), TEXT, ".bcard-reason; the star on a card and in a table"),
+    pair(T::Warn, On(T::Surface2), TEXT, "the star in a hovered row"),
+    pair(T::Warn, On(T::Bg), TEXT, "the star beside a document's title"),
+    pair(T::Warn, Callout(T::Warn), TEXT, "a question or warning callout's title"),
+    pair(T::Bad, On(T::BadSoft), TEXT, ".badge-bad, the rejected and superseded badges and pills, .notice.error"),
+    pair(T::Bad, On(T::Surface), TEXT, ".menu-danger, .report h3.bad, .diagram-error"),
+    pair(T::Bad, On(T::AccentSoft), TEXT, ".menu-danger, hovered or focused"),
+    pair(T::Bad, On(T::Surface2), TEXT, "code in .notice.error"),
+    pair(T::Bad, On(T::Bg), TEXT, "no rule today: a status colour passes on all three surfaces"),
+    pair(T::Bad, Callout(T::Bad), TEXT, "a failure, danger or bug callout's title"),
+    pair(T::CalloutInfo, Callout(T::CalloutInfo), TEXT, "an abstract, info or todo callout's title"),
+    pair(T::CalloutExample, Callout(T::CalloutExample), TEXT, "an example callout's title"),
+    pair(T::PillEdge, On(T::Surface), EDGE, "a pill's edge against the filter panel (WCAG 1.4.11)"),
+];
+
+/// The six colours that are the palette's own, and the key each comes from.
+const SOURCES: [(Token, &str); 6] = [
+    (T::Accent, "accent"),
+    (T::Ok, "green"),
+    (T::Warn, "yellow"),
+    (T::Bad, "red"),
+    (T::CalloutInfo, "blue"),
+    (T::CalloutExample, "purple"),
+];
+
+/// The share of a colour mixed into `--surface` for its soft form.
+const SOFT: f64 = 0.10;
+/// The share of green or red mixed into `--surface` for a diff's lines.
+const DIFF: f64 = 0.14;
+/// The largest share of yellow in `--mark`, lowered until text passes.
+const MARK: u8 = 30;
+/// Passes of the adjustment: the callout boxes depend on the colours.
+const ROUNDS: usize = 6;
+
+/// A full set of token values for one mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tokens([Rgb; 27]);
+
+impl Tokens {
+    /// A token's value.
+    pub(crate) fn get(&self, token: Token) -> Rgb {
+        self.0[token.index()]
+    }
+
+    fn set(&mut self, token: Token, value: Rgb) {
+        self.0[token.index()] = value;
+    }
+
+    /// The colour a pair's text sits on.
+    pub(crate) fn ground(&self, ground: Ground) -> Rgb {
+        match ground {
+            Ground::On(token) => self.get(token),
+            Ground::Callout(token) => mix(self.get(T::Surface), self.get(token), 0.08),
+        }
+    }
+
+    /// A pair's contrast in these colours.
+    pub(crate) fn contrast(&self, pair: &Pair) -> f64 {
+        contrast(self.get(pair.text), self.ground(pair.ground))
+    }
+
+    /// The first pair under its figure, with its position from 1.
+    pub(crate) fn first_failure(&self) -> Option<(usize, &'static Pair)> {
+        PAIRS
+            .iter()
+            .enumerate()
+            .find(|(_, pair)| self.contrast(pair) < pair.needs)
+            .map(|(i, pair)| (i + 1, pair))
+    }
+}
+
+/// Why a palette was refused.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+#[error(
+    "pair {number}, --{name} on {ground}, cannot reach {needs}:1 (it is {contrast:.2}:1)",
+    name = .text.name()
+)]
+pub(crate) struct Refused {
+    /// The pair's position in [`PAIRS`], from 1.
+    pub(crate) number: usize,
+    /// Its text token.
+    pub(crate) text: Token,
+    /// What the text sits on.
+    pub(crate) ground: Ground,
+    /// The contrast it needs.
+    pub(crate) needs: f64,
+    /// The contrast it has, after every adjustment.
+    pub(crate) contrast: f64,
+}
+
+impl Refused {
+    fn of(tokens: &Tokens, number: usize, pair: &Pair) -> Self {
+        Self {
+            number,
+            text: pair.text,
+            ground: pair.ground,
+            needs: pair.needs,
+            contrast: tokens.contrast(pair),
+        }
+    }
+}
+
+/// The required colour `key` of a palette. The reader guarantees the
+/// required keys; black stands in, and fails its pairs, if one is missing.
+fn colour(palette: &Palette, key: &str) -> Rgb {
+    palette.get(key).unwrap_or(Rgb::BLACK)
+}
+
+/// Generates the tokens for a palette.
+///
+/// # Errors
+///
+/// [`Refused`], naming the first pair that does not pass: pair 1 when the
+/// palette's foreground is under 4.5:1 on its background, or a pair no
+/// lightness step can bring to its figure.
+pub(crate) fn generate(palette: &Palette) -> Result<Tokens, Refused> {
+    let bg = colour(palette, "background");
+    let fg = colour(palette, "foreground");
+    let towards = match palette.mode() {
+        Mode::Dark => Towards::Light,
+        Mode::Light => Towards::Dark,
+    };
+    let mut tokens = Tokens([bg; 27]);
+    tokens.set(T::Text, fg);
+    if let Some(first) = PAIRS.first()
+        && tokens.contrast(first) < first.needs
+    {
+        return Err(Refused::of(&tokens, 1, first));
+    }
+
+    let share = |t: u8| f64::from(t) / 100.0;
+    let surface = mix(bg, fg, 0.04);
+    tokens.set(T::Surface, surface);
+    tokens.set(T::Surface2, mix(bg, fg, 0.08));
+    tokens.set(T::Border, mix(bg, fg, 0.15));
+    let pill_all = mix(bg, fg, 0.12);
+    tokens.set(T::PillAll, pill_all);
+    tokens.set(T::PillAllOn, mix(pill_all, colour(palette, "accent"), 0.18));
+    tokens.set(T::AccentSoft, mix(surface, colour(palette, "accent"), SOFT));
+    tokens.set(T::OkSoft, mix(surface, colour(palette, "green"), SOFT));
+    tokens.set(T::WarnSoft, mix(surface, colour(palette, "yellow"), SOFT));
+    tokens.set(T::BadSoft, mix(surface, colour(palette, "red"), SOFT));
+    tokens.set(T::Added, mix(surface, colour(palette, "green"), DIFF));
+    tokens.set(T::Removed, mix(surface, colour(palette, "red"), DIFF));
+    let yellow = colour(palette, "yellow");
+    let mark = (0..=MARK)
+        .rev()
+        .map(|t| mix(surface, yellow, share(t)))
+        .find(|c| contrast(fg, *c) >= TEXT)
+        .unwrap_or(surface);
+    tokens.set(T::Mark, mark);
+    tokens.set(T::IconAccent, yellow);
+    for (token, key) in SOURCES {
+        tokens.set(token, colour(palette, key));
+    }
+    // A pill's edge: the mix nearest the background at 3:1 on the panel.
+    let edge = (10..=100)
+        .map(|t| mix(bg, fg, share(t)))
+        .find(|c| contrast(*c, surface) >= EDGE)
+        .unwrap_or(fg);
+    tokens.set(T::PillEdge, edge);
+    tokens.set(T::Muted, fg);
+    finish(&mut tokens, bg, fg);
+
+    let mut steps = [0u8; 6];
+    for _ in 0..ROUNDS {
+        let before = tokens.clone();
+        for t in 20..=100 {
+            tokens.set(T::Muted, mix(bg, fg, share(t)));
+            if passes(&mut tokens, T::Muted, bg, fg) {
+                break;
+            }
+        }
+        for ((token, key), step) in SOURCES.iter().zip(steps.iter_mut()) {
+            let source = colour(palette, key);
+            for s in *step..=100 {
+                tokens.set(*token, move_lightness(source, s, towards));
+                if passes(&mut tokens, *token, bg, fg) {
+                    *step = s;
+                    break;
+                }
+            }
+        }
+        finish(&mut tokens, bg, fg);
+        if tokens == before {
+            break;
+        }
+    }
+    match tokens.first_failure() {
+        Some((number, pair)) => Err(Refused::of(&tokens, number, pair)),
+        None => Ok(tokens),
+    }
+}
+
+/// The tokens that follow from others.
+fn finish(tokens: &mut Tokens, bg: Rgb, fg: Rgb) {
+    let accent = tokens.get(T::Accent);
+    // The one of background and foreground with more contrast on the
+    // accent; the background when they tie.
+    let text = if contrast(fg, accent) > contrast(bg, accent) {
+        fg
+    } else {
+        bg
+    };
+    tokens.set(T::AccentText, text);
+    tokens.set(T::IconPrimary, accent);
+    tokens.set(T::IconSecondary, tokens.get(T::Muted));
+    tokens.set(T::IconSurface, tokens.get(T::Surface));
+}
+
+/// Whether every pair `token` is in passes, its followers brought up to date.
+fn passes(tokens: &mut Tokens, token: Token, bg: Rgb, fg: Rgb) -> bool {
+    finish(tokens, bg, fg);
+    PAIRS
+        .iter()
+        .filter(|pair| {
+            pair.text == token || matches!(pair.ground, On(t) | Callout(t) if t == token)
+        })
+        .all(|pair| tokens.contrast(pair) >= pair.needs)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::super::colour::{delta_e_2000, lab};
+    use super::super::palette::parse;
+    use super::super::{BUNDLED, Bundled};
+    use super::*;
+
+    /// The built-in light and dark values, read from `app.css`.
+    pub(crate) fn joedocs() -> (Tokens, Tokens) {
+        let css = include_str!("../assets/app.css");
+        let mut light = Tokens([Rgb::BLACK; 27]);
+        let mut dark = Tokens([Rgb::BLACK; 27]);
+        for token in Token::ALL {
+            let start = format!("--{}:", token.name());
+            let line = css
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with(&start))
+                .or_else(|| {
+                    // 0.6.5 writes the two callout colours in their rules.
+                    let rule = match token {
+                        T::CalloutInfo => ".callout-abstract, .callout-info",
+                        T::CalloutExample => ".callout-example {",
+                        _ => return None,
+                    };
+                    css.lines().find(|line| line.starts_with(rule))
+                })
+                .unwrap_or_else(|| panic!("app.css has no --{}", token.name()));
+            let hexes: Vec<Rgb> = line
+                .match_indices('#')
+                .filter_map(|(i, _)| line.get(i..i + 7).and_then(Rgb::parse))
+                .collect();
+            assert_eq!(hexes.len(), 2, "{line}");
+            light.set(token, hexes[0]);
+            dark.set(token, hexes[1]);
+        }
+        (light, dark)
+    }
+
+    fn bundled(name: &str) -> &'static Bundled {
+        BUNDLED.iter().find(|b| b.name == name).unwrap()
+    }
+
+    fn tokens_of(name: &str) -> Tokens {
+        generate(&parse(bundled(name).palette).unwrap()).unwrap()
+    }
+
+    /// Every token of every bundled theme, as the JD-104 mockup's
+    /// generator gave them (variant `lch`), in the order of [`Token::ALL`].
+    #[rustfmt::skip]
+    const EXPECTED: [(&str, [&str; 27]); 5] = [
+        ("catppuccin", ["#1e1e2e", "#252536", "#2c2d3e", "#cdd6f4", "#9ca2bd", "#383a4c", "#89b4fa", "#1e1e2e", "#2f334a", "#a6e3a1", "#323841", "#f9e2af", "#3a3842", "#f38ba8", "#3a2f41", "#374045", "#423346", "#625c59", "#333446", "#424b66", "#6b6f85", "#89b4fa", "#9ca2bd", "#f9e2af", "#252536", "#89b4fa", "#f5c2e7"]),
+        ("catppuccin-latte", ["#eff1f5", "#e8ebef", "#e2e4ea", "#4c4f69", "#5b5e76", "#d7d9e0", "#0853e1", "#eff1f5", "#d4def0", "#1b7200", "#d7e4db", "#8b5501", "#e7e2da", "#c00532", "#e6d5dd", "#d0e0d4", "#e5ccd6", "#e5cfb0", "#dbdee4", "#b9c8e7", "#838699", "#0853e1", "#5b5e76", "#df8e1d", "#e8ebef", "#0a55e3", "#a5368b"]),
+        ("nord", ["#2e3440", "#353b47", "#3c424e", "#d8dee9", "#b3b9c4", "#484e59", "#9abbdc", "#2e3440", "#3d4553", "#a3be8c", "#40484e", "#ebcb8b", "#47494e", "#f9959d", "#433f4a", "#444d51", "#48404c", "#646059", "#424854", "#4d5868", "#808691", "#9abbdc", "#b3b9c4", "#ebcb8b", "#353b47", "#94b5d6", "#cca5c4"]),
+        ("gruvbox-material", ["#282828", "#2f2e2c", "#363431", "#d4be98", "#b5a384", "#423e39", "#7daea3", "#282828", "#373b38", "#a9b665", "#3b3c32", "#d8a657", "#403a30", "#ff7b73", "#423431", "#404134", "#493634", "#5b4d37", "#3d3a35", "#494f49", "#817662", "#7daea3", "#b5a384", "#d8a657", "#2f2e2c", "#7daea3", "#d6899e"]),
+        ("tokyo-night", ["#1a1b26", "#20212d", "#252734", "#a9b1d6", "#9198b8", "#2f3240", "#7aa2f7", "#1a1b26", "#292e41", "#9ece6a", "#2d3233", "#e0af68", "#332f33", "#f7768e", "#362a37", "#323936", "#3e2d3b", "#4e433b", "#2b2d3b", "#39425d", "#666a83", "#7aa2f7", "#9198b8", "#e0af68", "#20212d", "#7aa2f7", "#ad8ee6"]),
+    ];
+
+    #[test]
+    fn matches_the_mockup_for_every_bundled_theme() {
+        assert_eq!(EXPECTED.len(), BUNDLED.len());
+        for (name, values) in EXPECTED {
+            let tokens = tokens_of(name);
+            for (token, value) in Token::ALL.into_iter().zip(values) {
+                assert_eq!(
+                    tokens.get(token).to_string(),
+                    value,
+                    "{name} --{}",
+                    token.name()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn moves_only_the_colours_that_fail() {
+        let nord = tokens_of("nord");
+        assert_eq!(nord.get(T::Bad).to_string(), "#f9959d");
+        assert_eq!(nord.get(T::Accent).to_string(), "#9abbdc");
+        assert_eq!(nord.get(T::CalloutInfo).to_string(), "#94b5d6");
+        assert_eq!(nord.get(T::CalloutExample).to_string(), "#cca5c4");
+        assert_eq!(
+            tokens_of("catppuccin-latte").get(T::Warn).to_string(),
+            "#8b5501"
+        );
+        let moved = |name: &str| {
+            let palette = parse(bundled(name).palette).unwrap();
+            let tokens = generate(&palette).unwrap();
+            SOURCES
+                .iter()
+                .filter(|(token, key)| tokens.get(*token) != palette.get(key).unwrap())
+                .count()
+        };
+        assert_eq!(moved("catppuccin"), 0);
+        assert_eq!(moved("tokyo-night"), 0);
+        assert_eq!(moved("nord"), 4);
+        assert_eq!(moved("catppuccin-latte"), 6);
+        assert_eq!(moved("gruvbox-material"), 2);
+    }
+
+    #[test]
+    fn derives_muted_from_foreground_and_background() {
+        for (name, expected) in [
+            ("catppuccin", 72),
+            ("catppuccin-latte", 91),
+            ("nord", 78),
+            ("gruvbox-material", 82),
+            ("tokyo-night", 83),
+        ] {
+            let palette = parse(bundled(name).palette).unwrap();
+            let tokens = generate(&palette).unwrap();
+            let (bg, fg) = (
+                palette.get("background").unwrap(),
+                palette.get("foreground").unwrap(),
+            );
+            let share = (0..=100u8)
+                .find(|t| mix(bg, fg, f64::from(*t) / 100.0) == tokens.get(T::Muted))
+                .unwrap();
+            assert_eq!(share, expected, "{name}");
+            assert_ne!(Some(tokens.get(T::Muted)), palette.get("muted"), "{name}");
+        }
+    }
+
+    #[test]
+    fn every_pair_passes_in_joedocs_own_colours_and_every_bundled_theme() {
+        let (light, dark) = joedocs();
+        let mut themes = vec![
+            ("joedocs light".to_owned(), light),
+            ("joedocs dark".to_owned(), dark),
+        ];
+        themes.extend(
+            BUNDLED
+                .iter()
+                .map(|b| (b.name.to_owned(), tokens_of(b.name))),
+        );
+        assert_eq!(themes.len(), 7);
+        for (name, tokens) in &themes {
+            for (number, pair) in PAIRS.iter().enumerate() {
+                let ratio = tokens.contrast(pair);
+                assert!(
+                    ratio >= pair.needs,
+                    "{name}: pair {}, --{} on {} ({}), is {ratio:.2}:1",
+                    number + 1,
+                    pair.text.name(),
+                    pair.ground,
+                    pair.used
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn status_colours_stay_apart_in_every_bundled_theme() {
+        // JD-105 D-16: CIEDE2000 of 15 or more between each two.
+        for bundled in &BUNDLED {
+            let tokens = tokens_of(bundled.name);
+            let status = [T::Ok, T::Warn, T::Bad];
+            for (i, first) in status.iter().enumerate() {
+                for second in &status[i + 1..] {
+                    let distance = delta_e_2000(lab(tokens.get(*first)), lab(tokens.get(*second)));
+                    assert!(
+                        distance >= 15.0,
+                        "{}: --{} and --{} are {distance:.1} apart",
+                        bundled.name,
+                        first.name(),
+                        second.name()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_a_palette_whose_own_text_fails() {
+        // #808080 on #1a1a1a is 4.41:1.
+        let text = "color-scheme: dark;\n--oc-background: #1a1a1a;\n--oc-foreground: #808080;\n\
+                    --oc-accent: #8888ff;\n--oc-red: #ff8888;\n--oc-green: #88ff88;\n\
+                    --oc-yellow: #ffff88;\n--oc-blue: #8888ff;\n--oc-purple: #ff88ff;\n";
+        let refused = generate(&parse(text).unwrap()).unwrap_err();
+        assert_eq!(refused.number, 1);
+        assert_eq!(
+            refused.to_string(),
+            "pair 1, --text on --bg, cannot reach 4.5:1 (it is 4.41:1)"
+        );
+    }
+
+    #[test]
+    fn refuses_a_palette_no_step_can_mend() {
+        // White on #767676 is 4.54:1, but the cards are lighter than the
+        // page, and the text cannot move.
+        let text = "color-scheme: dark;\n--oc-background: #767676;\n--oc-foreground: #ffffff;\n\
+                    --oc-accent: #8888ff;\n--oc-red: #ff8888;\n--oc-green: #88ff88;\n\
+                    --oc-yellow: #ffff88;\n--oc-blue: #8888ff;\n--oc-purple: #ff88ff;\n";
+        let refused = generate(&parse(text).unwrap()).unwrap_err();
+        assert_eq!(refused.number, 2, "{refused}");
+        assert!(refused.contrast < refused.needs);
+        assert!(
+            refused
+                .to_string()
+                .starts_with("pair 2, --text on --surface, cannot reach 4.5:1")
+        );
+    }
+
+    #[test]
+    fn is_deterministic_and_complete() {
+        for bundled in &BUNDLED {
+            assert_eq!(tokens_of(bundled.name), tokens_of(bundled.name));
+        }
+        assert_eq!(Token::ALL.len(), 27);
+        for (i, token) in Token::ALL.iter().enumerate() {
+            assert_eq!(token.index(), i);
+        }
+    }
+}

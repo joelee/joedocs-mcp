@@ -4,6 +4,9 @@
 
 /* --- Tokens ---------------------------------------------------------- */
 
+/* Every text colour and what it sits on is a pair in PAIRS
+   (src/web/themes/generate.rs), held to 4.5:1 by its tests in these
+   colours and every bundled theme: a new colour use adds its pair. */
 :root {
   color-scheme: light dark;
 
