@@ -94,7 +94,7 @@ web_text_width = 100
 web_theme_light = "joedocs"
 web_theme_dark = "joedocs"
 # A directory of theme palettes, each <name>.css in the format
-# `omarchy-theme-css` prints, read when the server starts. Empty means the
+# docs/theme.md describes, read when the server starts. Empty means the
 # "themes" directory beside this config file. A bad file stops the server;
 # `joedocs check` reports it first.
 web_themes_dir = ""

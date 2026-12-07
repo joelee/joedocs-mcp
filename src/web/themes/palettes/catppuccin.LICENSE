@@ -1,6 +1,6 @@
 catppuccin.css: the "catppuccin" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/catppuccin/colors.toml), as
-`omarchy-theme-css catppuccin` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/catppuccin/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Catppuccin Mocha". Its colours come from Catppuccin
 (https://github.com/catppuccin/catppuccin; the colours in
 https://github.com/catppuccin/palette). Every colour JoeDocs reads from

@@ -1,6 +1,6 @@
 tokyo-night.css: the "tokyo-night" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/tokyo-night/colors.toml), as
-`omarchy-theme-css tokyo-night` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/tokyo-night/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Tokyo Night". Its colours come from Tokyo Night, by Enkia
 (https://github.com/tokyo-night/tokyo-night-vscode-theme). Seven of the
 eight colours JoeDocs reads from it are Tokyo Night's; its purple,

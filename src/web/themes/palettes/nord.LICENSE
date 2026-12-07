@@ -1,6 +1,6 @@
 nord.css: the "nord" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/nord/colors.toml), as
-`omarchy-theme-css nord` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/nord/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Nord". Its colours come from Nord, by Sven Greb (https://github.com/nordtheme/nord). Every colour
 JoeDocs reads from it is a Nord colour (nord0 to nord15).
 

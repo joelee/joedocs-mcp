@@ -1,6 +1,6 @@
 white.css: the "white" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/white/colors.toml), as
-`omarchy-theme-css white` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/white/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "White". Its colours are Omarchy's own: a greyscale
 palette added to Omarchy in commit 94d668bcc, naming no other project.
 

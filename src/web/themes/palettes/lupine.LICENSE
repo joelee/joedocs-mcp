@@ -1,6 +1,6 @@
 lupine.css: the "lupine" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/lupine/colors.toml), as
-`omarchy-theme-css lupine` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/lupine/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Lupine". Its colours are Omarchy's own: it is a
 palette-only theme, added to Omarchy in commit 1008776dd, naming no other
 project.

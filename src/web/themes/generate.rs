@@ -272,6 +272,14 @@ impl Tokens {
     }
 
     /// The colour a pair's text sits on.
+    ///
+    /// A callout's background is the tint `mix` gives, rounded to whole sRGB
+    /// steps, because that is what browsers paint for the `color-mix` in the
+    /// stylesheet, and contrast is a property of the colours seen. The
+    /// maintainer accepted this as an exception to measuring at full
+    /// precision (JD-106 MED-01): Catppuccin Latte's example callout title
+    /// is 4.4854:1 on the unrounded tint and 4.5032:1 on the painted one,
+    /// (227, 221, 231), as read from Chrome and Firefox screenshots.
     pub(crate) fn ground(&self, ground: Ground) -> Rgb {
         match ground {
             Ground::On(token) => self.get(token),

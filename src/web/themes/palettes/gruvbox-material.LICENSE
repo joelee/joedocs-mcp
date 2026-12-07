@@ -1,6 +1,6 @@
 gruvbox-material.css: the "gruvbox" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/gruvbox/colors.toml), as
-`omarchy-theme-css gruvbox` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/gruvbox/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Gruvbox Material". Its colours come from Gruvbox Material, by sainnhe (https://github.com/sainnhe/gruvbox-material),
 not the original gruvbox: its main colours are Gruvbox Material's
 (JoeDocs JD-104, R2-LOW-03). Omarchy calls the theme "gruvbox"; JoeDocs

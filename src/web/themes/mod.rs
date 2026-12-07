@@ -2,7 +2,7 @@
 //! each, read as data, from which the server generates its colour tokens.
 //!
 //! - `colour`: the colour arithmetic (contrast, mixing, OKLCH lightness).
-//! - `palette`: the reader for the format `omarchy-theme-css` prints.
+//! - `palette`: the reader for the palette format.
 //! - `generate`: the tokens from a palette, and the pair list.
 //! - [`Catalogue`]: every theme the server offers: the built-in pair
 //!   (`joedocs`), the bundled palettes, and the themes directory's
@@ -20,8 +20,8 @@ use crate::fs::FileSystem;
 use generate::{Token, Tokens, generate};
 use palette::{MAX_BYTES, Mode, parse};
 
-/// A palette compiled into the binary (JD-105 REQ-04): the output of
-/// `omarchy-theme-css` in `palettes/<name>.css`, unchanged, with the notice
+/// A palette compiled into the binary (JD-105 REQ-04): an Omarchy theme's
+/// `colors.toml` colours, unchanged, in `palettes/<name>.css`, with the notice
 /// of the project its colours come from in `palettes/<name>.LICENSE`.
 #[derive(Debug)]
 pub(crate) struct Bundled {

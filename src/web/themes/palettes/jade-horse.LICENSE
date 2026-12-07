@@ -1,6 +1,6 @@
 jade-horse.css: the "jade-horse" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/jade-horse/colors.toml), as
-`omarchy-theme-css jade-horse` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/jade-horse/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Jade Horse". Its colours are Omarchy's own: it is a
 palette-only theme, added in basecamp/omarchy#16594, naming no other
 project.

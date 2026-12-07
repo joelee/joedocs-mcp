@@ -32,7 +32,7 @@ Ten palettes are built in, five light and five dark. Each is the palette [Omarch
 
 ## 3. Contrast
 
-JoeDocs makes about 27 colours from a palette's eight: page and card backgrounds, borders, text, muted text, the accent, the ok, warning and bad colours with their soft backgrounds, diff lines, highlights, pills, icons and callouts. Every text colour, in every theme, reaches **4.5:1** contrast against what it sits on, and a pill's edge reaches 3:1.
+JoeDocs makes about 27 colours from a palette's eight: page and card backgrounds, borders, text, muted text, the accent, the ok, warning and bad colours with their soft backgrounds, diff lines, highlights, pills, icons and callouts. Every text colour, in every theme, reaches **4.5:1** contrast against what it sits on, and a pill's edge reaches 3:1. Contrast is measured on the colours as the browser paints them, in whole sRGB steps: a callout's tinted background, a mix of two colours, is rounded to whole steps as Chrome and Firefox round it.
 
 - A palette's own colours are used as they are wherever they pass.
 - One that would not pass, such as Nord's red on its cards, is made lighter in a dark theme, or darker in a light one, 1% at a time in OKLCH lightness, until it does. Its hue stays the same.
@@ -161,7 +161,7 @@ Your own Omarchy themes are in `~/.config/omarchy/themes/<theme>/`. An older the
 ### Installing it
 
 1. Copy the file into the themes directory on the server, readable by the account the service runs as.
-2. Run `joedocs check`. It reads the directory as the server will, and reports any fault under "Theme problems (the server does not start)", exiting 1. Run on another machine, `joedocs check` asks the server, which reads its directory again.
+2. Run `joedocs check`. It reads the directory as the server will, and reports any fault under "Theme problems (the server does not start)", exiting 1. Run it on the server, with the service's config file and environment, so it also reads any key or directory path you have changed. Run on another machine, `joedocs check` asks the running server, which reads its directory again but under the settings it started with, so it does not see a key changed since then.
 3. Restart the server (`systemctl restart joedocs`, `brew services restart joedocs`, or `docker restart joedocs`).
 4. The theme is in the Appearance tab's select for its mode, and its name can go in `admin.web_theme_light` or `admin.web_theme_dark`.
 
@@ -201,7 +201,7 @@ Every fault stops `serve`, so the server never starts with half its themes. `joe
 
 A bundled palette ships in the binary, so it needs a licence that allows it and a change to the source. Open an issue to suggest it first. The change has these parts ([developer guide](developer-guide.md) for the workflow):
 
-1. **The palette:** `src/web/themes/palettes/<name>.css`, in the format above (the bundled ones are as `omarchy-theme-css <name>` prints them from Omarchy).
+1. **The palette:** `src/web/themes/palettes/<name>.css`, in the format above (the bundled ones hold an Omarchy theme's `colors.toml` colours, unchanged).
 2. **Its notice:** `<name>.LICENSE` beside it, saying where the palette comes from, what JoeDocs shows it as and the project its colours come from, followed by each licence in full (the upstream project's, then Omarchy's for a palette taken from Omarchy).
 3. **The list:** an entry in `BUNDLED` (`src/web/themes/mod.rs`), with its name and title, in alphabetical order. Names are stable once shipped.
 4. **The tests,** in `src/web/themes/generate.rs`:

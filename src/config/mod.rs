@@ -329,7 +329,7 @@ pub struct AdminConfig {
     /// (0.6.6), as `web_theme_light`.
     pub web_theme_dark: String,
     /// A directory of theme palettes (0.6.6), each a `<name>.css` file in
-    /// the format `omarchy-theme-css` prints, read when the server starts.
+    /// the format `docs/theme.md` describes, read when the server starts.
     /// Empty means the `themes` directory beside the selected config file,
     /// and none without a config file.
     pub web_themes_dir: PathBuf,

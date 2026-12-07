@@ -1,4 +1,4 @@
-//! Reads a palette in the format `omarchy-theme-css <name>` prints: a CSS
+//! Reads a palette (the format `docs/theme.md` § 5 describes): a CSS
 //! rule whose lines are `color-scheme: light;` (or `dark`) and custom
 //! properties `--oc-<key>: #rrggbb;`.
 //!

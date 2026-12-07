@@ -1,6 +1,6 @@
 flexoki-light.css: the "flexoki-light" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/flexoki-light/colors.toml), as
-`omarchy-theme-css flexoki-light` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/flexoki-light/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Flexoki Light". Its colours come from Flexoki, by Steph Ango
 (https://github.com/kepano/flexoki). Every colour JoeDocs reads from it
 is a Flexoki colour (paper, black, and the 400 and 600 shades).

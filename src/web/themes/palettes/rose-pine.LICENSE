@@ -1,6 +1,6 @@
 rose-pine.css: the "rose-pine" palette of Omarchy
-(https://github.com/basecamp/omarchy, themes/rose-pine/colors.toml), as
-`omarchy-theme-css rose-pine` prints it, unchanged. JoeDocs shows it as
+(https://github.com/basecamp/omarchy, themes/rose-pine/colors.toml), its colours
+unchanged, in JoeDocs' palette format. JoeDocs shows it as
 "Rosé Pine Dawn". Its colours come from Rosé Pine Dawn
 (https://github.com/rose-pine/rose-pine-theme; the colours in
 https://github.com/rose-pine/palette). Every colour JoeDocs reads from it
