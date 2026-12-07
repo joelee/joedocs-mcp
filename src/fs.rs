@@ -3,7 +3,7 @@
 //! unit-testable.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 /// The filesystem operations config resolution needs.
@@ -24,6 +24,15 @@ pub trait FileSystem {
     ///
     /// Returns any I/O or encoding error from the underlying store.
     fn read_to_string(&self, path: &Path) -> io::Result<String>;
+
+    /// Reads `path` as UTF-8 when it holds at most `limit` bytes, reading
+    /// no more than `limit + 1` of them.
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::FileTooLarge`] when it holds more than `limit`
+    /// bytes, or any I/O or encoding error from the underlying store.
+    fn read_to_string_limited(&self, path: &Path, limit: usize) -> io::Result<String>;
 
     /// Returns `true` when `path` is a directory (after following
     /// symlinks). `false` by default.
@@ -74,6 +83,10 @@ impl FileSystem for RealFs {
         std::fs::read_to_string(path)
     }
 
+    fn read_to_string_limited(&self, path: &Path, limit: usize) -> io::Result<String> {
+        read_limited(std::fs::File::open(path)?, limit)
+    }
+
     fn is_dir(&self, path: &Path) -> bool {
         path.is_dir()
     }
@@ -96,6 +109,25 @@ impl FileSystem for RealFs {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
     }
+}
+
+/// Reads `reader` as UTF-8 when it holds at most `limit` bytes, taking no
+/// more than `limit + 1` of them from it.
+fn read_limited(reader: impl io::Read, limit: usize) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    let most = u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1);
+    reader.take(most).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(too_large(limit));
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn too_large(limit: usize) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::FileTooLarge,
+        format!("larger than {limit} bytes"),
+    )
 }
 
 /// In-memory filesystem for tests.
@@ -152,6 +184,14 @@ impl FileSystem for MemFs {
             .get(path)
             .cloned()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
+    }
+
+    fn read_to_string_limited(&self, path: &Path, limit: usize) -> io::Result<String> {
+        let text = self.read_to_string(path)?;
+        if text.len() > limit {
+            return Err(too_large(limit));
+        }
+        Ok(text)
     }
 
     fn is_dir(&self, path: &Path) -> bool {
@@ -288,6 +328,61 @@ mod tests {
         fn read_to_string(&self, _: &Path) -> io::Result<String> {
             Err(io::ErrorKind::NotFound.into())
         }
+        fn read_to_string_limited(&self, _: &Path, _: usize) -> io::Result<String> {
+            Err(io::ErrorKind::NotFound.into())
+        }
+    }
+
+    /// A reader that never ends, counting what is taken from it.
+    struct Endless<'a>(&'a std::cell::Cell<usize>);
+
+    impl io::Read for Endless<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            buf.fill(b' ');
+            self.0.set(self.0.get() + buf.len());
+            Ok(buf.len())
+        }
+    }
+
+    #[test]
+    fn a_limited_read_takes_at_most_one_byte_past_the_limit() {
+        let taken = std::cell::Cell::new(0);
+        let error = read_limited(Endless(&taken), 65_536).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        assert_eq!(error.to_string(), "larger than 65536 bytes");
+        assert_eq!(taken.get(), 65_537);
+        assert_eq!(read_limited(&b"abc"[..], 3).unwrap(), "abc");
+        let bad = read_limited(&[0xff_u8][..], 3).unwrap_err();
+        assert_eq!(bad.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn real_fs_reads_a_file_only_to_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.css");
+        std::fs::write(&path, vec![b' '; 70_000]).unwrap();
+        let error = RealFs.read_to_string_limited(&path, 65_536).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+        std::fs::write(&path, vec![b' '; 65_536]).unwrap();
+        assert_eq!(
+            RealFs.read_to_string_limited(&path, 65_536).unwrap().len(),
+            65_536
+        );
+        let missing = RealFs.read_to_string_limited(&dir.path().join("none"), 1);
+        assert_eq!(missing.unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn mem_fs_reads_a_file_only_to_the_limit() {
+        let fs = MemFs::new().with("/a.css", "12345");
+        assert_eq!(
+            fs.read_to_string_limited(Path::new("/a.css"), 5).unwrap(),
+            "12345"
+        );
+        let error = fs
+            .read_to_string_limited(Path::new("/a.css"), 4)
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
     }
 
     #[test]

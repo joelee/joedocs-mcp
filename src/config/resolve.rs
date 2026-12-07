@@ -546,6 +546,9 @@ mod tests {
                     "denied",
                 ))
             }
+            fn read_to_string_limited(&self, path: &Path, _: usize) -> std::io::Result<String> {
+                self.read_to_string(path)
+            }
         }
         let err = resolve(&app(), None, &[], &MapEnv::new(), &ListedButUnreadable).unwrap_err();
         assert!(matches!(err, ConfigError::Read { .. }), "{err}");

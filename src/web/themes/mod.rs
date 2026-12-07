@@ -422,8 +422,11 @@ fn read_theme(name: &str, path: &Path, len: u64, fs: &dyn FileSystem) -> Result<
         return Err(format!("larger than {MAX_BYTES} bytes"));
     }
     let text = fs
-        .read_to_string(path)
-        .map_err(|error| format!("cannot be read: {error}"))?;
+        .read_to_string_limited(path, MAX_BYTES)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::FileTooLarge => format!("larger than {MAX_BYTES} bytes"),
+            _ => format!("cannot be read: {error}"),
+        })?;
     let palette = parse(&text).map_err(|error| error.to_string())?;
     let tokens = generate(&palette).map_err(|refused| format!("refused: {refused}"))?;
     Ok(Theme {
@@ -597,6 +600,49 @@ mod tests {
             .unwrap()
             .from_directory(),
             ["fine"]
+        );
+    }
+
+    /// A store whose listing says every file is 10 bytes, as one that
+    /// grew after it was listed would, and whose unbounded read fails.
+    struct GrewAfterListing(MemFs);
+
+    impl FileSystem for GrewAfterListing {
+        fn is_file(&self, path: &Path) -> bool {
+            self.0.is_file(path)
+        }
+        fn read_to_string(&self, _: &Path) -> std::io::Result<String> {
+            Err(std::io::Error::other("an unbounded read"))
+        }
+        fn read_to_string_limited(&self, path: &Path, limit: usize) -> std::io::Result<String> {
+            self.0.read_to_string_limited(path, limit)
+        }
+        fn is_dir(&self, path: &Path) -> bool {
+            self.0.is_dir(path)
+        }
+        fn read_dir(&self, path: &Path) -> std::io::Result<Vec<crate::fs::DirEntry>> {
+            let mut entries = self.0.read_dir(path)?;
+            for entry in &mut entries {
+                entry.len = 10;
+            }
+            Ok(entries)
+        }
+    }
+
+    #[test]
+    fn a_file_larger_than_its_listing_is_read_only_to_the_limit() {
+        let big = format!("{}{}", nord(), " ".repeat(MAX_BYTES));
+        let fs = GrewAfterListing(
+            MemFs::new()
+                .with_dir(DIR)
+                .with(format!("{DIR}/big.css"), big),
+        );
+        let problems = Catalogue::load(&settings(), Some(Path::new(CONFIG)), &fs)
+            .unwrap_err()
+            .0;
+        assert_eq!(
+            problems,
+            [format!("{DIR}/big.css: larger than 65536 bytes")]
         );
     }
 
