@@ -88,7 +88,8 @@ board_preview_ms = 2000
 web_text_width = 100
 # The web interface's light and dark themes for anyone who has not chosen
 # their own on the Account page (0.6.6): "joedocs", a bundled theme
-# ("catppuccin-latte" is light; "catppuccin", "gruvbox-material", "nord" and
+# ("catppuccin-latte", "flexoki-light", "lupine", "rose-pine" and "white" are
+# light; "catppuccin", "gruvbox-material", "jade-horse", "nord" and
 # "tokyo-night" are dark), or a theme from the themes directory.
 web_theme_light = "joedocs"
 web_theme_dark = "joedocs"

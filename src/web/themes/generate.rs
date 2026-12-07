@@ -504,15 +504,22 @@ pub(crate) mod tests {
         generate(&parse(bundled(name).palette).unwrap()).unwrap()
     }
 
-    /// Every token of every bundled theme, as the JD-104 mockup's
-    /// generator gave them (variant `lch`), in the order of [`Token::ALL`].
+    /// Every token of every bundled theme, in the order of [`Token::ALL`]:
+    /// the first five as the JD-104 mockup's generator gave them (variant
+    /// `lch`), the rest as this generator gave them when they were bundled
+    /// (JD-105 amendment 01, recorded in its work log).
     #[rustfmt::skip]
-    const EXPECTED: [(&str, [&str; 27]); 5] = [
+    const EXPECTED: [(&str, [&str; 27]); 10] = [
         ("catppuccin", ["#1e1e2e", "#252536", "#2c2d3e", "#cdd6f4", "#9ca2bd", "#383a4c", "#89b4fa", "#1e1e2e", "#2f334a", "#a6e3a1", "#323841", "#f9e2af", "#3a3842", "#f38ba8", "#3a2f41", "#374045", "#423346", "#625c59", "#333446", "#424b66", "#6b6f85", "#89b4fa", "#9ca2bd", "#f9e2af", "#252536", "#89b4fa", "#f5c2e7"]),
         ("catppuccin-latte", ["#eff1f5", "#e8ebef", "#e2e4ea", "#4c4f69", "#5b5e76", "#d7d9e0", "#0853e1", "#eff1f5", "#d4def0", "#1b7200", "#d7e4db", "#8b5501", "#e7e2da", "#c00532", "#e6d5dd", "#d0e0d4", "#e5ccd6", "#e5cfb0", "#dbdee4", "#b9c8e7", "#838699", "#0853e1", "#5b5e76", "#df8e1d", "#e8ebef", "#0a55e3", "#a5368b"]),
         ("nord", ["#2e3440", "#353b47", "#3c424e", "#d8dee9", "#b3b9c4", "#484e59", "#9abbdc", "#2e3440", "#3d4553", "#a3be8c", "#40484e", "#ebcb8b", "#47494e", "#f9959d", "#433f4a", "#444d51", "#48404c", "#646059", "#424854", "#4d5868", "#808691", "#9abbdc", "#b3b9c4", "#ebcb8b", "#353b47", "#94b5d6", "#cca5c4"]),
         ("gruvbox-material", ["#282828", "#2f2e2c", "#363431", "#d4be98", "#b5a384", "#423e39", "#7daea3", "#282828", "#373b38", "#a9b665", "#3b3c32", "#d8a657", "#403a30", "#ff7b73", "#423431", "#404134", "#493634", "#5b4d37", "#3d3a35", "#494f49", "#817662", "#7daea3", "#b5a384", "#d8a657", "#2f2e2c", "#7daea3", "#d6899e"]),
         ("tokyo-night", ["#1a1b26", "#20212d", "#252734", "#a9b1d6", "#9198b8", "#2f3240", "#7aa2f7", "#1a1b26", "#292e41", "#9ece6a", "#2d3233", "#e0af68", "#332f33", "#f7768e", "#362a37", "#323936", "#3e2d3b", "#4e433b", "#2b2d3b", "#39425d", "#666a83", "#7aa2f7", "#9198b8", "#e0af68", "#20212d", "#7aa2f7", "#ad8ee6"]),
+        ("flexoki-light", ["#fffcf0", "#f5f3e7", "#ece9de", "#100f0f", "#666460", "#dbd8ce", "#205ea6", "#fffcf0", "#e0e4e0", "#5e6e00", "#eaead6", "#806309", "#f1ebd2", "#b8352c", "#f1e2d6", "#e6e7cf", "#f0dcd0", "#eadba8", "#e2e0d5", "#bfc9cd", "#8c8a84", "#205ea6", "#666460", "#d0a215", "#f5f3e7", "#205ea6", "#ac3d79"]),
+        ("jade-horse", ["#142620", "#1c2e28", "#243630", "#dfede5", "#98a7a0", "#32443e", "#8bcbb1", "#142620", "#273e36", "#8bcbb1", "#273e36", "#c5cc91", "#2d3e32", "#d98e92", "#2f3832", "#2c443b", "#363b37", "#4f5d48", "#2c3e38", "#3d574e", "#677871", "#8bcbb1", "#98a7a0", "#c5cc91", "#1c2e28", "#96b7d0", "#b7a1c8"]),
+        ("lupine", ["#fafafa", "#f1f1f1", "#e9e9e9", "#212121", "#626262", "#d9d9d9", "#2857de", "#fafafa", "#dee3f0", "#4a2fd0", "#e0deee", "#0363c6", "#d9e4ef", "#b100ad", "#edd9ec", "#dad6ec", "#ebcfeb", "#a9caeb", "#e0e0e0", "#c1cae2", "#8b8b8b", "#2857de", "#626262", "#026fde", "#f1f1f1", "#2b5be1", "#8343cf"]),
+        ("rose-pine", ["#faf4ed", "#f3eee8", "#ede7e4", "#575279", "#645f82", "#e2dcdc", "#2f6e79", "#faf4ed", "#e3e5e1", "#286983", "#dfe1de", "#8f5a04", "#f2e6d6", "#9b4c64", "#ede0dd", "#d7dbda", "#eadbd9", "#f0d6b2", "#e6e1df", "#ccd3d3", "#8b869e", "#2f6e79", "#645f82", "#ea9d34", "#f3eee8", "#2f6e79", "#715c89"]),
+        ("white", ["#ffffff", "#f5f5f5", "#ebebeb", "#000000", "#636363", "#d9d9d9", "#636363", "#ffffff", "#e8e8e8", "#3a3a3a", "#e2e2e2", "#4a4a4a", "#e4e4e4", "#2a2a2a", "#e1e1e1", "#dbdbdb", "#d9d9d9", "#c2c2c2", "#e0e0e0", "#cbcbcb", "#8c8c8c", "#636363", "#636363", "#4a4a4a", "#f5f5f5", "#1a1a1a", "#2e2e2e"]),
     ];
 
     #[test]
@@ -592,7 +599,7 @@ pub(crate) mod tests {
                 .iter()
                 .map(|b| (b.name.to_owned(), tokens_of(b.name))),
         );
-        assert_eq!(themes.len(), 7);
+        assert_eq!(themes.len(), 12);
         for (name, tokens) in &themes {
             for (number, pair) in PAIRS.iter().enumerate() {
                 let ratio = tokens.contrast(pair);
@@ -608,18 +615,55 @@ pub(crate) mod tests {
         }
     }
 
+    /// A bundled theme whose status colours may be closer than the floor:
+    /// the pairs it covers, its own lower bound, and why.
+    struct Closer {
+        name: &'static str,
+        pairs: &'static [(T, T)],
+        floor: f64,
+        why: &'static str,
+    }
+
+    /// The exceptions to the floor (JD-105 amendment 01, A01-D-01 and
+    /// A01-D-02, the maintainer's). A pair not listed is held to 15.
+    const CLOSER: [Closer; 2] = [
+        Closer {
+            name: "white",
+            pairs: &[(T::Ok, T::Warn), (T::Ok, T::Bad), (T::Warn, T::Bad)],
+            floor: 5.0,
+            why: "greyscale by design",
+        },
+        Closer {
+            name: "flexoki-light",
+            pairs: &[(T::Ok, T::Warn)],
+            floor: 14.6,
+            why: "Flexoki's green and yellow, darkened for contrast, are 14.7 apart",
+        },
+    ];
+
     #[test]
     fn status_colours_stay_apart_in_every_bundled_theme() {
         // JD-105 D-16: CIEDE2000 of 15 or more between each two.
+        for closer in &CLOSER {
+            assert!(
+                BUNDLED.iter().any(|b| b.name == closer.name),
+                "{}",
+                closer.name
+            );
+        }
         for bundled in &BUNDLED {
             let tokens = tokens_of(bundled.name);
             let status = [T::Ok, T::Warn, T::Bad];
             for (i, first) in status.iter().enumerate() {
                 for second in &status[i + 1..] {
+                    let (floor, why) = CLOSER
+                        .iter()
+                        .find(|c| c.name == bundled.name && c.pairs.contains(&(*first, *second)))
+                        .map_or((15.0, "the floor"), |c| (c.floor, c.why));
                     let distance = delta_e_2000(lab(tokens.get(*first)), lab(tokens.get(*second)));
                     assert!(
-                        distance >= 15.0,
-                        "{}: --{} and --{} are {distance:.1} apart",
+                        distance >= floor,
+                        "{}: --{} and --{} are {distance:.1} apart, under {floor} ({why})",
                         bundled.name,
                         first.name(),
                         second.name()

@@ -34,7 +34,7 @@ pub(crate) struct Bundled {
 }
 
 /// The bundled palettes. Their names are stable once shipped.
-pub(crate) const BUNDLED: [Bundled; 5] = [
+pub(crate) const BUNDLED: [Bundled; 10] = [
     Bundled {
         name: "catppuccin",
         title: "Catppuccin",
@@ -46,9 +46,24 @@ pub(crate) const BUNDLED: [Bundled; 5] = [
         palette: include_str!("palettes/catppuccin-latte.css"),
     },
     Bundled {
+        name: "flexoki-light",
+        title: "Flexoki Light",
+        palette: include_str!("palettes/flexoki-light.css"),
+    },
+    Bundled {
         name: "gruvbox-material",
         title: "Gruvbox Material",
         palette: include_str!("palettes/gruvbox-material.css"),
+    },
+    Bundled {
+        name: "jade-horse",
+        title: "Jade Horse",
+        palette: include_str!("palettes/jade-horse.css"),
+    },
+    Bundled {
+        name: "lupine",
+        title: "Lupine",
+        palette: include_str!("palettes/lupine.css"),
     },
     Bundled {
         name: "nord",
@@ -56,9 +71,19 @@ pub(crate) const BUNDLED: [Bundled; 5] = [
         palette: include_str!("palettes/nord.css"),
     },
     Bundled {
+        name: "rose-pine",
+        title: "Rosé Pine Dawn",
+        palette: include_str!("palettes/rose-pine.css"),
+    },
+    Bundled {
         name: "tokyo-night",
         title: "Tokyo Night",
         palette: include_str!("palettes/tokyo-night.css"),
+    },
+    Bundled {
+        name: "white",
+        title: "White",
+        palette: include_str!("palettes/white.css"),
     },
 ];
 
@@ -444,7 +469,14 @@ mod tests {
         let catalogue = Catalogue::load(&settings(), None, &MemFs::new()).unwrap();
         assert_eq!(
             names(&catalogue, Mode::Light),
-            ["joedocs", "catppuccin-latte"]
+            [
+                "joedocs",
+                "catppuccin-latte",
+                "flexoki-light",
+                "lupine",
+                "rose-pine",
+                "white"
+            ]
         );
         assert_eq!(
             names(&catalogue, Mode::Dark),
@@ -452,6 +484,7 @@ mod tests {
                 "joedocs",
                 "catppuccin",
                 "gruvbox-material",
+                "jade-horse",
                 "nord",
                 "tokyo-night"
             ]
@@ -577,9 +610,11 @@ mod tests {
             problems.0,
             [
                 "admin.web_theme_light: there is no light theme \"nope\"; \
-                 the light themes are joedocs, catppuccin-latte",
+                 the light themes are joedocs, catppuccin-latte, flexoki-light, lupine, \
+                 rose-pine, white",
                 "admin.web_theme_dark: \"catppuccin-latte\" is a light theme; \
-                 the dark themes are joedocs, catppuccin, gruvbox-material, nord, tokyo-night",
+                 the dark themes are joedocs, catppuccin, gruvbox-material, jade-horse, nord, \
+                 tokyo-night",
             ]
         );
         assert!(
@@ -593,6 +628,22 @@ mod tests {
         let catalogue = load(&good, &MemFs::new()).unwrap();
         assert_eq!(catalogue.default_name(Mode::Light), "catppuccin-latte");
         assert_eq!(catalogue.default_name(Mode::Dark), "tokyo-night");
+    }
+
+    #[test]
+    fn the_keys_take_the_newer_bundled_themes() {
+        // JD-105 amendment 01: White and Jade Horse as the server's default.
+        let mut set = settings();
+        set.light = "white".to_owned();
+        set.dark = "jade-horse".to_owned();
+        let catalogue = load(&set, &MemFs::new()).unwrap();
+        assert_eq!(
+            catalogue.default_slots(),
+            Slots {
+                light: "white".to_owned(),
+                dark: "jade-horse".to_owned()
+            }
+        );
     }
 
     #[test]
@@ -628,10 +679,10 @@ mod tests {
         assert!(css.contains(":root[data-light=\"catppuccin-latte\"] {\n  --l-bg: #eff1f5;\n"));
         assert!(css.contains(":root[data-dark=\"arctic\"] {\n"));
         assert!(!css.contains("joedocs\""));
-        // One block per theme with tokens: four bundled dark, one bundled
+        // One block per theme with tokens: five bundled dark, five bundled
         // light, and the directory's.
-        assert_eq!(css.matches(" {\n").count(), 6);
-        assert_eq!(css.matches(";\n").count(), 6 * 27);
+        assert_eq!(css.matches(" {\n").count(), 11);
+        assert_eq!(css.matches(";\n").count(), 11 * 27);
         assert_eq!(
             catalogue.default_slots(),
             Slots {
@@ -684,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn bundles_five_named_palettes_of_the_right_modes() {
+    fn bundles_ten_named_palettes_of_the_right_modes() {
         let mut names: Vec<_> = BUNDLED.iter().map(|b| b.name).collect();
         names.sort_unstable();
         names.dedup();
@@ -700,7 +751,14 @@ mod tests {
             );
             assert!(bundled.title.len() >= 3, "{}", bundled.name);
             let mode = parse(bundled.palette).unwrap().mode();
-            let light = bundled.name == "catppuccin-latte";
+            let light = [
+                "catppuccin-latte",
+                "flexoki-light",
+                "lupine",
+                "rose-pine",
+                "white",
+            ]
+            .contains(&bundled.name);
             assert_eq!(
                 mode,
                 if light { Mode::Light } else { Mode::Dark },

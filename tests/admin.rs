@@ -1320,7 +1320,8 @@ fn a_theme_key_naming_no_theme_of_its_mode_stops_serve() {
     let root = TempDir::new().unwrap();
     cmd(root.path()).arg("init").assert().success();
     let fault = "admin.web_theme_dark: \"catppuccin-latte\" is a light theme; \
-                 the dark themes are joedocs, catppuccin, gruvbox-material, nord, tokyo-night";
+                 the dark themes are joedocs, catppuccin, gruvbox-material, jade-horse, nord, \
+                 tokyo-night";
     cmd(root.path())
         .env("JOEDOCS__ADMIN__WEB_THEME_DARK", "catppuccin-latte")
         .arg("check")

@@ -306,19 +306,24 @@ Only `/admin/` is a stable entry point: the other page paths, the HTML and the c
 
 ### Themes
 
-A theme (0.6.6) is a palette for one mode, light or dark, from which JoeDocs makes the web interface's colours. JoeDocs' own colours are the theme `joedocs`, in both modes. Five palettes are bundled:
+A theme (0.6.6) is a palette for one mode, light or dark, from which JoeDocs makes the web interface's colours. JoeDocs' own colours are the theme `joedocs`, in both modes. Ten palettes are bundled, five light and five dark:
 
 | Name | Shown as | Mode | Colours from |
 | --- | --- | --- | --- |
 | `catppuccin` | Catppuccin | dark | Catppuccin Mocha |
 | `catppuccin-latte` | Catppuccin Latte | light | Catppuccin Latte |
+| `flexoki-light` | Flexoki Light | light | Flexoki |
 | `gruvbox-material` | Gruvbox Material | dark | Gruvbox Material (Omarchy's "gruvbox") |
+| `jade-horse` | Jade Horse | dark | Omarchy's own |
+| `lupine` | Lupine | light | Omarchy's own |
 | `nord` | Nord | dark | Nord |
+| `rose-pine` | Rosé Pine Dawn | light | Rosé Pine Dawn |
 | `tokyo-night` | Tokyo Night | dark | Tokyo Night |
+| `white` | White | light | Omarchy's own (greyscale) |
 
 Each is the palette [Omarchy](https://github.com/basecamp/omarchy) ships, as `omarchy-theme-css <name>` prints it; their licence notices are beside them in the source (`src/web/themes/palettes/<name>.LICENSE`).
 
-**Contrast.** Every text colour in every theme reaches 4.5:1 against what it sits on (3:1 for a pill's edge). A palette's colours are used as they are where they pass; one that would not, such as Nord's red, is made lighter (in a dark theme) or darker (in a light one) in OKLCH lightness, 1% at a time, until it does, keeping its hue. Muted text is a mix of the palette's foreground into its background, as close to the background as passes. A palette whose own foreground is under 4.5:1 on its background is refused.
+**Contrast.** Every text colour in every theme reaches 4.5:1 against what it sits on (3:1 for a pill's edge). A palette's colours are used as they are where they pass; one that would not, such as Nord's red, is made lighter (in a dark theme) or darker (in a light one) in OKLCH lightness, 1% at a time, until it does, keeping its hue. Muted text is a mix of the palette's foreground into its background, as close to the background as passes. A palette whose own foreground is under 4.5:1 on its background is refused. The bundled themes also keep their ok, warning and bad colours at least ΔE 15 (CIEDE2000) apart, with two exceptions: `white`, greyscale by design, and Flexoki Light's ok and warning (14.7). Status is always written in words as well.
 
 **The server's default** for each mode is `admin.web_theme_light` and `admin.web_theme_dark` (both `joedocs`). A name that is not a theme of that mode stops `serve` with an error naming the key and listing the themes of that mode.
 

@@ -770,6 +770,10 @@ async fn the_appearance_tab_lists_the_themes_of_each_mode() -> TestResult<()> {
             own("", "Server default (JoeDocs)", true),
             own("joedocs", "JoeDocs", false),
             own("catppuccin-latte", "Catppuccin Latte", false),
+            own("flexoki-light", "Flexoki Light", false),
+            own("lupine", "Lupine", false),
+            own("rose-pine", "Rosé Pine Dawn", false),
+            own("white", "White", false),
         ]
     );
     let dark = select_options(&page.body, "theme-dark");
@@ -780,6 +784,7 @@ async fn the_appearance_tab_lists_the_themes_of_each_mode() -> TestResult<()> {
             own("joedocs", "JoeDocs", false),
             own("catppuccin", "Catppuccin", false),
             own("gruvbox-material", "Gruvbox Material", false),
+            own("jade-horse", "Jade Horse", false),
             own("nord", "Nord", false),
             own("tokyo-night", "Tokyo Night", false),
         ]
