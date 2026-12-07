@@ -31,7 +31,8 @@ failed=0
 # The fakes, shared by every case. The fake gh reads $FAKE (the case's
 # directory): for each kind of call it keeps a counter, answers with the file
 # <key>.<n> (or the nearest lower n, or <key>), runs <key>.<n>.hook first when
-# there is one, and exits with <key>.exit when there is one.
+# there is one, and exits with <key>.<n>.exit, or else <key>.exit, when there
+# is one.
 bin=$work/bin
 mkdir -p "$bin"
 cat >"$bin/gh" <<'EOF'
@@ -50,6 +51,8 @@ case "$1 $2" in
             key=approve
         elif [[ $1 == api && $all =~ runs/([0-9]+)/jobs ]]; then
             key="jobs-${BASH_REMATCH[1]}"
+        elif [[ $1 == api && $all =~ runs/([0-9]+)/approvals ]]; then
+            key="approvals-${BASH_REMATCH[1]}"
         elif [[ $1 == api ]]; then
             key=pending
         else
@@ -67,6 +70,7 @@ for ((n = count; n >= 1; n--)); do
 done
 if [ -z "$answer" ] && [ -f "$FAKE/$key" ]; then answer="$FAKE/$key"; fi
 if [ -n "$answer" ]; then cat "$answer"; fi
+if [ -f "$FAKE/$key.$count.exit" ]; then exit "$(cat "$FAKE/$key.$count.exit")"; fi
 if [ -f "$FAKE/$key.exit" ]; then exit "$(cat "$FAKE/$key.exit")"; fi
 exit 0
 EOF
@@ -111,9 +115,11 @@ new_case() {
     git -C "$repo_dir" commit -q -m "Release $version"
     git -C "$repo_dir" remote add origin "$case_dir/origin.git"
     git -C "$repo_dir" push -q -u origin main
-    # The Release run, unless a case says otherwise: it succeeds at once.
+    # The Release run, unless a case says otherwise: it succeeds at once,
+    # with no approval recorded on GitHub.
     echo 900 >"$FAKE/relrun"
     echo "completed|success|1" >"$FAKE/state-900"
+    echo 0 >"$FAKE/approvals-900"
 }
 
 # Writes the fake answer $2 for the key $1.
@@ -259,6 +265,51 @@ answer pending 1234
 run_release "$tag"
 check "the Release run re-runs nothing after an approval" \
     '[ $status = 1 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "after an approval" "$case_dir/out" && tagged'
+
+# 12. The Release run: an approval made in the Actions tab (recorded on
+# GitHub, not by the script), then a job no runner picked up: no re-run, and
+# no claim that nothing was published.
+new_case release-approved-elsewhere
+answer ci "100|completed|success|1|$ci_url"
+answer state-900.1 "in_progress||1"
+answer jobs-900.1 ""
+answer state-900.2 "completed|failure|1"
+answer jobs-900.2 "true|Homebrew"
+answer approvals-900.2 1
+run_release "$tag"
+check "an approval made outside the script stops any re-run" \
+    '[ $status = 1 ] && [ "$(calls "run rerun")" = 0 ] && [ "$(calls "X POST")" = 0 ] && grep -q "after an approval" "$case_dir/out" && ! grep -q "nothing was published" "$case_dir/out"'
+
+# 13. The Release run waits for the release approval while a job beside it
+# had no runner: it stops, approving nothing, instead of waiting forever.
+new_case release-no-runner-while-waiting
+answer ci "100|completed|success|1|$ci_url"
+answer state-900 "waiting||1"
+answer jobs-900 "true|Image (build and smoke-test)"
+answer pending 1234
+run_release "$tag"
+check "a no-runner job while the run waits for the approval stops the watch" \
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "while the run waits for the \"release\" approval" "$case_dir/out" && ! grep -q "Type $version" "$case_dir/out"'
+
+# 14. The run's state cannot be read: the watch stops after 5 tries.
+new_case release-state-unreadable
+answer ci "100|completed|success|1|$ci_url"
+rm "$FAKE/state-900"
+answer state-900.exit 1
+run_release "$tag"
+check "a run state that cannot be read stops the watch after 5 tries" \
+    '[ $status = 1 ] && [ "$(calls "run view 900 -R joelee/joedocs-mcp --json")" = 5 ] && grep -q "the run'"'"'s state 5 times" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
+
+# 15. The jobs cannot be read while the run waits: no approval prompt, and
+# the watch stops after 5 tries.
+new_case release-jobs-unreadable
+answer ci "100|completed|success|1|$ci_url"
+answer state-900 "waiting||1"
+answer jobs-900.exit 1
+answer pending 1234
+run_release "$tag"
+check "jobs that cannot be read never lead to the approval prompt" \
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "the run'"'"'s jobs 5 times" "$case_dir/out"'
 
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

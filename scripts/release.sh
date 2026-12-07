@@ -8,7 +8,10 @@
 # re-runs jobs that failed only because no runner picked them up (no step
 # run, no runner), up to 3 attempts in all. Then it signs and pushes the
 # tag, watches the Release run (re-running such jobs the same way until the
-# first approval, never after), and asks for the version typed back once,
+# first approval GitHub records, made here or in the Actions tab, never
+# after; stopping when such a job leaves the run waiting for an approval, or
+# when its status cannot be read 5 times in a row), and asks for the
+# version typed back once,
 # which approves both of the run's `release` deployments (the crates.io
 # publish, then the container images). It never deletes or moves a pushed
 # tag. See docs/developer-guide.md, Releasing.
@@ -208,11 +211,12 @@ fi
 
 # The jobs of run $1 that failed, were cancelled or timed out, one per line:
 # "true|<name>" when the job ran no step and had no runner (no runner picked
-# it up, so re-running it is safe), "false|<name>" otherwise.
+# it up, so re-running it is safe), "false|<name>" otherwise. Fails when the
+# jobs cannot be read.
 unsuccessful_jobs() {
     gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" \
         --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "\((.steps | length) == 0 and (.runner_name // "") == "")|\(.name)"' \
-        2>/dev/null || true
+        2>/dev/null
 }
 # Whether every line of $1 (from unsuccessful_jobs) is a job no runner
 # picked up; false when there are none.
@@ -291,7 +295,10 @@ if [ -n "$remote_main" ]; then
             pass "CI succeeded on $remote_main"
             break
         fi
-        failed=$(unsuccessful_jobs "$ci_id")
+        if ! failed=$(unsuccessful_jobs "$ci_id"); then
+            fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\", and its jobs could not be read: $ci_url. Run \`just release $tag\` again when it passes."
+            break
+        fi
         if no_runner_only "$failed"; then
             names=$(job_names "$failed")
             if $dry; then
@@ -372,32 +379,84 @@ echo "release: watching https://github.com/$repo/actions/runs/$run_id"
 # container images, after the GitHub release). The version typed back once,
 # at the first, approves the release: the second is approved on that answer,
 # and anything past the second is left to the Actions tab. Until the first
-# approval nothing is published, so jobs no runner picked up are re-run
-# (up to 3 attempts in all) once the run has ended; after it, nothing is
-# re-run here.
+# approval, which GitHub records whoever made it (here or in the Actions
+# tab), nothing is published, so jobs no runner picked up are re-run (up to
+# 3 attempts in all) once the run has ended; after it, nothing is re-run
+# here. A job no runner picked up while the run waits for the approval
+# stops the watch: the run cannot end by itself. A status read that fails
+# 5 times in a row stops it too.
 approvals=0
 expected=1
+read_failures=0
+max_read_failures=5
+run_url="https://github.com/$repo/actions/runs/$run_id"
+# Counts a failed read of $1 (the next poll tries again), and stops after
+# $max_read_failures in a row.
+read_failed() {
+    read_failures=$((read_failures + 1))
+    if [ "$read_failures" -ge "$max_read_failures" ]; then
+        pushed "the Release run" "could not read $1 $max_read_failures times in a row; nothing more was approved or re-run here. Watch the run in the Actions tab: $run_url"
+    fi
+    nap 20
+}
+# How many `release` approvals GitHub records on the run, whoever made them.
+recorded_approvals() {
+    gh api "repos/$repo/actions/runs/$run_id/approvals" \
+        --jq '[.[] | select(.state == "approved") | select(any(.environments[]; .name == "release"))] | length' \
+        2>/dev/null
+}
+# The pending `release` deployment's environment ID, or nothing.
+pending_release() {
+    gh api "repos/$repo/actions/runs/$run_id/pending_deployments" \
+        --jq '.[] | select(.environment.name == "release") | .environment.id' 2>/dev/null
+}
 while true; do
-    IFS='|' read -r rel_status rel_conclusion rel_attempt <<<"$(gh run view "$run_id" -R "$repo" \
-        --json status,conclusion,attempt --jq '"\(.status)|\(.conclusion)|\(.attempt)"')"
+    if ! state=$(gh run view "$run_id" -R "$repo" \
+        --json status,conclusion,attempt --jq '"\(.status)|\(.conclusion)|\(.attempt)"' 2>/dev/null) ||
+        [ -z "$state" ]; then
+        read_failed "the run's state"
+        continue
+    fi
+    IFS='|' read -r rel_status rel_conclusion rel_attempt <<<"$state"
     if [ "${rel_attempt:-1}" -lt "$expected" ]; then
         # The re-run has not started yet.
         nap 20
         continue
     fi
-    failed=$(unsuccessful_jobs "$run_id")
+    if ! failed=$(unsuccessful_jobs "$run_id"); then
+        read_failed "the run's jobs"
+        continue
+    fi
+    if ! recorded=$(recorded_approvals) || ! [[ $recorded =~ ^[0-9]+$ ]]; then
+        read_failed "the run's approvals"
+        continue
+    fi
+    read_failures=0
+    # The script's own approvals count even before GitHub lists them.
+    approved=$recorded
+    [ "$approvals" -gt "$approved" ] && approved=$approvals
     if [ -n "$failed" ]; then
-        if no_runner_only "$failed" && [ "$approvals" = 0 ]; then
+        if no_runner_only "$failed" && [ "$approved" = 0 ]; then
             names=$(job_names "$failed")
             if [ "$rel_status" != completed ]; then
+                if [ "$rel_status" = waiting ]; then
+                    if ! pending=$(pending_release); then
+                        read_failed "the run's pending deployments"
+                        continue
+                    fi
+                    if [ -n "$pending" ]; then
+                        gh run view "$run_id" -R "$repo" || true
+                        pushed "the Release run" "no runner picked up $names while the run waits for the \"release\" approval, so the run cannot end by itself; nothing is published yet, and nothing was approved here. Reject the deployment (or cancel the run) in the Actions tab, re-run the failed jobs, and approve there"
+                    fi
+                fi
                 nap 20
                 continue
             fi
             if [ "$rel_attempt" -ge "$max_attempts" ]; then
-                gh run view "$run_id" -R "$repo"
+                gh run view "$run_id" -R "$repo" || true
                 pushed "the Release run" "no runner picked up $names, after $max_attempts attempts; nothing was published. Re-run the failed jobs in the Actions tab when runners are free"
             fi
-            echo "release: no runner picked up $names; re-running the failed jobs (attempt $((rel_attempt + 1)) of $max_attempts): https://github.com/$repo/actions/runs/$run_id"
+            echo "release: no runner picked up $names; re-running the failed jobs (attempt $((rel_attempt + 1)) of $max_attempts): $run_url"
             if ! gh run rerun "$run_id" -R "$repo" --failed; then
                 pushed "the re-run" "gh refused to re-run the failed jobs; run it by hand: gh run rerun $run_id -R $repo --failed"
             fi
@@ -405,7 +464,7 @@ while true; do
             nap 20
             continue
         fi
-        gh run view "$run_id" -R "$repo"
+        gh run view "$run_id" -R "$repo" || true
         if no_runner_only "$failed"; then
             pushed "the Release run" "no runner picked up $(job_names "$failed") after an approval; the script re-runs nothing once a deployment is approved"
         fi
@@ -413,34 +472,34 @@ while true; do
     fi
     case "$rel_status $rel_conclusion" in
         "completed success") break ;;
-        completed*) gh run view "$run_id" -R "$repo"; pushed "the Release run" "it ended as \"$rel_conclusion\"" ;;
+        completed*) gh run view "$run_id" -R "$repo" || true; pushed "the Release run" "it ended as \"$rel_conclusion\"" ;;
         waiting*)
-            pending=$(gh api "repos/$repo/actions/runs/$run_id/pending_deployments" \
-                --jq '.[] | select(.environment.name == "release") | .environment.id')
+            if ! pending=$(pending_release); then
+                read_failed "the run's pending deployments"
+                continue
+            fi
             if [ -z "$pending" ]; then
                 nap 15
                 continue
             fi
-            case "$approvals" in
-                0)
-                    gh run view "$run_id" -R "$repo"
-                    echo
-                    printf 'release: the run waits for the "release" environment. Type %s to approve the release: the crates.io publish now, and the container images after the GitHub release: ' "$version"
-                    read -r answer
-                    if [ "$answer" != "$version" ]; then
-                        pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
-                    fi
-                    comment="Approved with just release $tag"
-                    ;;
-                1)
-                    echo "release: the container images wait for the \"release\" environment; approving them on the version you typed"
-                    comment="Approved with just release $tag (the version typed back at the first approval)"
-                    ;;
-                *)
-                    gh run view "$run_id" -R "$repo"
-                    pushed "the approval" "the run asks the \"release\" environment a third time, which it should not; approve or reject it in the Actions tab"
-                    ;;
-            esac
+            if [ "$approved" -ge 2 ]; then
+                gh run view "$run_id" -R "$repo" || true
+                pushed "the approval" "the run asks the \"release\" environment a third time, which it should not; approve or reject it in the Actions tab"
+            elif [ "$approvals" = 0 ]; then
+                # The version is typed here once, even when the first
+                # approval was made in the Actions tab.
+                gh run view "$run_id" -R "$repo" || true
+                echo
+                printf 'release: the run waits for the "release" environment. Type %s to approve the release: the crates.io publish now, and the container images after the GitHub release: ' "$version"
+                read -r answer
+                if [ "$answer" != "$version" ]; then
+                    pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
+                fi
+                comment="Approved with just release $tag"
+            else
+                echo "release: the container images wait for the \"release\" environment; approving them on the version you typed"
+                comment="Approved with just release $tag (the version typed back at the first approval)"
+            fi
             gh api -X POST "repos/$repo/actions/runs/$run_id/pending_deployments" \
                 -F "environment_ids[]=$pending" -f state=approved \
                 -f comment="$comment" >/dev/null
