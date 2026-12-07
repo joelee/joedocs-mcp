@@ -162,6 +162,8 @@ answer ci.3 "100|completed|success|1|$ci_url"
 run_release "$tag"
 check "CI in progress, then success: waits, then tags" \
     '[ $status = 0 ] && grep -q "waiting for CI on origin/main" "$case_dir/out" && tagged && grep -q "the Release run succeeded" "$case_dir/out"'
+check "the pushed tag is on the commit CI checked" \
+    '[ "$(git -C "$case_dir/origin.git" rev-parse "$tag^{commit}")" = "$(git -C "$case_dir/origin.git" rev-parse main)" ]'
 
 # 2. CI in progress, then a failure of a job that ran: stops, no tag.
 new_case progress-then-failure
@@ -310,6 +312,27 @@ answer pending 1234
 run_release "$tag"
 check "jobs that cannot be read never lead to the approval prompt" \
     '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "the run'"'"'s jobs 5 times" "$case_dir/out"'
+
+# 16. The local checkout moves while CI runs (origin/main does not): stops
+# before tagging.
+new_case local-head-moves
+cat >"$FAKE/ci.1.hook" <<HOOK
+#!/usr/bin/env bash
+git -C "$repo_dir" commit -q --allow-empty -m "local work"
+HOOK
+chmod +x "$FAKE/ci.1.hook"
+answer ci.1 "100|in_progress||1|$ci_url"
+answer ci.2 "100|completed|success|1|$ci_url"
+run_release "$tag"
+check "a local checkout that moves while waiting stops before the tag" \
+    '[ $status = 1 ] && grep -q "the checkout moved" "$case_dir/out" && ! tagged && [ -z "$(git -C "$repo_dir" tag -l "$tag")" ]'
+
+# 17. A dry run names the checked commit in the tag command.
+new_case dry-run-tag-commit
+answer ci "100|completed|success|1|$ci_url"
+run_release "$tag" --dry-run
+check "a dry run tags the checked commit by its hash" \
+    '[ $status = 0 ] && grep -q "would run: git tag -s $tag $(git -C "$repo_dir" rev-parse HEAD) -m" "$case_dir/out"'
 
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

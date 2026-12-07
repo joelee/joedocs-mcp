@@ -323,11 +323,17 @@ if [ -n "$remote_main" ]; then
         fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\": $ci_url. Fix it on main, then run \`just release $tag\` again."
         break
     done
-    # The tag goes on the commit CI checked: stop if main moved meanwhile.
+    # The tag goes on the commit CI checked: stop if main moved meanwhile,
+    # on origin or in this checkout (the wait can be long).
     if ! $dry && [ "$ci_conclusion" = success ]; then
         now_main=$(git ls-remote origin refs/heads/main | cut -f1)
         if [ "$now_main" != "$remote_main" ]; then
             fail "origin/main" "main moved to ${now_main:0:7} while waiting for CI on $short; run \`just release $tag\` again"
+        fi
+        now_branch=$(git branch --show-current)
+        now_head=$(git rev-parse HEAD)
+        if [ "$now_branch" != main ] || [ "$now_head" != "$remote_main" ] || [ -n "$(git status --porcelain)" ]; then
+            fail "the checkout" "the checkout moved while waiting for CI on $short (now on \"${now_branch:-a detached HEAD}\" at ${now_head:0:7}, or with changes); switch back to a clean main and run \`just release $tag\` again"
         fi
     fi
 fi
@@ -335,7 +341,7 @@ fi
 if $dry; then
     echo
     echo "release: then the real run would:"
-    run git tag -s "$tag" -m "JoeDocs $version"
+    run git tag -s "$tag" "${remote_main:-HEAD}" -m "JoeDocs $version"
     run git tag -v "$tag"
     run git push origin "$tag"
     echo "release: would watch the Release run for $tag, re-run jobs no runner picked up until the first approval, and at its first 'release' deployment show the run and ask you to type $version, which approves the crates.io publish and then the container images"
@@ -348,8 +354,8 @@ if $dry; then
     exit 0
 fi
 
-# Tag, check the signature, push.
-run git tag -s "$tag" -m "JoeDocs $version"
+# Tag the commit CI checked, check the signature, push.
+run git tag -s "$tag" "$remote_main" -m "JoeDocs $version"
 if ! git tag -v "$tag"; then
     echo "release: FAILED at the signature: git tag -v $tag failed; the tag is not pushed. Delete it with git tag -d $tag, fix the signing key, and run again." >&2
     exit 1
