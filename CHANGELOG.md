@@ -17,7 +17,8 @@ The last web interface touches of 0.6: each menu page's icon in its title, a sid
 
 ### Changed
 
-- Each menu page's title (Overview, Board, Documents, Projects, Keys, Users, Audit, Archive and Maintenance) starts with its menu icon (JD-108).
+- Each menu page's title (Overview, Board, Documents, Projects, Keys, Users, Audit, Archive and Maintenance) starts with its menu icon, in the title's colour (JD-108).
+- The Account page's Appearance tab has no Save button: choosing a light or dark theme saves it and shows it at once, switching the page to that theme's mode (a dark theme chosen on a light page switches to dark, and the reverse). A choice the server refuses, or that cannot be saved, is put back, with the reason (JD-108).
 - The side menu's panel is a shade apart from the page: a little darker on light themes and lighter on dark ones, with its hovered link a step further, in JoeDocs' colours and every bundled theme. Both colours are generated from a theme's palette, so theme files need no change (JD-108, see [`docs/theme.md`](docs/theme.md)).
 - `just release` checks CI on `main` last and waits for it (5 minutes for the run to appear, an hour per attempt), re-runs jobs no runner picked up (up to 3 attempts in all), and reads `origin/main` again before tagging. It re-runs the Release run's no-runner jobs the same way until the first approval (JD-108).
 

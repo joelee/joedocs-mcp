@@ -59,6 +59,11 @@ struct AccountPage<'a> {
     /// themes of each mode.
     light_themes: Vec<ThemeOption>,
     dark_themes: Vec<ThemeOption>,
+    /// The server's default theme of each mode, which "Server default"
+    /// applies when the page script shows a choice at once (JD-108
+    /// amendment 01).
+    light_default: &'a str,
+    dark_default: &'a str,
     /// All Projects' name and how many projects it has: every one.
     all_name: &'a str,
     all_count: usize,
@@ -362,6 +367,8 @@ fn account_page(
             appearance: tab == Tab::Appearance,
             light_themes: theme_options(store, state, user, Mode::Light)?,
             dark_themes: theme_options(store, state, user, Mode::Dark)?,
+            light_default: state.options.themes.default_name(Mode::Light),
+            dark_default: state.options.themes.default_name(Mode::Dark),
             all_name: ALL_PROJECTS,
             all_count: projects.len(),
             all_active: session.view.active().is_none(),

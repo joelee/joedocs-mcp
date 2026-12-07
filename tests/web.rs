@@ -718,6 +718,49 @@ fn select_options(body: &str, id: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+/// The Appearance tab saves and applies a theme as it is chosen (JD-108
+/// amendment 01, AMD01-REQ-08): no Save button; each select names the
+/// server's default theme of its mode, which "Server default" applies; and
+/// a status line says what was saved, or an alert why not.
+#[tokio::test]
+async fn the_appearance_tab_saves_as_you_choose() -> TestResult<()> {
+    let (server, initial) = start_themed(|config| {
+        config.admin.web_theme_dark = "tokyo-night".to_owned();
+    })
+    .await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server
+        .get("/admin/account?tab=appearance", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let form = page
+        .body
+        .split("data-theme-form")
+        .nth(1)
+        .and_then(|rest| rest.split("</form>").next())
+        .ok_or("no theme form")?;
+    assert!(!form.contains("type=\"submit\""), "{form}");
+    assert!(!form.contains(">Save<"), "{form}");
+    let select = |id: &str| -> TestResult<String> {
+        let tag = form
+            .split(&format!("<select id=\"{id}\""))
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .ok_or(format!("no {id}"))?;
+        Ok(tag.to_owned())
+    };
+    assert!(select("theme-light")?.contains("data-default=\"joedocs\""));
+    assert!(select("theme-dark")?.contains("data-default=\"tokyo-night\""));
+    assert!(
+        form.contains("role=\"status\"") && form.contains("data-theme-status"),
+        "{form}"
+    );
+    assert!(form.contains("data-theme-error"), "{form}");
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    server.stop().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_appearance_tab_lists_the_themes_of_each_mode() -> TestResult<()> {
     let (server, initial) = start_themed(|config| {

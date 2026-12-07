@@ -60,7 +60,7 @@ Or with environment variables: `JOEDOCS__ADMIN__WEB_THEME_LIGHT=rose-pine` and `
 
 Each key must name a theme of its own mode: `joedocs`, a bundled theme, or one from the themes directory. Anything else stops `serve` with an error that lists the themes there are (section 6).
 
-**For yourself**, open your name's menu → Your account → **Appearance**. Each select lists "Server default (<name>)" first, then the themes of its mode. **Save** keeps your choice, and the next page is in your colours. "Server default" in a select goes back to the server's theme for that mode. An admin token's session cannot save a choice, and always shows the server's default.
+**For yourself**, open your name's menu → Your account → **Appearance**. Each select lists "Server default (<name>)" first, then the themes of its mode. Choosing a theme saves it at once and shows it on the page, switching to its mode: a dark theme chosen while the page is light switches to dark, and the reverse (the light or dark button at the top remembers that). If the server refuses the choice or cannot be reached, the select and the page go back to your last saved choice, with the reason. "Server default" in a select goes back to the server's theme for that mode. An admin token's session cannot save a choice, and always shows the server's default.
 
 ## 5. Adding your own theme
 

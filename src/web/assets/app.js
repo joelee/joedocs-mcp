@@ -499,6 +499,121 @@
     }
   };
 
+  // The Appearance tab (JD-108 amendment 01): choosing a theme shows it at
+  // once, in its mode (a dark theme chosen on a light page switches to
+  // dark, and the reverse, remembered as the top bar's button does), and
+  // saves both choices with the form's own POST. A refused or failed save
+  // puts the selects, the page's themes and the mode back as they were
+  // last saved. Saves go one after another in the order chosen; only the
+  // latest one's answer is shown.
+  const themeForm = {
+    // Each form's last saved choice: at first the options the server
+    // marked selected.
+    saved: new WeakMap(),
+    latest: 0,
+    queue: Promise.resolve(),
+  };
+  const themeChoice = (form, initial = false) => {
+    const choice = {};
+    for (const select of form.querySelectorAll("select[data-mode]")) {
+      const option = initial
+        ? [...select.options].find((o) => o.defaultSelected) ?? select.options[0]
+        : select.selectedOptions[0];
+      choice[select.dataset.mode] = option?.value ?? "";
+    }
+    return choice;
+  };
+  const showThemes = (form, choice) => {
+    for (const select of form.querySelectorAll("select[data-mode]")) {
+      const mode = select.dataset.mode;
+      select.value = choice[mode];
+      document.documentElement.dataset[mode] = choice[mode] || select.dataset.default;
+    }
+  };
+  const setMode = (mode) => {
+    applyTheme(mode);
+    try {
+      if (mode) {
+        localStorage.setItem(THEME_KEY, mode);
+      } else {
+        localStorage.removeItem(THEME_KEY);
+      }
+    } catch {
+      // The choice lasts for this page only.
+    }
+  };
+  // The message of a refused save, from the page the server sends back.
+  const refusal = async (response) => {
+    try {
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const message = page.querySelector(".notice.error[role=alert]")?.textContent?.trim();
+      if (message) {
+        return message;
+      }
+    } catch {
+      // Fall through to the general message.
+    }
+    return "Your theme could not be saved; reload the page and try again.";
+  };
+  const saveTheme = async (select) => {
+    const form = select.closest("form[data-theme-form]");
+    const status = form.querySelector("[data-theme-status]");
+    const error = form.querySelector("[data-theme-error]");
+    const mode = select.dataset.mode;
+    const before = { mode: storedTheme(), shown: document.documentElement.dataset.theme };
+    if (!themeForm.saved.has(form)) {
+      themeForm.saved.set(form, themeChoice(form, true));
+    }
+    const choice = themeChoice(form);
+    showThemes(form, choice);
+    setMode(mode);
+    const label = select.selectedOptions[0]?.textContent ?? select.value;
+    const sequence = ++themeForm.latest;
+    status.textContent = "";
+    error.hidden = true;
+    const body = new URLSearchParams(new FormData(form));
+    const send = async () => {
+      try {
+        const response = await fetch(form.action, {
+          method: "POST",
+          body,
+          credentials: "same-origin",
+        });
+        const saved = response.ok && new URL(response.url).searchParams.has("saved_themes");
+        return saved ? null : await refusal(response);
+      } catch {
+        return "Your theme could not be saved: the server did not answer. Try again.";
+      }
+    };
+    const sent = themeForm.queue.then(send);
+    themeForm.queue = sent.then(
+      () => undefined,
+      () => undefined,
+    );
+    const message = await sent;
+    if (message === null) {
+      themeForm.saved.set(form, choice);
+    }
+    if (sequence !== themeForm.latest) {
+      return;
+    }
+    if (message === null) {
+      status.textContent = `Saved your ${mode} theme: ${label}.`;
+      return;
+    }
+    showThemes(form, themeForm.saved.get(form));
+    setMode(before.mode);
+    applyTheme(before.shown);
+    error.textContent = message;
+    error.hidden = false;
+  };
+  document.addEventListener("change", (event) => {
+    const select = event.target instanceof Element ? event.target : null;
+    if (select?.matches("form[data-theme-form] select[data-mode]")) {
+      saveTheme(select);
+    }
+  });
+
   const toggleWidth = () => {
     const next = document.documentElement.dataset.width === "full" ? "fixed" : "full";
     applyWidth(next);

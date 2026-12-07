@@ -95,14 +95,15 @@
 <section class="card theme-card" aria-labelledby="themes-heading">
   <h2 id="themes-heading">Themes</h2>
   <p>Pages show your light theme or your dark theme: <span class="showing-light">the light one is showing now.</span><span class="showing-dark">the dark one is showing now.</span> The light or dark button at the top switches between them.</p>
-  <form method="post" action="/admin/account/theme" class="stack">
+  <form method="post" action="/admin/account/theme" class="stack" data-theme-form>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
     <label for="theme-light">Light theme</label>
-    <select id="theme-light" name="light">{% for option in light_themes %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
+    <select id="theme-light" name="light" data-mode="light" data-default="{{ light_default }}">{% for option in light_themes %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
     <label for="theme-dark">Dark theme</label>
-    <select id="theme-dark" name="dark">{% for option in dark_themes %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
-    <p class="hint">Only you see your choice. The server's default applies to anyone who has not chosen.</p>
-    <div><button type="submit">Save</button></div>
+    <select id="theme-dark" name="dark" data-mode="dark" data-default="{{ dark_default }}">{% for option in dark_themes %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select>
+    <p class="hint">A theme is saved and shown as you choose it. Only you see your choice. The server's default applies to anyone who has not chosen.</p>
+    <p class="hint" role="status" data-theme-status></p>
+    <p class="notice error" role="alert" data-theme-error hidden></p>
   </form>
 </section>
 {% else %}
