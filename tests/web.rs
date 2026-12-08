@@ -1552,6 +1552,40 @@ async fn the_actions_menu_is_a_popover_and_the_crumb_links_the_main_file() -> Te
     server.stop().await
 }
 
+/// JD-108 AMD02-REQ-03: the main file's own name as `file` sends the page
+/// to the main file's address, keeping the revision and the view, so the
+/// page never takes the main file for a sub-file.
+#[tokio::test]
+async fn the_main_files_name_as_file_redirects_to_its_address() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    for (asked, to) in [
+        (
+            "/admin/documents/JD-3?file=Backlog",
+            "/admin/documents/JD-3",
+        ),
+        (
+            "/admin/documents/JD-3?file=backlog.md",
+            "/admin/documents/JD-3",
+        ),
+        (
+            "/admin/documents/JD-3?file=BACKLOG.MD&version=1&view=source",
+            "/admin/documents/JD-3?version=1&view=source",
+        ),
+    ] {
+        let reply = server.get(asked, Some(&cookie)).await?;
+        assert_eq!(reply.status, 303, "{asked}: {}", reply.body);
+        assert_eq!(reply.header("location"), Some(to), "{asked}");
+        let page = server.get(to, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{to}: {}", page.body);
+    }
+    let sub = server
+        .get("/admin/documents/JD-3?file=items%2Fone", Some(&cookie))
+        .await?;
+    assert_eq!(sub.status, 200, "{}", sub.body);
+    server.stop().await
+}
+
 /// JD-84 REQ-07, REQ-08: Print opens a light page of the shown revision
 /// and file; the Actions menu also has the downloads.
 #[tokio::test]

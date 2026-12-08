@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::super::assets::{self, Urls};
 use super::super::markdown::{self, Heading, Resolver, Target};
-use super::super::{Session, WebError, WebRequest, WebState, render};
+use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
 use crate::document::is_project_key;
@@ -244,6 +244,36 @@ fn record_view(store: &Store, session: &Session, id: &str) {
     }
 }
 
+/// A redirect to the main file's own address when `file` names the main
+/// file: it has one address, so the page never takes it for a sub-file
+/// (JD-108 AMD02-REQ-03). Anything else, errors included, is left to the
+/// page.
+fn main_file_address(
+    store: &Store,
+    id: &str,
+    file: Option<&str>,
+    version: Option<u64>,
+    source: bool,
+) -> Option<Response> {
+    let name = file?;
+    matches!(store.names_main_file(id, name), Ok(true))
+        .then(|| redirect(&href(id, None, version, source)))
+}
+
+/// A multi-file document's files at `version` (none for a single file).
+fn listed_files(
+    store: &Store,
+    document: &store::DocumentInfo,
+    version: Option<u64>,
+) -> Result<Vec<FileInfo>, WebError> {
+    if !document.multifile {
+        return Ok(Vec::new());
+    }
+    store
+        .list_files(&document.id, version)
+        .map_err(|e| WebError::from_store(&e))
+}
+
 /// `GET /admin/documents/{id}`.
 pub(crate) fn view(
     store: &Store,
@@ -255,16 +285,13 @@ pub(crate) fn view(
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
     let source = request.query("view") == Some("source");
+    if let Some(to) = main_file_address(store, id, file, version, source) {
+        return Ok(to);
+    }
     let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
     record_view(store, session, &document.id);
-    let files = if document.multifile {
-        store
-            .list_files(&document.id, version)
-            .map_err(|e| WebError::from_store(&e))?
-    } else {
-        Vec::new()
-    };
+    let files = listed_files(store, document, version)?;
     let resolver = StoreResolver {
         store,
         project: &document.project,
