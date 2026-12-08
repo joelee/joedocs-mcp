@@ -1360,9 +1360,12 @@
   // two characters, every change asks again at once: the request still
   // running is cancelled, and a reply to an older query is dropped. The
   // arrow keys move through the options while focus stays in the box
-  // (aria-activedescendant); Enter opens the active option, or with none
-  // the form searches as before; Escape closes the list, and so do a click
-  // outside the search form and focus leaving it. The parts are looked up
+  // (aria-activedescendant); any change to the text clears the chosen
+  // option at once, so Enter before the new reply searches the new text
+  // (JD-112 AMD01-REQ-07). Enter opens the active option, or with none the
+  // form searches as before; Escape closes the list and stops a reply on
+  // its way, keeping the text, and so do a click outside the search form
+  // and focus leaving it. The parts are looked up
   // each time: Back and Forward swap in a new body. Each request carries
   // the page's project set token (JD-112 AMD01-D-05); a page shown under
   // another set, or before its set changed, gets the reload notice, shown
@@ -1475,6 +1478,11 @@
           showSuggest(now, html);
         }
       })
+      .finally(() => {
+        if (suggestAbort === abort) {
+          suggestAbort = null;
+        }
+      })
       .catch((error) => {
         // Cancelled for a newer query: nothing to do. Refused or failed:
         // the list closes, and the box still searches on Enter.
@@ -1486,6 +1494,7 @@
   document.addEventListener("input", (event) => {
     const parts = suggestParts();
     if (parts && event.target === parts.box) {
+      setSuggestActive(parts, null);
       askSuggest(parts);
     }
   });
@@ -1509,7 +1518,7 @@
     } else if (event.key === "Enter" && at >= 0) {
       event.preventDefault();
       options[at].click();
-    } else if (event.key === "Escape" && (open || suggestNotice(parts)?.hidden === false)) {
+    } else if (event.key === "Escape" && (open || suggestAbort || suggestNotice(parts)?.hidden === false)) {
       event.preventDefault();
       closeSuggest(parts);
     }
