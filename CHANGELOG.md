@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.6.7] - 2026-12-07
+## [0.6.7] - 2026-12-08
 
 The last web interface touches of 0.6: each menu page's icon in its title, a side menu panel in its own shade that folds to its icons, and the writing API key's ID recorded beside its name, with an option to show a renamed key's current name; `just release` now waits for CI on `main` and re-runs jobs no runner picked up.
 
