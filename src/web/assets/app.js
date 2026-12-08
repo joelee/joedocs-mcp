@@ -503,12 +503,15 @@
   // once, in its mode (a dark theme chosen on a light page switches to
   // dark, and the reverse, remembered as the top bar's button does), and
   // saves both choices with the form's own POST. A refused or failed save
-  // puts the selects, the page's themes and the mode back as they were
-  // last saved. Saves go one after another in the order chosen; only the
-  // latest one's answer is shown.
+  // puts the selects, the page's themes and the mode back as they were at
+  // the last save that succeeded, however many saves were in flight
+  // (amendment 02). Saves go one after another in the order chosen; only
+  // the latest one's answer is shown.
   const themeForm = {
-    // Each form's last saved choice: at first the options the server
-    // marked selected.
+    // Each form's confirmed state: the choice, the stored mode (none when
+    // the system's preference rules) and the theme shown. At first the
+    // options the server marked selected, and the mode before the first
+    // change; then each save that succeeds, in order.
     saved: new WeakMap(),
     latest: 0,
     queue: Promise.resolve(),
@@ -560,9 +563,12 @@
     const status = form.querySelector("[data-theme-status]");
     const error = form.querySelector("[data-theme-error]");
     const mode = select.dataset.mode;
-    const before = { mode: storedTheme(), shown: document.documentElement.dataset.theme };
     if (!themeForm.saved.has(form)) {
-      themeForm.saved.set(form, themeChoice(form, true));
+      themeForm.saved.set(form, {
+        choice: themeChoice(form, true),
+        mode: storedTheme(),
+        shown: document.documentElement.dataset.theme,
+      });
     }
     const choice = themeChoice(form);
     showThemes(form, choice);
@@ -592,7 +598,7 @@
     );
     const message = await sent;
     if (message === null) {
-      themeForm.saved.set(form, choice);
+      themeForm.saved.set(form, { choice, mode, shown: mode });
     }
     if (sequence !== themeForm.latest) {
       return;
@@ -601,9 +607,10 @@
       status.textContent = `Saved your ${mode} theme: ${label}.`;
       return;
     }
-    showThemes(form, themeForm.saved.get(form));
-    setMode(before.mode);
-    applyTheme(before.shown);
+    const confirmed = themeForm.saved.get(form);
+    showThemes(form, confirmed.choice);
+    setMode(confirmed.mode);
+    applyTheme(confirmed.shown);
     error.textContent = message;
     error.hidden = false;
   };
