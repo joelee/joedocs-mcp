@@ -135,9 +135,22 @@
     const button = document.querySelector("[data-nav-button]");
     return menu instanceof HTMLDetailsElement ? { menu, button } : null;
   };
+  // Open on a narrow screen, the menu is a panel fixed under the top bar
+  // (JD-111): --nav-top is the bar's bottom edge, which changes with the
+  // window's width (the search box wraps).
+  const placeNav = () => {
+    const bar = document.querySelector(".topbar");
+    if (bar && narrow.matches) {
+      const bottom = Math.max(0, Math.round(bar.getBoundingClientRect().bottom));
+      document.documentElement.style.setProperty("--nav-top", `${bottom}px`);
+    }
+  };
   const setNav = (open) => {
     const parts = navParts();
     if (parts) {
+      if (open) {
+        placeNav();
+      }
       parts.menu.open = open;
       parts.button?.setAttribute("aria-expanded", String(open && narrow.matches));
     }
@@ -156,6 +169,40 @@
       event.preventDefault();
       setNav(false);
       parts.button?.focus();
+    }
+  });
+  // A tap or click outside the open menu closes it (JD-111). Outside the
+  // top bar it does nothing else, so a tap meant to close the menu never
+  // follows a link behind it; in the top bar it goes on to its control.
+  // A choice in the menu closes it too.
+  document.addEventListener(
+    "click",
+    (event) => {
+      const parts = navParts();
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || !narrow.matches || !parts?.menu.open) {
+        return;
+      }
+      if (target.closest(".sidenav")) {
+        if (target.closest("a[href]")) {
+          setNav(false);
+        }
+        return;
+      }
+      if (target.closest("[data-nav-button]")) {
+        return;
+      }
+      setNav(false);
+      if (!target.closest(".topbar")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true,
+  );
+  addEventListener("resize", () => {
+    if (navParts()?.menu.open) {
+      placeNav();
     }
   });
   fitNav();

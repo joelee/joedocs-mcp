@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The search syntax has two column prefixes (JD-112): `title:word` finds the word in titles and aliases (a sub-file's path) only, and `body:word` in the text only, also before a quoted phrase (`title:"rate limit"`), with `*` (`title:deliv*`), `-` (`-body:redis`) and `OR`. They work on the Search page, in `search_documents` and in `joedocs search`. Until 0.6.7, `title:x` and `body:x` were searched as text, as the phrase `title x`; a query that relied on that now searches one column. Any other `word:` is still searched as text, and `title:` with nothing after it is dropped.
 
+### Fixed
+
+- On a phone (720 px wide or less), the menu opened from the top bar's "JoeDocs" button now shows right under the top bar wherever the page is scrolled, without moving the page; before, it opened at the top of the page, out of view when the page was scrolled down. A long menu scrolls inside itself, and a tap outside it closes it, as its button, a choice and Escape do (JD-111).
+
 ## [0.6.7] - 2026-12-08
 
 The last web interface touches of 0.6: each menu page's icon in its title, a side menu panel in its own shade that folds to its icons, and the writing API key's ID recorded beside its name, with an option to show a renamed key's current name; `just release` now waits for CI on `main` and re-runs jobs no runner picked up.

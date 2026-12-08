@@ -291,6 +291,18 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
     padding-bottom: var(--space-4);
   }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
+  /* Opened by its button, the menu is a panel fixed right under the
+     sticky top bar (JD-111), so it shows wherever the page is scrolled,
+     and opening or closing it never moves the page. It is at most the
+     rest of the window's height and scrolls inside itself. app.js sets
+     --nav-top to the top bar's bottom edge. */
+  .shell:has([data-nav-button][aria-expanded="true"]) .sidenav {
+    position: fixed; top: var(--nav-top, 0px); left: 0; right: 0; z-index: 5;
+    max-height: calc(100vh - var(--nav-top, 0px));
+    max-height: calc(100dvh - var(--nav-top, 0px));
+    overflow-y: auto; overscroll-behavior: contain;
+    box-shadow: 0 6px 16px -6px light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.7));
+  }
   /* The menu folds behind the top bar's button here, so no collapse button. */
   .nav-head { display: none; }
   /* Folded, the menu's row takes no room: nothing shows under the top bar. */
