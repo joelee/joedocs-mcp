@@ -106,6 +106,13 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.7 to 0.6.8
+
+- **Migration 12** runs on the first start, making the database version 12: it adds an index of titles, aliases and sub-file paths for the top bar's suggestions, filled from the search index, so no reindex runs. Nothing existing changes. **Take the backup in step 1 first:** going back to 0.6.7 means restoring it, because 0.6.7 refuses a version 12 database (`database schema version 12 is newer than this build supports (11)`), and changes made after the backup are lost ([going back](#4-going-back)).
+- **`title:` and `body:` in searches:** `title:word` now finds the word in titles and aliases only, and `body:word` in the text only, on the Search page, in `search_documents` and in `joedocs search`. Until 0.6.7 they were searched as text (`title:x` as the phrase `title x`); a saved query or an agent that relied on that now searches one column. Any other `word:` is searched as text, as before.
+- **The web interface:** the top bar's search box suggests documents as you type, and `/` puts the cursor in it; **Keyboard shortcut: / to search** in the username menu turns `/` off for a browser. On a phone, the menu opens right under the top bar wherever the page is scrolled.
+- **No change** to the configuration, the MCP tools' names and parameters, the admin API or the agent skills.
+
 ### 0.6.6 to 0.6.7
 
 - **No migration:** the database stays at version 11. Going back to 0.6.6 is a reinstall of the 0.6.6 binary, with no restore, once the configuration has nothing 0.6.6 does not know (next item).

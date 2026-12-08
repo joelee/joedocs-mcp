@@ -42,7 +42,7 @@
 ├── .env.example            Supported secret variables with placeholders
 ├── .gitleaks.toml          Secret-scan rules and allowlists
 ├── .githooks/pre-commit    Git hook running `just pre-commit` (enabled by just setup)
-├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page and star.html the star toggle
+├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, and suggest.html (with suggest_row.html) the top bar's suggestion list
 ├── docs/                   Maintained documentation (rules in docs/AGENTS.md)
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
