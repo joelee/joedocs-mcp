@@ -300,7 +300,7 @@ rm "$FAKE/state-900"
 answer state-900.exit 1
 run_release "$tag"
 check "a run state that cannot be read stops the watch after 5 tries" \
-    '[ $status = 1 ] && [ "$(calls "run view 900 -R joelee/joedocs-mcp --json")" = 5 ] && grep -q "the run'"'"'s state 5 times" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
+    '[ $status = 1 ] && [ "$(calls "run view 900 -R joelee/joedocs-mcp --json")" = 5 ] && grep -q "5 polls in a row could not read the run'"'"'s status (the last: the run'"'"'s state)" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
 
 # 15. The jobs cannot be read while the run waits: no approval prompt, and
 # the watch stops after 5 tries.
@@ -311,7 +311,7 @@ answer jobs-900.exit 1
 answer pending 1234
 run_release "$tag"
 check "jobs that cannot be read never lead to the approval prompt" \
-    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "the run'"'"'s jobs 5 times" "$case_dir/out"'
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "(the last: the run'"'"'s jobs)" "$case_dir/out"'
 
 # 16. The local checkout moves while CI runs (origin/main does not): stops
 # before tagging.
@@ -343,7 +343,7 @@ answer jobs-900 ""
 answer pending.exit 1
 run_release "$tag"
 check "pending deployments that cannot be read stop the watch after 5 polls" \
-    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "the run'"'"'s pending deployments 5 times" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "(the last: the run'"'"'s pending deployments)" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
 
 # 19. The publish was approved in the Actions tab: the prompt for the
 # version names the container images, the deployment waiting now.
@@ -357,6 +357,19 @@ answer pending 1234
 run_release "$tag"
 check "after an outside approval the prompt names the container images" \
     '[ $status = 0 ] && [ "$(calls "X POST")" = 1 ] && grep -q "Type $version to approve the container images" "$case_dir/out" && ! grep -q "crates.io publish now" "$case_dir/out"'
+
+# 20. Different reads fail on five polls in a row (the jobs four times,
+# then the approvals): the watch stops, naming the polls and the last read.
+new_case release-mixed-reads-unreadable
+answer ci "100|completed|success|1|$ci_url"
+answer state-900 "waiting||1"
+answer jobs-900 ""
+for n in 1 2 3 4; do answer "jobs-900.$n.exit" 1; done
+answer approvals-900.1.exit 1
+answer pending 1234
+run_release "$tag"
+check "five polls failing on different reads stop the watch, naming the last" \
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && grep -q "5 polls in a row could not read the run'"'"'s status (the last: the run'"'"'s approvals)" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
 
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

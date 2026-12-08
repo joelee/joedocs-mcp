@@ -403,7 +403,7 @@ read_failed() {
     read_failures=$((read_failures + 1))
     poll_failed=1
     if [ "$read_failures" -ge "$max_read_failures" ]; then
-        pushed "the Release run" "could not read $1 $max_read_failures times in a row; nothing more was approved or re-run here. Watch the run in the Actions tab: $run_url"
+        pushed "the Release run" "$max_read_failures polls in a row could not read the run's status (the last: $1); nothing more was approved or re-run here. Watch the run in the Actions tab: $run_url"
     fi
     nap 20
 }
