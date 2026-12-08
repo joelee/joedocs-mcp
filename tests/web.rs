@@ -12922,3 +12922,168 @@ async fn a_set_does_not_cover_a_documents_own_address_or_the_admin_pages() -> Te
     assert!(!token.contains("Inside"), "{token}");
     server.stop().await
 }
+
+// --- Suggestions under the top bar's search box (JD-112 STEP-07) -------------
+
+/// `GET /admin/search/suggest?q=` for `query`, percent-encoded.
+async fn suggest(server: &Server, cookie: Option<&str>, query: &str) -> TestResult<Reply> {
+    let encoded: String = form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    server
+        .get(&format!("/admin/search/suggest?q={encoded}"), cookie)
+        .await
+}
+
+/// The `id` of each `role="option"` row of a suggestion list, in order, and
+/// the text of each group label.
+fn suggest_rows(body: &str) -> (Vec<String>, Vec<String>) {
+    let options = tags(body)
+        .into_iter()
+        .filter(|t| t.get("role") == Some("option"))
+        .filter_map(|t| t.get("data-id").map(str::to_owned))
+        .collect();
+    let labels = body
+        .split("class=\"suggest-label\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let text = rest.split_once('>')?.1;
+            Some(text.split('<').next()?.to_owned())
+        })
+        .collect();
+    (options, labels)
+}
+
+#[tokio::test]
+async fn suggestions_hold_only_the_sets_projects_and_live_documents() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // Titles, IDs, close matches, text and body: terms, inside and outside
+    // the set: nothing from outside it, and never an archived document.
+    for query in [
+        "quarantined",
+        "quar",
+        "Quarantned",
+        "ZZO-1",
+        "zzo-",
+        "quokka ",
+        "body:quokka",
+        r#""the lit"#,
+        "visible",
+        "vole archived",
+    ] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        // The query itself is echoed ("Search for ..."): not a leak.
+        assert_no_leak(&reply.body.replace(query, ""), query)?;
+        assert!(
+            !reply.body.contains("archived</"),
+            "{query}: {}",
+            reply.body
+        );
+        assert!(!reply.body.contains("AAI-4"), "{query}: archived");
+    }
+    let reply = suggest(&server, Some(&cookie), "visible").await?;
+    let (mut rows, labels) = suggest_rows(&reply.body);
+    // Equal titles rank alike, newest first; the full search comes last.
+    assert_eq!(rows.pop().as_deref(), Some("search"), "{}", reply.body);
+    rows.sort();
+    assert_eq!(rows, ["AAI-1", "AAI-2", "AAI-3"], "{}", reply.body);
+    assert_eq!(labels, ["Titles"]);
+    assert!(
+        reply.body.contains("<mark>Visible</mark> vole lit"),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("href=\"/admin/documents/AAI-1\""));
+    // An ID first; text rows with their snippet.
+    let reply = suggest(&server, Some(&cookie), "aai-2").await?;
+    assert_eq!(
+        suggest_rows(&reply.body).0.first().map(String::as_str),
+        Some("AAI-2")
+    );
+    let reply = suggest(&server, Some(&cookie), r#""the lit"#).await?;
+    let (rows, labels) = suggest_rows(&reply.body);
+    assert_eq!(rows, ["AAI-1", "search"], "{}", reply.body);
+    assert_eq!(labels, ["In the text"]);
+    assert!(reply.body.contains("<mark>"), "{}", reply.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn suggestions_are_a_listbox_never_cached_and_audited_only_when_refused() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let audited = server.audit()?.len();
+    let reply = suggest(&server, Some(&cookie), "visible").await?;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    let all = tags(&reply.body);
+    let listbox = all
+        .iter()
+        .find(|t| t.get("role") == Some("listbox"))
+        .ok_or("no listbox")?;
+    assert_eq!(listbox.get("id"), Some("suggest-list"));
+    assert!(listbox.get("aria-label").is_some());
+    let groups: Vec<&Tag> = all
+        .iter()
+        .filter(|t| t.get("role") == Some("group"))
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].get("aria-labelledby").is_some());
+    let options: Vec<&Tag> = all
+        .iter()
+        .filter(|t| t.get("role") == Some("option"))
+        .collect();
+    assert_eq!(options.len(), 4);
+    let mut ids = std::collections::HashSet::new();
+    for option in &options {
+        assert!(ids.insert(option.get("id").ok_or("an option without id")?));
+        assert_eq!(option.get("aria-selected"), Some("false"));
+        assert!(option.get("href").is_some());
+    }
+    let search = options.last().ok_or("no options")?;
+    assert_eq!(search.get("href"), Some("/admin/search?q=visible"));
+    assert!(
+        reply.body.contains("Search for ‘visible’"),
+        "{}",
+        reply.body
+    );
+
+    // Nothing found: the notice and the full search row, nothing else.
+    let none = suggest(&server, Some(&cookie), "zebra crossing").await?;
+    assert_eq!(none.status, 200);
+    assert!(
+        none.body.contains("No documents match ‘zebra crossing’"),
+        "{}",
+        none.body
+    );
+    assert_eq!(
+        suggest_rows(&none.body),
+        (vec!["search".to_owned()], Vec::new())
+    );
+    // Markup in the query is escaped.
+    let hostile = suggest(&server, Some(&cookie), "<b>x</b>\"").await?;
+    assert!(!hostile.body.contains("<b>x"), "{}", hostile.body);
+
+    // Successful requests write no audit row; refused ones do.
+    let written = server.audit()?.split_off(audited);
+    assert!(
+        written
+            .iter()
+            .all(|(tool, _, _)| tool != "admin:documents.suggest"),
+        "{written:?}"
+    );
+    let long = "a".repeat(1001);
+    let refused = suggest(&server, Some(&cookie), &long).await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let signed_out = suggest(&server, None, "visible").await?;
+    assert_ne!(signed_out.status, 200);
+    let written = server.audit()?.split_off(audited);
+    let suggests: Vec<&str> = written
+        .iter()
+        .filter(|(tool, _, _)| tool == "admin:documents.suggest")
+        .map(|(_, _, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(suggests.len(), 2, "{written:?}");
+    assert!(suggests.contains(&"invalid_argument"), "{written:?}");
+    server.stop().await
+}

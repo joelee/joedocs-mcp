@@ -1,0 +1,7 @@
+<a class="suggest-row" role="option" id="{{ r.option }}" data-id="{{ r.id }}" aria-selected="false" tabindex="-1" href="{{ r.href }}">
+  <span class="suggest-head"><span class="suggest-title">{% for (marked, text) in r.title %}{% if *marked %}<mark>{{ text }}</mark>{% else %}{{ text }}{% endif %}{% endfor %}</span> <code class="nowrap">{{ r.id }}</code>{% if let Some(file) = r.file %} <span class="suggest-file">{% for (marked, text) in file %}{% if *marked %}<mark>{{ text }}</mark>{% else %}{{ text }}{% endif %}{% endfor %}</span>{% endif %}</span>
+  <span class="suggest-meta">{{ r.project }} · {{ r.doc_type }}{% if r.close %} · <span class="suggest-close">Close match</span>{% endif %}</span>
+  {%- if !r.snippet.is_empty() %}
+  <span class="suggest-snippet">{% for (marked, text) in r.snippet %}{% if *marked %}<mark>{{ text }}</mark>{% else %}{{ text }}{% endif %}{% endfor %}</span>
+  {%- endif %}
+</a>

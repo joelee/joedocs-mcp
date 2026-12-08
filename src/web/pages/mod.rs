@@ -297,6 +297,7 @@ pub(crate) fn page(
         Route::Download(id) => document::download(store, request, id),
         Route::Print(id) => document::print(store, state, request, id),
         Route::Search => search::page(store, request, session),
+        Route::SearchSuggest => search::suggest(store, request, session),
         Route::ProjectsList => projects::list(store, request, session),
         Route::ProjectsAdd => projects::add(store, request, session),
         Route::Project(name) => projects::project(store, state, request, session, name),

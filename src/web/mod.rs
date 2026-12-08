@@ -55,6 +55,7 @@
 //! | `GET /admin/documents/{id}/stream` | `admin:documents.stream` |
 //! | `GET /admin/diagrams/{key}.svg` | `admin:web.diagram` |
 //! | `GET /admin/search` | `admin:documents.search` |
+//! | `GET /admin/search/suggest` | `admin:documents.suggest`, only when refused |
 //! | `GET /admin/projects` | `admin:projects.list` |
 //! | `POST /admin/projects` | `admin:projects.add` |
 //! | `GET /admin/projects/{name}` | `admin:projects.get` |
@@ -298,6 +299,8 @@ pub(crate) enum Route {
     DocumentStream(String),
     Diagram(String),
     Search,
+    /// `GET /admin/search/suggest?q=`: the top bar's suggestions (JD-112).
+    SearchSuggest,
     ProjectsList,
     ProjectsAdd,
     /// `GET /admin/projects/{name}` (JD-89).
@@ -407,6 +410,7 @@ impl Route {
                 _ => Self::Unknown,
             },
             ("/admin/search", _) if get => Self::Search,
+            ("/admin/search/suggest", _) if get => Self::SearchSuggest,
             ("/admin/projects", _) if get => Self::ProjectsList,
             ("/admin/projects", _) if post => Self::ProjectsAdd,
             (_, ["projects", name, rest @ ..]) if !name.is_empty() => {
@@ -516,6 +520,7 @@ impl Route {
             Self::DocumentStream(_) => "admin:documents.stream",
             Self::Diagram(_) => "admin:web.diagram",
             Self::Search => "admin:documents.search",
+            Self::SearchSuggest => "admin:documents.suggest",
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::Project(_) => "admin:projects.get",
@@ -550,11 +555,13 @@ impl Route {
 
     /// Whether only a refused request is audited: a star, and a user's
     /// own project sets, are private to the user, and every admin reads
-    /// the audit log (JD-84 D-04; JD-100 D-14).
+    /// the audit log (JD-84 D-04; JD-100 D-14); a suggestion is asked for
+    /// at every keystroke (JD-112 D-06).
     fn audited_only_when_refused(&self) -> bool {
         matches!(
             self,
             Self::Star(_)
+                | Self::SearchSuggest
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme
                 | Self::SetCreate

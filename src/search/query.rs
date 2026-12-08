@@ -193,6 +193,13 @@ impl Query {
         })
     }
 
+    /// The words searched for (not excluded), in lower case: what a
+    /// suggestion marks in a title.
+    #[must_use]
+    pub fn wanted_words(&self) -> Vec<String> {
+        self.wanted().flat_map(|t| words(&t.text)).collect()
+    }
+
     /// The excluded words, in lower case: never offered as close matches.
     #[must_use]
     pub fn excluded_words(&self) -> Vec<String> {

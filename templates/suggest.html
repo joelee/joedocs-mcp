@@ -1,0 +1,22 @@
+<div class="suggest-list" id="suggest-list" role="listbox" aria-label="Suggestions">
+{%- if titles.is_empty() && texts.is_empty() %}
+  <p class="suggest-none" role="presentation">No documents match ‘{{ query }}’</p>
+{%- endif %}
+{%- if !titles.is_empty() %}
+  <div class="suggest-group" role="group" aria-labelledby="suggest-titles">
+    <p class="suggest-label" id="suggest-titles" role="presentation">Titles</p>
+    {%- for r in titles %}
+    {% include "suggest_row.html" %}
+    {%- endfor %}
+  </div>
+{%- endif %}
+{%- if !texts.is_empty() %}
+  <div class="suggest-group" role="group" aria-labelledby="suggest-texts">
+    <p class="suggest-label" id="suggest-texts" role="presentation">In the text</p>
+    {%- for r in texts %}
+    {% include "suggest_row.html" %}
+    {%- endfor %}
+  </div>
+{%- endif %}
+  <a class="suggest-row suggest-search" role="option" id="suggest-search" data-id="search" aria-selected="false" tabindex="-1" href="{{ search }}">Search for ‘{{ query }}’</a>
+</div>
