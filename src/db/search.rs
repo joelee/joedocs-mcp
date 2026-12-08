@@ -73,14 +73,32 @@ pub fn index_document(
             insert.execute(params![row.id, key, text, num])?;
         }
     }
+    index_text(
+        conn,
+        fts_rowid(row.project_id, row.seq),
+        &fts_title(&row.title, fields),
+        body,
+    )
+}
+
+/// Adds the full-text row `rowid` to `doc_fts`, and its title to
+/// `doc_titles`, which holds the same rows unstemmed (for suggestions).
+fn index_text(conn: &Connection, rowid: i64, title: &str, body: &str) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT INTO doc_fts (rowid, title, body) VALUES (?1, ?2, ?3)",
-        params![
-            fts_rowid(row.project_id, row.seq),
-            fts_title(&row.title, fields),
-            body
-        ],
+        params![rowid, title, body],
     )?;
+    conn.execute(
+        "INSERT INTO doc_titles (rowid, title) VALUES (?1, ?2)",
+        params![rowid, title],
+    )?;
+    Ok(())
+}
+
+/// Removes the full-text row `rowid` from `doc_fts` and `doc_titles`.
+fn unindex_text(conn: &Connection, rowid: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM doc_fts WHERE rowid = ?1", [rowid])?;
+    conn.execute("DELETE FROM doc_titles WHERE rowid = ?1", [rowid])?;
     Ok(())
 }
 
@@ -94,11 +112,7 @@ pub fn unindex_document(conn: &Connection, row: &DocumentRow) -> rusqlite::Resul
         "DELETE FROM doc_fields WHERE document_id = ?1 AND file_id IS NULL",
         [&row.id],
     )?;
-    conn.execute(
-        "DELETE FROM doc_fts WHERE rowid = ?1",
-        [fts_rowid(row.project_id, row.seq)],
-    )?;
-    Ok(())
+    unindex_text(conn, fts_rowid(row.project_id, row.seq))
 }
 
 /// Replaces a sub-file's search entries with `fields` (its whole front
@@ -123,11 +137,12 @@ pub fn index_file(
             insert.execute(params![file.document_id, key, text, num, file.id])?;
         }
     }
-    conn.execute(
-        "INSERT INTO doc_fts (rowid, title, body) VALUES (?1, ?2, ?3)",
-        params![file_fts_rowid(file.id), fts_title(&file.path, fields), body],
-    )?;
-    Ok(())
+    index_text(
+        conn,
+        file_fts_rowid(file.id),
+        &fts_title(&file.path, fields),
+        body,
+    )
 }
 
 /// Removes a sub-file from the search index.
@@ -137,11 +152,7 @@ pub fn index_file(
 /// Returns an error when a statement fails.
 pub fn unindex_file(conn: &Connection, file_id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM doc_fields WHERE file_id = ?1", [file_id])?;
-    conn.execute(
-        "DELETE FROM doc_fts WHERE rowid = ?1",
-        [file_fts_rowid(file_id)],
-    )?;
-    Ok(())
+    unindex_text(conn, file_fts_rowid(file_id))
 }
 
 /// `name` and the `aliases` in `fields`, one per line, for the full-text
@@ -165,7 +176,7 @@ fn fts_title(name: &str, fields: &Fields) -> String {
 /// Returns an error when a statement fails.
 pub fn clear_documents(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
-        "DELETE FROM doc_fields; DELETE FROM doc_fts; DELETE FROM revision_files;
+        "DELETE FROM doc_fields; DELETE FROM doc_fts; DELETE FROM doc_titles; DELETE FROM revision_files;
          DELETE FROM document_files; DELETE FROM revisions; DELETE FROM documents;",
     )
 }
@@ -448,5 +459,65 @@ mod tests {
         clear_documents(&conn).unwrap();
         assert_eq!(count("SELECT count(*) FROM document_files"), 0);
         assert_eq!(count("SELECT count(*) FROM documents"), 0);
+    }
+
+    #[test]
+    fn the_title_index_follows_the_search_index_row_for_row() {
+        let conn = open_in_memory().unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, name, key, title, created_at)
+                 VALUES (1, 'joedocs', 'JD', 'JoeDocs', 't');
+             INSERT INTO documents (id, project_id, seq, type, title, path, status, revision,
+                 created_at, created_by, updated_at, updated_by, client, content_sha256,
+                 multifile, main_revision)
+                 VALUES ('JD-1', 1, 1, 'plans', 'Roadmap', 'joedocs/plans/Roadmap/Roadmap.md',
+                 'draft', 2, 't', 'laptop', 't', 'laptop', 'test', x'00', 1, 1);",
+        )
+        .unwrap();
+        let row = get_document(&conn, "JD-1").unwrap().unwrap();
+        let mut file = FileRow {
+            id: 0,
+            document_id: "JD-1".into(),
+            path: "backlog/item".into(),
+            revision: 2,
+            created_at: "t".into(),
+            created_by: "laptop".into(),
+            updated_at: "t".into(),
+            updated_by: "laptop".into(),
+            client: "test".into(),
+            content_sha256: vec![1],
+            archived_at: None,
+            archived_by: None,
+        };
+        file.id = insert_file(&conn, &file).unwrap();
+        let aliased = fields(json!({"aliases": ["Item one"]}));
+        let titles = |table: &str| -> Vec<(i64, String)> {
+            conn.prepare(&format!("SELECT rowid, title FROM {table} ORDER BY rowid"))
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        index_document(&conn, &row, &Fields::new(), "main words").unwrap();
+        index_file(&conn, &file, &aliased, "sub words").unwrap();
+        assert_eq!(titles("doc_titles").len(), 2);
+        assert_eq!(titles("doc_titles"), titles("doc_fts"));
+        // Re-indexing replaces the row; unindexing removes it.
+        index_document(&conn, &row, &fields(json!({"aliases": ["Plan"]})), "again").unwrap();
+        assert_eq!(titles("doc_titles"), titles("doc_fts"));
+        assert_eq!(titles("doc_titles").len(), 2);
+        unindex_file(&conn, file.id).unwrap();
+        assert_eq!(titles("doc_titles"), titles("doc_fts"));
+        index_file(&conn, &file, &aliased, "sub words").unwrap();
+        unindex_document(&conn, &row).unwrap();
+        assert_eq!(titles("doc_titles"), titles("doc_fts"));
+        assert_eq!(
+            titles("doc_titles"),
+            [(file_fts_rowid(file.id), "backlog/item\nItem one".to_owned())]
+        );
+        index_document(&conn, &row, &Fields::new(), "main words").unwrap();
+        clear_documents(&conn).unwrap();
+        assert_eq!(titles("doc_titles"), []);
     }
 }

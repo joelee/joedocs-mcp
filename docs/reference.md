@@ -460,6 +460,7 @@ From 0.6.4, a front matter string value a client writes (and each string in a li
 | 9 | `0009_user_marks` (0.6.0) | marks a signed-in user puts on documents, private to them: their stars |
 | 10 | `0010_web_ui_config` (0.6.3) | a `web_ui_config` column on users: a signed-in user's web interface settings (their project sets and which one is active), internal to the web interface |
 | 11 | `0011_key_names` (0.6.4) | the names each API key has given up by a rename, so no name is used again, and `target_key_id` on the audit log: the key an admin action (grant, ungrant, rotate, revoke, rename) was done to |
+| 12 | `0012_titles` (0.6.8) | the title index for the top bar's suggestions: `doc_titles`, the titles and aliases (a sub-file's path and aliases) of every search entry, unstemmed, with the same rowids as `doc_fts`, and `doc_title_terms`, its words; filled from the search index, so no reindex runs |
 
 The index (documents, files, revisions and search) is rebuilt from the history whenever it was built by a build with another index layout: 0.4.0 changes the layout, so its first `serve` runs `reindex` once.
 
