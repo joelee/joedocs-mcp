@@ -503,15 +503,18 @@
   // once, in its mode (a dark theme chosen on a light page switches to
   // dark, and the reverse, remembered as the top bar's button does), and
   // saves both choices with the form's own POST. A refused or failed save
-  // puts the selects, the page's themes and the mode back as they were at
-  // the last save that succeeded, however many saves were in flight
-  // (amendment 02). Saves go one after another in the order chosen; only
-  // the latest one's answer is shown.
+  // puts the selects back as they were at the last save that succeeded,
+  // and the mode as it was before the first change still unconfirmed, so a
+  // switch made with the top bar's button between saves stays (amendments
+  // 02 and 03). Saves go one after another in the order chosen; only the
+  // latest one's answer is shown.
   const themeForm = {
-    // Each form's confirmed state: the choice, the stored mode (none when
-    // the system's preference rules) and the theme shown. At first the
-    // options the server marked selected, and the mode before the first
-    // change; then each save that succeeds, in order.
+    // Each form's state: the confirmed choice (at first the options the
+    // server marked selected, then each save that succeeds, in order); the
+    // mode to go back to (the stored mode, none when the system's
+    // preference rules, and the theme shown), taken when a change starts
+    // with no save in flight and replaced by each save that succeeds; and
+    // the saves in flight.
     saved: new WeakMap(),
     latest: 0,
     queue: Promise.resolve(),
@@ -563,13 +566,16 @@
     const status = form.querySelector("[data-theme-status]");
     const error = form.querySelector("[data-theme-error]");
     const mode = select.dataset.mode;
-    if (!themeForm.saved.has(form)) {
-      themeForm.saved.set(form, {
-        choice: themeChoice(form, true),
-        mode: storedTheme(),
-        shown: document.documentElement.dataset.theme,
-      });
+    let state = themeForm.saved.get(form);
+    if (!state) {
+      state = { choice: themeChoice(form, true), pending: 0 };
+      themeForm.saved.set(form, state);
     }
+    if (state.pending === 0) {
+      state.mode = storedTheme();
+      state.shown = document.documentElement.dataset.theme;
+    }
+    state.pending += 1;
     const choice = themeChoice(form);
     showThemes(form, choice);
     setMode(mode);
@@ -588,7 +594,7 @@
         const saved = response.ok && new URL(response.url).searchParams.has("saved_themes");
         return saved ? null : await refusal(response);
       } catch {
-        return "Your theme could not be saved: the server did not answer. Try again.";
+        return "Your theme could not be confirmed: the server did not answer. Reload the page to see the theme it has saved.";
       }
     };
     const sent = themeForm.queue.then(send);
@@ -597,8 +603,9 @@
       () => undefined,
     );
     const message = await sent;
+    state.pending -= 1;
     if (message === null) {
-      themeForm.saved.set(form, { choice, mode, shown: mode });
+      Object.assign(state, { choice, mode, shown: mode });
     }
     if (sequence !== themeForm.latest) {
       return;
@@ -607,10 +614,9 @@
       status.textContent = `Saved your ${mode} theme: ${label}.`;
       return;
     }
-    const confirmed = themeForm.saved.get(form);
-    showThemes(form, confirmed.choice);
-    setMode(confirmed.mode);
-    applyTheme(confirmed.shown);
+    showThemes(form, state.choice);
+    setMode(state.mode);
+    applyTheme(state.shown);
     error.textContent = message;
     error.hidden = false;
   };
