@@ -12925,11 +12925,34 @@ async fn a_set_does_not_cover_a_documents_own_address_or_the_admin_pages() -> Te
 
 // --- Suggestions under the top bar's search box (JD-112 STEP-07) -------------
 
-/// `GET /admin/search/suggest?q=` for `query`, percent-encoded.
+/// `GET /admin/search/suggest?q=` for `query`, percent-encoded, with the
+/// set token a page shown now carries, as the script sends it (none for
+/// an admin token's session or a signed-out request).
 async fn suggest(server: &Server, cookie: Option<&str>, query: &str) -> TestResult<Reply> {
-    let encoded: String = form_urlencoded::byte_serialize(query.as_bytes()).collect();
+    let set = match cookie {
+        Some(cookie) => page_set(&server.get("/admin/", Some(cookie)).await?.body).ok(),
+        None => None,
+    };
+    suggest_with(server, cookie, set.as_deref(), query).await
+}
+
+/// `GET /admin/search/suggest?q=` for `query`, with `set` as sent.
+async fn suggest_with(
+    server: &Server,
+    cookie: Option<&str>,
+    set: Option<&str>,
+    query: &str,
+) -> TestResult<Reply> {
+    let mut address = form_urlencoded::Serializer::new(String::new());
+    address.append_pair("q", query);
+    if let Some(set) = set {
+        address.append_pair("set", set);
+    }
     server
-        .get(&format!("/admin/search/suggest?q={encoded}"), cookie)
+        .get(
+            &format!("/admin/search/suggest?{}", address.finish()),
+            cookie,
+        )
         .await
 }
 
@@ -13000,11 +13023,95 @@ async fn suggestions_hold_only_the_sets_projects_and_live_documents() -> TestRes
         suggest_rows(&reply.body).0.first().map(String::as_str),
         Some("AAI-2")
     );
+    // The matching part of the ID is marked (JD-112 AMD01-REQ-09).
+    assert!(
+        reply
+            .body
+            .contains("<code class=\"nowrap\"><mark>AAI-2</mark></code>"),
+        "{}",
+        reply.body
+    );
     let reply = suggest(&server, Some(&cookie), r#""the lit"#).await?;
     let (rows, labels) = suggest_rows(&reply.body);
     assert_eq!(rows, ["AAI-1", "search"], "{}", reply.body);
     assert_eq!(labels, ["In the text"]);
     assert!(reply.body.contains("<mark>"), "{}", reply.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn suggestions_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let notice = |reply: &Reply, what: &str| -> TestResult<()> {
+        assert_eq!(reply.status, 200, "{what}: {}", reply.body);
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{what}: {}",
+            reply.body
+        );
+        assert!(
+            !reply.body.contains("role=\"option\""),
+            "{what}: {}",
+            reply.body
+        );
+        assert!(
+            !reply.body.contains(IN_TITLE) && !reply.body.contains(OUT_TITLE),
+            "{what}: {}",
+            reply.body
+        );
+        Ok(())
+    };
+    // The page's own token suggests.
+    let current = suggest_with(&server, Some(&cookie), Some(&token), "visible").await?;
+    assert_eq!(suggest_rows(&current.body).0.len(), 4, "{}", current.body);
+    assert!(!current.body.contains("data-set-changed"));
+    // No token from a signed-in user's page is a change.
+    let bare = suggest_with(&server, Some(&cookie), None, "visible").await?;
+    notice(&bare, "no token")?;
+    // The set's projects change: the page's token is old.
+    let (set_id, _) = token.split_once('.').ok_or("no fingerprint")?;
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{set_id}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Inside"),
+                ("project", IN_NAME),
+                ("project", OUT_NAME),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    for query in ["visible", "quarantined", "AAI-1", r#""the lit"#] {
+        let reply = suggest_with(&server, Some(&cookie), Some(&token), query).await?;
+        notice(&reply, query)?;
+    }
+    // Another set made active: the page's token is old too.
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let stale = suggest_with(&server, Some(&cookie), Some(&token), "visible").await?;
+    notice(&stale, "another set")?;
+    // Under All Projects, every project, as before.
+    let all = suggest_with(&server, Some(&cookie), Some("all"), "quarantined").await?;
+    assert!(all.body.contains("ZZO-1"), "{}", all.body);
+    // An admin token's session: suggestions without `set`, 400 with it.
+    let admin = server.login().await?;
+    let plain = suggest_with(&server, Some(&admin), None, "visible").await?;
+    assert_eq!(plain.status, 200);
+    assert!(plain.body.contains("AAI-1"), "{}", plain.body);
+    let refused = suggest_with(&server, Some(&admin), Some("all"), "visible").await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
     server.stop().await
 }
 

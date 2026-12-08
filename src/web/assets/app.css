@@ -157,6 +157,17 @@ main:focus { outline: none; }
   box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8));
 }
 .suggest-list[hidden] { display: none; }
+/* The reload notice in the list's place (JD-112 AMD01-D-05): where the
+   list shows, outside it, since a listbox holds options only. */
+.suggest-notice {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 6;
+  width: max(100%, min(32rem, calc(100vw - 2rem)));
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8));
+}
+.suggest-notice[hidden] { display: none; }
+.suggest-notice p { margin: 0; }
+.suggest-notice p + p { margin-top: var(--space-2); }
 .suggest-list mark { color: var(--text); }
 .suggest-label { margin: var(--space-2) var(--space-2) var(--space-1); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
 .suggest-row {
@@ -307,6 +318,7 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
     max-height: calc(100dvh - var(--nav-top, var(--topbar-h)));
     border-width: 0 0 1px; border-radius: 0 0 var(--radius-lg) var(--radius-lg);
   }
+  .suggest-notice { position: fixed; top: var(--nav-top, var(--topbar-h)); left: 0; right: 0; width: auto; border-radius: 0; }
   /* Two rows (JD-103): "☰ JoeDocs", the theme toggle and the username,
      then the search box. The title becomes the menu's button. */
   .topbar .brand { display: none; }

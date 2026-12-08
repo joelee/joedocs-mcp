@@ -1363,7 +1363,11 @@
   // (aria-activedescendant); Enter opens the active option, or with none
   // the form searches as before; Escape closes the list, and so do a click
   // outside the search form and focus leaving it. The parts are looked up
-  // each time: Back and Forward swap in a new body.
+  // each time: Back and Forward swap in a new body. Each request carries
+  // the page's project set token (JD-112 AMD01-D-05); a page shown under
+  // another set, or before its set changed, gets the reload notice, shown
+  // where the list shows but outside it (a listbox holds options only),
+  // announced, its Reload button next by Tab.
   const SUGGEST_MIN_CHARS = 2;
   let suggestAsked = 0;
   let suggestAbort = null;
@@ -1373,6 +1377,10 @@
     return box instanceof HTMLInputElement && list ? { box, list } : null;
   };
   const suggestOptions = (list) => [...list.querySelectorAll('[role="option"]')];
+  const suggestNotice = (parts) => {
+    const next = parts.list.nextElementSibling;
+    return next instanceof HTMLElement && next.matches("[data-suggest-notice]") ? next : null;
+  };
   const setSuggestActive = (parts, option) => {
     for (const each of suggestOptions(parts.list)) {
       each.setAttribute("aria-selected", String(each === option));
@@ -1394,10 +1402,35 @@
       parts.list.hidden = true;
       parts.box.setAttribute("aria-expanded", "false");
       parts.box.removeAttribute("aria-activedescendant");
+      const notice = suggestNotice(parts);
+      if (notice) {
+        notice.hidden = true;
+      }
     }
   };
+  const showSetChanged = (parts, notice) => {
+    closeSuggest(parts);
+    parts.list.replaceChildren();
+    let holder = suggestNotice(parts);
+    if (!holder) {
+      holder = document.createElement("div");
+      holder.className = "suggest-notice";
+      holder.dataset.suggestNotice = "";
+      parts.list.after(holder);
+    }
+    holder.replaceChildren(notice);
+    placeNav();
+    holder.hidden = false;
+    announce(notice.querySelector("p")?.textContent || "Your project set changed.");
+  };
   const showSuggest = (parts, html) => {
-    const fresh = new DOMParser().parseFromString(html, "text/html").getElementById("suggest-list");
+    const reply = new DOMParser().parseFromString(html, "text/html");
+    const changed = reply.querySelector("[data-set-changed]");
+    if (changed) {
+      showSetChanged(parts, document.importNode(changed, true));
+      return;
+    }
+    const fresh = reply.getElementById("suggest-list");
     if (!fresh) {
       closeSuggest(parts);
       return;
@@ -1425,7 +1458,12 @@
     suggestAbort = abort;
     suggestAsked += 1;
     const asked = suggestAsked;
-    fetch(`/admin/search/suggest?${new URLSearchParams({ q: query })}`, {
+    const params = new URLSearchParams({ q: query });
+    const setToken = document.querySelector("main")?.dataset.projectSet;
+    if (setToken) {
+      params.set("set", setToken);
+    }
+    fetch(`/admin/search/suggest?${params}`, {
       signal: abort.signal,
       credentials: "same-origin",
       headers: { Accept: "text/html" },
@@ -1471,7 +1509,7 @@
     } else if (event.key === "Enter" && at >= 0) {
       event.preventDefault();
       options[at].click();
-    } else if (event.key === "Escape" && open) {
+    } else if (event.key === "Escape" && (open || suggestNotice(parts)?.hidden === false)) {
       event.preventDefault();
       closeSuggest(parts);
     }

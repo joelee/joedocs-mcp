@@ -293,6 +293,8 @@ struct SuggestRow {
     option: String,
     href: String,
     id: String,
+    /// The ID in pieces, the part an ID query starts marked.
+    id_marked: Vec<(bool, String)>,
     /// The title in pieces, the typed words' beginnings marked.
     title: Vec<(bool, String)>,
     /// The sub-file, for a file of a multi-file document, marked likewise.
@@ -317,16 +319,21 @@ struct SuggestList<'a> {
     search: String,
 }
 
-/// `GET /admin/search/suggest?q=`: the top bar's suggestions for `q`, from
-/// the projects the Search page searches for this session (JD-112 D-06):
-/// every project, or the active project set's. A request that succeeds is
-/// not audited.
+/// `GET /admin/search/suggest?q=&set=`: the top bar's suggestions for `q`,
+/// from the projects the Search page searches for this session (JD-112
+/// D-06): every project, or the active project set's. A page shown under
+/// another set, or before its set changed, gets the reload notice instead
+/// (JD-112 AMD01-D-05). A request that succeeds is not audited.
 pub(crate) fn suggest(
     store: &Store,
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
+    if view::check(request, session)? == SetCheck::Changed {
+        return Ok(view::changed());
+    }
     let query = request.query("q").unwrap_or_default();
+    let typed_id = query.trim().parse::<DocumentId>().ok();
     let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
     let names: Vec<String> = session
         .view
@@ -353,6 +360,7 @@ pub(crate) fn suggest(
             href: href(&document.id, found.file.as_deref(), None, false),
             title: marked(&document.title, marks),
             file: found.file.as_deref().map(|f| marked(f, marks)),
+            id_marked: marked_id(&document.id, typed_id.as_ref()),
             id: document.id,
             project: document.project,
             doc_type: document.doc_type,
@@ -423,6 +431,19 @@ fn marked(text: &str, words: &[String]) -> Vec<(bool, String)> {
         rest = &rest[end..];
     }
     out
+}
+
+/// `id` in pieces, the part `typed` starts marked (JD-112 AMD01-REQ-09):
+/// all of `JD-12` for `jd-12`, and `JD-1` of `JD-12` for `JD-1`.
+fn marked_id(id: &str, typed: Option<&DocumentId>) -> Vec<(bool, String)> {
+    let prefix = typed.map(ToString::to_string).unwrap_or_default();
+    match id.strip_prefix(prefix.as_str()) {
+        Some(rest) if !prefix.is_empty() => [(true, prefix), (false, rest.to_owned())]
+            .into_iter()
+            .filter(|(_, piece)| !piece.is_empty())
+            .collect(),
+        _ => vec![(false, id.to_owned())],
+    }
 }
 
 /// `response`, or for a refused search the refusal with `response` as its
@@ -612,7 +633,8 @@ fn pieces(snippet: &str) -> Vec<(bool, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{marked, pieces};
+    use super::{marked, marked_id, pieces};
+    use crate::document::DocumentId;
 
     #[test]
     fn titles_mark_the_beginnings_of_the_typed_words() {
@@ -643,6 +665,33 @@ mod tests {
             [(true, "Ét".to_owned()), (false, "é".to_owned()),]
         );
         assert_eq!(marked("", &words), []);
+    }
+
+    #[test]
+    fn an_id_query_marks_the_part_of_the_id_it_starts() {
+        let typed = |id: &str| id.parse::<DocumentId>().ok();
+        assert_eq!(
+            marked_id("JD-12", typed("jd-12").as_ref()),
+            [(true, "JD-12".to_owned())]
+        );
+        assert_eq!(
+            marked_id("JD-12", typed("JD-1").as_ref()),
+            [(true, "JD-1".to_owned()), (false, "2".to_owned())]
+        );
+        assert_eq!(
+            marked_id("JD-21", typed("JD-1").as_ref()),
+            [(false, "JD-21".to_owned())]
+        );
+        assert_eq!(
+            marked_id("OT-12", typed("JD-1").as_ref()),
+            [(false, "OT-12".to_owned())]
+        );
+        assert_eq!(marked_id("JD-12", None), [(false, "JD-12".to_owned())]);
+        // A title is still marked as before.
+        assert_eq!(
+            marked("Release notes", &["rel".to_owned()]),
+            [(true, "Rel".to_owned()), (false, "ease notes".to_owned())]
+        );
     }
 
     #[test]
