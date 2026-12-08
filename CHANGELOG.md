@@ -22,6 +22,7 @@ Loose ends before 0.7: the top bar's search box suggests documents as you type, 
 ### Fixed
 
 - On a phone (720 px wide or less), the menu opened from the top bar's "JoeDocs" button now shows right under the top bar wherever the page is scrolled, without moving the page; before, it opened at the top of the page, out of view when the page was scrolled down. A long menu scrolls inside itself, and a tap outside it closes it, as its button, a choice and Escape do (JD-111).
+- With the side menu folded to its icons (0.6.7), the arrow keys, Home and End no longer stop working across the page: the menus' keyboard handling took them from every element, so they did not scroll the page, move the caret in a text field, or move through the search box's suggestions (JD-113).
 - On a phone, every item of the username menu (Your account, the `/` switch, the project sets, Sign out) is at least 44 px high, easier to tap; it was 40 px (JD-112).
 
 ## [0.6.7] - 2026-12-08

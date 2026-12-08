@@ -805,7 +805,11 @@
   // button, inside the window, with focus on its first item; the arrow
   // keys move between items (the project set choices, `menuitemradio`,
   // and the `/` switch, `menuitemcheckbox`, among them), and choosing one
-  // closes it.
+  // closes it. A menu is `[data-menu]` with `popover`: the side menu's
+  // choice is `data-menu="collapsed"` on <html> (JD-108), which must not
+  // count as one, or these handlers take the arrow keys, Home and End
+  // from the whole page (JD-113).
+  const MENU = "[data-menu][popover]";
   const MENU_ITEM = "[role=menuitem], [role=menuitemradio], [role=menuitemcheckbox]";
   const menuItems = (menu) => [...menu.querySelectorAll(MENU_ITEM)];
   const placeMenu = (menu) => {
@@ -825,7 +829,7 @@
     "toggle",
     (event) => {
       const menu = event.target;
-      if (!(menu instanceof HTMLElement) || !menu.matches("[data-menu]")) {
+      if (!(menu instanceof HTMLElement) || !menu.matches(MENU)) {
         return;
       }
       if (event.newState === "open") {
@@ -836,7 +840,7 @@
     true,
   );
   document.addEventListener("keydown", (event) => {
-    const menu = event.target instanceof Element ? event.target.closest("[data-menu]") : null;
+    const menu = event.target instanceof Element ? event.target.closest(MENU) : null;
     if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       return;
     }
@@ -854,9 +858,9 @@
   document.addEventListener("click", (event) => {
     const item =
       event.target instanceof Element
-        ? event.target.closest(`[data-menu] :is(${MENU_ITEM})`)
+        ? event.target.closest(`${MENU} :is(${MENU_ITEM})`)
         : null;
-    item?.closest("[data-menu]")?.hidePopover();
+    item?.closest(MENU)?.hidePopover();
   });
 
   // The project set switch in the username menu (JD-100 D-08): the chosen
