@@ -44,11 +44,18 @@ case "$1 $2" in
     "run list") if [[ $all == *ci.yml* ]]; then key=ci; else key=relrun; fi ;;
     "run view") if [[ $all == *--json* ]]; then key="state-$3"; else key=show; fi ;;
     "run rerun") key="rerun-$3" ;;
+    "run cancel") key="cancel-$3" ;;
     "release view") key=assets ;;
     "pr list") key=tap ;;
     *)
         if [[ $1 == api && $all == *"-X POST"* ]]; then
             key=approve
+        elif [[ $1 == api && $all =~ deployments/([0-9]+)/statuses ]]; then
+            key="dstatus-${BASH_REMATCH[1]}"
+        elif [[ $1 == api && $all == *"/deployments?"* ]]; then
+            key=deployments
+        elif [[ $1 == api && $all =~ actions/jobs/([0-9]+) ]]; then
+            key="job-${BASH_REMATCH[1]}"
         elif [[ $1 == api && $all =~ runs/([0-9]+)/jobs ]]; then
             key="jobs-${BASH_REMATCH[1]}"
         elif [[ $1 == api && $all =~ runs/([0-9]+)/approvals ]]; then
@@ -125,18 +132,23 @@ new_case() {
 # Writes the fake answer $2 for the key $1.
 answer() { printf '%s\n' "$2" >"$FAKE/$1"; }
 
-# Runs the release script in the case's repository, answering the version
-# on stdin; $@ are its arguments, and $ci_limit (when set) its CI wait limit.
+# Runs the release script in the case's repository, answering on stdin the
+# lines of $answers (by default the version); $@ are its arguments,
+# $ci_limit (when set) its CI wait limit and $stall_limit (when set) its
+# stalled-gate limit. A case that never ends is stopped after 60 seconds.
 run_release() {
     set +e
-    (cd "$repo_dir" && printf '%s\n' "$version" |
+    (cd "$repo_dir" && printf '%s\n' ${answers:-$version} |
         env PATH="$bin:$PATH" JOEDOCS_RELEASE_TEST=1 JOEDOCS_RELEASE_PAUSE=0 \
             ${ci_limit:+JOEDOCS_RELEASE_CI_LIMIT=$ci_limit} \
-            bash scripts/release.sh "$@") >"$case_dir/out" 2>&1
+            ${stall_limit:+JOEDOCS_RELEASE_STALL_LIMIT=$stall_limit} \
+            timeout 60 bash scripts/release.sh "$@") >"$case_dir/out" 2>&1
     status=$?
     set -e
 }
 ci_limit=""
+stall_limit=""
+answers=""
 
 calls() { grep -c "$1" "$FAKE/calls.log" 2>/dev/null || true; }
 tagged() { [ -n "$(git -C "$case_dir/origin.git" tag -l "$tag")" ]; }
@@ -370,6 +382,75 @@ answer pending 1234
 run_release "$tag"
 check "five polls failing on different reads stop the watch, naming the last" \
     '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && grep -q "5 polls in a row could not read the run'"'"'s status (the last: the run'"'"'s approvals)" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
+
+# The stalled approval gate (0.6.7): the run is in progress, GitHub has a
+# `release` deployment for the publish job that waits with no runner, and
+# no pending deployment to approve. The stall cases set the limit to 0 so
+# the first such poll is past it.
+stall_case() {
+    new_case "$1"
+    answer ci "100|completed|success|1|$ci_url"
+    answer state-900.1 "in_progress||1"
+    answer jobs-900.1 ""
+    answer deployments 77
+    answer dstatus-77 "waiting|https://github.com/joelee/joedocs-mcp/actions/runs/900/job/555"
+    answer job-555 "Publish to crates.io"
+}
+
+# 21. Stalled, and the user types cancel: the run is cancelled, its jobs no
+# runner picked up are re-run, then it asks for the approval and succeeds.
+stall_case release-stalled-cancel
+answer state-900.2 "completed|cancelled|1"
+answer jobs-900.2 "true|Publish to crates.io"
+answer state-900.3 "waiting||2"
+answer jobs-900.3 ""
+answer deployments.2 ""
+answer pending.1 ""
+answer pending.2 1234
+answer state-900.5 "completed|success|2"
+answers="cancel $version"
+stall_limit=0
+run_release "$tag"
+check "a stalled gate, then cancel: cancels, re-runs and approves" \
+    '[ $status = 0 ] && grep -q "Publish to crates.io is queued with no runner" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out" && [ "$(calls "run cancel 900")" = 1 ] && [ "$(calls "run rerun 900")" = 1 ] && [ "$(calls "X POST")" = 2 ] && grep -q "the Release run succeeded" "$case_dir/out"'
+
+# 22. Stalled, and the user types anything else: it stops with the
+# commands, cancelling and approving nothing.
+stall_case release-stalled-refused
+answer state-900 "in_progress||1"
+answer jobs-900 ""
+answers="no"
+stall_limit=0
+run_release "$tag"
+check "a stalled gate, then another answer: stops, cancels and approves nothing" \
+    '[ $status = 1 ] && [ "$(calls "run cancel")" = 0 ] && [ "$(calls "X POST")" = 0 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "gh run cancel 900 -R joelee/joedocs-mcp" "$case_dir/out" && tagged'
+
+# 23. The same picture within the limit, then the run asks for the
+# approval: approved as before, with no cancel offered.
+stall_case release-gate-within-limit
+answer state-900.2 "waiting||1"
+answer jobs-900.2 ""
+answer pending.1 ""
+answer pending.2 1234
+answer state-900.3 "completed|success|1"
+answers=""
+stall_limit=300
+run_release "$tag"
+check "a gate that asks within the limit is approved with no cancel" \
+    '[ $status = 0 ] && [ "$(calls "run cancel")" = 0 ] && ! grep -q "type cancel" "$case_dir/out" && [ "$(calls "X POST")" = 1 ] && grep -q "the Release run succeeded" "$case_dir/out"'
+
+# 24. A build job with no runner while the run is in progress is not a
+# stalled gate: no deployment waits, so nothing is offered or cancelled.
+stall_case release-build-job-no-runner
+answer deployments ""
+answer state-900.2 "completed|success|1"
+stall_limit=0
+answers=""
+run_release "$tag"
+check "a run with no waiting release deployment is never offered a cancel" \
+    '[ $status = 0 ] && [ "$(calls "run cancel")" = 0 ] && ! grep -q "type cancel" "$case_dir/out"'
+stall_limit=""
+answers=""
 
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

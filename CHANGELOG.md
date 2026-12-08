@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - The search syntax has two column prefixes (JD-112): `title:word` finds the word in titles and aliases (a sub-file's path) only, and `body:word` in the text only, also before a quoted phrase (`title:"rate limit"`), with `*` (`title:deliv*`), `-` (`-body:redis`) and `OR`. They work on the Search page, in `search_documents` and in `joedocs search`. Until 0.6.7, `title:x` and `body:x` were searched as text, as the phrase `title x`; a query that relied on that now searches one column. Any other `word:` is still searched as text, and `title:` with nothing after it is dropped.
+- `just release` notices a stalled approval gate: when, before the first approval, the Release run's `release` deployment waits for a job no runner picked up and there is nothing to approve, for 5 minutes (0.6.7 waited 15 minutes in silence), it shows the run's link and offers to cancel the run (type `cancel`); the cancelled run's jobs are then re-run as other no-runner jobs are. Any other answer stops it with the commands, cancelling and approving nothing (JD-22).
 
 ### Fixed
 
