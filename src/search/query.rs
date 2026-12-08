@@ -56,6 +56,11 @@ struct Term {
     text: String,
     prefix: bool,
     column: Option<Column>,
+    /// Written in double quotes (closed or not).
+    quoted: bool,
+    /// The query's last term, still being typed: it runs to the end of the
+    /// query, which ends in a letter or digit.
+    typing: bool,
 }
 
 impl Term {
@@ -165,6 +170,169 @@ impl Query {
     }
 }
 
+/// How a term was quoted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    None,
+    Open,
+    Closed,
+}
+
+/// How the top bar's suggestions read a query (JD-112 REQ-04): the title
+/// steps search `doc_titles`, which has one column, and the text step the
+/// body column of `doc_fts`. `-word`, `OR` and `*` mean what they mean in
+/// the full search.
+impl Query {
+    /// Whether the text step runs whatever the titles find: the query has
+    /// text in double quotes, or a `body:` term, that is not excluded and
+    /// not a `title:` term.
+    #[must_use]
+    pub fn wants_text(&self) -> bool {
+        self.wanted().any(|t| {
+            t.column != Some(Column::Title) && (t.quoted || t.column == Some(Column::Body))
+        })
+    }
+
+    /// The excluded words, in lower case: never offered as close matches.
+    #[must_use]
+    pub fn excluded_words(&self) -> Vec<String> {
+        self.excluded.iter().flat_map(|t| words(&t.text)).collect()
+    }
+
+    /// The title steps' `MATCH` expression, and whether `close` changed it.
+    /// `body:` terms are left out; a quoted phrase is searched as its words;
+    /// the term being typed, and the last word of a phrase being typed, are
+    /// prefixes. `close` gives, for a word in lower case and whether it is a
+    /// prefix, other words to accept in its place (none for the exact
+    /// step); an unquoted term of several words (such as `items/aur`) is
+    /// searched as written. `None` when no term is left.
+    pub fn titles_fts5(
+        &self,
+        close: &mut dyn FnMut(&str, bool) -> Vec<String>,
+    ) -> Option<(String, bool)> {
+        let mut changed = false;
+        let mut term = |t: &Term| -> Option<String> {
+            if t.column == Some(Column::Body) {
+                return None;
+            }
+            let prefix = t.prefix || t.typing;
+            let star = |p: bool| if p { "*" } else { "" };
+            let words = words(&t.text);
+            if !t.quoted && words.len() > 1 {
+                return Some(format!("{}{}", quote(&t.text), star(prefix)));
+            }
+            let last = words.len().saturating_sub(1);
+            let parts: Vec<String> = words
+                .iter()
+                .enumerate()
+                .map(|(i, word)| {
+                    let prefix = prefix && i == last;
+                    let mut alternatives = vec![format!("{}{}", quote(word), star(prefix))];
+                    for other in close(word, prefix) {
+                        changed = true;
+                        alternatives.push(format!("{}{}", quote(&other), star(prefix)));
+                    }
+                    one_of(&alternatives)
+                })
+                .collect();
+            (!parts.is_empty()).then(|| all_of(&parts))
+        };
+        let wanted = self.expression(&mut term, &mut |t| {
+            (t.column != Some(Column::Body)).then(|| t.unscoped())
+        })?;
+        Some((wanted, changed))
+    }
+
+    /// The text step's `MATCH` expression over the body column, `title:`
+    /// terms left out. The term being typed is a prefix when `forced` (the
+    /// step runs whatever the titles find), and is left out otherwise, so
+    /// only full words search the text then. `None` when no term is left.
+    #[must_use]
+    pub fn text_fts5(&self, forced: bool) -> Option<String> {
+        self.expression(
+            &mut |t| {
+                if t.column == Some(Column::Title) || (t.typing && !forced) {
+                    return None;
+                }
+                let star = if t.prefix || t.typing { "*" } else { "" };
+                Some(format!("body : {}{star}", quote(&t.text)))
+            },
+            &mut |t| (t.column != Some(Column::Title)).then(|| t.to_fts5()),
+        )
+    }
+
+    fn wanted(&self) -> impl Iterator<Item = &Term> {
+        self.groups.iter().flatten()
+    }
+
+    /// The expression `wanted` and `excluded` give for each term, leaving
+    /// out terms they give nothing for, and groups left empty.
+    fn expression(
+        &self,
+        wanted: &mut dyn FnMut(&Term) -> Option<String>,
+        excluded: &mut dyn FnMut(&Term) -> Option<String>,
+    ) -> Option<String> {
+        let groups: Vec<String> = self
+            .groups
+            .iter()
+            .filter_map(|group| {
+                let terms: Vec<String> = group.iter().filter_map(&mut *wanted).collect();
+                (!terms.is_empty()).then(|| one_of(&terms))
+            })
+            .collect();
+        if groups.is_empty() {
+            return None;
+        }
+        let found = groups.join(" AND ");
+        let excluded: Vec<String> = self.excluded.iter().filter_map(excluded).collect();
+        if excluded.is_empty() {
+            return Some(found);
+        }
+        Some(format!("({found}) NOT ({})", excluded.join(" OR ")))
+    }
+}
+
+impl Term {
+    /// The term without its column, for the one-column title index.
+    fn unscoped(&self) -> String {
+        Term {
+            column: None,
+            ..self.clone()
+        }
+        .to_fts5()
+    }
+}
+
+/// `text` as an FTS5 string.
+fn quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+/// The words of `text` in lower case: its runs of letters and digits.
+fn words(text: &str) -> Vec<String> {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect()
+}
+
+/// `parts` joined by `OR`, in parentheses when there are several.
+fn one_of(parts: &[String]) -> String {
+    match parts {
+        [one] => one.clone(),
+        _ => format!("({})", parts.join(" OR ")),
+    }
+}
+
+/// `parts` joined by `AND`, in parentheses when there are several (a
+/// phrase's words, which may sit in an `OR` group).
+fn all_of(parts: &[String]) -> String {
+    match parts {
+        [one] => one.clone(),
+        _ => format!("({})", parts.join(" AND ")),
+    }
+}
+
 fn tokenize(input: &str) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
@@ -189,10 +357,19 @@ fn tokenize(input: &str) -> Vec<Token> {
             }
             None => None,
         };
-        let (mut text, quoted) = if chars.peek() == Some(&'"') {
+        let (mut text, quote) = if chars.peek() == Some(&'"') {
             chars.next();
-            let text: String = chars.by_ref().take_while(|&c| c != '"').collect();
-            (text, true)
+            let mut text = String::new();
+            let mut closed = false;
+            for c in chars.by_ref() {
+                if c == '"' {
+                    closed = true;
+                    break;
+                }
+                text.push(c);
+            }
+            let open = !closed && !text.is_empty();
+            (text, if open { Quote::Open } else { Quote::Closed })
         } else {
             let mut text = String::new();
             while let Some(&c) = chars.peek() {
@@ -202,8 +379,12 @@ fn tokenize(input: &str) -> Vec<Token> {
                 text.push(c);
                 chars.next();
             }
-            (text, false)
+            (text, Quote::None)
         };
+        let typing = quote != Quote::Closed
+            && chars.peek().is_none()
+            && input.ends_with(char::is_alphanumeric);
+        let quoted = quote != Quote::None;
         let prefix = if quoted {
             chars.next_if_eq(&'*').is_some()
         } else {
@@ -220,6 +401,8 @@ fn tokenize(input: &str) -> Vec<Token> {
                     text,
                     prefix,
                     column,
+                    quoted,
+                    typing,
                 },
                 excluded,
             });
@@ -345,6 +528,132 @@ mod tests {
         assert_eq!(fts("- * -- ** ..."), None);
         assert_eq!(fts(""), None);
         assert_eq!(fts("a**").unwrap(), r#""a"*"#);
+    }
+
+    fn titles(input: &str) -> Option<String> {
+        let query = Query::parse(input).unwrap()?;
+        query
+            .titles_fts5(&mut |_, _| Vec::new())
+            .map(|(e, changed)| {
+                assert!(!changed);
+                e
+            })
+    }
+
+    fn text(input: &str, forced: bool) -> Option<String> {
+        Query::parse(input).unwrap()?.text_fts5(forced)
+    }
+
+    fn wants_text(input: &str) -> bool {
+        Query::parse(input).unwrap().unwrap().wants_text()
+    }
+
+    #[test]
+    fn the_word_being_typed_is_a_prefix_in_the_titles() {
+        assert_eq!(titles("deliv").unwrap(), r#""deliv"*"#);
+        assert_eq!(titles("rate lim").unwrap(), r#""rate" AND "lim"*"#);
+        // A space or punctuation ends the word.
+        assert_eq!(titles("rate ").unwrap(), r#""rate""#);
+        assert_eq!(titles("rate.").unwrap(), r#""rate""#);
+        assert_eq!(titles("Rate Lim").unwrap(), r#""rate" AND "lim"*"#);
+        // A term with other characters is searched as written.
+        assert_eq!(titles("items/aur").unwrap(), r#""items/aur"*"#);
+        assert_eq!(titles("JD-10").unwrap(), r#""JD-10"*"#);
+        assert_eq!(titles("a* b").unwrap(), r#""a"* AND "b"*"#);
+    }
+
+    #[test]
+    fn phrases_are_words_in_the_titles() {
+        assert_eq!(
+            titles(r#""approval gate"#).unwrap(),
+            r#"("approval" AND "gate"*)"#
+        );
+        assert_eq!(
+            titles(r#""approval gate""#).unwrap(),
+            r#"("approval" AND "gate")"#
+        );
+        assert_eq!(
+            titles(r#""approval gate "#).unwrap(),
+            r#"("approval" AND "gate")"#
+        );
+    }
+
+    #[test]
+    fn titles_keep_or_and_exclusions_and_leave_out_body_terms() {
+        assert_eq!(
+            titles("redis OR valkey -cache").unwrap(),
+            r#"(("redis" OR "valkey")) NOT ("cache")"#
+        );
+        assert_eq!(titles("title:plan body:migration").unwrap(), r#""plan""#);
+        assert_eq!(titles("body:migration"), None);
+        assert_eq!(
+            titles("plan -body:redis -title:old").unwrap(),
+            r#"("plan") NOT ("old")"#
+        );
+    }
+
+    #[test]
+    fn close_words_join_the_word_they_stand_for() {
+        let query = Query::parse("relase -redis tailsc").unwrap().unwrap();
+        let mut asked = Vec::new();
+        let (expr, changed) = query
+            .titles_fts5(&mut |word, prefix| {
+                asked.push((word.to_owned(), prefix));
+                match word {
+                    "relase" => vec!["release".to_owned(), "relapse".to_owned()],
+                    _ => Vec::new(),
+                }
+            })
+            .unwrap();
+        assert!(changed);
+        assert_eq!(
+            expr,
+            r#"(("relase" OR "release" OR "relapse") AND "tailsc"*) NOT ("redis")"#
+        );
+        assert_eq!(
+            asked,
+            [("relase".to_owned(), false), ("tailsc".to_owned(), true)],
+            "never an excluded word"
+        );
+        assert_eq!(query.excluded_words(), ["redis"]);
+    }
+
+    #[test]
+    fn the_text_step_searches_full_words_in_the_body() {
+        assert_eq!(text("tailscale ", false).unwrap(), r#"body : "tailscale""#);
+        assert_eq!(text("tailscale", false), None, "still being typed");
+        assert_eq!(
+            text("tailscale ser", false).unwrap(),
+            r#"body : "tailscale""#
+        );
+        assert_eq!(
+            text("tailscale -funnel ", false).unwrap(),
+            r#"(body : "tailscale") NOT ("funnel")"#
+        );
+        assert_eq!(text("title:plan ", false), None);
+        assert_eq!(
+            text("title:plan cache -title:old ", false).unwrap(),
+            r#"body : "cache""#
+        );
+    }
+
+    #[test]
+    fn quotes_and_body_terms_force_the_text_step() {
+        assert!(wants_text(r#""approval gate"#));
+        assert!(wants_text(r#"x "approval gate""#));
+        assert!(wants_text("body:migr"));
+        assert!(!wants_text("tailscale "));
+        assert!(!wants_text(r#"title:"approval gate""#));
+        assert!(!wants_text(r#"plan -"approval gate""#));
+        assert_eq!(
+            text(r#""approval gate"#, true).unwrap(),
+            r#"body : "approval gate"*"#
+        );
+        assert_eq!(
+            text(r#""approval gate""#, true).unwrap(),
+            r#"body : "approval gate""#
+        );
+        assert_eq!(text("body:migr", true).unwrap(), r#"body : "migr"*"#);
     }
 
     #[test]

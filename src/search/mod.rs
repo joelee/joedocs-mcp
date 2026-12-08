@@ -4,6 +4,7 @@
 
 pub mod filter;
 pub mod query;
+pub mod typo;
 
 pub use filter::{Condition, flatten};
 pub use query::Query;

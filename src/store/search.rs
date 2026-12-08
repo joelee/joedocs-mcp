@@ -61,6 +61,23 @@ pub struct SearchResults {
 }
 
 impl Store {
+    /// The row IDs of the projects named `projects`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`] and database errors.
+    pub(super) fn project_ids(&self, projects: &[String]) -> Result<Vec<i64>, Error> {
+        projects
+            .iter()
+            .map(|name| {
+                db::find_project(&self.conn, name)?
+                    .filter(|p| p.name == *name)
+                    .map(|p| p.id)
+                    .ok_or_else(|| Error::ProjectNotFound(name.clone()))
+            })
+            .collect()
+    }
+
     /// Searches live documents by text and front matter.
     ///
     /// # Errors
@@ -91,16 +108,7 @@ impl Store {
             .map(|query| query.to_fts5());
         let conditions =
             filter::parse(&request.filters).map_err(|e| Error::invalid("filters", e.0))?;
-        let project_ids = request
-            .projects
-            .iter()
-            .map(|name| {
-                db::find_project(&self.conn, name)?
-                    .filter(|p| p.name == *name)
-                    .map(|p| p.id)
-                    .ok_or_else(|| Error::ProjectNotFound(name.clone()))
-            })
-            .collect::<Result<Vec<_>, Error>>()?;
+        let project_ids = self.project_ids(&request.projects)?;
         let document_id = request
             .document_id
             .as_deref()

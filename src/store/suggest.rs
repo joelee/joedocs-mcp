@@ -1,0 +1,180 @@
+//! The top bar's suggestions (JD-112 REQ-04): documents matching what is
+//! being typed, by ID, title, close match and text, in that order.
+
+use std::collections::HashSet;
+
+use super::{Error, Store};
+use crate::db::{self, DocumentRow};
+use crate::document::DocumentId;
+use crate::search::query::MAX_QUERY_CHARS;
+use crate::search::{Query, typo};
+
+/// Most title rows (IDs, titles and close matches).
+pub const MAX_TITLE_ROWS: usize = 5;
+
+/// Most text rows.
+pub const MAX_TEXT_ROWS: usize = 3;
+
+/// Below this many title documents, close matches and text matches are
+/// looked for.
+const FEW: usize = 3;
+
+/// Fewest characters a query needs before anything is suggested.
+pub const MIN_QUERY_CHARS: usize = 2;
+
+/// Fewest characters a query needs before close matches are looked for.
+const MIN_CLOSE_CHARS: usize = 4;
+
+/// Entries read per step, so that one row per document still fills the
+/// list when a document has several matching files.
+const ENTRIES_READ: usize = 30;
+
+/// One suggested document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The document.
+    pub document: DocumentRow,
+    /// The sub-file that matched best, for a file of a multi-file
+    /// document; `None` for the main file.
+    pub file: Option<String>,
+    /// A close match: found only by allowing for a typing mistake.
+    pub close: bool,
+    /// For a text row, the matching part of the body, with matches between
+    /// `«` and `»`.
+    pub snippet: Option<String>,
+}
+
+/// What a query suggests: nothing in either list means nothing was found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Suggestions {
+    /// Documents by ID, title, alias or sub-file path, then close matches:
+    /// at most [`MAX_TITLE_ROWS`].
+    pub titles: Vec<Suggestion>,
+    /// Other documents whose text matches: at most [`MAX_TEXT_ROWS`].
+    pub texts: Vec<Suggestion>,
+}
+
+impl Suggestions {
+    /// Whether nothing was found.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.titles.is_empty() && self.texts.is_empty()
+    }
+}
+
+impl Store {
+    /// Suggests live documents of `projects` (already authorised) for
+    /// `input`, the text in the top bar's search box. Archived documents
+    /// and files are never suggested.
+    ///
+    /// 1. A document ID, or the start of one: the exact document, then the
+    ///    others whose number starts with it. Then titles, aliases and
+    ///    sub-file paths, the word being typed as a prefix.
+    /// 2. Below 3 documents, and with 4 or more characters typed: close
+    ///    matches, within one edit of a word of 4 to 7 letters and two of 8
+    ///    or more.
+    /// 3. Text: below 3 documents with a full word typed, or whatever the
+    ///    titles found for text in double quotes or a `body:` term. Never
+    ///    close matches; never a document already in the titles.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] for a query
+    /// over [`MAX_QUERY_CHARS`] characters, and database errors.
+    pub fn suggest(&self, projects: &[String], input: &str) -> Result<Suggestions, Error> {
+        if input.chars().count() > MAX_QUERY_CHARS {
+            return Err(Error::invalid(
+                "query",
+                format!("must be at most {MAX_QUERY_CHARS} characters"),
+            ));
+        }
+        let project_ids = self.project_ids(projects)?;
+        let typed = input.trim();
+        let mut found = Suggestions::default();
+        if project_ids.is_empty() || typed.chars().count() < MIN_QUERY_CHARS {
+            return Ok(found);
+        }
+        let mut seen = HashSet::new();
+        let mut add = |list: &mut Vec<Suggestion>, max: usize, row: Suggestion| {
+            if list.len() < max && seen.insert(row.document.id.clone()) {
+                list.push(row);
+            }
+        };
+
+        if let Ok(id) = typed.parse::<DocumentId>() {
+            for document in db::documents_by_number(
+                &self.conn,
+                id.key(),
+                id.seq(),
+                &project_ids,
+                MAX_TITLE_ROWS,
+            )? {
+                let row = Suggestion {
+                    document,
+                    file: None,
+                    close: false,
+                    snippet: None,
+                };
+                add(&mut found.titles, MAX_TITLE_ROWS, row);
+            }
+        }
+        // A query that cannot be searched (only exclusions, too many
+        // terms) suggests what its ID gives.
+        let Some(query) = Query::parse(input).ok().flatten() else {
+            return Ok(found);
+        };
+        let mut titles = |expr: &str, close: bool, found: &mut Suggestions| {
+            for (document, file) in db::title_matches(&self.conn, expr, &project_ids, ENTRIES_READ)?
+            {
+                let row = Suggestion {
+                    document,
+                    file,
+                    close,
+                    snippet: None,
+                };
+                add(&mut found.titles, MAX_TITLE_ROWS, row);
+            }
+            Ok::<_, Error>(())
+        };
+        if let Some((expr, _)) = query.titles_fts5(&mut |_, _| Vec::new()) {
+            titles(&expr, false, &mut found)?;
+        }
+        let chars = typed.chars().filter(|c| *c != '"').count();
+        if found.titles.len() < FEW && chars >= MIN_CLOSE_CHARS {
+            let words = db::title_words(&self.conn)?;
+            let excluded = query.excluded_words();
+            let close = query.titles_fts5(&mut |word, prefix| {
+                typo::close_words(word, prefix, &words)
+                    .into_iter()
+                    .filter(|w| !excluded.iter().any(|x| x.as_str() == *w))
+                    .map(str::to_owned)
+                    .collect()
+            });
+            if let Some((expr, true)) = close {
+                titles(&expr, true, &mut found)?;
+            }
+        }
+
+        let forced = query.wants_text();
+        if (forced || found.titles.len() < FEW)
+            && let Some(expr) = query.text_fts5(forced)
+        {
+            let shown: HashSet<String> = found
+                .titles
+                .iter()
+                .map(|row| row.document.id.clone())
+                .collect();
+            for ((document, file), snippet) in
+                db::text_matches(&self.conn, &expr, &project_ids, &shown, MAX_TEXT_ROWS)?
+            {
+                found.texts.push(Suggestion {
+                    document,
+                    file,
+                    close: false,
+                    snippet,
+                });
+            }
+        }
+        Ok(found)
+    }
+}

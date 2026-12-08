@@ -88,8 +88,9 @@
 │   │   ├── users.rs        User, device, user session and sign-in lock queries (by user ID)
 │   │   ├── documents.rs    Document, listing and revision queries
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
-│   │   ├── search.rs       Search index upkeep and the search query
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names)
+│   │   ├── search.rs       Search index upkeep (doc_fts and the title index doc_titles) and the search query
+│   │   ├── suggest.rs      The top bar's suggestion queries: by ID, by title (doc_titles), by text, the title word list (JD-112)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
@@ -118,7 +119,8 @@
 │   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
-│   │   ├── query.rs        Query grammar and FTS5 expressions
+│   │   ├── query.rs        Query grammar and FTS5 expressions (the full search's and the suggestion steps')
+│   │   ├── typo.rs         Close matches for suggestions: optimal string alignment with an early exit (JD-112)
 │   │   └── filter.rs       Front matter filters, SQL, value flattening
 │   └── store/
 │       ├── mod.rs          Store, Paths, Settings, Actor, Error, write lock
@@ -145,11 +147,13 @@
 │       ├── project_files.rs A project's own AGENTS.md and ABOUT.md: their revisions from the history, writes and checks (JD-89)
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
 │       ├── search.rs       Store::search
+│       ├── suggest.rs      Store::suggest: the top bar's suggestion steps and their limits (JD-112)
 │       ├── reindex.rs      Rebuilding the index from the history
 │       ├── relink.rs       Rewriting the links to a renamed document (rewrite_links)
 │       ├── journal.rs      Undoable vault file writes
 │       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)
+│       ├── suggest_tests.rs Store tests of the suggestions (a module of tests.rs)
 │       └── sign_in_tests.rs Store tests of user sign-in (a module of tests.rs)
 └── tests/
     ├── admin.rs            Admin commands through the binary

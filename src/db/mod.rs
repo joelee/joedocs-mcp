@@ -14,6 +14,7 @@ mod marks;
 mod projects;
 mod search;
 mod settings;
+mod suggest;
 mod users;
 
 use std::path::Path;
@@ -57,6 +58,7 @@ pub use settings::{
     create_project_set, delete_project_set, is_set_id, set_active_project_set, set_themes,
     update_project_set, web_ui_config,
 };
+pub use suggest::{Entry, documents_by_number, text_matches, title_matches, title_words};
 pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,
     devices_of, end_setup, find_device, find_user_by_id, find_user_by_name, find_user_session,
