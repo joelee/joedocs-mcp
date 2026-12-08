@@ -343,6 +343,10 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     padding-bottom: var(--space-4);
   }
+  /* Every item of the sheet is a 44 px touch target, its text centred. */
+  .pop-menu.session-pop :is([role=menuitem], [role=menuitemradio], [role=menuitemcheckbox]) {
+    display: flex; align-items: center; min-height: 44px;
+  }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
   /* Opened by its button, the menu is a panel fixed right under the
      sticky top bar (JD-111), so it shows wherever the page is scrolled,
