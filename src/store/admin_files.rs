@@ -121,6 +121,7 @@ pub(super) fn convert_locked(
         &extra,
         parsed.body,
         Some(&old_path),
+        actor.key_id(),
     )?;
     // Its file history covers the revisions before it became multi-file.
     let mut earlier = db::list_revisions(&tx, &row.id, 0, row.revision)?;

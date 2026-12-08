@@ -283,6 +283,15 @@ async fn every_tool_round_trips() {
     assert_eq!(created["path"], "joedocs/plans/MCP plan.md");
     assert_eq!(created["front_matter"]["client"], "test-client");
     assert_eq!(created["front_matter"]["created_by"], "laptop");
+    // The key's ID, the public part of its `jd_<id>_<secret>` token
+    // (JD-108 REQ-08).
+    let key_id = server
+        .writer
+        .strip_prefix("jd_")
+        .and_then(|rest| rest.split('_').next())
+        .unwrap();
+    assert_eq!(created["front_matter"]["created_by_key"], key_id);
+    assert_eq!(created["front_matter"]["updated_by_key"], key_id);
 
     let got = ok(&client, "get_document", json!({"document_id": "JD-1"}))
         .await

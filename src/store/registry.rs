@@ -338,6 +338,27 @@ impl Store {
         Ok(db::past_names(&self.conn, key_id)?)
     }
 
+    /// Every key's ID and names, and the names of users and admin tokens,
+    /// in one query (JD-108 D-05).
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn key_name_rows(&self) -> Result<db::KeyNameRows, Error> {
+        Ok(db::key_name_rows(&self.conn)?)
+    }
+
+    /// `(document ID, updated_by_key)` for every live document whose main
+    /// file was written in its latest revision by an API key, from the
+    /// index, in one query ([`db::main_writer_keys`]).
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn main_writer_keys(&self) -> Result<Vec<(String, String)>, Error> {
+        Ok(db::main_writer_keys(&self.conn)?)
+    }
+
     /// The key that once had the name `name`, if one did.
     ///
     /// # Errors

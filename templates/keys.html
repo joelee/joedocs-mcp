@@ -2,7 +2,7 @@
 {% block content %}
 <div class="page-head page-head-actions">
   <div>
-    <h1>API keys</h1>
+    <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}API keys</h1>
     <p class="lede">Keys let MCP clients read or write the projects they are granted. Open a key to change its grants, rename, rotate or revoke it.</p>
   </div>
   <button type="button" commandfor="create-key" command="show-modal"{% if projects.is_empty() %} disabled{% endif %}>Create key</button>

@@ -58,8 +58,13 @@ fn is_main_path(path: &str) -> bool {
 /// multi-file document's folder changes, its sub-files move with it: a
 /// change of case only renames the folder itself (so it works on
 /// case-insensitive file systems too), otherwise each live sub-file is
-/// renamed into the new folder. Returns the vault paths the moves touched,
-/// for the commit.
+/// renamed into the new folder. `key` is the writing API key's ID, as for
+/// `write_revision`. Returns the vault paths the moves touched, for the
+/// commit.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "write_revision's arguments, which it passes on"
+)]
 pub(super) fn write_main(
     conn: &Connection,
     home: &Path,
@@ -68,12 +73,13 @@ pub(super) fn write_main(
     extra: &Fields,
     body: &str,
     old_path: &str,
+    key: Option<&str>,
 ) -> Result<(DocumentRow, Fields, Journal, Vec<String>), Error> {
     let old_folder = folder_of(old_path).to_owned();
     let new_folder = folder_of(&row.path).to_owned();
     if !row.multifile || old_folder == new_folder {
         let (row, fields, journal) =
-            write_revision(conn, home, settings, row, extra, body, Some(old_path))?;
+            write_revision(conn, home, settings, row, extra, body, Some(old_path), key)?;
         return Ok((row, fields, journal, Vec::new()));
     }
     let live = db::live_files(conn, &row.id)?;
@@ -89,11 +95,11 @@ pub(super) fn write_main(
         let name = old_path.rsplit_once('/').map_or(old_path, |(_, name)| name);
         let from = format!("{new_folder}/{name}");
         let (row, fields, written) =
-            write_revision(conn, home, settings, row, extra, body, Some(&from))?;
+            write_revision(conn, home, settings, row, extra, body, Some(&from), key)?;
         return Ok((row, fields, journal.then(written), moved));
     }
     let (row, fields, mut journal) =
-        write_revision(conn, home, settings, row, extra, body, Some(old_path))?;
+        write_revision(conn, home, settings, row, extra, body, Some(old_path), key)?;
     for pair in moved.chunks(2) {
         if let [from, to] = pair {
             journal.rename(&home.join(from), &home.join(to))?;
@@ -532,6 +538,7 @@ impl Store {
             &extra,
             &body,
             Some(&main_path),
+            actor.key_id(),
         )?;
         let mut pending = Pending {
             journal,

@@ -291,13 +291,16 @@ fn new_file_text(
     Ok(text)
 }
 
-/// Whether `file` names `row`'s main file (its stem, with or without
-/// `.md`, in any case).
-fn is_main_name(row: &DocumentRow, file: &str) -> bool {
+/// Whether `file` names `row`'s main file: its stem in any case, with or
+/// without a `.md` suffix in any case (JD-108 AMD03-REQ-02). Every check
+/// of a `file` against the main file uses it.
+pub(super) fn is_main_name(row: &DocumentRow, file: &str) -> bool {
     let name = file
-        .strip_suffix(".md")
-        .or_else(|| file.strip_suffix(".MD"))
-        .unwrap_or(file);
+        .len()
+        .checked_sub(3)
+        .and_then(|at| Some((file.get(..at)?, file.get(at..)?)))
+        .filter(|(_, suffix)| suffix.eq_ignore_ascii_case(".md"))
+        .map_or(file, |(stem, _)| stem);
     name.to_lowercase() == main_stem(row).to_lowercase()
 }
 

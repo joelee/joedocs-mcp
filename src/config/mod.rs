@@ -333,6 +333,12 @@ pub struct AdminConfig {
     /// Empty means the `themes` directory beside the selected config file,
     /// and none without a config file.
     pub web_themes_dir: PathBuf,
+    /// Whether the web interface shows a renamed API key's current name
+    /// where documents and history record an earlier one (0.6.7): on the
+    /// Board and its preview, a document's page, the Documents list and
+    /// History, with the recorded name kept in view. Stored data, search and
+    /// filters are unchanged.
+    pub web_current_key_names: bool,
 }
 
 impl Default for AdminConfig {
@@ -351,6 +357,7 @@ impl Default for AdminConfig {
             web_theme_light: "joedocs".to_owned(),
             web_theme_dark: "joedocs".to_owned(),
             web_themes_dir: PathBuf::new(),
+            web_current_key_names: false,
         }
     }
 }

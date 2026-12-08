@@ -170,6 +170,10 @@ pub(crate) struct Chrome<'a> {
     pub(crate) nav: Vec<NavItem>,
     /// The menu icons' sprite, once at the start of the page (JD-103).
     pub(crate) sprite: &'static str,
+    /// The current section's menu icon, which the nine menu pages put
+    /// before their title (JD-108 REQ-05); pages under a section leave it
+    /// out.
+    pub(crate) section_icon: Option<&'static str>,
     /// The name beside the username (JD-100 REQ-06): the active set's, or
     /// All Projects for a user with sets; none without sets.
     pub(crate) set_name: Option<&'a str>,
@@ -213,6 +217,7 @@ impl<'a> Chrome<'a> {
             path: &session.path,
             set_token: view::page_token(session),
             sprite: crate::web::icons::sprite(),
+            section_icon: section.icon(),
             nav: Section::ALL
                 .iter()
                 .map(|s| NavItem {
@@ -284,10 +289,10 @@ pub(crate) fn page(
         Route::Logout => Ok(login::logout(store, session)),
         Route::Home => overview::page(store, state, session),
         Route::Board => board::page(store, state, request, session),
-        Route::BoardPreview(id) => board::preview(store, request, session, id),
-        Route::DocumentsList => documents::list(store, request, session),
+        Route::BoardPreview(id) => board::preview(store, state, request, session, id),
+        Route::DocumentsList => documents::list(store, state, request, session),
         Route::Document(id) => document::view(store, state, request, session, id),
-        Route::History(id) => history::history(store, request, session, id),
+        Route::History(id) => history::history(store, state, request, session, id),
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
         Route::Print(id) => document::print(store, state, request, id),

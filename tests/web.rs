@@ -718,6 +718,49 @@ fn select_options(body: &str, id: &str) -> Vec<(String, String, bool)> {
         .collect()
 }
 
+/// The Appearance tab saves and applies a theme as it is chosen (JD-108
+/// amendment 01, AMD01-REQ-08): no Save button; each select names the
+/// server's default theme of its mode, which "Server default" applies; and
+/// a status line says what was saved, or an alert why not.
+#[tokio::test]
+async fn the_appearance_tab_saves_as_you_choose() -> TestResult<()> {
+    let (server, initial) = start_themed(|config| {
+        config.admin.web_theme_dark = "tokyo-night".to_owned();
+    })
+    .await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server
+        .get("/admin/account?tab=appearance", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let form = page
+        .body
+        .split("data-theme-form")
+        .nth(1)
+        .and_then(|rest| rest.split("</form>").next())
+        .ok_or("no theme form")?;
+    assert!(!form.contains("type=\"submit\""), "{form}");
+    assert!(!form.contains(">Save<"), "{form}");
+    let select = |id: &str| -> TestResult<String> {
+        let tag = form
+            .split(&format!("<select id=\"{id}\""))
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .ok_or(format!("no {id}"))?;
+        Ok(tag.to_owned())
+    };
+    assert!(select("theme-light")?.contains("data-default=\"joedocs\""));
+    assert!(select("theme-dark")?.contains("data-default=\"tokyo-night\""));
+    assert!(
+        form.contains("role=\"status\"") && form.contains("data-theme-status"),
+        "{form}"
+    );
+    assert!(form.contains("data-theme-error"), "{form}");
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    server.stop().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_appearance_tab_lists_the_themes_of_each_mode() -> TestResult<()> {
     let (server, initial) = start_themed(|config| {
@@ -1506,6 +1549,48 @@ async fn the_actions_menu_is_a_popover_and_the_crumb_links_the_main_file() -> Te
         "{}",
         file.body
     );
+    server.stop().await
+}
+
+/// JD-108 AMD02-REQ-03: the main file's own name as `file` sends the page
+/// to the main file's address, keeping the revision and the view, so the
+/// page never takes the main file for a sub-file.
+#[tokio::test]
+async fn the_main_files_name_as_file_redirects_to_its_address() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    for (asked, to) in [
+        (
+            "/admin/documents/JD-3?file=Backlog",
+            "/admin/documents/JD-3",
+        ),
+        (
+            "/admin/documents/JD-3?file=backlog.md",
+            "/admin/documents/JD-3",
+        ),
+        (
+            "/admin/documents/JD-3?file=BACKLOG.MD&version=1&view=source",
+            "/admin/documents/JD-3?version=1&view=source",
+        ),
+        (
+            "/admin/documents/JD-3?file=Backlog.Md&version=1&view=source",
+            "/admin/documents/JD-3?version=1&view=source",
+        ),
+        (
+            "/admin/documents/JD-3?file=backlog.mD&version=1",
+            "/admin/documents/JD-3?version=1",
+        ),
+    ] {
+        let reply = server.get(asked, Some(&cookie)).await?;
+        assert_eq!(reply.status, 303, "{asked}: {}", reply.body);
+        assert_eq!(reply.header("location"), Some(to), "{asked}");
+        let page = server.get(to, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{to}: {}", page.body);
+    }
+    let sub = server
+        .get("/admin/documents/JD-3?file=items%2Fone", Some(&cookie))
+        .await?;
+    assert_eq!(sub.status, 200, "{}", sub.body);
     server.stop().await
 }
 
@@ -6698,6 +6783,357 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
     let login = server.get("/admin/login", None).await?;
     assert!(!login.body.contains("class=\"sprite\""), "{}", login.body);
     server.stop().await
+}
+
+/// A title's icon draws in the title's text colour, its cut-outs in the
+/// page's background, while the menu's icons keep their colours (JD-108
+/// REQ-05; amendment 01, AMD01-REQ-07).
+#[tokio::test]
+async fn title_icons_take_the_titles_text_colour() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let (_, path) = asset_link(&page.body, "app.css").ok_or("app.css not linked")?;
+    let css = server.get(&path, None).await?.body;
+    let rule = css
+        .split(".title-icon {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .ok_or("no .title-icon rule")?;
+    for token in ["--icon-primary", "--icon-secondary", "--icon-accent"] {
+        assert!(
+            rule.contains(&format!("{token}: currentColor;")),
+            "{token}: {rule}"
+        );
+    }
+    assert!(rule.contains("--icon-surface: var(--bg);"), "{rule}");
+    server.stop().await?;
+    Ok(())
+}
+
+/// Each menu page's title starts with its menu icon, `1em` square and
+/// hidden from assistive technology; other titles have none (JD-108
+/// REQ-05, D-10).
+#[tokio::test]
+async fn each_menu_page_title_starts_with_its_icon() -> TestResult<()> {
+    // The Users page is for signed-in users, so the pages are read as one.
+    let (server, initial) = start_themed(|_| {}).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let pages = [
+        ("/admin/", "overview", "Overview"),
+        ("/admin/board", "board", "Board"),
+        ("/admin/documents", "documents", "Documents"),
+        ("/admin/projects", "projects", "Projects"),
+        ("/admin/keys", "api_keys", "API keys"),
+        ("/admin/users", "users", "Users"),
+        ("/admin/audit", "audit", "Audit"),
+        ("/admin/archive", "archive", "Archive"),
+        ("/admin/maintenance", "maintenance", "Maintenance"),
+    ];
+    for (path, icon, title) in pages {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        let want = format!(
+            "<h1><svg class=\"title-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{icon}\"/></svg>{title}</h1>"
+        );
+        assert!(page.body.contains(&want), "{path}: {want}");
+        assert_eq!(
+            page.body.matches("class=\"title-icon\"").count(),
+            1,
+            "{path}"
+        );
+    }
+    for path in [
+        "/admin/documents/JD-1",
+        "/admin/search?q=alpha",
+        "/admin/documents/JD-1/history",
+        "/admin/account",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert!(!page.body.contains("title-icon"), "{path}");
+    }
+    server.stop().await
+}
+
+/// The side menu has one round button that collapses it to its icons and
+/// expands it again (JD-108 REQ-07): a real button that names what it
+/// does, says whether the menu is expanded and which menu it controls,
+/// first in the menu so it comes before the links. Each link keeps its
+/// label as text, so its accessible name stays when the labels are hidden.
+#[tokio::test]
+async fn the_side_menu_has_a_collapse_button() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let button = "<button type=\"button\" class=\"menu-collapse\" data-menu-toggle aria-expanded=\"true\" aria-controls=\"main-nav\" aria-label=\"Collapse the menu\" title=\"Collapse the menu\">";
+    for path in ["/admin/", "/admin/documents/JD-1", "/admin/board"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}");
+        assert_eq!(page.body.matches("data-menu-toggle").count(), 1, "{path}");
+        let nav = page
+            .body
+            .split("<nav class=\"sidenav\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</nav>").next())
+            .ok_or("no navigation")?;
+        let at = nav
+            .find(button)
+            .ok_or(format!("{path}: no collapse button"))?;
+        let first_link = nav.find("<a href=").ok_or("no link")?;
+        assert!(at < first_link, "{path}: the button comes before the links");
+        assert!(
+            nav.contains("<span>Overview</span></a>"),
+            "{path}: the labels stay in the links"
+        );
+    }
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert!(!print.body.contains("data-menu-toggle"), "{}", print.body);
+    server.stop().await
+}
+
+/// The documents of [`fixture`], written as `laptop-key` with no key ID as
+/// before 0.6.7, then a note the key writes with its ID (JD-108), then the
+/// key renamed `laptop-2`.
+fn renamed_key_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    fixture(store)?;
+    let key = store.create_key(
+        "laptop-key",
+        &["joedocs:write".parse()?],
+        &joedocs::auth::CountingRandom(7),
+    )?;
+    store.create(
+        &Actor::new("laptop-key", "claude-code").with_key(key.key.id.clone()),
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Keyed note".into(),
+            content: "Written with the key's ID.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    store.rename_key("laptop-key", "laptop-2")?;
+    Ok(())
+}
+
+/// `admin.web_current_key_names` (JD-108 REQ-09): off, pages show the
+/// names documents recorded; on, a renamed key's current name, with the
+/// recorded one kept in view (D-09), on the document page, History, the
+/// Board and its preview, and the Documents list.
+#[tokio::test]
+async fn renamed_keys_show_their_current_names_only_with_the_option() -> TestResult<()> {
+    for on in [false, true] {
+        let server =
+            start_full(|c| c.admin.web_current_key_names = on, renamed_key_fixture).await?;
+        let cookie = server.login().await?;
+        let get = |path: &'static str| {
+            let server = &server;
+            let cookie = &cookie;
+            async move {
+                let page = server.get(path, Some(cookie)).await?;
+                assert_eq!(page.status, 200, "{path}");
+                TestResult::Ok(page.body)
+            }
+        };
+        let keyed = server
+            .get("/admin/documents?q=Keyed", Some(&cookie))
+            .await?
+            .body;
+        let keyed_id = keyed
+            .split("<code>")
+            .nth(1)
+            .and_then(|rest| rest.split("</code>").next())
+            .ok_or("no keyed note")?
+            .to_owned();
+        let document = get("/admin/documents/JD-1").await?;
+        let history = get("/admin/documents/JD-1/history").await?;
+        let board = get("/admin/board").await?;
+        let list = get("/admin/documents").await?;
+        let preview = server
+            .get(&format!("/admin/board/preview/{keyed_id}"), Some(&cookie))
+            .await?
+            .body;
+        let note = server
+            .get(&format!("/admin/documents/{keyed_id}"), Some(&cookie))
+            .await?
+            .body;
+        let both = "laptop-2 (recorded as laptop-key)";
+        let titled = "title=\"Recorded as laptop-key\">laptop-2</span>";
+        if on {
+            assert!(document.contains(&format!("by {both}")), "{document}");
+            assert!(history.contains(both), "{history}");
+            assert!(board.contains(titled), "{board}");
+            assert!(list.contains(titled), "{list}");
+            assert!(preview.contains(titled), "{preview}");
+            assert!(note.contains(&format!("by {both}")), "{note}");
+        } else {
+            for page in [&document, &history, &board, &list, &preview, &note] {
+                assert!(!page.contains("laptop-2"), "{page}");
+                assert!(!page.contains("recorded as"), "{page}");
+                assert!(!page.contains("Recorded as"), "{page}");
+            }
+            assert!(document.contains("by laptop-key"), "{document}");
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+/// A multi-file note "Shared note" whose main file the key `desk-key`
+/// wrote (its ID recorded) before it was renamed `desk-2`; then `stage`
+/// more writes: 1, the key `phone-key` adds the file `parts/one`, with a
+/// custom `updated_by_key` holding `desk-key`'s ID; 2, also a keyless edit
+/// of that file by `ci-bot`; 3, also a keyless update of the main file by
+/// `ci-bot` (JD-108 amendment 01, AMD01-REQ-05).
+fn sub_file_writer_fixture(store: &mut Store, stage: u8) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile, Update};
+    fixture(store)?;
+    let scopes = ["joedocs:write".parse()?];
+    let desk = store.create_key("desk-key", &scopes, &joedocs::auth::CountingRandom(11))?;
+    let phone = store.create_key("phone-key", &scopes, &joedocs::auth::CountingRandom(23))?;
+    let shared = store.create(
+        &Actor::new("desk-key", "claude-code").with_key(desk.key.id.clone()),
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Shared note".into(),
+            content: "The main file.\n".into(),
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    store.rename_key("desk-key", "desk-2")?;
+    let mut custom = joedocs::document::front_matter::Fields::new();
+    custom.insert("updated_by_key".into(), desk.key.id.clone().into());
+    store.create_file(
+        &Actor::new("phone-key", "claude-code").with_key(phone.key.id.clone()),
+        &NewFile {
+            document_id: shared.id.clone(),
+            file: "parts/one".into(),
+            content: "A part.\n".into(),
+            front_matter: custom.clone(),
+            expected_revision: None,
+            summary: None,
+        },
+    )?;
+    let bot = Actor::new("ci-bot", "joedocs-cli");
+    if stage >= 2 {
+        store.update_file(
+            &bot,
+            &shared.id,
+            "parts/one",
+            "A part, edited.\n",
+            &custom,
+            None,
+            None,
+        )?;
+    }
+    if stage >= 3 {
+        store.update(
+            &bot,
+            Update {
+                id: shared.id.clone(),
+                content: "The main file, edited.\n".into(),
+                expected_revision: 3,
+                front_matter: joedocs::document::front_matter::Fields::new(),
+                summary: None,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// With current key names on, the list pages credit a document's latest
+/// revision to the key that wrote it: a sub-file write never shows the
+/// main file's earlier writer, and a sub-file's own `updated_by_key` is
+/// never read as one (JD-108 amendment 01, AMD01-REQ-05, AMD01-AC-05).
+#[tokio::test]
+async fn a_sub_file_write_is_credited_to_its_own_writer() -> TestResult<()> {
+    for (stage, writer) in [(1, "phone-key"), (2, "ci-bot"), (3, "ci-bot")] {
+        let server = start_full(
+            |c| c.admin.web_current_key_names = true,
+            |store| sub_file_writer_fixture(store, stage),
+        )
+        .await?;
+        let cookie = server.login().await?;
+        let list = server
+            .get("/admin/documents?q=Shared", Some(&cookie))
+            .await?
+            .body;
+        let id = list
+            .split("<code>")
+            .nth(1)
+            .and_then(|rest| rest.split("</code>").next())
+            .ok_or("no shared note")?
+            .to_owned();
+        let board = server.get("/admin/board", Some(&cookie)).await?.body;
+        let preview = server
+            .get(&format!("/admin/board/preview/{id}"), Some(&cookie))
+            .await?
+            .body;
+        for (name, page) in [("list", &list), ("board", &board), ("preview", &preview)] {
+            assert!(!page.contains("desk-2"), "stage {stage}, {name}: {page}");
+            assert!(page.contains(writer), "stage {stage}, {name}: {page}");
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+/// A document page's header names its revision's writer as "Updated by"
+/// does: through the key ID the main file records for that revision, even
+/// when the key's earlier name is also a user's (AMD01-REQ-05,
+/// AMD01-AC-06).
+#[tokio::test]
+async fn the_header_and_updated_by_agree_on_a_renamed_key() -> TestResult<()> {
+    let server = start_full(
+        |c| c.admin.web_current_key_names = true,
+        |store| {
+            renamed_key_fixture(store)?;
+            store.create_user(
+                "laptop-key",
+                "initial-hash",
+                &joedocs::auth::CountingRandom(31),
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let keyed = server
+        .get("/admin/documents?q=Keyed", Some(&cookie))
+        .await?
+        .body;
+    let id = keyed
+        .split("<code>")
+        .nth(1)
+        .and_then(|rest| rest.split("</code>").next())
+        .ok_or("no keyed note")?
+        .to_owned();
+    let note = server
+        .get(&format!("/admin/documents/{id}"), Some(&cookie))
+        .await?
+        .body;
+    let header = note
+        .split("<span class=\"hint\">updated ")
+        .nth(1)
+        .and_then(|rest| rest.split("</span>").next())
+        .ok_or("no header line")?;
+    assert!(
+        header.contains("by laptop-2 (recorded as laptop-key) (claude-code)"),
+        "{header}"
+    );
+    let updated = note
+        .split("<dt>Updated</dt>")
+        .nth(1)
+        .and_then(|rest| rest.split("</dd>").next())
+        .ok_or("no Updated fact")?;
+    assert!(
+        updated.contains("by laptop-2 (recorded as laptop-key) (claude-code)"),
+        "{updated}"
+    );
+    server.stop().await?;
+    Ok(())
 }
 
 /// The STEP-08 vault plus files in two more directories of the backlog

@@ -412,6 +412,7 @@ const MAX_CLIENT_CHARS: usize = 64;
 pub struct Actor {
     name: String,
     client: String,
+    key_id: Option<String>,
 }
 
 impl Actor {
@@ -434,7 +435,23 @@ impl Actor {
             } else {
                 client
             },
+            key_id: None,
         }
+    }
+
+    /// The actor writing with the API key `key_id`, which its writes record
+    /// in `created_by_key` and `updated_by_key` (JD-108). Writes with no API
+    /// key (the web interface, the admin API, the CLI) have none.
+    #[must_use]
+    pub fn with_key(mut self, key_id: impl Into<String>) -> Self {
+        self.key_id = Some(key_id.into());
+        self
+    }
+
+    /// The ID of the API key writing, if any.
+    #[must_use]
+    pub fn key_id(&self) -> Option<&str> {
+        self.key_id.as_deref()
     }
 
     /// The API key name.

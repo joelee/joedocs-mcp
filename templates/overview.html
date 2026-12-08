@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block content %}
 <div class="page-head">
-  <h1>Overview</h1>
+  <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Overview</h1>
   <p class="lede">JoeDocs {{ report.version }} on {{ report.host }}</p>
 </div>
 

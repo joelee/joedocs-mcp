@@ -743,7 +743,7 @@ mod tests {
         // One block per theme with tokens: five bundled dark, five bundled
         // light, and the directory's.
         assert_eq!(css.matches(" {\n").count(), 11);
-        assert_eq!(css.matches(";\n").count(), 11 * 27);
+        assert_eq!(css.matches(";\n").count(), 11 * Token::ALL.len());
         assert_eq!(
             catalogue.default_slots(),
             Slots {

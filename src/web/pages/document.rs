@@ -9,11 +9,12 @@ use serde_json::Value;
 
 use super::super::assets::{self, Urls};
 use super::super::markdown::{self, Heading, Resolver, Target};
-use super::super::{Session, WebError, WebRequest, WebState, render};
+use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
 use crate::document::is_project_key;
 use crate::store::{self, Fetched, FileInfo, Store};
+use crate::web::key_names::{Author, KeyNames};
 
 /// Most revisions the picker links; the History tab has the rest.
 const PICKER_REVISIONS: u64 = 30;
@@ -69,6 +70,8 @@ pub(crate) struct Link {
 struct DocumentPage<'a> {
     title: &'a str,
     facts: &'a Facts,
+    /// The shown revision's author, with a renamed key's current name.
+    revision_author: Author,
     assets: Urls,
     chrome: Chrome<'a>,
     fetched: &'a Fetched,
@@ -139,9 +142,11 @@ pub(crate) struct Facts {
     pub(crate) status: String,
     pub(crate) doc_type: String,
     pub(crate) created: String,
-    pub(crate) created_by: String,
+    /// Who created it, with a renamed key's current name (JD-108).
+    pub(crate) created_by: Author,
     pub(crate) updated: String,
-    pub(crate) updated_by: String,
+    /// Who wrote the revision, as `created_by`.
+    pub(crate) updated_by: Author,
     pub(crate) client: String,
     /// Whether these are the current values on an older revision's page.
     pub(crate) current: bool,
@@ -152,6 +157,7 @@ fn facts(
     fields: &front_matter::Fields,
     sub_file: bool,
     pinned: bool,
+    names: &KeyNames,
 ) -> Facts {
     // A key the stored front matter lacks falls back to the current value.
     let stored = |key: &str, now: &str| {
@@ -162,17 +168,43 @@ fn facts(
             .unwrap_or(now)
             .to_owned()
     };
+    // The key IDs a main file records (JD-108); a file of a multi-file
+    // document shows the document's names, whose IDs it lacks.
+    let key = |name: &str| {
+        fields
+            .get(name)
+            .filter(|_| !sub_file)
+            .and_then(Value::as_str)
+    };
     Facts {
         title: stored("title", &document.title),
         status: stored("status", &document.status),
         doc_type: stored("type", &document.doc_type),
         created: stored("created", &document.created),
-        created_by: stored("created_by", &document.created_by),
+        created_by: names.author(
+            &stored("created_by", &document.created_by),
+            key("created_by_key"),
+        ),
         updated: stored("updated", &document.updated),
-        updated_by: stored("updated_by", &document.updated_by),
+        updated_by: names.author(
+            &stored("updated_by", &document.updated_by),
+            key("updated_by_key"),
+        ),
         client: stored("client", &document.client),
         current: sub_file && pinned,
     }
+}
+
+/// The key ID that wrote `revision`, from a main file's `fields`: only when
+/// the main file was written in that revision, since a sub-file write leaves
+/// it, and its key, as they were (JD-108 amendment 01).
+fn revision_key(fields: &front_matter::Fields, sub_file: bool, revision: u64) -> Option<&str> {
+    fields
+        .get("revision")
+        .and_then(Value::as_u64)
+        .filter(|written| !sub_file && *written == revision)
+        .and(fields.get("updated_by_key"))
+        .and_then(Value::as_str)
 }
 
 /// The URL of this page with `file`, `version` and `view`.
@@ -202,6 +234,46 @@ fn version(request: &WebRequest) -> Result<Option<u64>, WebError> {
     }
 }
 
+/// Adds `id` to a signed-in user's recently viewed list (JD-88 REQ-03): a
+/// failure is logged and never fails the page.
+fn record_view(store: &Store, session: &Session, id: &str) {
+    if let Some(user) = session.admin.user()
+        && let Err(error) = store.record_view(&user.id, id)
+    {
+        tracing::warn!(%error, %id, "cannot record a recently viewed document");
+    }
+}
+
+/// A redirect to the main file's own address when `file` names the main
+/// file: it has one address, so the page never takes it for a sub-file
+/// (JD-108 AMD02-REQ-03). Anything else, errors included, is left to the
+/// page.
+fn main_file_address(
+    store: &Store,
+    id: &str,
+    file: Option<&str>,
+    version: Option<u64>,
+    source: bool,
+) -> Option<Response> {
+    let name = file?;
+    matches!(store.names_main_file(id, name), Ok(true))
+        .then(|| redirect(&href(id, None, version, source)))
+}
+
+/// A multi-file document's files at `version` (none for a single file).
+fn listed_files(
+    store: &Store,
+    document: &store::DocumentInfo,
+    version: Option<u64>,
+) -> Result<Vec<FileInfo>, WebError> {
+    if !document.multifile {
+        return Ok(Vec::new());
+    }
+    store
+        .list_files(&document.id, version)
+        .map_err(|e| WebError::from_store(&e))
+}
+
 /// `GET /admin/documents/{id}`.
 pub(crate) fn view(
     store: &Store,
@@ -213,22 +285,13 @@ pub(crate) fn view(
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
     let source = request.query("view") == Some("source");
+    if let Some(to) = main_file_address(store, id, file, version, source) {
+        return Ok(to);
+    }
     let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
-    // A signed-in user's recently viewed list (JD-88 REQ-03): a failure is
-    // logged and never fails the page.
-    if let Some(user) = session.admin.user()
-        && let Err(error) = store.record_view(&user.id, &document.id)
-    {
-        tracing::warn!(%error, id = %document.id, "cannot record a recently viewed document");
-    }
-    let files = if document.multifile {
-        store
-            .list_files(&document.id, version)
-            .map_err(|e| WebError::from_store(&e))?
-    } else {
-        Vec::new()
-    };
+    record_view(store, session, &document.id);
+    let files = listed_files(store, document, version)?;
     let resolver = StoreResolver {
         store,
         project: &document.project,
@@ -249,8 +312,15 @@ pub(crate) fn view(
     // too, so a later write cannot change what they give (JD-84 amendment
     // 01, AMD01-REQ-07).
     let shown_text = shown_version.to_string();
-    let facts = facts(document, &fields, file.is_some(), pinned.is_some());
+    let names = KeyNames::load(store, state.options.current_key_names)
+        .map_err(|e| WebError::from_store(&e))?;
+    let facts = facts(document, &fields, file.is_some(), pinned.is_some(), &names);
+    let revision_author = names.author(
+        &fetched.revision.author,
+        revision_key(&fields, file.is_some(), shown_version),
+    );
     let page = DocumentPage {
+        revision_author,
         title: &facts.title,
         facts: &facts,
         assets: assets::urls(&session.look),
@@ -398,7 +468,14 @@ pub(crate) fn print(
         .unwrap_or_default();
     let shown = fetched.revision.revision;
     let pinned = (shown != document.revision).then_some(shown);
-    let facts = facts(document, &fields, file.is_some(), pinned.is_some());
+    // The print page names no authors, so it reads no key names.
+    let facts = facts(
+        document,
+        &fields,
+        file.is_some(),
+        pinned.is_some(),
+        &KeyNames::default(),
+    );
     let page = PrintPage {
         facts: &facts,
         assets: assets::urls(&state.default_look()),

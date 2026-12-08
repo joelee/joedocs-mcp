@@ -2,7 +2,7 @@
 {% block content %}
 <div class="page-head page-head-actions">
   <div>
-    <h1>Users</h1>
+    <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Users</h1>
     <p class="lede">People who sign in here and to the admin command line with a password and a code from their authenticator.</p>
   </div>
   <button type="button" commandfor="create-user" command="show-modal">Create user</button>

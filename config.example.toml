@@ -98,6 +98,11 @@ web_theme_dark = "joedocs"
 # "themes" directory beside this config file. A bad file stops the server;
 # `joedocs check` reports it first.
 web_themes_dir = ""
+# Show a renamed API key's current name where documents and history record an
+# earlier one (0.6.7): on the Board and its preview, a document's page, the
+# Documents list and History, with the recorded name kept in view. Stored
+# documents, search and filters keep the recorded names.
+web_current_key_names = false
 
 [client]
 # The server whose admin API this machine uses, e.g.

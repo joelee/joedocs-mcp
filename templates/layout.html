@@ -38,6 +38,9 @@
   <nav class="sidenav" aria-label="Main">
     <details class="nav-menu" id="main-nav" open>
       <summary class="nav-toggle">Menu</summary>
+      <div class="nav-head">
+        <button type="button" class="menu-collapse" data-menu-toggle aria-expanded="true" aria-controls="main-nav" aria-label="Collapse the menu" title="Collapse the menu"><svg class="icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><path d="M10 3.5 5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
       <ul>
         {% for item in chrome.nav %}
         <li><a href="{{ item.href }}"{% if item.current %} aria-current="page"{% endif %}{% if let Some(view) = item.remember %} data-remember="{{ view }}"{% endif %}{% if item.stars %} data-stars{% endif %}>{% if let Some(icon) = item.icon %}<svg class="nav-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}<span>{{ item.label }}</span></a></li>

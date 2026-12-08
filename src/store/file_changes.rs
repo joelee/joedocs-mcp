@@ -17,7 +17,7 @@ use super::documents::{
     tidy_line,
 };
 use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
-use super::files::{folder, main_stem, read_verified_file, vault_path};
+use super::files::{folder, is_main_name, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
@@ -255,11 +255,7 @@ impl Store {
     pub fn names_main_file(&self, id: &str, file: &str) -> Result<bool, Error> {
         let row = live_row(&self.conn, &parse_id(id)?)?;
         require_multifile(&row, "file")?;
-        let name = file
-            .strip_suffix(".md")
-            .or_else(|| file.strip_suffix(".MD"))
-            .unwrap_or(file);
-        Ok(name.to_lowercase() == main_stem(&row).to_lowercase())
+        Ok(is_main_name(&row, file))
     }
 
     /// Replaces a sub-file's body and sets front matter keys.
@@ -753,12 +749,7 @@ fn plan_writes(
     for (index, entry) in request.files.iter().enumerate() {
         let n = index + 1;
         let entry_error = |message: String| Error::invalid("files", format!("file {n}: {message}"));
-        let stem = entry
-            .file
-            .strip_suffix(".md")
-            .or_else(|| entry.file.strip_suffix(".MD"))
-            .unwrap_or(&entry.file);
-        if stem.to_lowercase() == main_stem(row).to_lowercase() {
+        if is_main_name(row, &entry.file) {
             return Err(entry_error(
                 "is the main file; change it with update_document".into(),
             ));

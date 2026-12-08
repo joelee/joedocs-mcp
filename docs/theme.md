@@ -32,7 +32,7 @@ Ten palettes are built in, five light and five dark. Each is the palette [Omarch
 
 ## 3. Contrast
 
-JoeDocs makes about 27 colours from a palette's eight: page and card backgrounds, borders, text, muted text, the accent, the ok, warning and bad colours with their soft backgrounds, diff lines, highlights, pills, icons and callouts. Every text colour, in every theme, reaches **4.5:1** contrast against what it sits on, and a pill's edge reaches 3:1. Contrast is measured on the colours as the browser paints them, in whole sRGB steps: a callout's tinted background, a mix of two colours, is rounded to whole steps as Chrome and Firefox round it.
+JoeDocs makes about 29 colours from a palette's eight: page and card backgrounds, the side menu's panel (a shade towards the text colour, darker on light themes and lighter on dark ones) and its hover, borders, text, muted text, the accent, the ok, warning and bad colours with their soft backgrounds, diff lines, highlights, pills, icons and callouts. Every text colour, in every theme, reaches **4.5:1** contrast against what it sits on, and a pill's edge reaches 3:1. Contrast is measured on the colours as the browser paints them, in whole sRGB steps: a callout's tinted background, a mix of two colours, is rounded to whole steps as Chrome and Firefox round it.
 
 - A palette's own colours are used as they are wherever they pass.
 - One that would not pass, such as Nord's red on its cards, is made lighter in a dark theme, or darker in a light one, 1% at a time in OKLCH lightness, until it does. Its hue stays the same.
@@ -60,7 +60,7 @@ Or with environment variables: `JOEDOCS__ADMIN__WEB_THEME_LIGHT=rose-pine` and `
 
 Each key must name a theme of its own mode: `joedocs`, a bundled theme, or one from the themes directory. Anything else stops `serve` with an error that lists the themes there are (section 6).
 
-**For yourself**, open your name's menu → Your account → **Appearance**. Each select lists "Server default (<name>)" first, then the themes of its mode. **Save** keeps your choice, and the next page is in your colours. "Server default" in a select goes back to the server's theme for that mode. An admin token's session cannot save a choice, and always shows the server's default.
+**For yourself**, open your name's menu → Your account → **Appearance**. Each select lists "Server default (<name>)" first, then the themes of its mode. Choosing a theme saves it at once and shows it on the page, switching to its mode: a dark theme chosen while the page is light switches to dark, and the reverse (the light or dark button at the top remembers that). If the server refuses the choice or cannot be reached, the select and the page go back to your last saved choice, with the reason. "Server default" in a select goes back to the server's theme for that mode. An admin token's session cannot save a choice, and always shows the server's default.
 
 ## 5. Adding your own theme
 
@@ -205,7 +205,7 @@ A bundled palette ships in the binary, so it needs a licence that allows it and 
 2. **Its notice:** `<name>.LICENSE` beside it, saying where the palette comes from, what JoeDocs shows it as and the project its colours come from, followed by each licence in full (the upstream project's, then Omarchy's for a palette taken from Omarchy).
 3. **The list:** an entry in `BUNDLED` (`src/web/themes/mod.rs`), with its name and title, in alphabetical order. Names are stable once shipped.
 4. **The tests,** in `src/web/themes/generate.rs`:
-   - a row in `EXPECTED` with its 27 generated colours;
+   - a row in `EXPECTED` with its 29 generated colours;
    - the pair test, which checks every contrast pair;
    - the status test, which holds ok, warning and bad at least ΔE 15 apart. An exception goes in its `CLOSER` list, with a lower bound and a reason, and only with the maintainer's agreement.
 

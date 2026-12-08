@@ -3,17 +3,30 @@
 #
 # Runs in the maintainer's terminal, with their signing key and their `gh`
 # login (a reviewer of the `release` environment). Checks everything first
-# and stops at the first problem, naming the step and the reason; then signs
-# and pushes the tag, watches the Release run, and asks for the version typed
-# back once, which approves both of the run's `release` deployments (the
-# crates.io publish, then the container images). It never deletes or moves
-# a pushed tag. See docs/developer-guide.md, Releasing.
+# and stops at the first problem, naming the step and the reason. The CI
+# check comes last: it waits for CI on origin/main's head to finish, and
+# re-runs jobs that failed only because no runner picked them up (no step
+# run, no runner), up to 3 attempts in all. Then it signs and pushes the
+# tag, watches the Release run (re-running such jobs the same way until the
+# first approval GitHub records, made here or in the Actions tab, never
+# after; stopping when such a job leaves the run waiting for an approval, or
+# when its status cannot be read 5 times in a row), and asks for the
+# version typed back once,
+# which approves both of the run's `release` deployments (the crates.io
+# publish, then the container images). It never deletes or moves a pushed
+# tag. See docs/developer-guide.md, Releasing.
 #
 # --dry-run runs every check, reports each one, and prints the commands it
 # would run; it changes nothing (it reads the remote with `git ls-remote`
-# instead of pulling).
+# instead of pulling) and never waits or re-runs.
 #
 # Needs: git, gh, curl, cargo-deny. Linux and macOS (no GNU-only flags).
+#
+# Test-only settings, for scripts/release-test.sh (`just release-test`);
+# never set them for a real release:
+#   JOEDOCS_RELEASE_TEST=1        skip the terminal check (answers come on stdin)
+#   JOEDOCS_RELEASE_PAUSE=<s>     every pause between polls, instead of 10 to 30 s
+#   JOEDOCS_RELEASE_CI_LIMIT=<s>  how long to wait for one CI attempt (3600)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -22,6 +35,9 @@ tap=joelee/homebrew-oss
 crate=joedocs
 index_url="https://index.crates.io/jo/ed/$crate"
 agent="joedocs-release-script"
+# Attempts of a run in all, counting re-runs of jobs no runner picked up.
+max_attempts=3
+ci_limit=${JOEDOCS_RELEASE_CI_LIMIT:-3600}
 
 usage() {
     echo "usage: just release vX.Y.Z [--dry-run]" >&2
@@ -51,6 +67,8 @@ fail() {
     fi
 }
 pass() { echo "release: ok   $1"; }
+# Waits $1 seconds, or the test's pause.
+nap() { sleep "${JOEDOCS_RELEASE_PAUSE:-$1}"; }
 run() {
     local shown
     shown=$(printf '%q ' "$@")
@@ -86,7 +104,7 @@ if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
 fi
 version=${tag#v}
 pass "the argument is $tag"
-if ! $dry && ! [ -t 0 ]; then
+if ! $dry && ! [ -t 0 ] && [ "${JOEDOCS_RELEASE_TEST:-}" != 1 ]; then
     echo "release: FAILED at the argument: the confirmations need a terminal; run it in your own terminal" >&2
     exit 2
 fi
@@ -175,26 +193,7 @@ else
     pass "$tag exists on neither side"
 fi
 
-# 7. CI passed on origin/main's head. A run still going (queued, waiting or
-# in progress) is told apart from one that ended badly, with its link.
-if [ -n "$remote_main" ]; then
-    short=${remote_main:0:7}
-    ci=$(gh run list -R "$repo" --workflow ci.yml --commit "$remote_main" --limit 1 \
-        --json status,conclusion,url \
-        --jq '.[0] // empty | "\(.status)|\(.conclusion // "")|\(.url)"' 2>/dev/null || true)
-    IFS='|' read -r ci_status ci_conclusion ci_url <<<"$ci"
-    if [ -z "$ci" ]; then
-        fail "CI" "no CI run found for origin/main's head $short"
-    elif [ "$ci_status" != completed ]; then
-        fail "CI" "CI on origin/main's head $short is still running: $ci_url. Run \`just release $tag\` again when it passes."
-    elif [ "$ci_conclusion" = success ]; then
-        pass "CI succeeded on $remote_main"
-    else
-        fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\": $ci_url. Fix it on main, then run \`just release $tag\` again."
-    fi
-fi
-
-# 8. The version is not on crates.io yet.
+# 7. The version is not on crates.io yet.
 if curl -fsS -A "$agent" "$index_url" 2>/dev/null | grep -qF "\"vers\":\"$version\""; then
     fail "crates.io" "$crate $version is already published"
 elif [ -z "$published" ]; then
@@ -203,20 +202,149 @@ else
     pass "$crate $version is not on crates.io"
 fi
 
-# 9. No active RustSec advisory (AGENTS.md, Security).
+# 8. No active RustSec advisory (AGENTS.md, Security).
 if cargo deny check advisories >/dev/null 2>&1; then
     pass "cargo deny check advisories"
 else
     fail "advisories" "cargo deny check advisories fails (just advisories): no production release while an advisory is active"
 fi
 
+# The jobs of run $1 that failed, were cancelled or timed out, one per line:
+# "true|<name>" when the job ran no step and had no runner (no runner picked
+# it up, so re-running it is safe), "false|<name>" otherwise. Fails when the
+# jobs cannot be read.
+unsuccessful_jobs() {
+    gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" \
+        --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "\((.steps | length) == 0 and (.runner_name // "") == "")|\(.name)"' \
+        2>/dev/null
+}
+# Whether every line of $1 (from unsuccessful_jobs) is a job no runner
+# picked up; false when there are none.
+no_runner_only() {
+    [ -n "$1" ] && ! grep -qv '^true|' <<<"$1"
+}
+# The job names in $1, comma-separated.
+job_names() {
+    cut -d'|' -f2- <<<"$1" | paste -sd, - | sed 's/,/, /g'
+}
+
+# The newest CI run for origin/main's head: "id|status|conclusion|attempt|url",
+# or nothing.
+ci_run() {
+    gh run list -R "$repo" --workflow ci.yml --commit "$remote_main" --limit 1 \
+        --json databaseId,status,conclusion,attempt,url \
+        --jq '.[0] // empty | "\(.databaseId)|\(.status)|\(.conclusion // "")|\(.attempt)|\(.url)"' 2>/dev/null || true
+}
+
+# 9. CI passed on origin/main's head (last, so every other problem is
+# reported first). A dry run looks once. A real run waits for a run to
+# appear (5 minutes) and to finish (an hour per attempt), re-runs the jobs
+# no runner picked up (up to 3 attempts in all), and reads origin/main
+# again before tagging.
+if [ -n "$remote_main" ]; then
+    short=${remote_main:0:7}
+    ci=$(ci_run)
+    if ! $dry; then
+        for _ in $(seq 1 30); do
+            [ -n "$ci" ] && break
+            nap 10
+            ci=$(ci_run)
+        done
+    fi
+    expected=1
+    started=$SECONDS
+    told=""
+    while true; do
+        IFS='|' read -r ci_id ci_status ci_conclusion ci_attempt ci_url <<<"$ci"
+        if [ -z "$ci" ]; then
+            if $dry; then
+                fail "CI" "no CI run found for origin/main's head $short"
+            else
+                fail "CI" "no CI run found for origin/main's head $short after 5 minutes"
+            fi
+            break
+        fi
+        if [ "${ci_attempt:-1}" -lt "$expected" ] && ! $dry; then
+            # The re-run has not started yet: the run still shows the attempt before.
+            if [ $((SECONDS - started)) -ge "$ci_limit" ]; then
+                fail "CI" "the re-run of CI on origin/main's head $short did not start: $ci_url. Run \`just release $tag\` again when it passes."
+                break
+            fi
+            nap 10
+            ci=$(ci_run)
+            continue
+        fi
+        if [ "$ci_status" != completed ]; then
+            if $dry; then
+                fail "CI" "CI on origin/main's head $short is still running: $ci_url. The real run waits for it."
+                break
+            fi
+            if [ $((SECONDS - started)) -ge "$ci_limit" ]; then
+                fail "CI" "CI on origin/main's head $short is still running after $((ci_limit / 60)) minutes: $ci_url. Run \`just release $tag\` again when it passes."
+                break
+            fi
+            if [ "$told" != "$ci_attempt" ]; then
+                echo "release: waiting for CI on origin/main's head $short (attempt $ci_attempt): $ci_url"
+                told=$ci_attempt
+            fi
+            nap 30
+            ci=$(ci_run)
+            continue
+        fi
+        if [ "$ci_conclusion" = success ]; then
+            pass "CI succeeded on $remote_main"
+            break
+        fi
+        if ! failed=$(unsuccessful_jobs "$ci_id"); then
+            fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\", and its jobs could not be read: $ci_url. Run \`just release $tag\` again when it passes."
+            break
+        fi
+        if no_runner_only "$failed"; then
+            names=$(job_names "$failed")
+            if $dry; then
+                fail "CI" "CI on origin/main's head $short ended as \"$ci_conclusion\": no runner picked up $names: $ci_url. The real run re-runs them (up to $max_attempts attempts in all)."
+                break
+            fi
+            if [ "$ci_attempt" -ge "$max_attempts" ]; then
+                fail "CI" "no runner picked up $names on CI for origin/main's head $short, after $max_attempts attempts: $ci_url. Re-run the failed jobs when runners are free, then run \`just release $tag\` again."
+                break
+            fi
+            echo "release: no runner picked up $names; re-running the failed jobs (attempt $((ci_attempt + 1)) of $max_attempts): $ci_url"
+            if ! gh run rerun "$ci_id" -R "$repo" --failed; then
+                fail "CI" "gh refused to re-run the failed jobs; run it by hand (gh run rerun $ci_id -R $repo --failed), then \`just release $tag\` again"
+                break
+            fi
+            expected=$((ci_attempt + 1))
+            started=$SECONDS
+            nap 10
+            ci=$(ci_run)
+            continue
+        fi
+        fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\": $ci_url. Fix it on main, then run \`just release $tag\` again."
+        break
+    done
+    # The tag goes on the commit CI checked: stop if main moved meanwhile,
+    # on origin or in this checkout (the wait can be long).
+    if ! $dry && [ "$ci_conclusion" = success ]; then
+        now_main=$(git ls-remote origin refs/heads/main | cut -f1)
+        if [ "$now_main" != "$remote_main" ]; then
+            fail "origin/main" "main moved to ${now_main:0:7} while waiting for CI on $short; run \`just release $tag\` again"
+        fi
+        now_branch=$(git branch --show-current)
+        now_head=$(git rev-parse HEAD)
+        if [ "$now_branch" != main ] || [ "$now_head" != "$remote_main" ] || [ -n "$(git status --porcelain)" ]; then
+            fail "the checkout" "the checkout moved while waiting for CI on $short (now on \"${now_branch:-a detached HEAD}\" at ${now_head:0:7}, or with changes); switch back to a clean main and run \`just release $tag\` again"
+        fi
+    fi
+fi
+
 if $dry; then
     echo
     echo "release: then the real run would:"
-    run git tag -s "$tag" -m "JoeDocs $version"
+    run git tag -s "$tag" "${remote_main:-HEAD}" -m "JoeDocs $version"
     run git tag -v "$tag"
     run git push origin "$tag"
-    echo "release: would watch the Release run for $tag, and at its first 'release' deployment show the run and ask you to type $version, which approves the crates.io publish and then the container images"
+    echo "release: would watch the Release run for $tag, re-run jobs no runner picked up until the first approval, and at its first 'release' deployment show the run and ask you to type $version, which approves the crates.io publish and then the container images"
     echo "release: would check crates.io, the GitHub release's three archives and SHA256SUMS, and the tap's pull request"
     if [ "$failures" -gt 0 ]; then
         echo "release: dry run: $failures check(s) failed" >&2
@@ -226,8 +354,8 @@ if $dry; then
     exit 0
 fi
 
-# Tag, check the signature, push.
-run git tag -s "$tag" -m "JoeDocs $version"
+# Tag the commit CI checked, check the signature, push.
+run git tag -s "$tag" "$remote_main" -m "JoeDocs $version"
 if ! git tag -v "$tag"; then
     echo "release: FAILED at the signature: git tag -v $tag failed; the tag is not pushed. Delete it with git tag -d $tag, fix the signing key, and run again." >&2
     exit 1
@@ -247,7 +375,7 @@ for _ in $(seq 1 30); do
     run_id=$(gh run list -R "$repo" --workflow release.yml --branch "$tag" --limit 1 \
         --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
     [ -n "$run_id" ] && break
-    sleep 10
+    nap 10
 done
 [ -n "$run_id" ] || pushed "the Release run" "no run of release.yml for $tag after 5 minutes"
 echo "release: watching https://github.com/$repo/actions/runs/$run_id"
@@ -256,46 +384,137 @@ echo "release: watching https://github.com/$repo/actions/runs/$run_id"
 # `release` environment twice: publish (crates.io), then image-publish (the
 # container images, after the GitHub release). The version typed back once,
 # at the first, approves the release: the second is approved on that answer,
-# and anything past the second is left to the Actions tab.
+# and anything past the second is left to the Actions tab. Until the first
+# approval, which GitHub records whoever made it (here or in the Actions
+# tab), nothing is published, so jobs no runner picked up are re-run (up to
+# 3 attempts in all) once the run has ended; after it, nothing is re-run
+# here. A job no runner picked up while the run waits for the approval
+# stops the watch: the run cannot end by itself. A status read that fails
+# 5 times in a row stops it too.
 approvals=0
-while true; do
-    state=$(gh run view "$run_id" -R "$repo" --json status,conclusion --jq '"\(.status) \(.conclusion)"')
-    if gh run view "$run_id" -R "$repo" --json jobs \
-        --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name' |
-        grep -q .; then
-        gh run view "$run_id" -R "$repo"
-        pushed "the Release run" "a job failed or was cancelled"
+expected=1
+read_failures=0
+poll_failed=0
+max_read_failures=5
+run_url="https://github.com/$repo/actions/runs/$run_id"
+# Counts a poll with a failed read of $1 (the next poll tries again), and
+# stops after $max_read_failures such polls in a row, whichever read failed.
+read_failed() {
+    read_failures=$((read_failures + 1))
+    poll_failed=1
+    if [ "$read_failures" -ge "$max_read_failures" ]; then
+        pushed "the Release run" "$max_read_failures polls in a row could not read the run's status (the last: $1); nothing more was approved or re-run here. Watch the run in the Actions tab: $run_url"
     fi
-    case "$state" in
-        "completed success") break ;;
-        completed*) gh run view "$run_id" -R "$repo"; pushed "the Release run" "it ended as \"${state#completed }\"" ;;
-        waiting*)
-            pending=$(gh api "repos/$repo/actions/runs/$run_id/pending_deployments" \
-                --jq '.[] | select(.environment.name == "release") | .environment.id')
-            if [ -z "$pending" ]; then
-                sleep 15
+    nap 20
+}
+# How many `release` approvals GitHub records on the run, whoever made them.
+recorded_approvals() {
+    gh api "repos/$repo/actions/runs/$run_id/approvals" \
+        --jq '[.[] | select(.state == "approved") | select(any(.environments[]; .name == "release"))] | length' \
+        2>/dev/null
+}
+# The pending `release` deployment's environment ID, or nothing.
+pending_release() {
+    gh api "repos/$repo/actions/runs/$run_id/pending_deployments" \
+        --jq '.[] | select(.environment.name == "release") | .environment.id' 2>/dev/null
+}
+while true; do
+    # Only a poll whose reads all succeeded ends a run of failed polls.
+    [ "$poll_failed" = 1 ] || read_failures=0
+    poll_failed=0
+    if ! state=$(gh run view "$run_id" -R "$repo" \
+        --json status,conclusion,attempt --jq '"\(.status)|\(.conclusion)|\(.attempt)"' 2>/dev/null) ||
+        [ -z "$state" ]; then
+        read_failed "the run's state"
+        continue
+    fi
+    IFS='|' read -r rel_status rel_conclusion rel_attempt <<<"$state"
+    if [ "${rel_attempt:-1}" -lt "$expected" ]; then
+        # The re-run has not started yet.
+        nap 20
+        continue
+    fi
+    if ! failed=$(unsuccessful_jobs "$run_id"); then
+        read_failed "the run's jobs"
+        continue
+    fi
+    if ! recorded=$(recorded_approvals) || ! [[ $recorded =~ ^[0-9]+$ ]]; then
+        read_failed "the run's approvals"
+        continue
+    fi
+    # The script's own approvals count even before GitHub lists them.
+    approved=$recorded
+    [ "$approvals" -gt "$approved" ] && approved=$approvals
+    if [ -n "$failed" ]; then
+        if no_runner_only "$failed" && [ "$approved" = 0 ]; then
+            names=$(job_names "$failed")
+            if [ "$rel_status" != completed ]; then
+                if [ "$rel_status" = waiting ]; then
+                    if ! pending=$(pending_release); then
+                        read_failed "the run's pending deployments"
+                        continue
+                    fi
+                    if [ -n "$pending" ]; then
+                        gh run view "$run_id" -R "$repo" || true
+                        pushed "the Release run" "no runner picked up $names while the run waits for the \"release\" approval, so the run cannot end by itself; nothing is published yet, and nothing was approved here. Reject the deployment (or cancel the run) in the Actions tab, re-run the failed jobs, and approve there"
+                    fi
+                fi
+                nap 20
                 continue
             fi
-            case "$approvals" in
-                0)
-                    gh run view "$run_id" -R "$repo"
-                    echo
-                    printf 'release: the run waits for the "release" environment. Type %s to approve the release: the crates.io publish now, and the container images after the GitHub release: ' "$version"
-                    read -r answer
-                    if [ "$answer" != "$version" ]; then
-                        pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
-                    fi
-                    comment="Approved with just release $tag"
-                    ;;
-                1)
-                    echo "release: the container images wait for the \"release\" environment; approving them on the version you typed"
-                    comment="Approved with just release $tag (the version typed back at the first approval)"
-                    ;;
-                *)
-                    gh run view "$run_id" -R "$repo"
-                    pushed "the approval" "the run asks the \"release\" environment a third time, which it should not; approve or reject it in the Actions tab"
-                    ;;
-            esac
+            if [ "$rel_attempt" -ge "$max_attempts" ]; then
+                gh run view "$run_id" -R "$repo" || true
+                pushed "the Release run" "no runner picked up $names, after $max_attempts attempts; nothing was published. Re-run the failed jobs in the Actions tab when runners are free"
+            fi
+            echo "release: no runner picked up $names; re-running the failed jobs (attempt $((rel_attempt + 1)) of $max_attempts): $run_url"
+            if ! gh run rerun "$run_id" -R "$repo" --failed; then
+                pushed "the re-run" "gh refused to re-run the failed jobs; run it by hand: gh run rerun $run_id -R $repo --failed"
+            fi
+            expected=$((rel_attempt + 1))
+            nap 20
+            continue
+        fi
+        gh run view "$run_id" -R "$repo" || true
+        if no_runner_only "$failed"; then
+            pushed "the Release run" "no runner picked up $(job_names "$failed") after an approval; the script re-runs nothing once a deployment is approved"
+        fi
+        pushed "the Release run" "a job failed or was cancelled"
+    fi
+    case "$rel_status $rel_conclusion" in
+        "completed success") break ;;
+        completed*) gh run view "$run_id" -R "$repo" || true; pushed "the Release run" "it ended as \"$rel_conclusion\"" ;;
+        waiting*)
+            if ! pending=$(pending_release); then
+                read_failed "the run's pending deployments"
+                continue
+            fi
+            if [ -z "$pending" ]; then
+                nap 15
+                continue
+            fi
+            if [ "$approved" -ge 2 ]; then
+                gh run view "$run_id" -R "$repo" || true
+                pushed "the approval" "the run asks the \"release\" environment a third time, which it should not; approve or reject it in the Actions tab"
+            elif [ "$approvals" = 0 ]; then
+                # The version is typed here once, even when the first
+                # approval was made in the Actions tab.
+                gh run view "$run_id" -R "$repo" || true
+                echo
+                if [ "$approved" = 0 ]; then
+                    waiting_for="the release: the crates.io publish now, and the container images after the GitHub release"
+                else
+                    waiting_for="the container images (the crates.io publish was approved in the Actions tab)"
+                fi
+                printf 'release: the run waits for the "release" environment. Type %s to approve %s: ' "$version" "$waiting_for"
+                read -r answer
+                if [ "$answer" != "$version" ]; then
+                    pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
+                fi
+                comment="Approved with just release $tag"
+            else
+                echo "release: the container images wait for the \"release\" environment; approving them on the version you typed"
+                comment="Approved with just release $tag (the version typed back at the first approval)"
+            fi
             gh api -X POST "repos/$repo/actions/runs/$run_id/pending_deployments" \
                 -F "environment_ids[]=$pending" -f state=approved \
                 -f comment="$comment" >/dev/null
@@ -303,7 +522,7 @@ while true; do
             echo "release: approved"
             ;;
     esac
-    sleep 20
+    nap 20
 done
 pass "the Release run succeeded"
 

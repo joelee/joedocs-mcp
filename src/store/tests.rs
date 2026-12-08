@@ -585,6 +585,89 @@ fn front_matter_keys_can_be_set_and_removed() {
     assert!(err.to_string().contains("owned by the server"), "{err}");
 }
 
+/// The writing key's ID goes into `created_by_key` and `updated_by_key`,
+/// each right after its name key (JD-108 REQ-08). A write with no API key
+/// removes `updated_by_key` and keeps `created_by_key` (D-07); clients can
+/// neither set nor remove them.
+#[test]
+fn a_keys_writes_record_its_id_after_its_name() {
+    let mut fx = fixture();
+    let keyed = |id: &str| Actor::new("laptop", "claude-code").with_key(id);
+    let created = fx.store.create(&keyed("k1"), new_doc("Plan")).unwrap();
+    assert_eq!(created.front_matter["created_by_key"], "k1");
+    assert_eq!(created.front_matter["updated_by_key"], "k1");
+    let text = read(&fx, &created.path);
+    assert!(
+        text.contains("created_by: laptop\ncreated_by_key: k1\nupdated: ")
+            && text.contains("updated_by: laptop\nupdated_by_key: k1\nclient: "),
+        "{text}"
+    );
+
+    let changed = fx
+        .store
+        .update(&keyed("k2"), update("JD-1", "Two\n", 1))
+        .unwrap();
+    assert_eq!(changed.front_matter["created_by_key"], "k1");
+    assert_eq!(changed.front_matter["updated_by_key"], "k2");
+
+    // The web interface and the admin API write with no API key.
+    let changed = fx
+        .store
+        .update(
+            &Actor::new("dev", "joedocs-web"),
+            update("JD-1", "Three\n", 2),
+        )
+        .unwrap();
+    assert_eq!(changed.front_matter["created_by_key"], "k1");
+    assert!(!changed.front_matter.contains_key("updated_by_key"));
+    assert!(!read(&fx, &changed.path).contains("updated_by_key"));
+
+    for key in ["created_by_key", "updated_by_key"] {
+        let err = fx
+            .store
+            .update(
+                &keyed("k2"),
+                Update {
+                    front_matter: fields(json!({key: "forged"})),
+                    ..update("JD-1", "x", 3)
+                },
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("owned by the server"), "{err}");
+        let err = fx
+            .store
+            .change_front_matter(
+                &keyed("k2"),
+                "JD-1",
+                &Fields::new(),
+                &[key.to_owned()],
+                Some(3),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("owned by the server"), "{err}");
+    }
+}
+
+/// A document written with no API key, as every document before 0.6.7
+/// was, has neither key, and a change keeps it so.
+#[test]
+fn a_document_with_no_key_ids_gets_none_from_a_keyless_write() {
+    let mut fx = fixture();
+    let created = fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    assert!(!created.front_matter.contains_key("created_by_key"));
+    assert!(!created.front_matter.contains_key("updated_by_key"));
+    let before = read(&fx, &created.path);
+    let got = fx.store.get("JD-1", None).unwrap();
+    assert_eq!(got.revision.revision, 1);
+    assert_eq!(read(&fx, &created.path), before, "a read writes nothing");
+    let changed = fx
+        .store
+        .update(&actor().with_key("k9"), update("JD-1", "Two\n", 1))
+        .unwrap();
+    assert!(!changed.front_matter.contains_key("created_by_key"));
+    assert_eq!(changed.front_matter["updated_by_key"], "k9");
+}
+
 #[test]
 fn archive_removes_the_file_but_keeps_the_history() {
     let mut fx = fixture();
@@ -2268,6 +2351,35 @@ fn a_failed_multi_file_create_leaves_no_folder_and_a_retry_takes_its_name() {
     fx.fail.store(false, Ordering::SeqCst);
     let created = fx.store.create(&actor(), doc).unwrap();
     assert_eq!(created.path, "joedocs/plans/Roadmap/Roadmap.md");
+}
+
+/// JD-108 AMD03-REQ-02: the main file's name with `.md` in any case names
+/// the main file, wherever `file` is checked.
+#[test]
+fn the_main_files_name_takes_md_in_any_case() {
+    let mut fx = fixture();
+    let mut doc = new_doc("Roadmap");
+    doc.multifile = true;
+    let created = fx.store.create(&actor(), doc).unwrap();
+    for name in [
+        "Roadmap",
+        "roadmap.md",
+        "ROADMAP.MD",
+        "Roadmap.Md",
+        "roadmap.mD",
+    ] {
+        assert!(
+            fx.store.names_main_file(&created.id, name).unwrap(),
+            "{name}"
+        );
+        let fetched = fx.store.get_file(&created.id, name, None).unwrap();
+        assert_eq!(fetched.file.as_deref(), Some("Roadmap"), "{name}");
+    }
+    assert!(
+        !fx.store
+            .names_main_file(&created.id, "Roadmap.mdx")
+            .unwrap()
+    );
 }
 
 /// Every file and directory under `dir`, vault-relative and sorted, with

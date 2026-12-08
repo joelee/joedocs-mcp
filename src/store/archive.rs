@@ -142,6 +142,7 @@ impl Store {
             &extra,
             parsed.body,
             Some(&path),
+            actor.key_id(),
         )?;
         let mut pending = super::folders::Pending {
             journal,

@@ -10,6 +10,7 @@
 
   const THEME_KEY = "joedocs-theme";
   const WIDTH_KEY = "joedocs-width";
+  const MENU_KEY = "joedocs-menu";
   // Whether buttons open dialogs by themselves (invoker commands).
   const NATIVE_COMMANDS = "command" in HTMLButtonElement.prototype;
 
@@ -63,6 +64,37 @@
     }
   };
 
+  // The menu choice (JD-108): "collapsed" folds the side menu to its
+  // icons on the wide layout; anything else shows it whole. Kept in the
+  // browser as the width is, on <html>, which htmx's history swaps keep;
+  // the button's state is set again after each swap.
+  const storedMenu = () => {
+    try {
+      return localStorage.getItem(MENU_KEY);
+    } catch {
+      return null;
+    }
+  };
+
+  const syncMenuButtons = () => {
+    const collapsed = document.documentElement.dataset.menu === "collapsed";
+    const label = collapsed ? "Expand the menu" : "Collapse the menu";
+    for (const button of document.querySelectorAll("[data-menu-toggle]")) {
+      button.setAttribute("aria-expanded", String(!collapsed));
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    }
+  };
+
+  const applyMenu = (menu) => {
+    if (menu === "collapsed") {
+      document.documentElement.dataset.menu = "collapsed";
+    } else {
+      delete document.documentElement.dataset.menu;
+    }
+    syncMenuButtons();
+  };
+
   // A document's text stops at admin.web_text_width characters (JD-103):
   // the server gives the number, and the style sheet uses it as
   // --text-width (an inline style attribute would break the CSP).
@@ -78,7 +110,13 @@
   if (!document.documentElement.hasAttribute("data-print")) {
     applyTheme(storedTheme());
     applyWidth(storedWidth());
+    applyMenu(storedMenu());
+    // Folding moves only once the page shows as chosen.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => document.documentElement.classList.add("menu-ready")),
+    );
   }
+  document.addEventListener("htmx:after:swap", syncMenuButtons);
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-print-button]")) {
       window.print();
@@ -461,11 +499,149 @@
     }
   };
 
+  // The Appearance tab (JD-108 amendment 01): choosing a theme shows it at
+  // once, in its mode (a dark theme chosen on a light page switches to
+  // dark, and the reverse, remembered as the top bar's button does), and
+  // saves both choices with the form's own POST. A refused or failed save
+  // puts the selects back as they were at the last save that succeeded,
+  // and the mode as it was before the first change still unconfirmed, so a
+  // switch made with the top bar's button between saves stays (amendments
+  // 02 and 03). Saves go one after another in the order chosen; only the
+  // latest one's answer is shown.
+  const themeForm = {
+    // Each form's state: the confirmed choice (at first the options the
+    // server marked selected, then each save that succeeds, in order); the
+    // mode to go back to (the stored mode, none when the system's
+    // preference rules, and the theme shown), taken when a change starts
+    // with no save in flight and replaced by each save that succeeds; and
+    // the saves in flight.
+    saved: new WeakMap(),
+    latest: 0,
+    queue: Promise.resolve(),
+  };
+  const themeChoice = (form, initial = false) => {
+    const choice = {};
+    for (const select of form.querySelectorAll("select[data-mode]")) {
+      const option = initial
+        ? [...select.options].find((o) => o.defaultSelected) ?? select.options[0]
+        : select.selectedOptions[0];
+      choice[select.dataset.mode] = option?.value ?? "";
+    }
+    return choice;
+  };
+  const showThemes = (form, choice) => {
+    for (const select of form.querySelectorAll("select[data-mode]")) {
+      const mode = select.dataset.mode;
+      select.value = choice[mode];
+      document.documentElement.dataset[mode] = choice[mode] || select.dataset.default;
+    }
+  };
+  const setMode = (mode) => {
+    applyTheme(mode);
+    try {
+      if (mode) {
+        localStorage.setItem(THEME_KEY, mode);
+      } else {
+        localStorage.removeItem(THEME_KEY);
+      }
+    } catch {
+      // The choice lasts for this page only.
+    }
+  };
+  // The message of a refused save, from the page the server sends back.
+  const refusal = async (response) => {
+    try {
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const message = page.querySelector(".notice.error[role=alert]")?.textContent?.trim();
+      if (message) {
+        return message;
+      }
+    } catch {
+      // Fall through to the general message.
+    }
+    return "Your theme could not be saved; reload the page and try again.";
+  };
+  const saveTheme = async (select) => {
+    const form = select.closest("form[data-theme-form]");
+    const status = form.querySelector("[data-theme-status]");
+    const error = form.querySelector("[data-theme-error]");
+    const mode = select.dataset.mode;
+    let state = themeForm.saved.get(form);
+    if (!state) {
+      state = { choice: themeChoice(form, true), pending: 0 };
+      themeForm.saved.set(form, state);
+    }
+    if (state.pending === 0) {
+      state.mode = storedTheme();
+      state.shown = document.documentElement.dataset.theme;
+    }
+    state.pending += 1;
+    const choice = themeChoice(form);
+    showThemes(form, choice);
+    setMode(mode);
+    const label = select.selectedOptions[0]?.textContent ?? select.value;
+    const sequence = ++themeForm.latest;
+    status.textContent = "";
+    error.hidden = true;
+    const body = new URLSearchParams(new FormData(form));
+    const send = async () => {
+      try {
+        const response = await fetch(form.action, {
+          method: "POST",
+          body,
+          credentials: "same-origin",
+        });
+        const saved = response.ok && new URL(response.url).searchParams.has("saved_themes");
+        return saved ? null : await refusal(response);
+      } catch {
+        return "Your theme could not be confirmed: the server did not answer. Reload the page to see the theme it has saved.";
+      }
+    };
+    const sent = themeForm.queue.then(send);
+    themeForm.queue = sent.then(
+      () => undefined,
+      () => undefined,
+    );
+    const message = await sent;
+    state.pending -= 1;
+    if (message === null) {
+      Object.assign(state, { choice, mode, shown: mode });
+    }
+    if (sequence !== themeForm.latest) {
+      return;
+    }
+    if (message === null) {
+      status.textContent = `Saved your ${mode} theme: ${label}.`;
+      return;
+    }
+    showThemes(form, state.choice);
+    setMode(state.mode);
+    applyTheme(state.shown);
+    error.textContent = message;
+    error.hidden = false;
+  };
+  document.addEventListener("change", (event) => {
+    const select = event.target instanceof Element ? event.target : null;
+    if (select?.matches("form[data-theme-form] select[data-mode]")) {
+      saveTheme(select);
+    }
+  });
+
   const toggleWidth = () => {
     const next = document.documentElement.dataset.width === "full" ? "fixed" : "full";
     applyWidth(next);
     try {
       localStorage.setItem(WIDTH_KEY, next);
+    } catch {
+      // The choice lasts for this page only.
+    }
+  };
+
+  const toggleMenu = () => {
+    const next = document.documentElement.dataset.menu === "collapsed" ? "expanded" : "collapsed";
+    applyMenu(next);
+    try {
+      localStorage.setItem(MENU_KEY, next);
     } catch {
       // The choice lasts for this page only.
     }
@@ -485,6 +661,10 @@
     }
     if (target.closest("[data-theme-toggle]")) {
       toggleTheme();
+      return;
+    }
+    if (target.closest("[data-menu-toggle]")) {
+      toggleMenu();
       return;
     }
     if (target.closest("[data-width-toggle]")) {

@@ -30,6 +30,29 @@ pub fn file_fts_rowid(file_id: i64) -> i64 {
     -file_id
 }
 
+/// The key that wrote each live document's latest revision, as its main
+/// file records it: `(document ID, updated_by_key)`, in one query. Only a
+/// main file written in the document's latest revision counts: a sub-file
+/// write raises the revision without touching the main file, whose key
+/// then belongs to an earlier writer; and a sub-file's own custom key of
+/// that name is never read (JD-108 amendment 01). The Board and the
+/// Documents list read writers this way.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn main_writer_keys(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.document_id, f.value FROM doc_fields f
+         JOIN documents d ON d.id = f.document_id
+         JOIN doc_fields r ON r.document_id = f.document_id AND r.file_id IS NULL
+              AND r.key = 'revision' AND r.num = d.revision
+         WHERE f.key = 'updated_by_key' AND f.file_id IS NULL AND d.archived_at IS NULL",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 /// Replaces the main file's search entries with `fields` (its whole front
 /// matter) and `body`.
 ///

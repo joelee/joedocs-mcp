@@ -19,6 +19,7 @@ use crate::db::Sort;
 use crate::store::{
     DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, STARRED, SearchRequest, Store,
 };
+use crate::web::key_names::{Author, KeyNames};
 
 /// The longest `attention` reason a card shows, in characters.
 const REASON_CHARS: usize = 80;
@@ -46,7 +47,8 @@ struct Preview {
     status: String,
     revision: u64,
     updated: String,
-    updated_by: String,
+    /// Who wrote the latest revision, with a renamed key's current name.
+    updated_by: Author,
     attention: Option<String>,
     paragraphs: Vec<String>,
     cut: bool,
@@ -196,7 +198,8 @@ struct Card {
     revision: u64,
     created: String,
     updated: String,
-    updated_by: String,
+    /// Who wrote the latest revision, with a renamed key's current name.
+    updated_by: Author,
     /// The `attention` reason, when the card is lit.
     attention: Option<String>,
     /// For an approved plan being built: its state and current step.
@@ -266,6 +269,8 @@ pub(crate) fn page(
         },
         user,
         &view,
+        &KeyNames::load_with_writers(store, state.options.current_key_names)
+            .map_err(|e| WebError::from_store(&e))?,
     )?;
     grid.empty_set = session.view.active().is_some() && all_projects.is_empty();
     let notices = BoardNotices::of(store, &projects)?;
@@ -369,6 +374,7 @@ fn check_address(
 /// the reload notice (JD-100 REQ-11, B8).
 pub(crate) fn preview(
     store: &Store,
+    state: &WebState,
     request: &WebRequest,
     session: &Session,
     id: &str,
@@ -381,8 +387,23 @@ pub(crate) fn preview(
         return Ok(render(StatusCode::OK, &OutsidePreview));
     }
     let attention = attention_reason(&fetched.markdown);
-    let (_, body) = split_front_matter(&fetched.markdown);
+    let names = KeyNames::load(store, state.options.current_key_names)
+        .map_err(|e| WebError::from_store(&e))?;
     let d = fetched.document;
+    // The main file's key wrote the latest revision only when the main file
+    // was written in it: a sub-file write leaves it as it was.
+    let writer = crate::document::front_matter::parse(&fetched.markdown)
+        .ok()
+        .filter(|parsed| parsed.fields.get("revision").and_then(Value::as_u64) == Some(d.revision))
+        .and_then(|parsed| {
+            parsed
+                .fields
+                .get("updated_by_key")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+    let (_, body) = split_front_matter(&fetched.markdown);
+    let updated_by = names.author(&d.updated_by, writer.as_deref());
     let (mut paragraphs, cut) = opening_text(body);
     if paragraphs.first().is_some_and(|p| p == &d.title) {
         paragraphs.remove(0);
@@ -395,7 +416,7 @@ pub(crate) fn preview(
         status: d.status,
         revision: d.revision,
         updated: d.updated,
-        updated_by: d.updated_by,
+        updated_by,
         attention,
         paragraphs,
         cut,
@@ -548,6 +569,7 @@ fn grid(
     chosen: &Chosen<'_>,
     user: Option<&str>,
     view: &View,
+    names: &KeyNames,
 ) -> Result<BoardGrid, WebError> {
     let Chosen {
         projects,
@@ -604,7 +626,7 @@ fn grid(
         let built = (d.status == "approved")
             .then(|| building.get(&d.id).cloned())
             .flatten();
-        cards.push(card(d, reason, built, starred, view.group));
+        cards.push(card(d, reason, built, starred, view.group, names));
     }
     sort_cards(&mut cards, view);
     let lit = cards.iter().filter(|c| c.attention.is_some()).count();
@@ -681,7 +703,9 @@ fn card(
     building: Option<Building>,
     starred: bool,
     group: &str,
+    names: &KeyNames,
 ) -> Card {
+    let updated_by = names.last_writer(&d.id, &d.updated_by);
     let row = match group {
         "project" => d.project.clone(),
         "none" => "all".to_owned(),
@@ -695,7 +719,7 @@ fn card(
         revision: d.revision,
         created: d.created,
         updated: d.updated,
-        updated_by: d.updated_by,
+        updated_by,
         attention,
         building,
         row,

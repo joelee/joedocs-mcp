@@ -8,12 +8,13 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
-use super::super::{Session, WebError, WebRequest, render};
+use super::super::{Session, WebError, WebRequest, WebState, render};
 use super::document::{href, refused};
 use super::documents::number;
 use super::{Chrome, Section, link};
 use crate::cli::DEFAULT_HISTORY_LIMIT;
 use crate::store::{DocumentInfo, RevisionInfo, Store};
+use crate::web::key_names::{Author, KeyNames};
 
 /// Context lines around each change, as `joedocs diff` uses by default.
 const DEFAULT_CONTEXT: u32 = 3;
@@ -23,7 +24,8 @@ pub(crate) struct Row {
     pub(crate) revision: u64,
     pub(crate) at: String,
     pub(crate) action: String,
-    pub(crate) author: String,
+    /// Who wrote it, with a renamed key's current name (JD-108).
+    pub(crate) author: Author,
     pub(crate) client: String,
     pub(crate) summary: String,
     /// The file's name at this revision, for a file's history.
@@ -55,6 +57,7 @@ struct HistoryPage<'a> {
 /// `GET /admin/documents/{id}/history`, for the document or `?file=`.
 pub(crate) fn history(
     store: &Store,
+    state: &WebState,
     request: &WebRequest,
     session: &Session,
     id: &str,
@@ -67,6 +70,8 @@ pub(crate) fn history(
         None => store.history(id, start, limit),
     }
     .map_err(|e| refused(&e))?;
+    let names = KeyNames::load(store, state.options.current_key_names)
+        .map_err(|e| WebError::from_store(&e))?;
     let document = &page.document;
     let latest = document.revision;
     let shown = page.revisions.len() as u64;
@@ -84,7 +89,7 @@ pub(crate) fn history(
         .enumerate()
         .map(|(i, (revision, older))| {
             let oldest = start - 1 + i as u64 + 1 == page.total;
-            row(document, revision, older, oldest, latest)
+            row(document, revision, older, oldest, latest, &names)
         })
         .collect();
     let base = format!("/admin/documents/{}/history", document.id);
@@ -126,6 +131,7 @@ fn row(
     older: Option<u64>,
     oldest: bool,
     latest: u64,
+    names: &KeyNames,
 ) -> Row {
     let number = revision.revision;
     let file = revision.file.as_deref();
@@ -142,7 +148,8 @@ fn row(
         revision: number,
         at: revision.at.clone(),
         action: revision.action.clone(),
-        author: revision.author.clone(),
+        // A revision records the name only, not the key's ID.
+        author: names.author(&revision.author, None),
         client: revision.client.clone(),
         summary: revision.summary.clone(),
         file: revision.file.clone(),

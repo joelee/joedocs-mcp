@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-08
+
+The last web interface touches of 0.6: each menu page's icon in its title, a side menu panel in its own shade that folds to its icons, and the writing API key's ID recorded beside its name, with an option to show a renamed key's current name; `just release` now waits for CI on `main` and re-runs jobs no runner picked up.
+
+### Added
+
+- Two server-owned front matter keys (JD-108): `created_by_key`, the ID of the API key that created a document, and `updated_by_key`, the ID of the key that wrote its latest revision, each right after its name key (`created_by`, `updated_by`). A revision written without an API key (the web interface, the admin API, the command line) removes `updated_by_key`. In a multi-file document they are the main file's, like `updated_by`. Like the other server-owned keys, clients cannot set them, so a client front matter key of either name is now refused. `created_by` and `updated_by` keep holding names, and documents written before 0.6.7 are not rewritten.
+- A configuration key, `admin.web_current_key_names` (`JOEDOCS__ADMIN__WEB_CURRENT_KEY_NAMES`, default `false`): on, the web interface shows a renamed API key's current name where documents and history record an earlier one, on a document's page, History, the Board and its preview, and the Documents list, with the recorded name kept in view (`new-name (recorded as old-name)`, or the current name with "Recorded as old-name" as its tooltip). A name is matched through the recorded key ID, or else through the key's earlier names, never when a user or admin token has that name, nor for `admin` (the command line's). Stored documents, the history, search and filters keep the recorded names (JD-108).
+- A small round button at the top of the side menu folds it to a column of its icons, with the labels as tooltips on hover and keyboard focus, and opens it again; the choice is kept per browser. On a phone the menu works as before (JD-108).
+- `just release-test` checks `just release` against a fake `gh` in temporary repositories (JD-108).
+
+### Changed
+
+- Each menu page's title (Overview, Board, Documents, Projects, Keys, Users, Audit, Archive and Maintenance) starts with its menu icon, in the title's colour (JD-108).
+- The Account page's Appearance tab has no Save button: choosing a light or dark theme saves it and shows it at once, switching the page to that theme's mode (a dark theme chosen on a light page switches to dark, and the reverse). A choice the server refuses, or that cannot be saved, is put back, with the reason (JD-108).
+- The side menu's panel is a shade apart from the page: a little darker on light themes and lighter on dark ones, with its hovered link a step further, in JoeDocs' colours and every bundled theme. Both colours are generated from a theme's palette, so theme files need no change (JD-108, see [`docs/theme.md`](docs/theme.md)).
+- `just release` checks CI on `main` last and waits for it (5 minutes for the run to appear, an hour per attempt), re-runs jobs no runner picked up (up to 3 attempts in all), and reads `origin/main` again before tagging. It re-runs the Release run's no-runner jobs the same way until the first approval (JD-108).
+
+### Fixed
+
+- A multi-file document's main file named in `file` with `.md` in a mixed case (`Roadmap.Md`) is the main file, as `Roadmap.md` and `Roadmap.MD` already were: the MCP tools act on it instead of refusing it as a sub-file, and the document page opens it at its own address.
+- The Docker guide no longer says `docker exec … joedocs check` sees the running server's settings like a client machine's check: it runs inside the container with the container's creation-time environment, and reads the configuration file again. The guide points to `docker run --rm` after a changed variable or config file (JD-107).
+
 ## [0.6.6] - 2026-12-07
 
 Themes for the web interface: ten bundled palettes, five light (Catppuccin Latte, Flexoki Light, Lupine, Rosé Pine Dawn and White) and five dark (Catppuccin, Gruvbox Material, Jade Horse, Nord and Tokyo Night), beside JoeDocs' own colours, more from a themes directory of palette files (the themes guide has the format and a converter for Omarchy themes), a server default for each of light and dark set by two new keys, and each user's own choice on the Account page's new Appearance tab. Every colour reaches 4.5:1 contrast in every theme. With nothing set, every page looks as in 0.6.5. No migration: the database stays at version 11, so going back to 0.6.5 is a reinstall, after removing the three new keys from the configuration if you set them. Also `serde_json` 1.0.157, for two RustSec advisories. See [upgrading](docs/upgrading.md#065-to-066).
@@ -639,7 +662,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.6...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.7...HEAD
+[0.6.7]: https://github.com/joelee/joedocs-mcp/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/joelee/joedocs-mcp/compare/v0.6.4...v0.6.5
 [0.6.4]: https://github.com/joelee/joedocs-mcp/compare/v0.6.3...v0.6.4

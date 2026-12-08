@@ -110,6 +110,7 @@ impl ServerOptions {
                     keep_alive: std::time::Duration::from_secs(15),
                 },
                 text_width: config.admin.web_text_width,
+                current_key_names: config.admin.web_current_key_names,
                 themes: std::sync::Arc::new(crate::web::themes::Catalogue::bundled(
                     &crate::web::themes::Settings::of(&config.admin),
                 )),
