@@ -1572,6 +1572,14 @@ async fn the_main_files_name_as_file_redirects_to_its_address() -> TestResult<()
             "/admin/documents/JD-3?file=BACKLOG.MD&version=1&view=source",
             "/admin/documents/JD-3?version=1&view=source",
         ),
+        (
+            "/admin/documents/JD-3?file=Backlog.Md&version=1&view=source",
+            "/admin/documents/JD-3?version=1&view=source",
+        ),
+        (
+            "/admin/documents/JD-3?file=backlog.mD&version=1",
+            "/admin/documents/JD-3?version=1",
+        ),
     ] {
         let reply = server.get(asked, Some(&cookie)).await?;
         assert_eq!(reply.status, 303, "{asked}: {}", reply.body);

@@ -24,6 +24,7 @@ The last web interface touches of 0.6: each menu page's icon in its title, a sid
 
 ### Fixed
 
+- A multi-file document's main file named in `file` with `.md` in a mixed case (`Roadmap.Md`) is the main file, as `Roadmap.md` and `Roadmap.MD` already were: the MCP tools act on it instead of refusing it as a sub-file, and the document page opens it at its own address.
 - The Docker guide no longer says `docker exec … joedocs check` sees the running server's settings like a client machine's check: it runs inside the container with the container's creation-time environment, and reads the configuration file again. The guide points to `docker run --rm` after a changed variable or config file (JD-107).
 
 ## [0.6.6] - 2026-12-07

@@ -2353,6 +2353,35 @@ fn a_failed_multi_file_create_leaves_no_folder_and_a_retry_takes_its_name() {
     assert_eq!(created.path, "joedocs/plans/Roadmap/Roadmap.md");
 }
 
+/// JD-108 AMD03-REQ-02: the main file's name with `.md` in any case names
+/// the main file, wherever `file` is checked.
+#[test]
+fn the_main_files_name_takes_md_in_any_case() {
+    let mut fx = fixture();
+    let mut doc = new_doc("Roadmap");
+    doc.multifile = true;
+    let created = fx.store.create(&actor(), doc).unwrap();
+    for name in [
+        "Roadmap",
+        "roadmap.md",
+        "ROADMAP.MD",
+        "Roadmap.Md",
+        "roadmap.mD",
+    ] {
+        assert!(
+            fx.store.names_main_file(&created.id, name).unwrap(),
+            "{name}"
+        );
+        let fetched = fx.store.get_file(&created.id, name, None).unwrap();
+        assert_eq!(fetched.file.as_deref(), Some("Roadmap"), "{name}");
+    }
+    assert!(
+        !fx.store
+            .names_main_file(&created.id, "Roadmap.mdx")
+            .unwrap()
+    );
+}
+
 /// Every file and directory under `dir`, vault-relative and sorted, with
 /// directories ending in `/`; generated INDEX.md files are left out.
 fn vault_tree(dir: &Path) -> Vec<String> {
