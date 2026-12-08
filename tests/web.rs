@@ -13133,3 +13133,43 @@ async fn the_top_bar_search_box_is_a_combobox_over_the_suggestion_list() -> Test
     }
     server.stop().await
 }
+
+#[tokio::test]
+async fn the_username_menu_switches_the_slash_shortcut() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    for path in ["/admin/", "/admin/board", "/admin/documents"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let menu = page
+            .body
+            .split("id=\"session-menu\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .ok_or("no username menu")?;
+        let switch = tags(menu)
+            .into_iter()
+            .find(|t| t.get("data-slash-toggle").is_some())
+            .ok_or("no switch")?;
+        assert_eq!(switch.name, "button", "{path}");
+        assert_eq!(switch.get("type"), Some("button"), "{path}");
+        assert_eq!(switch.get("role"), Some("menuitemcheckbox"), "{path}");
+        // On by default; app.js sets it from the browser's choice.
+        assert_eq!(switch.get("aria-checked"), Some("true"), "{path}");
+        assert!(
+            menu.contains(">Keyboard shortcut: / to search</button>"),
+            "{path}: {menu}"
+        );
+        let all = tags(&page.body);
+        let input = all
+            .iter()
+            .find(|t| t.get("id") == Some("global-search"))
+            .ok_or("no search box")?;
+        assert_eq!(
+            input.get("placeholder"),
+            Some("Press / to search"),
+            "{path}"
+        );
+    }
+    server.stop().await
+}

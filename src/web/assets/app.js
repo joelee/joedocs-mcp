@@ -804,8 +804,10 @@
   // outside it or Escape and gives focus back. Here it opens below its
   // button, inside the window, with focus on its first item; the arrow
   // keys move between items (the project set choices, `menuitemradio`,
-  // among them), and choosing one closes it.
-  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem], [role=menuitemradio]")];
+  // and the `/` switch, `menuitemcheckbox`, among them), and choosing one
+  // closes it.
+  const MENU_ITEM = "[role=menuitem], [role=menuitemradio], [role=menuitemcheckbox]";
+  const menuItems = (menu) => [...menu.querySelectorAll(MENU_ITEM)];
   const placeMenu = (menu) => {
     const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
     if (!opener) {
@@ -852,7 +854,7 @@
   document.addEventListener("click", (event) => {
     const item =
       event.target instanceof Element
-        ? event.target.closest("[data-menu] :is([role=menuitem], [role=menuitemradio])")
+        ? event.target.closest(`[data-menu] :is(${MENU_ITEM})`)
         : null;
     item?.closest("[data-menu]")?.hidePopover();
   });
@@ -1509,6 +1511,71 @@
   document.addEventListener("htmx:after:swap", (event) => {
     if (event.detail?.ctx?.target === document.body) {
       closeSuggest();
+    }
+  });
+
+  // The `/` shortcut (JD-112 REQ-07, D-09): `/` moves focus to the search
+  // box, unless focus is in a field or an editable element, a modifier
+  // other than Shift is held, or a modal dialog is open; it then stops the
+  // browser's own action (Firefox's Quick Find). The username menu's
+  // switch turns it off and on for this browser (WCAG 2.1.4), kept in
+  // localStorage as the theme is; without storage it stays on for the
+  // page. The placeholder says whether it is on. The switch and the box
+  // are set again after htmx swaps in a new body.
+  const SLASH_KEY = "joedocs-slash-search";
+  let slashOn = (() => {
+    try {
+      return localStorage.getItem(SLASH_KEY) !== "off";
+    } catch {
+      return true;
+    }
+  })();
+  const applySlash = () => {
+    for (const toggle of document.querySelectorAll("[data-slash-toggle]")) {
+      toggle.setAttribute("aria-checked", String(slashOn));
+    }
+    const box = document.getElementById("global-search");
+    if (box instanceof HTMLInputElement) {
+      box.placeholder = slashOn ? "Press / to search" : "Search documents";
+    }
+  };
+  applySlash();
+  document.addEventListener("htmx:after:swap", applySlash);
+  document.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element && event.target.closest("[data-slash-toggle]"))) {
+      return;
+    }
+    slashOn = !slashOn;
+    try {
+      localStorage.setItem(SLASH_KEY, slashOn ? "on" : "off");
+    } catch {
+      // The choice lasts for this page only.
+    }
+    applySlash();
+    announce(slashOn ? "Keyboard shortcut / to search on" : "Keyboard shortcut / to search off");
+  });
+  const typingIn = (target) =>
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.closest("input, textarea, select, [contenteditable]") !== null);
+  document.addEventListener("keydown", (event) => {
+    if (
+      !slashOn ||
+      event.key !== "/" ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.isComposing ||
+      event.defaultPrevented ||
+      typingIn(event.target) ||
+      document.querySelector("dialog:modal")
+    ) {
+      return;
+    }
+    const box = document.getElementById("global-search");
+    if (box instanceof HTMLInputElement) {
+      event.preventDefault();
+      box.focus();
+      box.select();
     }
   });
 

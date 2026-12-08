@@ -282,18 +282,18 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
 .menu-note + [role=menuitem] { margin-top: var(--space-1); border-top: 1px solid var(--border); border-radius: 0; }
 .menu-group { margin: var(--space-1) 0; padding: var(--space-1) 0; border-block: 1px solid var(--border); }
 .menu-group-label { margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
-/* The project set choices look like the menu's other items, with a tick on
-   the active one. */
-.pop-menu [role=menuitemradio] {
+/* The project set choices and the `/` switch look like the menu's other
+   items, with a tick on the active set and on the switch while it is on. */
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox]) {
   display: flex; gap: var(--space-2); align-items: baseline; width: 100%;
   text-align: left; padding: var(--space-2) var(--space-3);
   border: 0; border-radius: var(--radius); background: none; color: var(--text);
   font: inherit; cursor: pointer; overflow-wrap: anywhere;
 }
-.pop-menu [role=menuitemradio]::before { content: ""; flex: none; width: 1em; }
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox])::before { content: ""; flex: none; width: 1em; }
 .pop-menu [role=menuitemradio][aria-checked="true"] { font-weight: 600; }
-.pop-menu [role=menuitemradio][aria-checked="true"]::before { content: "\2713"; content: "\2713" / ""; color: var(--accent); }
-.pop-menu [role=menuitemradio]:hover, .pop-menu [role=menuitemradio]:focus-visible { background: var(--accent-soft); outline: none; }
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox])[aria-checked="true"]::before { content: "\2713"; content: "\2713" / ""; color: var(--accent); }
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox]):hover, .pop-menu :is([role=menuitemradio], [role=menuitemcheckbox]):focus-visible { background: var(--accent-soft); outline: none; }
 
 @media (max-width: 720px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "nav" "main"; }

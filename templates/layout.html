@@ -8,7 +8,7 @@
     <button type="button" class="nav-button" aria-expanded="false" aria-controls="main-nav" aria-label="JoeDocs menu" data-nav-button><span aria-hidden="true">&#9776;</span> JoeDocs</button>
     <form class="topbar-search" method="get" action="/admin/search" role="search">
       <label for="global-search" class="visually-hidden">Search documents</label>
-      <input id="global-search" name="q" type="search" placeholder="Search documents" value="{{ chrome.query }}" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="suggest-list" aria-autocomplete="list" data-suggest>
+      <input id="global-search" name="q" type="search" placeholder="Press / to search" value="{{ chrome.query }}" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="suggest-list" aria-autocomplete="list" data-suggest>
       <div class="suggest-list" id="suggest-list" role="listbox" aria-label="Suggestions" hidden></div>
     </form>
     <button type="button" class="icon-button" data-width-toggle aria-pressed="false" aria-label="Full width" title="Fixed or full width">
@@ -22,6 +22,7 @@
       <p class="menu-note" role="none">Signed in as <strong>{{ chrome.admin }}</strong></p>
       <p class="menu-note hint" role="none">Session ends {{ chrome.expires_at }}</p>
       <a role="menuitem" href="/admin/account">Your account</a>
+      <button type="button" role="menuitemcheckbox" aria-checked="true" data-slash-toggle>Keyboard shortcut: / to search</button>
       {% if !chrome.sets.is_empty() %}
       <form method="post" action="/admin/account/project-set" class="menu-group" role="group" aria-labelledby="set-group-label" data-set-switch>
         <p class="menu-group-label" id="set-group-label" role="none">Project set</p>
