@@ -188,6 +188,30 @@ fn the_grammar_supports_phrases_exclusions_or_and_prefixes() {
 }
 
 #[test]
+fn title_and_body_prefixes_search_one_column() {
+    let vault = vault().unwrap();
+    // "review" is JD-3's title and in JD-2's body.
+    let mut anywhere = find(&vault, BOTH, "review").unwrap();
+    anywhere.sort();
+    assert_eq!(anywhere, ["JD-2", "JD-3"]);
+    assert_eq!(find(&vault, BOTH, "title:review").unwrap(), ["JD-3"]);
+    assert_eq!(find(&vault, BOTH, "Body:REVIEWS").unwrap(), ["JD-2"]);
+    assert_eq!(find(&vault, BOTH, "title:auth*").unwrap(), ["JD-3"]);
+    assert_eq!(find(&vault, BOTH, "title:\"rate lim\"*").unwrap(), ["JD-1"]);
+    assert_eq!(find(&vault, BOTH, "body:\"rate limit\"").unwrap(), ["JD-1"]);
+    let mut either = find(&vault, BOTH, "title:grammar OR body:valkey").unwrap();
+    either.sort();
+    assert_eq!(either, ["IN-1", "JD-2"]);
+    let mut redis = find(&vault, BOTH, "redis -title:cache").unwrap();
+    redis.sort();
+    assert_eq!(redis, ["JD-1", "JD-3"]);
+    // A prefix with nothing after it is dropped.
+    let mut dropped = find(&vault, BOTH, "title: review").unwrap();
+    dropped.sort();
+    assert_eq!(dropped, ["JD-2", "JD-3"]);
+}
+
+#[test]
 fn word_endings_and_accents_are_ignored() {
     let vault = vault().unwrap();
     let mut retry = find(&vault, BOTH, "retrying").unwrap();

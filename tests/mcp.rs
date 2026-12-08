@@ -906,6 +906,24 @@ async fn search_respects_grants(writer: &Client, reader: &Client) -> TestResult<
     )
     .await?;
     assert_eq!(read["total"], 1);
+    // "Shared" is JD-1's title, not its body.
+    let title = ok(
+        reader,
+        "search_documents",
+        json!({"project": "joedocs", "query": "title:shared"}),
+    )
+    .await?;
+    assert_eq!(
+        (&title["total"], &title["items"][0]["id"]),
+        (&json!(1), &json!("JD-1"))
+    );
+    let body = ok(
+        reader,
+        "search_documents",
+        json!({"project": "joedocs", "query": "body:shared"}),
+    )
+    .await?;
+    assert_eq!(body["total"], 0);
     let hidden = error(
         writer,
         "search_documents",

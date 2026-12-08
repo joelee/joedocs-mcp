@@ -2297,7 +2297,7 @@ fn search_fixture(store: &mut Store) -> TestResult<()> {
 
 /// The command lines whose results the Search page must match, as
 /// `(joedocs search arguments, the same search as a page query)`.
-const SAME_AS_THE_CLI: [(&[&str], &str); 7] = [
+const SAME_AS_THE_CLI: [(&[&str], &str); 9] = [
     (&["gap OR body"], "q=gap+OR+body"),
     (
         &["-p", "joedocs", "-t", "plans"],
@@ -2311,6 +2311,8 @@ const SAME_AS_THE_CLI: [(&[&str], &str); 7] = [
     ),
     (&["-p", "notes", "chase"], "project=notes&q=chase"),
     (&["-p", "joedocs", "chase"], "project=joedocs&q=chase"),
+    (&["title:second"], "q=title%3Asecond"),
+    (&["body:second"], "q=body%3Asecond"),
 ];
 
 /// `ID` or `ID?file=FILE` for each hit of `joedocs search args`.
@@ -2383,6 +2385,9 @@ async fn search_matches_the_command_line_and_links_each_file() -> TestResult<()>
     assert_eq!(expected[4], ["JD-1"]);
     assert_eq!(expected[5], ["NT-1"]);
     assert_eq!(expected[6], Vec::<String>::new());
+    // "Second" is JD-2's title and in a link in JD-1's body.
+    assert_eq!(expected[7], ["JD-2"]);
+    assert_eq!(expected[8], ["JD-1"]);
 
     let both = server
         .get("/admin/search?q=gap+OR+body", Some(&cookie))

@@ -2,7 +2,9 @@
 //!
 //! A query is a list of terms. A term is a bare word or a `"quoted
 //! phrase"`, optionally starting with `-` (exclude it) and ending with `*`
-//! (match it as a prefix). Terms must all match, except that terms joined
+//! (match it as a prefix). `title:` or `body:` (any case) written right
+//! before a word or phrase limits it to that column; written with nothing
+//! after it, it is dropped. Terms must all match, except that terms joined
 //! by an upper-case `OR` match if any of them does. Every term is quoted
 //! when translated, so no input can produce an invalid FTS5 expression:
 //! an unclosed quote runs to the end of the query, and terms without a
@@ -16,17 +18,54 @@ pub const MAX_QUERY_CHARS: usize = 1000;
 /// Most terms in one query.
 pub const MAX_TERMS: usize = 64;
 
+/// A column of the full-text index a term can be limited to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Column {
+    /// The title, aliases (or a sub-file's path).
+    Title,
+    /// The body.
+    Body,
+}
+
+impl Column {
+    /// The prefixes, as written in a query (matched ignoring case).
+    const PREFIXES: [(Self, &'static str); 2] = [(Self::Title, "title:"), (Self::Body, "body:")];
+
+    /// The FTS5 column name.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Body => "body",
+        }
+    }
+
+    /// The column whose prefix `rest` starts with, and the prefix's length
+    /// in characters.
+    fn at(rest: &str) -> Option<(Self, usize)> {
+        Self::PREFIXES.into_iter().find_map(|(column, prefix)| {
+            rest.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+                .then_some((column, prefix.len()))
+        })
+    }
+}
+
 /// One word or phrase.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Term {
     text: String,
     prefix: bool,
+    column: Option<Column>,
 }
 
 impl Term {
     fn to_fts5(&self) -> String {
         let star = if self.prefix { "*" } else { "" };
-        format!("\"{}\"{star}", self.text.replace('"', "\"\""))
+        let column = self
+            .column
+            .map(|c| format!("{} : ", c.name()))
+            .unwrap_or_default();
+        format!("{column}\"{}\"{star}", self.text.replace('"', "\"\""))
     }
 }
 
@@ -138,6 +177,18 @@ fn tokenize(input: &str) -> Vec<Token> {
         if excluded {
             chars.next();
         }
+        let ahead: String = chars.clone().take(6).collect();
+        let column = match Column::at(&ahead) {
+            Some((column, len)) => {
+                chars.by_ref().take(len).for_each(drop);
+                // With nothing right after it, the prefix is dropped.
+                if chars.peek().is_none_or(|c| c.is_whitespace()) {
+                    continue;
+                }
+                Some(column)
+            }
+            None => None,
+        };
         let (mut text, quoted) = if chars.peek() == Some(&'"') {
             chars.next();
             let text: String = chars.by_ref().take_while(|&c| c != '"').collect();
@@ -161,11 +212,15 @@ fn tokenize(input: &str) -> Vec<Token> {
             text.truncate(trimmed);
             prefix
         };
-        if !quoted && !excluded && !prefix && text == "OR" {
+        if !quoted && !excluded && !prefix && column.is_none() && text == "OR" {
             tokens.push(Token::Or);
         } else if text.chars().any(char::is_alphanumeric) {
             tokens.push(Token::Term {
-                term: Term { text, prefix },
+                term: Term {
+                    text,
+                    prefix,
+                    column,
+                },
                 excluded,
             });
         }
@@ -218,7 +273,68 @@ mod tests {
     }
 
     #[test]
+    fn title_and_body_limit_the_term_after_them() {
+        assert_eq!(fts("title:x").unwrap(), r#"title : "x""#);
+        assert_eq!(fts(r#"body:"a b""#).unwrap(), r#"body : "a b""#);
+        assert_eq!(
+            fts("Body:x TITLE:y").unwrap(),
+            r#"body : "x" AND title : "y""#
+        );
+        assert_eq!(fts("title:deliv*").unwrap(), r#"title : "deliv"*"#);
+        assert_eq!(
+            fts(r#"title:"rate lim"*"#).unwrap(),
+            r#"title : "rate lim"*"#
+        );
+        assert_eq!(
+            fts("cache -body:redis").unwrap(),
+            r#"("cache") NOT (body : "redis")"#
+        );
+        assert_eq!(
+            fts("title:a OR body:b").unwrap(),
+            r#"(title : "a" OR body : "b")"#
+        );
+        // A prefixed OR is a word, not the operator.
+        assert_eq!(
+            fts("a title:OR b").unwrap(),
+            r#""a" AND title : "OR" AND "b""#
+        );
+    }
+
+    #[test]
+    fn a_prefix_with_nothing_after_it_is_dropped() {
+        assert_eq!(fts("title:"), None);
+        assert_eq!(fts("-body: "), None);
+        assert_eq!(fts("title: word").unwrap(), r#""word""#);
+        assert_eq!(fts("a body:").unwrap(), r#""a""#);
+        assert_eq!(fts("title:*"), None);
+        assert_eq!(fts(r#"title:"""#), None);
+    }
+
+    #[test]
+    fn other_prefixes_are_text() {
+        assert_eq!(fts("note:x").unwrap(), r#""note:x""#);
+        assert_eq!(fts("titles:x").unwrap(), r#""titles:x""#);
+        assert_eq!(fts(r#""title:x""#).unwrap(), r#""title:x""#);
+    }
+
+    #[test]
+    fn a_prefixed_term_counts_once() {
+        let many = vec!["title:w"; MAX_TERMS].join(" ");
+        assert!(Query::parse(&many).is_ok());
+        let more = vec!["body:w"; MAX_TERMS + 1].join(" ");
+        assert!(Query::parse(&more).unwrap_err().0.contains("terms"));
+    }
+
+    #[test]
     fn hostile_input_still_translates_safely() {
+        assert_eq!(fts("title:title:x").unwrap(), r#"title : "title:x""#);
+        assert_eq!(fts("body:-x").unwrap(), r#"body : "-x""#);
+        assert_eq!(fts(r#"title:x"y"#).unwrap(), r#"title : "x" AND "y""#);
+        assert_eq!(
+            fts(r#"body:NEAR(a title:a"b"c"#).unwrap(),
+            r#"body : "NEAR(a" AND title : "a" AND "b" AND "c""#
+        );
+        assert_eq!(fts(r#"title:"a""b""#).unwrap(), r#"title : "a" AND "b""#);
         assert_eq!(fts(r#"say "hello"#).unwrap(), r#""say" AND "hello""#);
         assert_eq!(fts(r#"a"b"#).unwrap(), r#""a" AND "b""#);
         assert_eq!(

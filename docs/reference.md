@@ -349,8 +349,10 @@ Each has the colours of the theme [Omarchy](https://github.com/basecamp/omarchy)
 | `-redis` | excludes documents with the word |
 | `auth*` | words starting with `auth` |
 | `redis OR valkey` | either word |
+| `title:rollout` | the word in titles and aliases (a sub-file's path) only; also `title:"rate limit"` and `title:deliv*` |
+| `body:redis` | the word in the text only; `-body:redis` excludes documents with it there |
 
-No query is a syntax error: an unclosed quote runs to the end, and terms with no letter or digit are ignored. A query of exclusions only is rejected. Snippets mark matches between `«` and `»`.
+`title:` and `body:` (in any case) apply to the word or quoted phrase written right after them, with no space, and combine with `-`, `*` and `OR` (`title:a OR body:b`). Written with nothing after them (`title:` or `title: word`), they are dropped, and the word after a space is searched everywhere. Any other `word:` is searched as text. No query is a syntax error: an unclosed quote runs to the end, and terms with no letter or digit are ignored. A query of exclusions only is rejected. Snippets mark matches between `«` and `»`.
 
 **Filters** are an object keyed by front matter key, all of which must hold. A plain value means equals. Otherwise give an object of operators:
 

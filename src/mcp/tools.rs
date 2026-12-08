@@ -222,8 +222,10 @@ pub struct SearchDocumentsParams {
     pub doc_type: String,
     /// Words to find in titles, aliases and bodies. All words must match;
     /// "quoted phrase" matches words in order; -word excludes; word* matches
-    /// a prefix; a OR b matches either. Word endings are ignored (plans
-    /// matches plan). Omit to search by filters only.
+    /// a prefix; a OR b matches either; title:word or body:word (also
+    /// before a "phrase") searches only titles and aliases, or only bodies.
+    /// Word endings are ignored (plans matches plan). Omit to search by
+    /// filters only.
     #[serde(default)]
     pub query: Option<String>,
     /// Front matter conditions, all of which must hold, keyed by front
