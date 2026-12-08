@@ -25,10 +25,6 @@ pub const MIN_QUERY_CHARS: usize = 2;
 /// Fewest characters a query needs before close matches are looked for.
 const MIN_CLOSE_CHARS: usize = 4;
 
-/// Entries read per step, so that one row per document still fills the
-/// list when a document has several matching files.
-const ENTRIES_READ: usize = 30;
-
 /// One suggested document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Suggestion {
@@ -94,13 +90,6 @@ impl Store {
         if project_ids.is_empty() || typed.chars().count() < MIN_QUERY_CHARS {
             return Ok(found);
         }
-        let mut seen = HashSet::new();
-        let mut add = |list: &mut Vec<Suggestion>, max: usize, row: Suggestion| {
-            if list.len() < max && seen.insert(row.document.id.clone()) {
-                list.push(row);
-            }
-        };
-
         if let Ok(id) = typed.parse::<DocumentId>() {
             for document in db::documents_by_number(
                 &self.conn,
@@ -109,13 +98,12 @@ impl Store {
                 &project_ids,
                 MAX_TITLE_ROWS,
             )? {
-                let row = Suggestion {
+                found.titles.push(Suggestion {
                     document,
                     file: None,
                     close: false,
                     snippet: None,
-                };
-                add(&mut found.titles, MAX_TITLE_ROWS, row);
+                });
             }
         }
         // A query that cannot be searched (only exclusions, too many
@@ -123,16 +111,25 @@ impl Store {
         let Some(query) = Query::parse(input).ok().flatten() else {
             return Ok(found);
         };
-        let mut titles = |expr: &str, close: bool, found: &mut Suggestions| {
-            for (document, file) in db::title_matches(&self.conn, expr, &project_ids, ENTRIES_READ)?
-            {
-                let row = Suggestion {
+        // Every step leaves out what the query's exclusions leave out of
+        // the full search (JD-112 AMD01-02), and a document already listed.
+        let excluded = query.excluded_fts5();
+        let titles = |expr: &str, close: bool, found: &mut Suggestions| {
+            let room = MAX_TITLE_ROWS.saturating_sub(found.titles.len());
+            for (document, file) in db::title_matches(
+                &self.conn,
+                expr,
+                &project_ids,
+                excluded.as_deref(),
+                &shown(found),
+                room,
+            )? {
+                found.titles.push(Suggestion {
                     document,
                     file,
                     close,
                     snippet: None,
-                };
-                add(&mut found.titles, MAX_TITLE_ROWS, row);
+                });
             }
             Ok::<_, Error>(())
         };
@@ -142,11 +139,11 @@ impl Store {
         let chars = typed.chars().filter(|c| *c != '"').count();
         if found.titles.len() < FEW && chars >= MIN_CLOSE_CHARS {
             let words = db::title_words(&self.conn)?;
-            let excluded = query.excluded_words();
+            let excluded_words = query.excluded_words();
             let close = query.titles_fts5(&mut |word, prefix| {
                 typo::close_words(word, prefix, &words)
                     .into_iter()
-                    .filter(|w| !excluded.iter().any(|x| x.as_str() == *w))
+                    .filter(|w| !excluded_words.iter().any(|x| x.as_str() == *w))
                     .map(str::to_owned)
                     .collect()
             });
@@ -159,14 +156,14 @@ impl Store {
         if (forced || found.titles.len() < FEW)
             && let Some(expr) = query.text_fts5(forced)
         {
-            let shown: HashSet<String> = found
-                .titles
-                .iter()
-                .map(|row| row.document.id.clone())
-                .collect();
-            for ((document, file), snippet) in
-                db::text_matches(&self.conn, &expr, &project_ids, &shown, MAX_TEXT_ROWS)?
-            {
+            for ((document, file), snippet) in db::text_matches(
+                &self.conn,
+                &expr,
+                &project_ids,
+                excluded.as_deref(),
+                &shown(&found),
+                MAX_TEXT_ROWS,
+            )? {
                 found.texts.push(Suggestion {
                     document,
                     file,
@@ -177,4 +174,13 @@ impl Store {
         }
         Ok(found)
     }
+}
+
+/// The documents already in the title rows.
+fn shown(found: &Suggestions) -> HashSet<String> {
+    found
+        .titles
+        .iter()
+        .map(|row| row.document.id.clone())
+        .collect()
 }

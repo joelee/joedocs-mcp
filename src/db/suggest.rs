@@ -22,9 +22,16 @@ pub type Entry = (DocumentRow, Option<String>);
 /// The `FROM` clause over `table` (`doc_titles` or `doc_fts`, whose rowids
 /// are the same) that finds each entry's document and sub-file, and the
 /// `WHERE` conditions limiting it to live entries in `projects` project
-/// IDs, with the parameters they need after the `MATCH` expression.
-fn entries(table: &str, project_ids: &[i64]) -> (String, Vec<SqlValue>) {
+/// IDs, and leaving out entries that match `excluded` in `doc_fts` (the
+/// full search's exclusions, JD-112 AMD01-02), with the parameters they
+/// need after the `MATCH` expression.
+fn entries(table: &str, project_ids: &[i64], excluded: Option<&str>) -> (String, Vec<SqlValue>) {
     let ids = vec!["?"; project_ids.len()].join(", ");
+    let not = if excluded.is_some() {
+        format!(" AND {table}.rowid NOT IN (SELECT rowid FROM doc_fts WHERE doc_fts MATCH ?)")
+    } else {
+        String::new()
+    };
     let sql = format!(
         "FROM {table} \
          LEFT JOIN document_files df ON {table}.rowid < 0 AND df.id = -{table}.rowid \
@@ -33,12 +40,15 @@ fn entries(table: &str, project_ids: &[i64]) -> (String, Vec<SqlValue>) {
                    WHERE m.project_id = ({table}.rowid >> 32) AND m.seq = ({table}.rowid & 4294967295)) END \
          JOIN projects p ON p.id = d.project_id \
          WHERE {table} MATCH ? AND d.archived_at IS NULL AND df.archived_at IS NULL \
-         AND d.project_id IN ({ids})"
+         AND d.project_id IN ({ids}){not}"
     );
-    let params = project_ids
+    let mut params: Vec<SqlValue> = project_ids
         .iter()
         .map(|id| SqlValue::Integer(*id))
         .collect();
+    if let Some(excluded) = excluded {
+        params.push(SqlValue::Text(excluded.to_owned()));
+    }
     (sql, params)
 }
 
@@ -80,39 +90,56 @@ pub fn documents_by_number(
         .collect()
 }
 
-/// Entries whose title, aliases or sub-file path match `expr` in
-/// `doc_titles`, best first, at most `max`.
+/// Up to `max` documents, other than those in `skip`, whose title, aliases
+/// or sub-file path match `expr` in `doc_titles` and that no entry matching
+/// `excluded` hides, best first: each document's best entry.
+///
+/// Rows are read in rank order until `max` documents are found, so many
+/// matching files of one document never crowd out the others (JD-112
+/// AMD01-02, JD-114 MED-03).
 ///
 /// # Errors
 ///
 /// Returns an error when the query fails, such as for an expression FTS5
 /// cannot read.
-pub fn title_matches(
+pub fn title_matches<S: BuildHasher>(
     conn: &Connection,
     expr: &str,
     project_ids: &[i64],
+    excluded: Option<&str>,
+    skip: &HashSet<String, S>,
     max: usize,
 ) -> rusqlite::Result<Vec<Entry>> {
-    if project_ids.is_empty() {
-        return Ok(Vec::new());
+    let mut found = Vec::new();
+    if project_ids.is_empty() || max == 0 {
+        return Ok(found);
     }
-    let (from, ids) = entries("doc_titles", project_ids);
+    let (from, ids) = entries("doc_titles", project_ids, excluded);
     let mut values = vec![SqlValue::Text(expr.to_owned())];
     values.extend(ids);
-    values.push(limit(max));
     let mut stmt = conn.prepare(&format!(
         "SELECT {SELECT_COLUMNS}, df.path {from} \
          ORDER BY bm25(doc_titles), coalesce(df.updated_at, d.updated_at) DESC, d.seq DESC, \
-         df.path LIMIT ?"
+         df.path"
     ))?;
-    stmt.query_map(params_from_iter(&values), |row| {
-        Ok((from_row(row)?, row.get(20)?))
-    })?
-    .collect()
+    let mut rows = stmt.query(params_from_iter(&values))?;
+    let mut documents = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let document = from_row(row)?;
+        if skip.contains(&document.id) || !documents.insert(document.id.clone()) {
+            continue;
+        }
+        found.push((document, row.get(20)?));
+        if found.len() == max {
+            break;
+        }
+    }
+    Ok(found)
 }
 
 /// Up to `max` documents, other than those in `skip`, whose text matches
-/// `expr` in `doc_fts`, best first: each document's best entry, with the
+/// `expr` in `doc_fts` and that no entry matching `excluded` hides, best
+/// first: each document's best entry, with the
 /// part of its body that matches (between `«` and `»`).
 ///
 /// The query is ordered by FTS5's own `rank` (bm25), which FTS5 sorts
@@ -128,6 +155,7 @@ pub fn text_matches<S: BuildHasher>(
     conn: &Connection,
     expr: &str,
     project_ids: &[i64],
+    excluded: Option<&str>,
     skip: &HashSet<String, S>,
     max: usize,
 ) -> rusqlite::Result<Vec<(Entry, Option<String>)>> {
@@ -135,7 +163,7 @@ pub fn text_matches<S: BuildHasher>(
     if project_ids.is_empty() || max == 0 {
         return Ok(found);
     }
-    let (from, ids) = entries("doc_fts", project_ids);
+    let (from, ids) = entries("doc_fts", project_ids, excluded);
     let mut values = vec![SqlValue::Text(expr.to_owned())];
     values.extend(ids);
     let mut stmt = conn.prepare(&format!(

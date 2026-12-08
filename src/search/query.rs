@@ -244,9 +244,7 @@ impl Query {
                 .collect();
             (!parts.is_empty()).then(|| all_of(&parts))
         };
-        let wanted = self.expression(&mut term, &mut |t| {
-            (t.column != Some(Column::Body)).then(|| t.unscoped())
-        })?;
+        let wanted = self.expression(&mut term)?;
         Some((wanted, changed))
     }
 
@@ -256,29 +254,38 @@ impl Query {
     /// only full words search the text then. `None` when no term is left.
     #[must_use]
     pub fn text_fts5(&self, forced: bool) -> Option<String> {
-        self.expression(
-            &mut |t| {
-                if t.column == Some(Column::Title) || (t.typing && !forced) {
-                    return None;
-                }
-                let star = if t.prefix || t.typing { "*" } else { "" };
-                Some(format!("body : {}{star}", quote(&t.text)))
-            },
-            &mut |t| (t.column != Some(Column::Title)).then(|| t.to_fts5()),
-        )
+        self.expression(&mut |t| {
+            if t.column == Some(Column::Title) || (t.typing && !forced) {
+                return None;
+            }
+            let star = if t.prefix || t.typing { "*" } else { "" };
+            Some(format!("body : {}{star}", quote(&t.text)))
+        })
+    }
+
+    /// The exclusions as the full search reads them, for `doc_fts`: any
+    /// entry matching this is left out of every suggestion step, as it is
+    /// left out of the Search page (JD-112 AMD01-02). `None` without
+    /// exclusions.
+    #[must_use]
+    pub fn excluded_fts5(&self) -> Option<String> {
+        (!self.excluded.is_empty()).then(|| {
+            self.excluded
+                .iter()
+                .map(Term::to_fts5)
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        })
     }
 
     fn wanted(&self) -> impl Iterator<Item = &Term> {
         self.groups.iter().flatten()
     }
 
-    /// The expression `wanted` and `excluded` give for each term, leaving
-    /// out terms they give nothing for, and groups left empty.
-    fn expression(
-        &self,
-        wanted: &mut dyn FnMut(&Term) -> Option<String>,
-        excluded: &mut dyn FnMut(&Term) -> Option<String>,
-    ) -> Option<String> {
+    /// The expression `wanted` gives for each term, leaving out terms it
+    /// gives nothing for, and groups left empty. Exclusions are applied
+    /// apart, with [`Query::excluded_fts5`].
+    fn expression(&self, wanted: &mut dyn FnMut(&Term) -> Option<String>) -> Option<String> {
         let groups: Vec<String> = self
             .groups
             .iter()
@@ -287,26 +294,7 @@ impl Query {
                 (!terms.is_empty()).then(|| one_of(&terms))
             })
             .collect();
-        if groups.is_empty() {
-            return None;
-        }
-        let found = groups.join(" AND ");
-        let excluded: Vec<String> = self.excluded.iter().filter_map(excluded).collect();
-        if excluded.is_empty() {
-            return Some(found);
-        }
-        Some(format!("({found}) NOT ({})", excluded.join(" OR ")))
-    }
-}
-
-impl Term {
-    /// The term without its column, for the one-column title index.
-    fn unscoped(&self) -> String {
-        Term {
-            column: None,
-            ..self.clone()
-        }
-        .to_fts5()
+        (!groups.is_empty()).then(|| groups.join(" AND "))
     }
 }
 
@@ -586,17 +574,26 @@ mod tests {
     }
 
     #[test]
-    fn titles_keep_or_and_exclusions_and_leave_out_body_terms() {
+    fn titles_keep_or_and_leave_out_body_terms_and_exclusions() {
         assert_eq!(
             titles("redis OR valkey -cache").unwrap(),
-            r#"(("redis" OR "valkey")) NOT ("cache")"#
+            r#"("redis" OR "valkey")"#
         );
         assert_eq!(titles("title:plan body:migration").unwrap(), r#""plan""#);
         assert_eq!(titles("body:migration"), None);
+        assert_eq!(titles("plan -body:redis -title:old").unwrap(), r#""plan""#);
+    }
+
+    #[test]
+    fn exclusions_keep_their_columns_as_in_the_full_search() {
+        // JD-112 AMD01-02: applied apart, to `doc_fts`, in every step.
+        let excluded = |input: &str| Query::parse(input).unwrap().unwrap().excluded_fts5();
+        assert_eq!(excluded("redis OR valkey -cache").unwrap(), r#""cache""#);
         assert_eq!(
-            titles("plan -body:redis -title:old").unwrap(),
-            r#"("plan") NOT ("old")"#
+            excluded(r#"plan -body:redis -title:old -"two words""#).unwrap(),
+            r#"body : "redis" OR title : "old" OR "two words""#
         );
+        assert_eq!(excluded("plan"), None);
     }
 
     #[test]
@@ -615,7 +612,7 @@ mod tests {
         assert!(changed);
         assert_eq!(
             expr,
-            r#"(("relase" OR "release" OR "relapse") AND "tailsc"*) NOT ("redis")"#
+            r#"("relase" OR "release" OR "relapse") AND "tailsc"*"#
         );
         assert_eq!(
             asked,
@@ -635,7 +632,7 @@ mod tests {
         );
         assert_eq!(
             text("tailscale -funnel ", false).unwrap(),
-            r#"(body : "tailscale") NOT ("funnel")"#
+            r#"body : "tailscale""#
         );
         assert_eq!(text("title:plan ", false), None);
         assert_eq!(

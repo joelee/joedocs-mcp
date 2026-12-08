@@ -294,3 +294,113 @@ fn nothing_found_and_unusable_queries_suggest_nothing() {
         Err(Error::Invalid { .. })
     ));
 }
+
+/// What the full search finds for `query` in project `joedocs`: the IDs.
+fn searched(fx: &Fixture, query: &str) -> Vec<String> {
+    let mut ids: Vec<String> = fx
+        .store
+        .search(&SearchRequest {
+            projects: vec!["joedocs".to_owned()],
+            doc_type: None,
+            doc_types: Vec::new(),
+            query: query.to_owned(),
+            filters: serde_json::Map::new(),
+            start: 1,
+            limit: 50,
+            document_id: None,
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|hit| hit.document.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Every suggested ID, in both groups, sorted.
+fn all_ids(found: &Suggestions) -> Vec<String> {
+    let mut ids: Vec<String> = found
+        .titles
+        .iter()
+        .chain(&found.texts)
+        .map(|r| r.document.id.clone())
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn many_matching_files_of_one_document_leave_room_for_others() {
+    // JD-112 AMD01-02 (JD-114 MED-03): one row per document is chosen
+    // before the limit, so 31 better-ranked files of one backlog never hide
+    // four other documents.
+    let mut fx = fixture();
+    let mut others: Vec<String> = (1..=4)
+        .map(|n| {
+            add(
+                &mut fx,
+                &format!("Notes on the gateway of the old cluster, part {n}"),
+                "Body",
+                json!({}),
+            )
+        })
+        .collect();
+    let mut multi = new_doc("Backlog");
+    multi.multifile = true;
+    let backlog = fx.store.create(&actor(), multi).unwrap().id;
+    for n in 1..=31 {
+        let request = NewFile {
+            document_id: backlog.clone(),
+            file: format!("items/gateway-{n}"),
+            content: "Item\n".into(),
+            front_matter: Fields::new(),
+            expected_revision: None,
+            summary: None,
+        };
+        fx.store.create_file(&actor(), &request).unwrap();
+    }
+    let found = suggest(&fx, "gateway");
+    let mut ids: Vec<String> = found.titles.iter().map(|r| r.document.id.clone()).collect();
+    ids.sort();
+    others.push(backlog);
+    others.sort();
+    assert_eq!(ids, others, "{found:?}");
+    assert!(found.titles.iter().all(|r| !r.close));
+}
+
+#[test]
+fn exclusions_remove_what_they_remove_in_search() {
+    // JD-112 AMD01-02 (JD-114 MED-04): an exclusion of either column, or of
+    // both, applies to both groups as on the Search page.
+    let mut fx = fixture();
+    add(&mut fx, "Rollout", "We moved the cache to redis", json!({}));
+    let kept = add(&mut fx, "Rollout plan", "Nothing else here", json!({}));
+    let found = suggest(&fx, "rollout -body:redis");
+    assert_eq!(all_ids(&found), std::slice::from_ref(&kept));
+    assert_eq!(all_ids(&found), searched(&fx, "rollout -body:redis"));
+
+    add(
+        &mut fx,
+        "Obsolete steps",
+        "Run the migration first",
+        json!({}),
+    );
+    let current = add(
+        &mut fx,
+        "Upgrade notes",
+        "Run the migration again",
+        json!({}),
+    );
+    let found = suggest(&fx, "body:migration -title:obsolete");
+    assert_eq!(all_ids(&found), std::slice::from_ref(&current));
+    assert_eq!(
+        all_ids(&found),
+        searched(&fx, "body:migration -title:obsolete")
+    );
+
+    // A bare -word found only in a body leaves the title group too.
+    let found = suggest(&fx, "rollout -redis");
+    assert_eq!(all_ids(&found), [kept]);
+    assert_eq!(all_ids(&found), searched(&fx, "rollout -redis"));
+}
