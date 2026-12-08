@@ -444,6 +444,43 @@ stalled_gate() {
         --jq 'select((.status == "queued" or .status == "waiting") and (.runner_name // "") == "") | .name' \
         2>/dev/null
 }
+# Why the stall seen at attempt $1, on the job named $2, no longer holds:
+# the run moved to another attempt or ended, a `release` deployment was
+# approved, the run now asks for the approval, or the job is no longer
+# queued with no runner. Nothing when it still holds. Fails when a read
+# fails.
+stall_changed() {
+    local now now_status now_attempt recorded_now pending_now stalled_now
+    now=$(gh run view "$run_id" -R "$repo" \
+        --json status,conclusion,attempt --jq '"\(.status)|\(.conclusion)|\(.attempt)"' 2>/dev/null) &&
+        [ -n "$now" ] || return 1
+    IFS='|' read -r now_status _ now_attempt <<<"$now"
+    if [ "${now_attempt:-1}" != "$1" ]; then
+        echo "the run moved to attempt ${now_attempt:-1}"
+        return 0
+    fi
+    case $now_status in
+        queued | in_progress | waiting) ;;
+        *)
+            echo "the run is now $now_status"
+            return 0
+            ;;
+    esac
+    recorded_now=$(recorded_approvals) && [[ $recorded_now =~ ^[0-9]+$ ]] || return 1
+    if [ "$recorded_now" != 0 ] || [ "$approvals" != 0 ]; then
+        echo "a \"release\" deployment was approved"
+        return 0
+    fi
+    pending_now=$(pending_release) || return 1
+    if [ -n "$pending_now" ]; then
+        echo "the run now asks for the \"release\" approval"
+        return 0
+    fi
+    stalled_now=$(stalled_gate) || return 1
+    if [ "$stalled_now" != "$2" ]; then
+        echo "$2 is no longer queued with no runner"
+    fi
+}
 # When the gate was first seen stalled, in seconds since the script began,
 # or nothing.
 stall_since=""
@@ -497,12 +534,28 @@ while true; do
             if [ $((SECONDS - stall_since)) -ge "$stall_limit" ]; then
                 gh run view "$run_id" -R "$repo" || true
                 echo
-                echo "release: the run has not asked for the \"release\" approval: $stalled is queued with no runner, and there is nothing to approve ($run_url). Nothing is published or approved yet."
+                # The last attempt: a cancelled run could not be re-run here.
+                if [ "$rel_attempt" -ge "$max_attempts" ]; then
+                    pushed "the Release run" "its approval gate stalled: $stalled is queued with no runner, and there is nothing to approve ($run_url). This is attempt $rel_attempt of $max_attempts, so the script cancels and re-runs nothing; nothing was approved here. By hand, when runners are free: gh run cancel $run_id -R $repo, then gh run rerun $run_id -R $repo --failed, and approve in the Actions tab"
+                fi
+                echo "release: the run has not asked for the \"release\" approval: $stalled is queued with no runner, and there is nothing to approve ($run_url). Nothing was approved here."
                 printf 'release: type cancel to cancel the run; its jobs no runner picked up are then re-run (attempt %s of %s): ' \
                     "$((rel_attempt + 1))" "$max_attempts"
                 read -r answer
                 if [ "$answer" != cancel ]; then
                     pushed "the Release run" "its approval gate stalled, and it was left as it is (you typed \"$answer\"). By hand: gh run cancel $run_id -R $repo, then gh run rerun $run_id -R $repo --failed, and approve in the Actions tab"
+                fi
+                # The prompt may have waited a long time: cancel only if the
+                # run is still as it was when the prompt was shown.
+                stall_since=""
+                if ! changed=$(stall_changed "$rel_attempt" "$stalled"); then
+                    echo "release: not cancelled: the run could not be read again; watching it again"
+                    read_failed "the run, before cancelling"
+                    continue
+                fi
+                if [ -n "$changed" ]; then
+                    echo "release: not cancelled: $changed while you answered; watching it again"
+                    continue
                 fi
                 if ! gh run cancel "$run_id" -R "$repo"; then
                     pushed "the cancel" "gh refused to cancel the run; cancel it by hand: gh run cancel $run_id -R $repo"
