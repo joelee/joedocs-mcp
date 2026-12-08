@@ -13048,8 +13048,17 @@ async fn suggestions_are_a_listbox_never_cached_and_audited_only_when_refused() 
         reply.body
     );
 
+    // A full word typed: the list shows it trimmed, the link as typed.
+    let typed = suggest(&server, Some(&cookie), "visible ").await?;
+    assert!(
+        typed.body.contains("Search for ‘visible’"),
+        "{}",
+        typed.body
+    );
+    assert!(typed.body.contains("href=\"/admin/search?q=visible+\""));
+
     // Nothing found: the notice and the full search row, nothing else.
-    let none = suggest(&server, Some(&cookie), "zebra crossing").await?;
+    let none = suggest(&server, Some(&cookie), "zebra crossing  ").await?;
     assert_eq!(none.status, 200);
     assert!(
         none.body.contains("No documents match ‘zebra crossing’"),
@@ -13085,5 +13094,42 @@ async fn suggestions_are_a_listbox_never_cached_and_audited_only_when_refused() 
         .collect();
     assert_eq!(suggests.len(), 2, "{written:?}");
     assert!(suggests.contains(&"invalid_argument"), "{written:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_top_bar_search_box_is_a_combobox_over_the_suggestion_list() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    for path in ["/admin/", "/admin/search?q=plan", "/admin/documents"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let all = tags(&page.body);
+        let input = all
+            .iter()
+            .find(|t| t.get("id") == Some("global-search"))
+            .ok_or("no search box")?;
+        assert_eq!(input.get("role"), Some("combobox"), "{path}");
+        assert_eq!(input.get("aria-expanded"), Some("false"), "{path}");
+        assert_eq!(input.get("aria-controls"), Some("suggest-list"), "{path}");
+        assert_eq!(input.get("aria-autocomplete"), Some("list"), "{path}");
+        assert_eq!(input.get("autocomplete"), Some("off"), "{path}");
+        assert_eq!(input.get("aria-activedescendant"), None, "{path}");
+        let list = all
+            .iter()
+            .find(|t| t.get("id") == Some("suggest-list"))
+            .ok_or("no suggestion list")?;
+        assert_eq!(list.get("role"), Some("listbox"), "{path}");
+        assert!(list.get("aria-label").is_some(), "{path}");
+        assert!(list.get("hidden").is_some(), "{path}: closed until asked");
+        // The list sits in the search form, so it moves with the top bar.
+        let form = page
+            .body
+            .split("class=\"topbar-search\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</form>").next())
+            .ok_or("no search form")?;
+        assert!(form.contains("id=\"suggest-list\""), "{path}");
+    }
     server.stop().await
 }

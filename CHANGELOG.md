@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- The top bar's search box suggests documents as you type (JD-112), from two characters: a document ID and the IDs it starts (`JD-10`, then `JD-100` to `JD-109`); titles, aliases and sub-file paths holding the words typed, the last as the start of a word, with the typed words marked; when these find fewer than three documents, close matches allowing for a typing mistake ("Close match"), and documents whose text holds the full words typed, the text in double quotes or `body:` terms, each with a one-line snippet ("In the text"). At most five title rows and three text rows, one per document, then "Search for" the query; "No documents match" when nothing does. The arrow keys move through the list, Enter opens the chosen document (or, with none chosen, searches as before), Escape closes the list; on a phone it shows right under the top bar. Suggestions come from the projects Search searches (the active project set's), never from archived documents, and `GET /admin/search/suggest` is audited only when refused (`admin:documents.suggest`).
+
 ### Changed
 
 - The search syntax has two column prefixes (JD-112): `title:word` finds the word in titles and aliases (a sub-file's path) only, and `body:word` in the text only, also before a quoted phrase (`title:"rate limit"`), with `*` (`title:deliv*`), `-` (`-body:redis`) and `OR`. They work on the Search page, in `search_documents` and in `joedocs search`. Until 0.6.7, `title:x` and `body:x` were searched as text, as the phrase `title x`; a query that relied on that now searches one column. Any other `word:` is still searched as text, and `title:` with nothing after it is dropped.

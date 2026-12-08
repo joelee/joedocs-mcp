@@ -309,6 +309,7 @@ struct SuggestRow {
 #[derive(Template)]
 #[template(path = "suggest.html")]
 struct SuggestList<'a> {
+    /// The query as shown, trimmed.
     query: &'a str,
     titles: Vec<SuggestRow>,
     texts: Vec<SuggestRow>,
@@ -370,7 +371,7 @@ pub(crate) fn suggest(
     Ok(render(
         StatusCode::OK,
         &SuggestList {
-            query,
+            query: query.trim(),
             titles,
             texts,
             search,

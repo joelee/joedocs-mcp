@@ -139,8 +139,41 @@ main:focus { outline: none; }
   min-height: var(--topbar-h);
 }
 .brand { font-weight: 700; color: var(--text); text-decoration: none; margin-right: var(--space-4); }
-.topbar-search { flex: 1; max-width: 32rem; }
+.topbar-search { flex: 1; max-width: 32rem; position: relative; }
 .topbar-search input { width: 100%; }
+/* The search box's suggestions (JD-112): a listbox under the box, in the
+   sticky top bar, so it shows wherever the page is scrolled. Colours are
+   pairs already in PAIRS: text and muted text on the surface and on
+   accent-soft (the active row), the accent for the full search, text on
+   mark for every match. */
+.suggest-list {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 6;
+  width: max(100%, min(32rem, calc(100vw - 2rem)));
+  max-height: min(34rem, calc(100vh - var(--topbar-h) - 1rem));
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--space-1);
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--surface); color: var(--text);
+  box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8));
+}
+.suggest-list[hidden] { display: none; }
+.suggest-list mark { color: var(--text); }
+.suggest-label { margin: var(--space-2) var(--space-2) var(--space-1); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+.suggest-row {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: var(--space-2); border-radius: var(--radius);
+  color: var(--text); text-decoration: none; cursor: pointer;
+}
+.suggest-row:hover, .suggest-row[aria-selected="true"] { background: var(--accent-soft); }
+.suggest-row[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.suggest-head { overflow-wrap: anywhere; }
+.suggest-title { font-weight: 600; }
+.suggest-file, .suggest-meta, .suggest-snippet { color: var(--muted); }
+.suggest-meta, .suggest-snippet { font-size: var(--text-sm); }
+.suggest-close { font-weight: 600; font-style: italic; }
+.suggest-snippet { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suggest-search { margin-top: var(--space-1); color: var(--accent); font-weight: 600; }
+.suggest-none { margin: var(--space-2); color: var(--muted); }
 /* The width and theme toggles and the session menu sit at the right end. */
 .topbar [data-width-toggle] { margin-left: auto; }
 
@@ -266,6 +299,14 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "nav" "main"; }
   .topbar { flex-wrap: wrap; }
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }
+  /* Narrow (JD-112 D-10): fixed right under the top bar, as the menu is,
+     the window's width, at most the rest of its height. */
+  .suggest-list {
+    position: fixed; top: var(--nav-top, var(--topbar-h)); left: 0; right: 0; width: auto;
+    max-height: calc(100vh - var(--nav-top, var(--topbar-h)));
+    max-height: calc(100dvh - var(--nav-top, var(--topbar-h)));
+    border-width: 0 0 1px; border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  }
   /* Two rows (JD-103): "☰ JoeDocs", the theme toggle and the username,
      then the search box. The title becomes the menu's button. */
   .topbar .brand { display: none; }

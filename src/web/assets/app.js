@@ -1353,6 +1353,165 @@
     }
   });
 
+  // The top bar's suggestions (JD-112 REQ-06, D-07): the search box is a
+  // combobox over a listbox the server fills (/admin/search/suggest). From
+  // two characters, every change asks again at once: the request still
+  // running is cancelled, and a reply to an older query is dropped. The
+  // arrow keys move through the options while focus stays in the box
+  // (aria-activedescendant); Enter opens the active option, or with none
+  // the form searches as before; Escape closes the list, and so do a click
+  // outside the search form and focus leaving it. The parts are looked up
+  // each time: Back and Forward swap in a new body.
+  const SUGGEST_MIN_CHARS = 2;
+  let suggestAsked = 0;
+  let suggestAbort = null;
+  const suggestParts = () => {
+    const box = document.querySelector("input[data-suggest]");
+    const list = box ? document.getElementById(box.getAttribute("aria-controls") || "") : null;
+    return box instanceof HTMLInputElement && list ? { box, list } : null;
+  };
+  const suggestOptions = (list) => [...list.querySelectorAll('[role="option"]')];
+  const setSuggestActive = (parts, option) => {
+    for (const each of suggestOptions(parts.list)) {
+      each.setAttribute("aria-selected", String(each === option));
+    }
+    if (option) {
+      parts.box.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    } else {
+      parts.box.removeAttribute("aria-activedescendant");
+    }
+  };
+  // Closes the list; a request still running is cancelled and its reply
+  // dropped.
+  const closeSuggest = (parts = suggestParts()) => {
+    suggestAbort?.abort();
+    suggestAbort = null;
+    suggestAsked += 1;
+    if (parts) {
+      parts.list.hidden = true;
+      parts.box.setAttribute("aria-expanded", "false");
+      parts.box.removeAttribute("aria-activedescendant");
+    }
+  };
+  const showSuggest = (parts, html) => {
+    const fresh = new DOMParser().parseFromString(html, "text/html").getElementById("suggest-list");
+    if (!fresh) {
+      closeSuggest(parts);
+      return;
+    }
+    parts.list.replaceChildren(...fresh.childNodes);
+    // On a narrow screen the list is fixed under the top bar, as the menu.
+    placeNav();
+    parts.list.scrollTop = 0;
+    parts.list.hidden = false;
+    parts.box.setAttribute("aria-expanded", "true");
+    parts.box.removeAttribute("aria-activedescendant");
+    const found = parts.list.querySelectorAll('[role="option"]:not([data-id="search"])').length;
+    const none = parts.list.querySelector(".suggest-none");
+    announce(found === 0 ? none?.textContent || "No documents match" : found === 1 ? "1 suggestion" : `${found} suggestions`);
+  };
+  const askSuggest = (parts) => {
+    const query = parts.box.value;
+    if ([...query.trim()].length < SUGGEST_MIN_CHARS) {
+      closeSuggest(parts);
+      parts.list.replaceChildren();
+      return;
+    }
+    suggestAbort?.abort();
+    const abort = new AbortController();
+    suggestAbort = abort;
+    suggestAsked += 1;
+    const asked = suggestAsked;
+    fetch(`/admin/search/suggest?${new URLSearchParams({ q: query })}`, {
+      signal: abort.signal,
+      credentials: "same-origin",
+      headers: { Accept: "text/html" },
+    })
+      .then((reply) => (reply.ok ? reply.text() : Promise.reject(new Error(`suggest ${reply.status}`))))
+      .then((html) => {
+        const now = suggestParts();
+        if (asked === suggestAsked && now && now.box.value === query) {
+          showSuggest(now, html);
+        }
+      })
+      .catch((error) => {
+        // Cancelled for a newer query: nothing to do. Refused or failed:
+        // the list closes, and the box still searches on Enter.
+        if (error?.name !== "AbortError" && asked === suggestAsked) {
+          closeSuggest();
+        }
+      });
+  };
+  document.addEventListener("input", (event) => {
+    const parts = suggestParts();
+    if (parts && event.target === parts.box) {
+      askSuggest(parts);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    const parts = suggestParts();
+    if (!parts || event.target !== parts.box || event.isComposing || event.defaultPrevented) {
+      return;
+    }
+    const open = !parts.list.hidden;
+    const options = open ? suggestOptions(parts.list) : [];
+    const at = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) {
+        askSuggest(parts);
+      } else if (options.length > 0) {
+        const down = event.key === "ArrowDown";
+        const next = down ? (at + 1) % options.length : at <= 0 ? options.length - 1 : at - 1;
+        setSuggestActive(parts, options[next]);
+      }
+    } else if (event.key === "Enter" && at >= 0) {
+      event.preventDefault();
+      options[at].click();
+    } else if (event.key === "Escape" && open) {
+      event.preventDefault();
+      closeSuggest(parts);
+    }
+  });
+  // A press in the list keeps focus in the box, so the list stays open
+  // until the chosen link is followed.
+  document.addEventListener("mousedown", (event) => {
+    const parts = suggestParts();
+    if (parts && event.target instanceof Node && parts.list.contains(event.target)) {
+      event.preventDefault();
+    }
+  });
+  document.addEventListener("focusout", (event) => {
+    const parts = suggestParts();
+    if (!parts || event.target !== parts.box) {
+      return;
+    }
+    const next = event.relatedTarget;
+    if (!(next instanceof Node && parts.box.form?.contains(next))) {
+      closeSuggest(parts);
+    }
+  });
+  document.addEventListener("click", (event) => {
+    const parts = suggestParts();
+    if (parts && !parts.list.hidden && !(event.target instanceof Node && parts.box.form?.contains(event.target))) {
+      closeSuggest(parts);
+    }
+  });
+  addEventListener("resize", () => {
+    if (!suggestParts()?.list.hidden) {
+      placeNav();
+    }
+  });
+  // A page shown again from the browser's cache, or a body htmx restores,
+  // never shows a list from before.
+  addEventListener("pageshow", () => closeSuggest());
+  document.addEventListener("htmx:after:swap", (event) => {
+    if (event.detail?.ctx?.target === document.body) {
+      closeSuggest();
+    }
+  });
+
   // After htmx swaps a region in, move focus there so keyboard and
   // screen-reader users land on the new content, and announce it. htmx 4
   // fires the event on the element that made the request; the swapped
