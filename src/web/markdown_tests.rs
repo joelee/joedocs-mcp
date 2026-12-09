@@ -487,3 +487,29 @@ fn hostile_fixtures_render_inert() {
     assert_eq!(images.len(), 1, "{out}");
     assert!(images[0].contains("src=\"https://p.example/svg/"), "{out}");
 }
+
+#[test]
+fn resolved_links_are_listed_for_the_link_map() {
+    let rendered = render(
+        "See [[Other plan]], [[Other plan#Scope]], [[Missing]], [[One]] and \
+         JD-1, then NT-14 and XX-9, `JD-2` in code, and [JD-1](https://x.test).\n\n\
+         ```\nJD-2\n```\n",
+        &Fixed,
+        "",
+    );
+    let links: Vec<(&str, bool)> = rendered
+        .links
+        .iter()
+        .map(|l| (l.target.as_str(), l.wiki))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("JD-2", true),
+            ("JD-2", true),
+            ("JD-5", true),
+            ("JD-1", false),
+            ("NT-14", false),
+        ]
+    );
+}

@@ -92,6 +92,7 @@ mod assets;
 mod board_signal;
 mod icons;
 mod key_names;
+mod link_map;
 pub(crate) mod markdown;
 mod pages;
 pub mod plantuml;

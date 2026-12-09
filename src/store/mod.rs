@@ -31,6 +31,7 @@ mod files;
 mod folders;
 mod index_file;
 mod journal;
+mod linked;
 mod links;
 mod marks;
 mod principal;
@@ -70,6 +71,10 @@ pub use editing::{MAX_EDITS, Replacement};
 pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
+pub use linked::{
+    Arrow, Direction, Edge, LinkGraph, LinkKind, Node, Side, Style, Succession, TextLink, Way,
+    is_document_id, succession,
+};
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
 pub use principal::Admin;
 pub use project_files::{

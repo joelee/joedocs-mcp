@@ -20,6 +20,7 @@
 //! parts; everything else is escaped by `pulldown-cmark`. So the output has
 //! no element, attribute or URL scheme this module did not write.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use pulldown_cmark::{
@@ -28,6 +29,7 @@ use pulldown_cmark::{
 
 use super::plantuml;
 use crate::document::front_matter;
+use crate::store::TextLink;
 
 /// Where a wiki link points.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +72,9 @@ pub struct Rendered {
     /// Its `PlantUML` diagrams when the server draws them, each once, for
     /// the image cache.
     pub diagrams: Vec<plantuml::Diagram>,
+    /// The links to documents it resolved, in order: wiki links and bare
+    /// document IDs, for the link map (JD-122 D-14).
+    pub links: Vec<TextLink>,
 }
 
 /// [`render_with`] for a `PlantUML` server URL, or `""` for source (tests).
@@ -107,6 +112,7 @@ pub fn render_with(
         needs_pele: false,
         closings: Vec::new(),
         quotes: Vec::new(),
+        links: RefCell::new(Vec::new()),
     };
     renderer.run(drop_comments(&events).into_iter().map(Item::Md).collect());
     let mut html = String::new();
@@ -116,6 +122,7 @@ pub fn render_with(
         headings: renderer.headings,
         needs_pele: renderer.needs_pele,
         diagrams: renderer.diagrams,
+        links: renderer.links.into_inner(),
     }
 }
 
@@ -146,6 +153,8 @@ struct Renderer<'r, 'a> {
     /// How to close each open link: `</a>`, `</span>` or nothing.
     closings: Vec<&'static str>,
     quotes: Vec<Quote>,
+    /// The links to documents resolved so far, for [`Rendered::links`].
+    links: RefCell<Vec<TextLink>>,
 }
 
 impl<'a> Renderer<'_, 'a> {
@@ -315,6 +324,10 @@ impl<'a> Renderer<'_, 'a> {
             return (!anchor.is_empty()).then_some(anchor);
         }
         let target = self.resolver.wiki(page)?;
+        self.links.borrow_mut().push(TextLink {
+            target: target.id.clone(),
+            wiki: true,
+        });
         let mut href = format!("/admin/documents/{}", target.id);
         if let Some(file) = target.file {
             href.push_str("?file=");
@@ -461,6 +474,10 @@ impl<'a> Renderer<'_, 'a> {
                 let html = if is_tag {
                     format!("<span class=\"chip tag\">{}</span>", escape(token))
                 } else {
+                    self.links.borrow_mut().push(TextLink {
+                        target: token.to_owned(),
+                        wiki: false,
+                    });
                     format!(
                         "<a class=\"docid\" href=\"/admin/documents/{0}\">{0}</a>",
                         escape(token)
