@@ -1374,7 +1374,8 @@
   // the page's project set token (JD-112 AMD01-D-05); a page shown under
   // another set, or before its set changed, gets the reload notice, shown
   // where the list shows but outside it (a listbox holds options only),
-  // announced, its Reload button next by Tab.
+  // announced, its Reload button next by Tab. The notice closes as the
+  // list does, and a list shown later replaces it (AMD02-D-03).
   const SUGGEST_MIN_CHARS = 2;
   let suggestAsked = 0;
   let suggestAbort = null;
@@ -1441,6 +1442,10 @@
     if (!fresh) {
       closeSuggest(parts);
       return;
+    }
+    const notice = suggestNotice(parts);
+    if (notice) {
+      notice.hidden = true;
     }
     parts.list.replaceChildren(...fresh.childNodes);
     // On a narrow screen the list is fixed under the top bar, as the menu.
@@ -1535,19 +1540,23 @@
       event.preventDefault();
     }
   });
+  // Focus leaving the search form, from the box or the notice's Reload
+  // button, closes the list and the notice.
+  const suggestShown = (parts) => !parts.list.hidden || suggestNotice(parts)?.hidden === false;
   document.addEventListener("focusout", (event) => {
     const parts = suggestParts();
-    if (!parts || event.target !== parts.box) {
+    const form = parts?.box.form;
+    if (!parts || !form || !(event.target instanceof Node && form.contains(event.target))) {
       return;
     }
     const next = event.relatedTarget;
-    if (!(next instanceof Node && parts.box.form?.contains(next))) {
+    if (!(next instanceof Node && form.contains(next))) {
       closeSuggest(parts);
     }
   });
   document.addEventListener("click", (event) => {
     const parts = suggestParts();
-    if (parts && !parts.list.hidden && !(event.target instanceof Node && parts.box.form?.contains(event.target))) {
+    if (parts && suggestShown(parts) && !(event.target instanceof Node && parts.box.form?.contains(event.target))) {
       closeSuggest(parts);
     }
   });
