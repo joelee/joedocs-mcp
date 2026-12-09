@@ -61,6 +61,16 @@ pub fn distance(a: &[char], b: &[char], limit: usize) -> usize {
 /// whole words. `typed` is in lower case, as the word list is.
 #[must_use]
 pub fn close_words<'a>(typed: &str, typing: bool, words: &'a [(String, i64)]) -> Vec<&'a str> {
+    let mut found = close_candidates(typed, typing, words);
+    found.truncate(MAX_CLOSE_WORDS);
+    found
+}
+
+/// Every word [`close_words`] would choose from, in the same order and
+/// without its limit, so the caller can leave some out before applying
+/// the limit (JD-116: words not in the projects searched).
+#[must_use]
+pub fn close_candidates<'a>(typed: &str, typing: bool, words: &'a [(String, i64)]) -> Vec<&'a str> {
     let typed: Vec<char> = typed.chars().collect();
     let limit = max_edits(&typed);
     if limit == 0 {
@@ -84,11 +94,7 @@ pub fn close_words<'a>(typed: &str, typing: bool, words: &'a [(String, i64)]) ->
         }
     }
     found.sort_unstable();
-    found
-        .into_iter()
-        .take(MAX_CLOSE_WORDS)
-        .map(|(_, _, word)| word)
-        .collect()
+    found.into_iter().map(|(_, _, word)| word).collect()
 }
 
 #[cfg(test)]
@@ -181,5 +187,10 @@ mod tests {
         let found = close_words("mode", false, &words);
         assert_eq!(found.len(), MAX_CLOSE_WORDS);
         assert_eq!(found, ["node", "modes", "model", "code", "mole"]);
+        // Without the limit: every word within one edit, in the same order.
+        assert_eq!(
+            close_candidates("mode", false, &words),
+            ["node", "modes", "model", "code", "mole", "move", "more"]
+        );
     }
 }

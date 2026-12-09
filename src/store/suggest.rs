@@ -68,7 +68,7 @@ impl Store {
     ///    sub-file paths, the word being typed as a prefix.
     /// 2. Below 3 documents, and with 4 or more characters typed: close
     ///    matches, within one edit of a word of 4 to 7 letters and two of 8
-    ///    or more.
+    ///    or more, from the title words of the projects searched.
     /// 3. Text: below 3 documents with a full word typed, or whatever the
     ///    titles found for text in double quotes or a `body:` term. Never
     ///    close matches; never a document already in the titles.
@@ -140,13 +140,20 @@ impl Store {
         if found.titles.len() < FEW && chars >= MIN_CLOSE_CHARS {
             let words = db::title_words(&self.conn)?;
             let excluded_words = query.excluded_words();
+            let mut failed = None;
             let close = query.titles_fts5(&mut |word, prefix| {
-                typo::close_words(word, prefix, &words)
-                    .into_iter()
-                    .filter(|w| !excluded_words.iter().any(|x| x.as_str() == *w))
-                    .map(str::to_owned)
-                    .collect()
+                if failed.is_some() {
+                    return Vec::new();
+                }
+                self.close_words(word, prefix, &words, &excluded_words, &project_ids)
+                    .unwrap_or_else(|err| {
+                        failed = Some(err);
+                        Vec::new()
+                    })
             });
+            if let Some(err) = failed {
+                return Err(err.into());
+            }
             if let Some((expr, true)) = close {
                 titles(&expr, true, &mut found)?;
             }
@@ -173,6 +180,35 @@ impl Store {
             }
         }
         Ok(found)
+    }
+}
+
+impl Store {
+    /// The close words for `word` (a prefix when `prefix`): from `words`,
+    /// every project's title words, closest first then the most used,
+    /// leaving out `excluded` words and words no live entry of
+    /// `project_ids` holds before the limit, so words used only outside the
+    /// projects searched never push out one inside them (JD-116).
+    fn close_words(
+        &self,
+        word: &str,
+        prefix: bool,
+        words: &[(String, i64)],
+        excluded: &[String],
+        project_ids: &[i64],
+    ) -> rusqlite::Result<Vec<String>> {
+        let mut kept = Vec::new();
+        for candidate in typo::close_candidates(word, prefix, words) {
+            if kept.len() == typo::MAX_CLOSE_WORDS {
+                break;
+            }
+            if !excluded.iter().any(|x| x.as_str() == candidate)
+                && db::title_word_held(&self.conn, candidate, prefix, project_ids)?
+            {
+                kept.push(candidate.to_owned());
+            }
+        }
+        Ok(kept)
     }
 }
 

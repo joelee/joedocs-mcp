@@ -260,13 +260,18 @@ impl Query {
 
     /// The text step's `MATCH` expression over the body column, `title:`
     /// terms left out. The term being typed is a prefix when `forced` (the
-    /// step runs whatever the titles find), and is left out otherwise, so
-    /// only full words search the text then. `None` when no term is left.
+    /// step runs whatever the titles find); otherwise only its unfinished
+    /// last word is left out, and the words punctuation has already ended
+    /// are kept (`cache` in `cache,r`, JD-117), so only full words search
+    /// the text then. `None` when no term is left.
     #[must_use]
     pub fn text_fts5(&self, forced: bool) -> Option<String> {
         self.expression(&mut |t| {
-            if t.column == Some(Column::Title) || (t.typing && !forced) {
+            if t.column == Some(Column::Title) {
                 return None;
+            }
+            if t.typing && !forced {
+                return finished(&t.text).map(|text| format!("body : {}", quote(text)));
             }
             let star = if t.prefix || t.typing { "*" } else { "" };
             Some(format!("body : {}{star}", quote(&t.text)))
@@ -319,6 +324,16 @@ fn words(text: &str) -> Vec<String> {
         .filter(|w| !w.is_empty())
         .map(str::to_lowercase)
         .collect()
+}
+
+/// The finished words of `text`, a term still being typed: all of it up to
+/// the end of its second-to-last word (`rate-limit` in `rate-limit/ret`).
+/// `None` when it has only the word being typed.
+fn finished(text: &str) -> Option<&str> {
+    let done = text
+        .trim_end_matches(char::is_alphanumeric)
+        .trim_end_matches(|c: char| !c.is_alphanumeric());
+    (!done.is_empty()).then_some(done)
 }
 
 /// `parts` joined by `OR`, in parentheses when there are several.
@@ -663,6 +678,30 @@ mod tests {
             text("title:plan cache -title:old ", false).unwrap(),
             r#"body : "cache""#
         );
+    }
+
+    #[test]
+    fn the_text_step_keeps_the_finished_words_of_the_term_being_typed() {
+        // JD-117: punctuation ends a word, so only the unfinished part of
+        // the last term is left out.
+        assert_eq!(text("cache,r", false).unwrap(), r#"body : "cache""#);
+        assert_eq!(text("cache,", false).unwrap(), r#"body : "cache,""#);
+        assert_eq!(
+            text("redis cache,r", false).unwrap(),
+            r#"body : "redis" AND body : "cache""#
+        );
+        assert_eq!(text("items/aur", false).unwrap(), r#"body : "items""#);
+        assert_eq!(
+            text("rate-limit/ret", false).unwrap(),
+            r#"body : "rate-limit""#
+        );
+        assert_eq!(text(",r", false), None, "no finished word");
+        assert_eq!(text("title:cache,r", false), None);
+        // Forced, the whole term is a prefix as before.
+        assert_eq!(text("body:cache,r", true).unwrap(), r#"body : "cache,r"*"#);
+        // The title step still searches the term as written.
+        assert_eq!(titles("cache,r").unwrap(), r#""cache,r"*"#);
+        assert_eq!(titles("items/aur").unwrap(), r#""items/aur"*"#);
     }
 
     #[test]
