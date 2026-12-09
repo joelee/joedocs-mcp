@@ -97,13 +97,22 @@
 
   // A document's text stops at admin.web_text_width characters (JD-103):
   // the server gives the number, and the style sheet uses it as
-  // --text-width (an inline style attribute would break the CSP).
-  for (const text of document.querySelectorAll("[data-text-width]")) {
-    const width = Number(text.dataset.textWidth);
-    if (width > 0) {
-      text.style.setProperty("--text-width", `${width}ch`);
+  // --text-width (an inline style attribute would break the CSP). It runs
+  // at start and again on a live update's new text (JD-118), which comes
+  // without the property.
+  const applyTextWidth = (root) => {
+    const texts = [...root.querySelectorAll("[data-text-width]")];
+    if (root instanceof Element && root.matches("[data-text-width]")) {
+      texts.push(root);
     }
-  }
+    for (const text of texts) {
+      const width = Number(text.dataset.textWidth);
+      if (width > 0) {
+        text.style.setProperty("--text-width", `${width}ch`);
+      }
+    }
+  };
+  applyTextWidth(document);
 
   // The print page (JD-84) is always light and its own width: neither
   // choice is applied.
@@ -1351,6 +1360,7 @@
   document.addEventListener("joedocs:swapped", (event) => {
     const region = event.target instanceof Element ? event.target : null;
     if (region) {
+      applyTextWidth(region);
       drawDiagrams(region);
       expandImages(region);
       setUpSorting(region);
