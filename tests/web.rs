@@ -2297,7 +2297,7 @@ fn search_fixture(store: &mut Store) -> TestResult<()> {
 
 /// The command lines whose results the Search page must match, as
 /// `(joedocs search arguments, the same search as a page query)`.
-const SAME_AS_THE_CLI: [(&[&str], &str); 7] = [
+const SAME_AS_THE_CLI: [(&[&str], &str); 9] = [
     (&["gap OR body"], "q=gap+OR+body"),
     (
         &["-p", "joedocs", "-t", "plans"],
@@ -2311,6 +2311,8 @@ const SAME_AS_THE_CLI: [(&[&str], &str); 7] = [
     ),
     (&["-p", "notes", "chase"], "project=notes&q=chase"),
     (&["-p", "joedocs", "chase"], "project=joedocs&q=chase"),
+    (&["title:second"], "q=title%3Asecond"),
+    (&["body:second"], "q=body%3Asecond"),
 ];
 
 /// `ID` or `ID?file=FILE` for each hit of `joedocs search args`.
@@ -2383,6 +2385,9 @@ async fn search_matches_the_command_line_and_links_each_file() -> TestResult<()>
     assert_eq!(expected[4], ["JD-1"]);
     assert_eq!(expected[5], ["NT-1"]);
     assert_eq!(expected[6], Vec::<String>::new());
+    // "Second" is JD-2's title and in a link in JD-1's body.
+    assert_eq!(expected[7], ["JD-2"]);
+    assert_eq!(expected[8], ["JD-1"]);
 
     let both = server
         .get("/admin/search?q=gap+OR+body", Some(&cookie))
@@ -12915,5 +12920,363 @@ async fn a_set_does_not_cover_a_documents_own_address_or_the_admin_pages() -> Te
     assert!(id.starts_with('s') && id.len() == 13, "{token}");
     assert_eq!(fingerprint.len(), 16, "{token}");
     assert!(!token.contains("Inside"), "{token}");
+    server.stop().await
+}
+
+// --- Suggestions under the top bar's search box (JD-112 STEP-07) -------------
+
+/// `GET /admin/search/suggest?q=` for `query`, percent-encoded, with the
+/// set token a page shown now carries, as the script sends it (none for
+/// an admin token's session or a signed-out request).
+async fn suggest(server: &Server, cookie: Option<&str>, query: &str) -> TestResult<Reply> {
+    let set = match cookie {
+        Some(cookie) => page_set(&server.get("/admin/", Some(cookie)).await?.body).ok(),
+        None => None,
+    };
+    suggest_with(server, cookie, set.as_deref(), query).await
+}
+
+/// `GET /admin/search/suggest?q=` for `query`, with `set` as sent.
+async fn suggest_with(
+    server: &Server,
+    cookie: Option<&str>,
+    set: Option<&str>,
+    query: &str,
+) -> TestResult<Reply> {
+    let mut address = form_urlencoded::Serializer::new(String::new());
+    address.append_pair("q", query);
+    if let Some(set) = set {
+        address.append_pair("set", set);
+    }
+    server
+        .get(
+            &format!("/admin/search/suggest?{}", address.finish()),
+            cookie,
+        )
+        .await
+}
+
+/// The `id` of each `role="option"` row of a suggestion list, in order, and
+/// the text of each group label.
+fn suggest_rows(body: &str) -> (Vec<String>, Vec<String>) {
+    let options = tags(body)
+        .into_iter()
+        .filter(|t| t.get("role") == Some("option"))
+        .filter_map(|t| t.get("data-id").map(str::to_owned))
+        .collect();
+    let labels = body
+        .split("class=\"suggest-label\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let text = rest.split_once('>')?.1;
+            Some(text.split('<').next()?.to_owned())
+        })
+        .collect();
+    (options, labels)
+}
+
+#[tokio::test]
+async fn suggestions_hold_only_the_sets_projects_and_live_documents() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // Titles, IDs, close matches, text and body: terms, inside and outside
+    // the set: nothing from outside it, and never an archived document.
+    for query in [
+        "quarantined",
+        "quar",
+        "Quarantned",
+        "ZZO-1",
+        "zzo-",
+        "quokka ",
+        "body:quokka",
+        r#""the lit"#,
+        "visible",
+        "vole archived",
+    ] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        // The query itself is echoed ("Search for ..."): not a leak.
+        assert_no_leak(&reply.body.replace(query, ""), query)?;
+        assert!(
+            !reply.body.contains("archived</"),
+            "{query}: {}",
+            reply.body
+        );
+        assert!(!reply.body.contains("AAI-4"), "{query}: archived");
+    }
+    let reply = suggest(&server, Some(&cookie), "visible").await?;
+    let (mut rows, labels) = suggest_rows(&reply.body);
+    // Equal titles rank alike, newest first; the full search comes last.
+    assert_eq!(rows.pop().as_deref(), Some("search"), "{}", reply.body);
+    rows.sort();
+    assert_eq!(rows, ["AAI-1", "AAI-2", "AAI-3"], "{}", reply.body);
+    assert_eq!(labels, ["Titles"]);
+    assert!(
+        reply.body.contains("<mark>Visible</mark> vole lit"),
+        "{}",
+        reply.body
+    );
+    assert!(reply.body.contains("href=\"/admin/documents/AAI-1\""));
+    // An ID first; text rows with their snippet.
+    let reply = suggest(&server, Some(&cookie), "aai-2").await?;
+    assert_eq!(
+        suggest_rows(&reply.body).0.first().map(String::as_str),
+        Some("AAI-2")
+    );
+    // The matching part of the ID is marked (JD-112 AMD01-REQ-09).
+    assert!(
+        reply
+            .body
+            .contains("<code class=\"nowrap\"><mark>AAI-2</mark></code>"),
+        "{}",
+        reply.body
+    );
+    let reply = suggest(&server, Some(&cookie), r#""the lit"#).await?;
+    let (rows, labels) = suggest_rows(&reply.body);
+    assert_eq!(rows, ["AAI-1", "search"], "{}", reply.body);
+    assert_eq!(labels, ["In the text"]);
+    assert!(reply.body.contains("<mark>"), "{}", reply.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn suggestions_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let notice = |reply: &Reply, what: &str| -> TestResult<()> {
+        assert_eq!(reply.status, 200, "{what}: {}", reply.body);
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{what}: {}",
+            reply.body
+        );
+        assert!(
+            !reply.body.contains("role=\"option\""),
+            "{what}: {}",
+            reply.body
+        );
+        assert!(
+            !reply.body.contains(IN_TITLE) && !reply.body.contains(OUT_TITLE),
+            "{what}: {}",
+            reply.body
+        );
+        Ok(())
+    };
+    // The page's own token suggests.
+    let current = suggest_with(&server, Some(&cookie), Some(&token), "visible").await?;
+    assert_eq!(suggest_rows(&current.body).0.len(), 4, "{}", current.body);
+    assert!(!current.body.contains("data-set-changed"));
+    // No token from a signed-in user's page is a change.
+    let bare = suggest_with(&server, Some(&cookie), None, "visible").await?;
+    notice(&bare, "no token")?;
+    // The set's projects change: the page's token is old.
+    let (set_id, _) = token.split_once('.').ok_or("no fingerprint")?;
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{set_id}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Inside"),
+                ("project", IN_NAME),
+                ("project", OUT_NAME),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    for query in ["visible", "quarantined", "AAI-1", r#""the lit"#] {
+        let reply = suggest_with(&server, Some(&cookie), Some(&token), query).await?;
+        notice(&reply, query)?;
+    }
+    // Another set made active: the page's token is old too.
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(to.status, 303);
+    let stale = suggest_with(&server, Some(&cookie), Some(&token), "visible").await?;
+    notice(&stale, "another set")?;
+    // Under All Projects, every project, as before.
+    let all = suggest_with(&server, Some(&cookie), Some("all"), "quarantined").await?;
+    assert!(all.body.contains("ZZO-1"), "{}", all.body);
+    // An admin token's session: suggestions without `set`, 400 with it.
+    let admin = server.login().await?;
+    let plain = suggest_with(&server, Some(&admin), None, "visible").await?;
+    assert_eq!(plain.status, 200);
+    assert!(plain.body.contains("AAI-1"), "{}", plain.body);
+    let refused = suggest_with(&server, Some(&admin), Some("all"), "visible").await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn suggestions_are_a_listbox_never_cached_and_audited_only_when_refused() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let audited = server.audit()?.len();
+    let reply = suggest(&server, Some(&cookie), "visible").await?;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    let all = tags(&reply.body);
+    let listbox = all
+        .iter()
+        .find(|t| t.get("role") == Some("listbox"))
+        .ok_or("no listbox")?;
+    assert_eq!(listbox.get("id"), Some("suggest-list"));
+    assert!(listbox.get("aria-label").is_some());
+    let groups: Vec<&Tag> = all
+        .iter()
+        .filter(|t| t.get("role") == Some("group"))
+        .collect();
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].get("aria-labelledby").is_some());
+    let options: Vec<&Tag> = all
+        .iter()
+        .filter(|t| t.get("role") == Some("option"))
+        .collect();
+    assert_eq!(options.len(), 4);
+    let mut ids = std::collections::HashSet::new();
+    for option in &options {
+        assert!(ids.insert(option.get("id").ok_or("an option without id")?));
+        assert_eq!(option.get("aria-selected"), Some("false"));
+        assert!(option.get("href").is_some());
+    }
+    let search = options.last().ok_or("no options")?;
+    assert_eq!(search.get("href"), Some("/admin/search?q=visible"));
+    assert!(
+        reply.body.contains("Search for ‘visible’"),
+        "{}",
+        reply.body
+    );
+
+    // A full word typed: the list shows it trimmed, the link as typed.
+    let typed = suggest(&server, Some(&cookie), "visible ").await?;
+    assert!(
+        typed.body.contains("Search for ‘visible’"),
+        "{}",
+        typed.body
+    );
+    assert!(typed.body.contains("href=\"/admin/search?q=visible+\""));
+
+    // Nothing found: the notice and the full search row, nothing else.
+    let none = suggest(&server, Some(&cookie), "zebra crossing  ").await?;
+    assert_eq!(none.status, 200);
+    assert!(
+        none.body.contains("No documents match ‘zebra crossing’"),
+        "{}",
+        none.body
+    );
+    assert_eq!(
+        suggest_rows(&none.body),
+        (vec!["search".to_owned()], Vec::new())
+    );
+    // Markup in the query is escaped.
+    let hostile = suggest(&server, Some(&cookie), "<b>x</b>\"").await?;
+    assert!(!hostile.body.contains("<b>x"), "{}", hostile.body);
+
+    // Successful requests write no audit row; refused ones do.
+    let written = server.audit()?.split_off(audited);
+    assert!(
+        written
+            .iter()
+            .all(|(tool, _, _)| tool != "admin:documents.suggest"),
+        "{written:?}"
+    );
+    let long = "a".repeat(1001);
+    let refused = suggest(&server, Some(&cookie), &long).await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let signed_out = suggest(&server, None, "visible").await?;
+    assert_ne!(signed_out.status, 200);
+    let written = server.audit()?.split_off(audited);
+    let suggests: Vec<&str> = written
+        .iter()
+        .filter(|(tool, _, _)| tool == "admin:documents.suggest")
+        .map(|(_, _, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(suggests.len(), 2, "{written:?}");
+    assert!(suggests.contains(&"invalid_argument"), "{written:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_top_bar_search_box_is_a_combobox_over_the_suggestion_list() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    for path in ["/admin/", "/admin/search?q=plan", "/admin/documents"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let all = tags(&page.body);
+        let input = all
+            .iter()
+            .find(|t| t.get("id") == Some("global-search"))
+            .ok_or("no search box")?;
+        assert_eq!(input.get("role"), Some("combobox"), "{path}");
+        assert_eq!(input.get("aria-expanded"), Some("false"), "{path}");
+        assert_eq!(input.get("aria-controls"), Some("suggest-list"), "{path}");
+        assert_eq!(input.get("aria-autocomplete"), Some("list"), "{path}");
+        assert_eq!(input.get("autocomplete"), Some("off"), "{path}");
+        assert_eq!(input.get("aria-activedescendant"), None, "{path}");
+        let list = all
+            .iter()
+            .find(|t| t.get("id") == Some("suggest-list"))
+            .ok_or("no suggestion list")?;
+        assert_eq!(list.get("role"), Some("listbox"), "{path}");
+        assert!(list.get("aria-label").is_some(), "{path}");
+        assert!(list.get("hidden").is_some(), "{path}: closed until asked");
+        // The list sits in the search form, so it moves with the top bar.
+        let form = page
+            .body
+            .split("class=\"topbar-search\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</form>").next())
+            .ok_or("no search form")?;
+        assert!(form.contains("id=\"suggest-list\""), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_username_menu_switches_the_slash_shortcut() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    for path in ["/admin/", "/admin/board", "/admin/documents"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let menu = page
+            .body
+            .split("id=\"session-menu\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .ok_or("no username menu")?;
+        let switch = tags(menu)
+            .into_iter()
+            .find(|t| t.get("data-slash-toggle").is_some())
+            .ok_or("no switch")?;
+        assert_eq!(switch.name, "button", "{path}");
+        assert_eq!(switch.get("type"), Some("button"), "{path}");
+        assert_eq!(switch.get("role"), Some("menuitemcheckbox"), "{path}");
+        // On by default; app.js sets it from the browser's choice.
+        assert_eq!(switch.get("aria-checked"), Some("true"), "{path}");
+        assert!(
+            menu.contains(">Keyboard shortcut: / to search</button>"),
+            "{path}: {menu}"
+        );
+        let all = tags(&page.body);
+        let input = all
+            .iter()
+            .find(|t| t.get("id") == Some("global-search"))
+            .ok_or("no search box")?;
+        assert_eq!(
+            input.get("placeholder"),
+            Some("Press / to search"),
+            "{path}"
+        );
+    }
     server.stop().await
 }

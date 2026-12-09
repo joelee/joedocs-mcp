@@ -272,7 +272,8 @@ pub const DEFAULT_LIST_LIMIT: u64 = 200;
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
 pub struct SearchArgs {
     /// Words to find, in the search syntax (all must match; "a phrase",
-    /// -word, word*, a OR b); leave out to search by front matter only.
+    /// -word, word*, a OR b, title:word, body:word); leave out to search by
+    /// front matter only.
     ///
     /// Put options first, and `--` before words that start with `-`:
     /// `joedocs search -p NAME -- cache -redis`.

@@ -21,6 +21,9 @@ mod project_files;
 #[path = "settings_tests.rs"]
 mod settings;
 
+#[path = "suggest_tests.rs"]
+mod suggest;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,
@@ -2092,6 +2095,71 @@ fn wiki_link_files_resolve_by_path_or_unique_name() {
     assert_eq!(find("one"), None, "two files are called one");
     assert_eq!(find("nope"), None);
     assert_eq!(fx.store.find_file("JD-99", "one").unwrap(), None);
+}
+
+/// `(rowid, title)` of every row of `table`, by rowid.
+fn index_rows(store: &Store, table: &str) -> Vec<(i64, String)> {
+    store
+        .conn
+        .prepare(&format!("SELECT rowid, title FROM {table} ORDER BY rowid"))
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+#[test]
+fn the_title_index_follows_every_write_and_the_reindex() {
+    let mut fx = fixture();
+    let same = |store: &Store, when: &str| {
+        let titles = index_rows(store, "doc_titles");
+        assert_eq!(titles, index_rows(store, "doc_fts"), "{when}");
+        titles.len()
+    };
+    let mut plan = new_doc("Delivery plan - Rate limits");
+    plan.front_matter = fields(json!({"aliases": ["Throttling"]}));
+    let plan = fx.store.create(&actor(), plan).unwrap();
+    let mut multi = new_doc("Backlog");
+    multi.multifile = true;
+    let backlog = fx.store.create(&actor(), multi).unwrap();
+    for file in ["items/one", "items/two"] {
+        let request = NewFile {
+            document_id: backlog.id.clone(),
+            file: file.into(),
+            content: "Item\n".into(),
+            front_matter: Fields::new(),
+            expected_revision: None,
+            summary: None,
+        };
+        fx.store.create_file(&actor(), &request).unwrap();
+    }
+    assert_eq!(same(&fx.store, "created"), 4);
+    fx.store
+        .rename(&actor(), &plan.id, "Rate limit plan", None)
+        .unwrap();
+    same(&fx.store, "renamed");
+    assert!(
+        index_rows(&fx.store, "doc_titles")
+            .iter()
+            .any(|(_, t)| t.starts_with("Rate limit plan")),
+        "the new title is indexed"
+    );
+    fx.store
+        .archive_file(&actor(), &backlog.id, "items/two", None, Some("done"))
+        .unwrap();
+    same(&fx.store, "a file archived");
+    fx.store.archive(&actor(), &plan.id, "obsolete").unwrap();
+    same(&fx.store, "archived");
+    fx.store.unarchive(&actor(), &plan.id).unwrap();
+    same(&fx.store, "restored");
+    let before = same(&fx.store, "before the reindex");
+    fx.store
+        .conn
+        .execute_batch("DELETE FROM doc_titles")
+        .unwrap();
+    fx.store.reindex().unwrap();
+    assert_eq!(same(&fx.store, "reindexed"), before);
 }
 
 // --- Web sessions (JD-32 STEP-02) ---------------------------------------------

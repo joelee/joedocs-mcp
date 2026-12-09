@@ -135,9 +135,22 @@
     const button = document.querySelector("[data-nav-button]");
     return menu instanceof HTMLDetailsElement ? { menu, button } : null;
   };
+  // Open on a narrow screen, the menu is a panel fixed under the top bar
+  // (JD-111): --nav-top is the bar's bottom edge, which changes with the
+  // window's width (the search box wraps).
+  const placeNav = () => {
+    const bar = document.querySelector(".topbar");
+    if (bar && narrow.matches) {
+      const bottom = Math.max(0, Math.round(bar.getBoundingClientRect().bottom));
+      document.documentElement.style.setProperty("--nav-top", `${bottom}px`);
+    }
+  };
   const setNav = (open) => {
     const parts = navParts();
     if (parts) {
+      if (open) {
+        placeNav();
+      }
       parts.menu.open = open;
       parts.button?.setAttribute("aria-expanded", String(open && narrow.matches));
     }
@@ -156,6 +169,40 @@
       event.preventDefault();
       setNav(false);
       parts.button?.focus();
+    }
+  });
+  // A tap or click outside the open menu closes it (JD-111). Outside the
+  // top bar it does nothing else, so a tap meant to close the menu never
+  // follows a link behind it; in the top bar it goes on to its control.
+  // A choice in the menu closes it too.
+  document.addEventListener(
+    "click",
+    (event) => {
+      const parts = navParts();
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || !narrow.matches || !parts?.menu.open) {
+        return;
+      }
+      if (target.closest(".sidenav")) {
+        if (target.closest("a[href]")) {
+          setNav(false);
+        }
+        return;
+      }
+      if (target.closest("[data-nav-button]")) {
+        return;
+      }
+      setNav(false);
+      if (!target.closest(".topbar")) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true,
+  );
+  addEventListener("resize", () => {
+    if (navParts()?.menu.open) {
+      placeNav();
     }
   });
   fitNav();
@@ -757,8 +804,14 @@
   // outside it or Escape and gives focus back. Here it opens below its
   // button, inside the window, with focus on its first item; the arrow
   // keys move between items (the project set choices, `menuitemradio`,
-  // among them), and choosing one closes it.
-  const menuItems = (menu) => [...menu.querySelectorAll("[role=menuitem], [role=menuitemradio]")];
+  // and the `/` switch, `menuitemcheckbox`, among them), and choosing one
+  // closes it. A menu is `[data-menu]` with `popover`: the side menu's
+  // choice is `data-menu="collapsed"` on <html> (JD-108), which must not
+  // count as one, or these handlers take the arrow keys, Home and End
+  // from the whole page (JD-113).
+  const MENU = "[data-menu][popover]";
+  const MENU_ITEM = "[role=menuitem], [role=menuitemradio], [role=menuitemcheckbox]";
+  const menuItems = (menu) => [...menu.querySelectorAll(MENU_ITEM)];
   const placeMenu = (menu) => {
     const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
     if (!opener) {
@@ -776,7 +829,7 @@
     "toggle",
     (event) => {
       const menu = event.target;
-      if (!(menu instanceof HTMLElement) || !menu.matches("[data-menu]")) {
+      if (!(menu instanceof HTMLElement) || !menu.matches(MENU)) {
         return;
       }
       if (event.newState === "open") {
@@ -787,7 +840,7 @@
     true,
   );
   document.addEventListener("keydown", (event) => {
-    const menu = event.target instanceof Element ? event.target.closest("[data-menu]") : null;
+    const menu = event.target instanceof Element ? event.target.closest(MENU) : null;
     if (!menu || !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
       return;
     }
@@ -805,9 +858,9 @@
   document.addEventListener("click", (event) => {
     const item =
       event.target instanceof Element
-        ? event.target.closest("[data-menu] :is([role=menuitem], [role=menuitemradio])")
+        ? event.target.closest(`${MENU} :is(${MENU_ITEM})`)
         : null;
-    item?.closest("[data-menu]")?.hidePopover();
+    item?.closest(MENU)?.hidePopover();
   });
 
   // The project set switch in the username menu (JD-100 D-08): the chosen
@@ -1303,6 +1356,286 @@
       setUpSorting(region);
       setUpFiles(region);
       setUpPanel(region);
+    }
+  });
+
+  // The top bar's suggestions (JD-112 REQ-06, D-07): the search box is a
+  // combobox over a listbox the server fills (/admin/search/suggest). From
+  // two characters, every change asks again at once: the request still
+  // running is cancelled, and a reply to an older query is dropped. The
+  // arrow keys move through the options while focus stays in the box
+  // (aria-activedescendant); any change to the text clears the chosen
+  // option at once, so Enter before the new reply searches the new text
+  // (JD-112 AMD01-REQ-07). Enter opens the active option, or with none the
+  // form searches as before; Escape closes the list and stops a reply on
+  // its way, keeping the text, and so do a click outside the search form
+  // and focus leaving it. The parts are looked up
+  // each time: Back and Forward swap in a new body. Each request carries
+  // the page's project set token (JD-112 AMD01-D-05); a page shown under
+  // another set, or before its set changed, gets the reload notice, shown
+  // where the list shows but outside it (a listbox holds options only),
+  // announced, its Reload button next by Tab. The notice closes as the
+  // list does, and a list shown later replaces it (AMD02-D-03).
+  const SUGGEST_MIN_CHARS = 2;
+  let suggestAsked = 0;
+  let suggestAbort = null;
+  const suggestParts = () => {
+    const box = document.querySelector("input[data-suggest]");
+    const list = box ? document.getElementById(box.getAttribute("aria-controls") || "") : null;
+    return box instanceof HTMLInputElement && list ? { box, list } : null;
+  };
+  const suggestOptions = (list) => [...list.querySelectorAll('[role="option"]')];
+  const suggestNotice = (parts) => {
+    const next = parts.list.nextElementSibling;
+    return next instanceof HTMLElement && next.matches("[data-suggest-notice]") ? next : null;
+  };
+  const setSuggestActive = (parts, option) => {
+    for (const each of suggestOptions(parts.list)) {
+      each.setAttribute("aria-selected", String(each === option));
+    }
+    if (option) {
+      parts.box.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({ block: "nearest" });
+    } else {
+      parts.box.removeAttribute("aria-activedescendant");
+    }
+  };
+  // Closes the list; a request still running is cancelled and its reply
+  // dropped.
+  const closeSuggest = (parts = suggestParts()) => {
+    suggestAbort?.abort();
+    suggestAbort = null;
+    suggestAsked += 1;
+    if (parts) {
+      parts.list.hidden = true;
+      parts.box.setAttribute("aria-expanded", "false");
+      parts.box.removeAttribute("aria-activedescendant");
+      const notice = suggestNotice(parts);
+      if (notice) {
+        notice.hidden = true;
+      }
+    }
+  };
+  const showSetChanged = (parts, notice) => {
+    closeSuggest(parts);
+    parts.list.replaceChildren();
+    let holder = suggestNotice(parts);
+    if (!holder) {
+      holder = document.createElement("div");
+      holder.className = "suggest-notice";
+      holder.dataset.suggestNotice = "";
+      parts.list.after(holder);
+    }
+    holder.replaceChildren(notice);
+    placeNav();
+    holder.hidden = false;
+    announce(notice.querySelector("p")?.textContent || "Your project set changed.");
+  };
+  const showSuggest = (parts, html) => {
+    const reply = new DOMParser().parseFromString(html, "text/html");
+    const changed = reply.querySelector("[data-set-changed]");
+    if (changed) {
+      showSetChanged(parts, document.importNode(changed, true));
+      return;
+    }
+    const fresh = reply.getElementById("suggest-list");
+    if (!fresh) {
+      closeSuggest(parts);
+      return;
+    }
+    const notice = suggestNotice(parts);
+    if (notice) {
+      notice.hidden = true;
+    }
+    parts.list.replaceChildren(...fresh.childNodes);
+    // On a narrow screen the list is fixed under the top bar, as the menu.
+    placeNav();
+    parts.list.scrollTop = 0;
+    parts.list.hidden = false;
+    parts.box.setAttribute("aria-expanded", "true");
+    parts.box.removeAttribute("aria-activedescendant");
+    const found = parts.list.querySelectorAll('[role="option"]:not([data-id="search"])').length;
+    const none = parts.list.querySelector(".suggest-none");
+    announce(found === 0 ? none?.textContent || "No documents match" : found === 1 ? "1 suggestion" : `${found} suggestions`);
+  };
+  const askSuggest = (parts) => {
+    const query = parts.box.value;
+    if ([...query.trim()].length < SUGGEST_MIN_CHARS) {
+      closeSuggest(parts);
+      parts.list.replaceChildren();
+      return;
+    }
+    suggestAbort?.abort();
+    const abort = new AbortController();
+    suggestAbort = abort;
+    suggestAsked += 1;
+    const asked = suggestAsked;
+    const params = new URLSearchParams({ q: query });
+    const setToken = document.querySelector("main")?.dataset.projectSet;
+    if (setToken) {
+      params.set("set", setToken);
+    }
+    fetch(`/admin/search/suggest?${params}`, {
+      signal: abort.signal,
+      credentials: "same-origin",
+      headers: { Accept: "text/html" },
+    })
+      .then((reply) => (reply.ok ? reply.text() : Promise.reject(new Error(`suggest ${reply.status}`))))
+      .then((html) => {
+        const now = suggestParts();
+        if (asked === suggestAsked && now && now.box.value === query) {
+          showSuggest(now, html);
+        }
+      })
+      .finally(() => {
+        if (suggestAbort === abort) {
+          suggestAbort = null;
+        }
+      })
+      .catch((error) => {
+        // Cancelled for a newer query: nothing to do. Refused or failed:
+        // the list closes, and the box still searches on Enter.
+        if (error?.name !== "AbortError" && asked === suggestAsked) {
+          closeSuggest();
+        }
+      });
+  };
+  document.addEventListener("input", (event) => {
+    const parts = suggestParts();
+    if (parts && event.target === parts.box) {
+      setSuggestActive(parts, null);
+      askSuggest(parts);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    const parts = suggestParts();
+    if (!parts || event.target !== parts.box || event.isComposing || event.defaultPrevented) {
+      return;
+    }
+    const open = !parts.list.hidden;
+    const options = open ? suggestOptions(parts.list) : [];
+    const at = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (!open) {
+        askSuggest(parts);
+      } else if (options.length > 0) {
+        const down = event.key === "ArrowDown";
+        const next = down ? (at + 1) % options.length : at <= 0 ? options.length - 1 : at - 1;
+        setSuggestActive(parts, options[next]);
+      }
+    } else if (event.key === "Enter" && at >= 0) {
+      event.preventDefault();
+      options[at].click();
+    } else if (event.key === "Escape" && (open || suggestAbort || suggestNotice(parts)?.hidden === false)) {
+      event.preventDefault();
+      closeSuggest(parts);
+    }
+  });
+  // A press in the list keeps focus in the box, so the list stays open
+  // until the chosen link is followed.
+  document.addEventListener("mousedown", (event) => {
+    const parts = suggestParts();
+    if (parts && event.target instanceof Node && parts.list.contains(event.target)) {
+      event.preventDefault();
+    }
+  });
+  // Focus leaving the search form, from the box or the notice's Reload
+  // button, closes the list and the notice.
+  const suggestShown = (parts) => !parts.list.hidden || suggestNotice(parts)?.hidden === false;
+  document.addEventListener("focusout", (event) => {
+    const parts = suggestParts();
+    const form = parts?.box.form;
+    if (!parts || !form || !(event.target instanceof Node && form.contains(event.target))) {
+      return;
+    }
+    const next = event.relatedTarget;
+    if (!(next instanceof Node && form.contains(next))) {
+      closeSuggest(parts);
+    }
+  });
+  document.addEventListener("click", (event) => {
+    const parts = suggestParts();
+    if (parts && suggestShown(parts) && !(event.target instanceof Node && parts.box.form?.contains(event.target))) {
+      closeSuggest(parts);
+    }
+  });
+  addEventListener("resize", () => {
+    if (!suggestParts()?.list.hidden) {
+      placeNav();
+    }
+  });
+  // A page shown again from the browser's cache, or a body htmx restores,
+  // never shows a list from before.
+  addEventListener("pageshow", () => closeSuggest());
+  document.addEventListener("htmx:after:swap", (event) => {
+    if (event.detail?.ctx?.target === document.body) {
+      closeSuggest();
+    }
+  });
+
+  // The `/` shortcut (JD-112 REQ-07, D-09): `/` moves focus to the search
+  // box, unless focus is in a field or an editable element, a modifier
+  // other than Shift is held, or a modal dialog is open; it then stops the
+  // browser's own action (Firefox's Quick Find). The username menu's
+  // switch turns it off and on for this browser (WCAG 2.1.4), kept in
+  // localStorage as the theme is; without storage it stays on for the
+  // page. The placeholder says whether it is on. The switch and the box
+  // are set again after htmx swaps in a new body.
+  const SLASH_KEY = "joedocs-slash-search";
+  let slashOn = (() => {
+    try {
+      return localStorage.getItem(SLASH_KEY) !== "off";
+    } catch {
+      return true;
+    }
+  })();
+  const applySlash = () => {
+    for (const toggle of document.querySelectorAll("[data-slash-toggle]")) {
+      toggle.setAttribute("aria-checked", String(slashOn));
+    }
+    const box = document.getElementById("global-search");
+    if (box instanceof HTMLInputElement) {
+      box.placeholder = slashOn ? "Press / to search" : "Search documents";
+    }
+  };
+  applySlash();
+  document.addEventListener("htmx:after:swap", applySlash);
+  document.addEventListener("click", (event) => {
+    if (!(event.target instanceof Element && event.target.closest("[data-slash-toggle]"))) {
+      return;
+    }
+    slashOn = !slashOn;
+    try {
+      localStorage.setItem(SLASH_KEY, slashOn ? "on" : "off");
+    } catch {
+      // The choice lasts for this page only.
+    }
+    applySlash();
+    announce(slashOn ? "Keyboard shortcut / to search on" : "Keyboard shortcut / to search off");
+  });
+  const typingIn = (target) =>
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.closest("input, textarea, select, [contenteditable]") !== null);
+  document.addEventListener("keydown", (event) => {
+    if (
+      !slashOn ||
+      event.key !== "/" ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.metaKey ||
+      event.isComposing ||
+      event.defaultPrevented ||
+      typingIn(event.target) ||
+      document.querySelector("dialog:modal")
+    ) {
+      return;
+    }
+    const box = document.getElementById("global-search");
+    if (box instanceof HTMLInputElement) {
+      event.preventDefault();
+      box.focus();
+      box.select();
     }
   });
 

@@ -66,6 +66,8 @@
       <tr><td><code>-redis</code></td><td>excludes documents with the word</td></tr>
       <tr><td><code>auth*</code></td><td>words starting with <code>auth</code></td></tr>
       <tr><td><code>redis OR valkey</code></td><td>either word</td></tr>
+      <tr><td><code>title:rollout</code></td><td>the word in titles and aliases only; also <code>title:"rate limit"</code>, <code>title:deliv*</code></td></tr>
+      <tr><td><code>body:redis</code></td><td>the word in the text only; <code>-body:redis</code> excludes it there</td></tr>
     </tbody>
   </table>
   <p>A search of exclusions only is refused. Without words, results are newest first.</p>

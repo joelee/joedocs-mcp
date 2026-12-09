@@ -14,6 +14,7 @@ mod marks;
 mod projects;
 mod search;
 mod settings;
+mod suggest;
 mod users;
 
 use std::path::Path;
@@ -57,6 +58,7 @@ pub use settings::{
     create_project_set, delete_project_set, is_set_id, set_active_project_set, set_themes,
     update_project_set, web_ui_config,
 };
+pub use suggest::{Entry, documents_by_number, text_matches, title_matches, title_words};
 pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,
     devices_of, end_setup, find_device, find_user_by_id, find_user_by_name, find_user_session,
@@ -81,6 +83,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0009_user_marks.sql"),
     include_str!("migrations/0010_web_ui_config.sql"),
     include_str!("migrations/0011_key_names.sql"),
+    include_str!("migrations/0012_titles.sql"),
 ];
 
 /// The schema version this build expects.
@@ -614,7 +617,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -666,7 +669,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, SCHEMA_VERSION);
         let key = find_key_by_name(&conn, "laptop").unwrap().unwrap();
         assert_eq!(key.id, "k1");
         assert_eq!(key.grants.len(), 1);
@@ -683,6 +686,70 @@ mod tests {
             "a revoked key's name"
         );
         assert!(!key_name_taken(&conn, "new").unwrap());
+    }
+
+    #[test]
+    fn a_version_11_database_gains_the_title_index_filled_from_its_search_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..11] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 11).unwrap();
+        tx.execute(
+            "INSERT INTO doc_fts (rowid, title, body) VALUES (?1, ?2, 'Rate limits'), (-5, ?3, 'One')",
+            rusqlite::params![
+                search::fts_rowid(1, 7),
+                "Delivery plan - Rate limiting\nThrottling",
+                "items/backlog-one"
+            ],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 12);
+        let rows = |table: &str| -> Vec<(i64, String)> {
+            conn.prepare(&format!("SELECT rowid, title FROM {table} ORDER BY rowid"))
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect()
+        };
+        assert_eq!(rows("doc_titles"), rows("doc_fts"));
+        assert_eq!(rows("doc_titles").len(), 2);
+        let terms: Vec<String> = conn
+            .prepare("SELECT term FROM doc_title_terms ORDER BY term")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(terms.contains(&"delivery".to_owned()), "{terms:?}");
+        assert!(
+            terms.contains(&"limiting".to_owned()),
+            "unstemmed: {terms:?}"
+        );
+        assert!(
+            terms.contains(&"throttling".to_owned()),
+            "aliases: {terms:?}"
+        );
+        assert!(!terms.contains(&"deliveri".to_owned()), "{terms:?}");
+        let found: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM doc_titles WHERE doc_titles MATCH '\"deli\"*'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, 1);
     }
 
     #[test]

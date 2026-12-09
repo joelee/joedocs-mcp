@@ -10,8 +10,10 @@
 # tag, watches the Release run (re-running such jobs the same way until the
 # first approval GitHub records, made here or in the Actions tab, never
 # after; stopping when such a job leaves the run waiting for an approval, or
-# when its status cannot be read 5 times in a row), and asks for the
-# version typed back once,
+# when its status cannot be read 5 times in a row; offering to cancel the
+# run when its approval gate stalls before the first approval: a `release`
+# deployment waits with no runner and nothing to approve, for 5 minutes),
+# and asks for the version typed back once,
 # which approves both of the run's `release` deployments (the crates.io
 # publish, then the container images). It never deletes or moves a pushed
 # tag. See docs/developer-guide.md, Releasing.
@@ -27,6 +29,8 @@
 #   JOEDOCS_RELEASE_TEST=1        skip the terminal check (answers come on stdin)
 #   JOEDOCS_RELEASE_PAUSE=<s>     every pause between polls, instead of 10 to 30 s
 #   JOEDOCS_RELEASE_CI_LIMIT=<s>  how long to wait for one CI attempt (3600)
+#   JOEDOCS_RELEASE_STALL_LIMIT=<s>  how long a stalled approval gate is
+#                                 watched before offering to cancel (300)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -38,6 +42,7 @@ agent="joedocs-release-script"
 # Attempts of a run in all, counting re-runs of jobs no runner picked up.
 max_attempts=3
 ci_limit=${JOEDOCS_RELEASE_CI_LIMIT:-3600}
+stall_limit=${JOEDOCS_RELEASE_STALL_LIMIT:-300}
 
 usage() {
     echo "usage: just release vX.Y.Z [--dry-run]" >&2
@@ -418,6 +423,67 @@ pending_release() {
     gh api "repos/$repo/actions/runs/$run_id/pending_deployments" \
         --jq '.[] | select(.environment.name == "release") | .environment.id' 2>/dev/null
 }
+# The name of the run's job behind a stalled approval gate, or nothing:
+# GitHub's newest `release` deployment for the tagged commit is still
+# waiting (not approved) for a job of this run, and that job waits with no
+# runner, while the run has no pending deployment to approve. That is how
+# 0.6.7's publish job sat for 15 minutes; a build job with no runner has no
+# deployment, so it is never this. Fails when a read fails.
+tag_commit=$(git rev-parse "$tag^{commit}")
+stalled_gate() {
+    local deployment state job
+    deployment=$(gh api "repos/$repo/deployments?sha=$tag_commit&environment=release&per_page=1" \
+        --jq '.[0].id // empty' 2>/dev/null) || return 1
+    [ -n "$deployment" ] || return 0
+    state=$(gh api "repos/$repo/deployments/$deployment/statuses?per_page=1" \
+        --jq '.[0] | "\(.state)|\(.log_url // "")"' 2>/dev/null) || return 1
+    case "${state%%|*}" in waiting | queued) ;; *) return 0 ;; esac
+    [[ ${state#*|} =~ /actions/runs/$run_id/job/([0-9]+) ]] || return 0
+    job=${BASH_REMATCH[1]}
+    gh api "repos/$repo/actions/jobs/$job" \
+        --jq 'select((.status == "queued" or .status == "waiting") and (.runner_name // "") == "") | .name' \
+        2>/dev/null
+}
+# Why the stall seen at attempt $1, on the job named $2, no longer holds:
+# the run moved to another attempt or ended, a `release` deployment was
+# approved, the run now asks for the approval, or the job is no longer
+# queued with no runner. Nothing when it still holds. Fails when a read
+# fails.
+stall_changed() {
+    local now now_status now_attempt recorded_now pending_now stalled_now
+    now=$(gh run view "$run_id" -R "$repo" \
+        --json status,conclusion,attempt --jq '"\(.status)|\(.conclusion)|\(.attempt)"' 2>/dev/null) &&
+        [ -n "$now" ] || return 1
+    IFS='|' read -r now_status _ now_attempt <<<"$now"
+    if [ "${now_attempt:-1}" != "$1" ]; then
+        echo "the run moved to attempt ${now_attempt:-1}"
+        return 0
+    fi
+    case $now_status in
+        queued | in_progress | waiting) ;;
+        *)
+            echo "the run is now $now_status"
+            return 0
+            ;;
+    esac
+    recorded_now=$(recorded_approvals) && [[ $recorded_now =~ ^[0-9]+$ ]] || return 1
+    if [ "$recorded_now" != 0 ] || [ "$approvals" != 0 ]; then
+        echo "a \"release\" deployment was approved"
+        return 0
+    fi
+    pending_now=$(pending_release) || return 1
+    if [ -n "$pending_now" ]; then
+        echo "the run now asks for the \"release\" approval"
+        return 0
+    fi
+    stalled_now=$(stalled_gate) || return 1
+    if [ "$stalled_now" != "$2" ]; then
+        echo "$2 is no longer queued with no runner"
+    fi
+}
+# When the gate was first seen stalled, in seconds since the script began,
+# or nothing.
+stall_since=""
 while true; do
     # Only a poll whose reads all succeeded ends a run of failed polls.
     [ "$poll_failed" = 1 ] || read_failures=0
@@ -445,6 +511,64 @@ while true; do
     # The script's own approvals count even before GitHub lists them.
     approved=$recorded
     [ "$approvals" -gt "$approved" ] && approved=$approvals
+    # Before the first approval, a gate that stays stalled for the limit is
+    # offered a cancel; the cancelled run's jobs had no runner, so they are
+    # re-run below like any such job.
+    pending_read=0
+    if [ -z "$failed" ] && [ "$approved" = 0 ] &&
+        [[ $rel_status == queued || $rel_status == in_progress || $rel_status == waiting ]]; then
+        if ! pending=$(pending_release); then
+            read_failed "the run's pending deployments"
+            continue
+        fi
+        pending_read=1
+        stalled=""
+        if [ -z "$pending" ] && ! stalled=$(stalled_gate); then
+            read_failed "the run's deployments"
+            continue
+        fi
+        if [ -z "$stalled" ]; then
+            stall_since=""
+        else
+            [ -n "$stall_since" ] || stall_since=$SECONDS
+            if [ $((SECONDS - stall_since)) -ge "$stall_limit" ]; then
+                gh run view "$run_id" -R "$repo" || true
+                echo
+                # The last attempt: a cancelled run could not be re-run here.
+                if [ "$rel_attempt" -ge "$max_attempts" ]; then
+                    pushed "the Release run" "its approval gate stalled: $stalled is queued with no runner, and there is nothing to approve ($run_url). This is attempt $rel_attempt of $max_attempts, so the script cancels and re-runs nothing; nothing was approved here. By hand, when runners are free: gh run cancel $run_id -R $repo, then gh run rerun $run_id -R $repo --failed, and approve in the Actions tab"
+                fi
+                echo "release: the run has not asked for the \"release\" approval: $stalled is queued with no runner, and there is nothing to approve ($run_url). Nothing was approved here."
+                printf 'release: type cancel to cancel the run; its jobs no runner picked up are then re-run (attempt %s of %s): ' \
+                    "$((rel_attempt + 1))" "$max_attempts"
+                read -r answer
+                if [ "$answer" != cancel ]; then
+                    pushed "the Release run" "its approval gate stalled, and it was left as it is (you typed \"$answer\"). By hand: gh run cancel $run_id -R $repo, then gh run rerun $run_id -R $repo --failed, and approve in the Actions tab"
+                fi
+                # The prompt may have waited a long time: cancel only if the
+                # run is still as it was when the prompt was shown.
+                stall_since=""
+                if ! changed=$(stall_changed "$rel_attempt" "$stalled"); then
+                    echo "release: not cancelled: the run could not be read again; watching it again"
+                    read_failed "the run, before cancelling"
+                    continue
+                fi
+                if [ -n "$changed" ]; then
+                    echo "release: not cancelled: $changed while you answered; watching it again"
+                    continue
+                fi
+                if ! gh run cancel "$run_id" -R "$repo"; then
+                    pushed "the cancel" "gh refused to cancel the run; cancel it by hand: gh run cancel $run_id -R $repo"
+                fi
+                echo "release: cancelled; the jobs no runner picked up are re-run once the run has ended"
+                stall_since=""
+                nap 20
+                continue
+            fi
+        fi
+    else
+        stall_since=""
+    fi
     if [ -n "$failed" ]; then
         if no_runner_only "$failed" && [ "$approved" = 0 ]; then
             names=$(job_names "$failed")
@@ -484,7 +608,7 @@ while true; do
         "completed success") break ;;
         completed*) gh run view "$run_id" -R "$repo" || true; pushed "the Release run" "it ended as \"$rel_conclusion\"" ;;
         waiting*)
-            if ! pending=$(pending_release); then
+            if [ "$pending_read" = 0 ] && ! pending=$(pending_release); then
                 read_failed "the run's pending deployments"
                 continue
             fi

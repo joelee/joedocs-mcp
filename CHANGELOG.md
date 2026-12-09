@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-09
+
+Loose ends before 0.7: the top bar's search box suggests documents as you type, with a `/` shortcut to reach it, `title:` and `body:` in the search syntax, the phone menu shown wherever the page is scrolled, and `just release` noticing a stalled approval gate. The database moves to version 12.
+
+### Added
+
+- The top bar's search box suggests documents as you type (JD-112), from two characters: a document ID and the IDs it starts (`JD-10`, then `JD-100` to `JD-109`); titles, aliases and sub-file paths holding the words typed, the last as the start of a word, with the typed words (and the matching part of an ID) marked; when these find fewer than three documents, close matches allowing for a typing mistake ("Close match"), and documents whose text holds the full words typed, the text in double quotes or `body:` terms, each with a one-line snippet ("In the text"). At most five title rows and three text rows, one per document, then "Search for" the query; "No documents match" when nothing does. The arrow keys move through the list, Enter opens the chosen document (or, with none chosen, searches as before), typing clears the chosen row at once, and Escape closes the list (or stops a reply still on its way), keeping the text; on a phone it shows right under the top bar. Suggestions come from the projects Search searches (the active project set's; a page shown before its set changed gets the reload notice instead), never from archived documents, and `GET /admin/search/suggest` is audited only when refused (`admin:documents.suggest`).
+- `/` puts the cursor in the top bar's search box from anywhere on a page but a field (JD-112), in place of Firefox's Quick Find; **Keyboard shortcut: / to search** in the username menu turns it off and on for the browser.
+
+### Changed
+
+- The search syntax has two column prefixes (JD-112): `title:word` finds the word in titles and aliases (a sub-file's path) only, and `body:word` in the text only, also before a quoted phrase (`title:"rate limit"`), with `*` (`title:deliv*`), `-` (`-body:redis`) and `OR`. They work on the Search page, in `search_documents` and in `joedocs search`. Until 0.6.7, `title:x` and `body:x` were searched as text, as the phrase `title x`; a query that relied on that now searches one column. Any other `word:` is still searched as text, and `title:` with nothing after it is dropped.
+- The database moves to version 12 (JD-112): migration 12 adds an unstemmed index of titles and aliases (and sub-file paths) for the top bar's suggestions, filled from the search index on the first start, so no reindex runs. 0.6.7 refuses a version 12 database, so going back means restoring a backup taken before the upgrade.
+- `just release` notices a stalled approval gate: when, before the first approval, the Release run's `release` deployment waits for a job no runner picked up and there is nothing to approve, for 5 minutes (0.6.7 waited 15 minutes in silence), it shows the run's link and offers to cancel the run (type `cancel`); the cancelled run's jobs are then re-run as other no-runner jobs are. Before cancelling it reads the run again, and cancels nothing if the run changed while you answered (an approval, a pending deployment, a runner, another attempt) or cannot be read. Any other answer stops it with the commands, cancelling and approving nothing, and so does a stall on the last of the 3 attempts, when no re-run is left (JD-22).
+- **Dependencies:** `serde`, `serde_core` and `serde_derive` 1.0.230. Version 1.0.229 of all three was yanked on 2026-12-09, so `cargo deny check advisories` failed on it.
+
+### Fixed
+
+- On a phone (720 px wide or less), the menu opened from the top bar's "JoeDocs" button now shows right under the top bar wherever the page is scrolled, without moving the page; before, it opened at the top of the page, out of view when the page was scrolled down. A long menu scrolls inside itself, and a tap outside it closes it, as its button, a choice and Escape do (JD-111).
+- With the side menu folded to its icons (0.6.7), the arrow keys, Home and End no longer stop working across the page: the menus' keyboard handling took them from every element, so they did not scroll the page, move the caret in a text field, or move through the search box's suggestions (JD-113).
+- On a phone, every item of the username menu (Your account, the `/` switch, the project sets, Sign out) is at least 44 px high, easier to tap; it was 40 px (JD-112).
+
 ## [0.6.7] - 2026-12-08
 
 The last web interface touches of 0.6: each menu page's icon in its title, a side menu panel in its own shade that folds to its icons, and the writing API key's ID recorded beside its name, with an option to show a renamed key's current name; `just release` now waits for CI on `main` and re-runs jobs no runner picked up.
@@ -662,7 +684,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.7...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.8...HEAD
+[0.6.8]: https://github.com/joelee/joedocs-mcp/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/joelee/joedocs-mcp/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...v0.6.6
 [0.6.5]: https://github.com/joelee/joedocs-mcp/compare/v0.6.4...v0.6.5

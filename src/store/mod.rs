@@ -42,6 +42,7 @@ mod revisions;
 mod search;
 mod settings;
 mod sign_in;
+mod suggest;
 mod summary;
 mod throttle;
 mod users;
@@ -85,6 +86,7 @@ pub use sign_in::{
     NewDevice, NewTotp, SETUP_MINUTES, SetupBegin, SetupView, SignInBegin, SignInRequest, SignedIn,
     UserSession,
 };
+pub use suggest::{MAX_TEXT_ROWS, MAX_TITLE_ROWS, MIN_QUERY_CHARS, Suggestion, Suggestions};
 pub use summary::{ProjectCount, Summary};
 pub use users::{CreatedUser, INITIAL_PASSWORD_HOURS, UserListing, UserState};
 

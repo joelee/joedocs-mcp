@@ -22,7 +22,8 @@ use super::{Chrome, Section};
 use crate::browse::{self, SearchSpec};
 use crate::cli::{DEFAULT_SEARCH_LIMIT, SearchArgs};
 use crate::document::DocumentId;
-use crate::store::{DocumentInfo, Error, SearchHit, Settings, Store};
+use crate::search::Query;
+use crate::store::{DocumentInfo, Error, SearchHit, Settings, Store, Suggestion};
 
 /// One hit as the page shows it.
 pub(crate) struct Hit {
@@ -286,6 +287,165 @@ pub(crate) fn page(
     answer(refused, render(status, &page))
 }
 
+/// One suggested document, as the list shows it.
+struct SuggestRow {
+    /// The option's element ID, for `aria-activedescendant`.
+    option: String,
+    href: String,
+    id: String,
+    /// The ID in pieces, the part an ID query starts marked.
+    id_marked: Vec<(bool, String)>,
+    /// The title in pieces, the typed words' beginnings marked.
+    title: Vec<(bool, String)>,
+    /// The sub-file, for a file of a multi-file document, marked likewise.
+    file: Option<Vec<(bool, String)>>,
+    project: String,
+    doc_type: String,
+    close: bool,
+    /// For a text row, the snippet in pieces, its matches marked.
+    snippet: Vec<(bool, String)>,
+}
+
+/// The suggestion list (JD-112 REQ-06): a listbox of the title rows, the
+/// text rows, and the full search.
+#[derive(Template)]
+#[template(path = "suggest.html")]
+struct SuggestList<'a> {
+    /// The query as shown, trimmed.
+    query: &'a str,
+    titles: Vec<SuggestRow>,
+    texts: Vec<SuggestRow>,
+    /// The Search page for the query, the list's last option.
+    search: String,
+}
+
+/// `GET /admin/search/suggest?q=&set=`: the top bar's suggestions for `q`,
+/// from the projects the Search page searches for this session (JD-112
+/// D-06): every project, or the active project set's. A page shown under
+/// another set, or before its set changed, gets the reload notice instead
+/// (JD-112 AMD01-D-05). A request that succeeds is not audited.
+pub(crate) fn suggest(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    if view::check(request, session)? == SetCheck::Changed {
+        return Ok(view::changed());
+    }
+    let query = request.query("q").unwrap_or_default();
+    let typed_id = query.trim().parse::<DocumentId>().ok();
+    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let names: Vec<String> = session
+        .view
+        .scope(projects)
+        .into_iter()
+        .map(|p| p.name)
+        .collect();
+    let found = store
+        .suggest(&names, query)
+        .map_err(|e| WebError::from_store(&e))?;
+    let words = Query::parse(query)
+        .ok()
+        .flatten()
+        .map(|q| q.wanted_words())
+        .unwrap_or_default();
+    let mut count = 0;
+    let mut row = |found: Suggestion| {
+        count += 1;
+        let document = found.document;
+        let text = found.snippet.is_some();
+        let marks: &[String] = if text { &[] } else { &words };
+        SuggestRow {
+            option: format!("suggest-{count}"),
+            href: href(&document.id, found.file.as_deref(), None, false),
+            title: marked(&document.title, marks),
+            file: found.file.as_deref().map(|f| marked(f, marks)),
+            id_marked: marked_id(&document.id, typed_id.as_ref()),
+            id: document.id,
+            project: document.project,
+            doc_type: document.doc_type,
+            close: found.close,
+            snippet: found.snippet.as_deref().map(pieces).unwrap_or_default(),
+        }
+    };
+    let titles = found.titles.into_iter().map(&mut row).collect();
+    let texts = found.texts.into_iter().map(&mut row).collect();
+    let search = format!(
+        "/admin/search?{}",
+        form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", query)
+            .finish()
+    );
+    Ok(render(
+        StatusCode::OK,
+        &SuggestList {
+            query: query.trim(),
+            titles,
+            texts,
+            search,
+        },
+    ))
+}
+
+/// `text` in pieces, each word's beginning that is one of `words` (in
+/// lower case) marked: `(true, text)`, the longest that fits.
+fn marked(text: &str, words: &[String]) -> Vec<(bool, String)> {
+    let mut out: Vec<(bool, String)> = Vec::new();
+    let mut push = |marked: bool, piece: &str| {
+        if piece.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some((m, last)) if *m == marked => last.push_str(piece),
+            _ => out.push((marked, piece.to_owned())),
+        }
+    };
+    let mut rest = text;
+    while !rest.is_empty() {
+        let start = rest.find(char::is_alphanumeric).unwrap_or(rest.len());
+        push(false, &rest[..start]);
+        rest = &rest[start..];
+        let end = rest
+            .find(|c: char| !c.is_alphanumeric())
+            .unwrap_or(rest.len());
+        let word = &rest[..end];
+        let lower = word.to_lowercase();
+        let length = words
+            .iter()
+            .filter(|w| lower.starts_with(w.as_str()))
+            .map(|w| w.chars().count())
+            .max()
+            .unwrap_or(0);
+        // A word whose lower case changes its length is marked whole.
+        let cut = if lower.chars().count() == word.chars().count() {
+            word.char_indices()
+                .nth(length)
+                .map_or(word.len(), |(i, _)| i)
+        } else if length > 0 {
+            word.len()
+        } else {
+            0
+        };
+        push(true, &word[..cut]);
+        push(false, &word[cut..]);
+        rest = &rest[end..];
+    }
+    out
+}
+
+/// `id` in pieces, the part `typed` starts marked (JD-112 AMD01-REQ-09):
+/// all of `JD-12` for `jd-12`, and `JD-1` of `JD-12` for `JD-1`.
+fn marked_id(id: &str, typed: Option<&DocumentId>) -> Vec<(bool, String)> {
+    let prefix = typed.map(ToString::to_string).unwrap_or_default();
+    match id.strip_prefix(prefix.as_str()) {
+        Some(rest) if !prefix.is_empty() => [(true, prefix), (false, rest.to_owned())]
+            .into_iter()
+            .filter(|(_, piece)| !piece.is_empty())
+            .collect(),
+        _ => vec![(false, id.to_owned())],
+    }
+}
+
 /// `response`, or for a refused search the refusal with `response` as its
 /// page, so the request is audited with the refusal's code.
 fn answer(refused: Option<WebError>, response: Response) -> Result<Response, WebError> {
@@ -473,7 +633,66 @@ fn pieces(snippet: &str) -> Vec<(bool, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::pieces;
+    use super::{marked, marked_id, pieces};
+    use crate::document::DocumentId;
+
+    #[test]
+    fn titles_mark_the_beginnings_of_the_typed_words() {
+        let words = ["deliv".to_owned(), "rate".to_owned()];
+        assert_eq!(
+            marked("Delivery plan - Rate limits", &words),
+            [
+                (true, "Deliv".to_owned()),
+                (false, "ery plan - ".to_owned()),
+                (true, "Rate".to_owned()),
+                (false, " limits".to_owned()),
+            ]
+        );
+        assert_eq!(
+            marked("items/aurora", &["aur".to_owned()]),
+            [
+                (false, "items/".to_owned()),
+                (true, "aur".to_owned()),
+                (false, "ora".to_owned()),
+            ]
+        );
+        assert_eq!(
+            marked("Nothing here", &words),
+            [(false, "Nothing here".to_owned())]
+        );
+        assert_eq!(
+            marked("Été", &["ét".to_owned()]),
+            [(true, "Ét".to_owned()), (false, "é".to_owned()),]
+        );
+        assert_eq!(marked("", &words), []);
+    }
+
+    #[test]
+    fn an_id_query_marks_the_part_of_the_id_it_starts() {
+        let typed = |id: &str| id.parse::<DocumentId>().ok();
+        assert_eq!(
+            marked_id("JD-12", typed("jd-12").as_ref()),
+            [(true, "JD-12".to_owned())]
+        );
+        assert_eq!(
+            marked_id("JD-12", typed("JD-1").as_ref()),
+            [(true, "JD-1".to_owned()), (false, "2".to_owned())]
+        );
+        assert_eq!(
+            marked_id("JD-21", typed("JD-1").as_ref()),
+            [(false, "JD-21".to_owned())]
+        );
+        assert_eq!(
+            marked_id("OT-12", typed("JD-1").as_ref()),
+            [(false, "OT-12".to_owned())]
+        );
+        assert_eq!(marked_id("JD-12", None), [(false, "JD-12".to_owned())]);
+        // A title is still marked as before.
+        assert_eq!(
+            marked("Release notes", &["rel".to_owned()]),
+            [(true, "Rel".to_owned()), (false, "ease notes".to_owned())]
+        );
+    }
 
     #[test]
     fn snippets_split_at_their_markers() {

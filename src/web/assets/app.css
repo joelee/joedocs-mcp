@@ -139,8 +139,52 @@ main:focus { outline: none; }
   min-height: var(--topbar-h);
 }
 .brand { font-weight: 700; color: var(--text); text-decoration: none; margin-right: var(--space-4); }
-.topbar-search { flex: 1; max-width: 32rem; }
+.topbar-search { flex: 1; max-width: 32rem; position: relative; }
 .topbar-search input { width: 100%; }
+/* The search box's suggestions (JD-112): a listbox under the box, in the
+   sticky top bar, so it shows wherever the page is scrolled. Colours are
+   pairs already in PAIRS: text and muted text on the surface and on
+   accent-soft (the active row), the accent for the full search, text on
+   mark for every match. */
+.suggest-list {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 6;
+  width: max(100%, min(32rem, calc(100vw - 2rem)));
+  max-height: min(34rem, calc(100vh - var(--topbar-h) - 1rem));
+  overflow-y: auto; overscroll-behavior: contain;
+  padding: var(--space-1);
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--surface); color: var(--text);
+  box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8));
+}
+.suggest-list[hidden] { display: none; }
+/* The reload notice in the list's place (JD-112 AMD01-D-05): where the
+   list shows, outside it, since a listbox holds options only. */
+.suggest-notice {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 6;
+  width: max(100%, min(32rem, calc(100vw - 2rem)));
+  border-radius: var(--radius);
+  box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8));
+}
+.suggest-notice[hidden] { display: none; }
+.suggest-notice p { margin: 0; }
+.suggest-notice p + p { margin-top: var(--space-2); }
+.suggest-list mark { color: var(--text); }
+.suggest-label { margin: var(--space-2) var(--space-2) var(--space-1); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+.suggest-row {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: var(--space-2); border-radius: var(--radius);
+  color: var(--text); text-decoration: none; cursor: pointer;
+}
+.suggest-row:hover, .suggest-row[aria-selected="true"] { background: var(--accent-soft); }
+.suggest-row[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+.suggest-head { overflow-wrap: anywhere; }
+.suggest-title { font-weight: 600; }
+.suggest-file, .suggest-meta, .suggest-snippet { color: var(--muted); }
+.suggest-meta, .suggest-snippet { font-size: var(--text-sm); }
+.suggest-close { font-weight: 600; font-style: italic; }
+.suggest-snippet { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.suggest-search { margin-top: var(--space-1); color: var(--accent); font-weight: 600; }
+.suggest-none { margin: var(--space-2); color: var(--muted); }
 /* The width and theme toggles and the session menu sit at the right end. */
 .topbar [data-width-toggle] { margin-left: auto; }
 
@@ -249,23 +293,32 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
 .menu-note + [role=menuitem] { margin-top: var(--space-1); border-top: 1px solid var(--border); border-radius: 0; }
 .menu-group { margin: var(--space-1) 0; padding: var(--space-1) 0; border-block: 1px solid var(--border); }
 .menu-group-label { margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
-/* The project set choices look like the menu's other items, with a tick on
-   the active one. */
-.pop-menu [role=menuitemradio] {
+/* The project set choices and the `/` switch look like the menu's other
+   items, with a tick on the active set and on the switch while it is on. */
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox]) {
   display: flex; gap: var(--space-2); align-items: baseline; width: 100%;
   text-align: left; padding: var(--space-2) var(--space-3);
   border: 0; border-radius: var(--radius); background: none; color: var(--text);
   font: inherit; cursor: pointer; overflow-wrap: anywhere;
 }
-.pop-menu [role=menuitemradio]::before { content: ""; flex: none; width: 1em; }
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox])::before { content: ""; flex: none; width: 1em; }
 .pop-menu [role=menuitemradio][aria-checked="true"] { font-weight: 600; }
-.pop-menu [role=menuitemradio][aria-checked="true"]::before { content: "\2713"; content: "\2713" / ""; color: var(--accent); }
-.pop-menu [role=menuitemradio]:hover, .pop-menu [role=menuitemradio]:focus-visible { background: var(--accent-soft); outline: none; }
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox])[aria-checked="true"]::before { content: "\2713"; content: "\2713" / ""; color: var(--accent); }
+.pop-menu :is([role=menuitemradio], [role=menuitemcheckbox]):hover, .pop-menu :is([role=menuitemradio], [role=menuitemcheckbox]):focus-visible { background: var(--accent-soft); outline: none; }
 
 @media (max-width: 720px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; grid-template-areas: "top" "nav" "main"; }
   .topbar { flex-wrap: wrap; }
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }
+  /* Narrow (JD-112 D-10): fixed right under the top bar, as the menu is,
+     the window's width, at most the rest of its height. */
+  .suggest-list {
+    position: fixed; top: var(--nav-top, var(--topbar-h)); left: 0; right: 0; width: auto;
+    max-height: calc(100vh - var(--nav-top, var(--topbar-h)));
+    max-height: calc(100dvh - var(--nav-top, var(--topbar-h)));
+    border-width: 0 0 1px; border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  }
+  .suggest-notice { position: fixed; top: var(--nav-top, var(--topbar-h)); left: 0; right: 0; width: auto; border-radius: 0; }
   /* Two rows (JD-103): "☰ JoeDocs", the theme toggle and the username,
      then the search box. The title becomes the menu's button. */
   .topbar .brand { display: none; }
@@ -290,7 +343,23 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
     border-radius: var(--radius-lg) var(--radius-lg) 0 0;
     padding-bottom: var(--space-4);
   }
+  /* Every item of the sheet is a 44 px touch target, its text centred. */
+  .pop-menu.session-pop :is([role=menuitem], [role=menuitemradio], [role=menuitemcheckbox]) {
+    display: flex; align-items: center; min-height: 44px;
+  }
   .sidenav { border-right: 0; border-bottom: 1px solid var(--border); padding: var(--space-2); }
+  /* Opened by its button, the menu is a panel fixed right under the
+     sticky top bar (JD-111), so it shows wherever the page is scrolled,
+     and opening or closing it never moves the page. It is at most the
+     rest of the window's height and scrolls inside itself. app.js sets
+     --nav-top to the top bar's bottom edge. */
+  .shell:has([data-nav-button][aria-expanded="true"]) .sidenav {
+    position: fixed; top: var(--nav-top, 0px); left: 0; right: 0; z-index: 5;
+    max-height: calc(100vh - var(--nav-top, 0px));
+    max-height: calc(100dvh - var(--nav-top, 0px));
+    overflow-y: auto; overscroll-behavior: contain;
+    box-shadow: 0 6px 16px -6px light-dark(rgb(0 0 0 / 0.25), rgb(0 0 0 / 0.7));
+  }
   /* The menu folds behind the top bar's button here, so no collapse button. */
   .nav-head { display: none; }
   /* Folded, the menu's row takes no room: nothing shows under the top bar. */
