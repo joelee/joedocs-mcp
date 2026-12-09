@@ -40,7 +40,7 @@ pub use keys::{
     insert_key, insert_past_name, key_name_rows, key_name_taken, key_secret, list_keys, past_names,
     reactivate_key, remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
-pub use links::{FieldLink, incoming_fields, outgoing_fields};
+pub use links::{FieldLink, incoming_fields, main_field, outgoing_fields};
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
     set_mark,

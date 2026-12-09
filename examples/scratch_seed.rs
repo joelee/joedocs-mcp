@@ -10,7 +10,13 @@
 //! `list` show 200), in every default type and status, plus documents with
 //! diagrams, callouts and links, several revisions, a multi-file backlog, a
 //! multi-file research with files in nested directories, and an archived
-//! one; `sandbox` gets a few.
+//! one; `sandbox` gets a few. Last come the link map's documents (JD-122):
+//! a plan linked both ways with a predecessor and a successor, its
+//! sub-files' links, a hub, an issue with one link, long and wide-character
+//! titles, and a link to `sandbox`, outside a set of `demo` alone.
+//!
+//! `SCRATCH_ONLY=links` writes only the link map's documents, to add them to
+//! a store seeded before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -57,14 +63,17 @@ async fn main() -> Result<()> {
     .serve(transport)
     .await?;
 
-    bulk(&client).await?;
-    showcase(&client).await?;
-    histories(&client).await?;
-    backlog(&client).await?;
-    archived(&client).await?;
-    sandbox(&client).await?;
-    research(&client).await?;
-    project_files(&client).await?;
+    if std::env::var("SCRATCH_ONLY").as_deref() != Ok("links") {
+        bulk(&client).await?;
+        showcase(&client).await?;
+        histories(&client).await?;
+        backlog(&client).await?;
+        archived(&client).await?;
+        sandbox(&client).await?;
+        research(&client).await?;
+        project_files(&client).await?;
+    }
+    links(&client).await?;
 
     client.cancel().await?;
     say("sample data written")?;
@@ -458,5 +467,206 @@ async fn project_files(client: &Client) -> Result<()> {
         .await?;
     }
     say("demo's AGENTS.md and ABOUT.md")?;
+    Ok(())
+}
+
+/// Adds a file to the multi-file document `id`.
+async fn add_file(client: &Client, id: &str, file: &str, front_matter: Value) -> Result<()> {
+    call(
+        client,
+        "new_document_file",
+        json!({
+            "document_id": id,
+            "file": file,
+            "content": format!("# {file}\n\nA sample file with links in its front matter.\n"),
+            "front_matter": front_matter,
+            "summary": "Sample data",
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// A sample document for the link map, with `front_matter`; returns its ID.
+async fn linked(
+    client: &Client,
+    project: &str,
+    kind: (&str, &str),
+    title: &str,
+    front_matter: Value,
+) -> Result<String> {
+    let content = format!("# {title}\n\nA sample document for the link map.\n");
+    Ok(create(client, project, kind, title, &content, front_matter)
+        .await?
+        .0)
+}
+
+/// Sets front matter on a document.
+async fn set(client: &Client, id: &str, front_matter: Value) -> Result<()> {
+    call(
+        client,
+        "change_document_front_matter",
+        json!({"document_id": id, "set": front_matter}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The link map's documents (JD-122 STEP-03): the four pages to look at
+/// are the plan "Delivery plan - Link map", its `builder/log` file, the hub
+/// "Roadmap - link map sample", and the issue "Map labels clip".
+async fn links(client: &Client) -> Result<()> {
+    let hub = linked(
+        client,
+        "demo",
+        ("notes", "approved"),
+        "Roadmap - link map sample",
+        json!({}),
+    )
+    .await?;
+    let older = linked(
+        client,
+        "demo",
+        ("plans", "superseded"),
+        "Delivery plan - Link map, first sketch",
+        json!({}),
+    )
+    .await?;
+    let idea = linked(
+        client,
+        "demo",
+        ("ideas", "approved"),
+        "Link map on the document page",
+        json!({"related": [hub]}),
+    )
+    .await?;
+    let issue = linked(
+        client,
+        "demo",
+        ("issues", "review"),
+        "Nodes overlap on narrow screens",
+        json!({}),
+    )
+    .await?;
+    let long = linked(
+        client,
+        "demo",
+        ("specs", "draft"),
+        "A very long specification title that goes on and on, to see how a node cuts it and the card shows it whole",
+        json!({}),
+    )
+    .await?;
+    let wide = linked(
+        client,
+        "demo",
+        ("research", "review"),
+        "設計レビュー：リンクマップの表示と幅の広い文字の確認",
+        json!({}),
+    )
+    .await?;
+    let outside = linked(
+        client,
+        "sandbox",
+        ("notes", "draft"),
+        "Sandbox note the plan names",
+        json!({}),
+    )
+    .await?;
+    let made = call(
+        client,
+        "new_document",
+        json!({
+            "project": "demo",
+            "type": "plans",
+            "status": "approved",
+            "title": "Delivery plan - Link map",
+            "content": format!(
+                "# Delivery plan - Link map\n\nBuilt from [[Link map on the document page]]; see {long} and {wide} for the details, and {hub} for where it fits.\n"
+            ),
+            "front_matter": {
+                "source_ideas": [idea],
+                "source_issues": [issue],
+                "related": [hub, outside, "docs/link-map.md"],
+            },
+            "multifile": true,
+            "summary": "Sample data",
+        }),
+    )
+    .await?;
+    let plan = made["document_id"]
+        .as_str()
+        .ok_or("new_document returned no document_id")?
+        .to_owned();
+    // The predecessor names the plan as its successor, and the idea names
+    // it back: linked both ways.
+    set(client, &older, json!({"superseded_by": plan})).await?;
+    set(client, &idea, json!({"related_plan": plan})).await?;
+    plan_neighbours(client, &plan, &issue).await?;
+    hub_links(client, &hub).await?;
+    say("link map documents")?;
+    Ok(())
+}
+
+/// The documents that name the link map's plan, and its sub-files' links.
+async fn plan_neighbours(client: &Client, plan: &str, issue: &str) -> Result<()> {
+    let review = linked(
+        client,
+        "demo",
+        ("reviews", "done"),
+        "Review - Link map build",
+        json!({"related_plan": plan}),
+    )
+    .await?;
+    add_file(
+        client,
+        plan,
+        "builder/log",
+        json!({"related": [issue, review]}),
+    )
+    .await?;
+    add_file(
+        client,
+        plan,
+        "amendments/01-labels",
+        json!({"source_reviews": [review]}),
+    )
+    .await?;
+    linked(
+        client,
+        "demo",
+        ("plans", "draft"),
+        "Delivery plan - Link map, second take",
+        json!({"previous_plan": plan}),
+    )
+    .await?;
+    linked(
+        client,
+        "demo",
+        ("issues", "draft"),
+        "Map labels clip",
+        json!({"related_plan": plan}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// A dozen documents name the hub: eight issues, more than a group shows,
+/// then one of each of four other types.
+async fn hub_links(client: &Client, hub: &str) -> Result<()> {
+    for n in 0..12 {
+        let doc_type = if n < 8 {
+            "issues"
+        } else {
+            TYPES[n % TYPES.len()]
+        };
+        linked(
+            client,
+            "demo",
+            (doc_type, STATUSES[n % STATUSES.len()]),
+            &format!("Hub link sample {:02}", n + 1),
+            json!({"related": [hub]}),
+        )
+        .await?;
+    }
     Ok(())
 }

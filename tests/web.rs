@@ -13280,3 +13280,91 @@ async fn the_username_menu_switches_the_slash_shortcut() -> TestResult<()> {
     }
     server.stop().await
 }
+
+/// A plan with links both ways (JD-122): an idea and an issue it names, a
+/// review that names it, a successor, and a note its text mentions.
+fn link_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, Update};
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    let fields = |value: serde_json::Value| match value {
+        serde_json::Value::Object(map) => map.into_iter().collect(),
+        _ => joedocs::document::front_matter::Fields::new(),
+    };
+    let new = |doc_type: &str, title: &str, front_matter: serde_json::Value| NewDocument {
+        project: "joedocs".into(),
+        doc_type: Some(doc_type.into()),
+        title: title.into(),
+        content: "Body.\n".into(),
+        front_matter: fields(front_matter),
+        ..NewDocument::default()
+    };
+    let plan = store.create(&actor, new("plans", "Rollout plan", serde_json::json!({})))?;
+    store.create(
+        &actor,
+        new("ideas", "Faster rollout", serde_json::json!({})),
+    )?;
+    store.create(&actor, new("issues", "Slow rollout", serde_json::json!({})))?;
+    store.create(
+        &actor,
+        new(
+            "reviews",
+            "Review of the rollout",
+            serde_json::json!({"related_plan": "JD-1"}),
+        ),
+    )?;
+    store.create(
+        &actor,
+        new(
+            "plans",
+            "Rollout plan, second take",
+            serde_json::json!({"previous_plan": "JD-1"}),
+        ),
+    )?;
+    store.create(&actor, new("notes", "Release notes", serde_json::json!({})))?;
+    store.update(
+        &actor,
+        Update {
+            id: plan.id,
+            content: "See JD-6 for the notes.\n".into(),
+            expected_revision: 1,
+            front_matter: fields(serde_json::json!({
+                "source_ideas": ["JD-2"],
+                "source_issues": ["JD-3"],
+            })),
+            summary: None,
+        },
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plans_page_holds_the_link_map_with_a_node_per_linked_document() -> TestResult<()> {
+    let server = start_full(|_| {}, link_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let map_at = view.body.find("id=\"links\"").ok_or("no map section")?;
+    let tabs_at = view.body.find("class=\"tabs\"").ok_or("no tabs")?;
+    let title_at = view.body.find("<h1>").ok_or("no title")?;
+    assert!(
+        title_at < map_at && map_at < tabs_at,
+        "between the title and the tabs"
+    );
+    assert!(view.body.contains("Linked documents"), "{}", view.body);
+    // One node link per linked document in each of the two drawings.
+    for id in ["JD-2", "JD-3", "JD-4", "JD-5", "JD-6"] {
+        let node = format!("href=\"/admin/documents/{id}\" aria-label=\"{id} ");
+        assert_eq!(view.body.matches(&node).count(), 2, "{id}: {}", view.body);
+    }
+    assert!(view.body.contains("lm-edge-succession"), "the successor");
+    assert!(view.body.contains("lm-edge-text"), "the mention");
+    assert_eq!(view.header("content-security-policy"), Some(CSP));
+    // Not on an older revision.
+    let old = server
+        .get("/admin/documents/JD-1?version=1", Some(&cookie))
+        .await?;
+    assert_eq!(old.status, 200, "{}", old.body);
+    assert!(!old.body.contains("id=\"links\""), "{}", old.body);
+    server.stop().await
+}

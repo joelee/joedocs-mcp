@@ -3,7 +3,7 @@
 //! document's files, and the rows of other live documents that name it.
 //! `store::linked` decides which of them are links.
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension as _, params};
 
 /// One front matter value that may name a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +55,25 @@ pub fn incoming_fields(conn: &Connection, document_id: &str) -> rusqlite::Result
     )?;
     let rows = stmt.query_map(params![document_id], from_row)?;
     rows.collect()
+}
+
+/// The first value of `key` in the main file of `document_id`, if any.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn main_field(
+    conn: &Connection,
+    document_id: &str,
+    key: &str,
+) -> rusqlite::Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM doc_fields WHERE document_id = ?1 AND key = ?2 AND file_id IS NULL
+         ORDER BY rowid LIMIT 1",
+        params![document_id, key],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldLink> {

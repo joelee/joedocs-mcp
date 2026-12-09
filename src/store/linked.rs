@@ -180,6 +180,16 @@ impl Store {
         }
         Ok(edges)
     }
+
+    /// The non-empty `attention` text of the live document `id`'s main
+    /// file, for the link map's card. Changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn attention_text(&self, id: &str) -> Result<Option<String>, Error> {
+        Ok(db::main_field(&self.conn, id, "attention")?.filter(|text| !text.trim().is_empty()))
+    }
 }
 
 /// An arrow's style, weakest first: a node takes its strongest link's.

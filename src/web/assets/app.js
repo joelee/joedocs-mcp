@@ -1369,6 +1369,130 @@
     }
   });
 
+  // The link map's detail cards (JD-122 STEP-03, a spike): each node names
+  // its card, rendered by the server and hidden. A card opens when the
+  // pointer rests on a node, when a node has focus, and on a first tap on a
+  // touch screen (the tap then follows the link only when its card is
+  // already open); it closes on Escape, on leaving, and on a live update.
+  // Listeners sit on the document, so swapped content needs nothing.
+  const MAP_REST_MS = 350;
+  let mapCard = null;
+  let mapNode = null;
+  let mapTimer = 0;
+  let mapTouch = false;
+
+  const closeMapCard = () => {
+    clearTimeout(mapTimer);
+    if (mapCard) {
+      mapCard.hidden = true;
+    }
+    mapCard = null;
+    mapNode = null;
+  };
+
+  const openMapCard = (node) => {
+    const map = node.closest("[data-link-map]");
+    const card = map && document.getElementById(node.dataset.card || "");
+    if (!map || !card) {
+      return;
+    }
+    if (mapCard && mapCard !== card) {
+      mapCard.hidden = true;
+    }
+    mapCard = card;
+    mapNode = node;
+    card.hidden = false;
+    // Placed through the CSSOM (the content policy allows no style
+    // attribute): beside the node, inside the map, kept in the window.
+    const box = map.getBoundingClientRect();
+    const at = node.getBoundingClientRect();
+    const width = card.offsetWidth;
+    let left = at.right - box.left + 8;
+    if (at.right + 8 + width > window.innerWidth) {
+      left = Math.max(0, at.left - box.left - width - 8);
+    }
+    if (left + width > box.width) {
+      left = Math.max(0, at.left - box.left);
+      card.style.top = `${at.bottom - box.top + 6}px`;
+    } else {
+      card.style.top = `${at.top - box.top}px`;
+    }
+    card.style.left = `${left}px`;
+  };
+
+  const mapNodeOf = (target) =>
+    target instanceof Element ? target.closest("[data-link-map] a[data-card]") : null;
+
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    const node = mapNodeOf(event.target);
+    if (node) {
+      clearTimeout(mapTimer);
+      if (node !== mapNode) {
+        mapTimer = setTimeout(() => openMapCard(node), MAP_REST_MS);
+      }
+    } else if (event.target instanceof Element && event.target.closest(".lm-card")) {
+      clearTimeout(mapTimer);
+    }
+  });
+  document.addEventListener("pointerout", (event) => {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    const from = event.target instanceof Element ? event.target.closest("[data-link-map] a[data-card], .lm-card") : null;
+    const to = event.relatedTarget instanceof Element ? event.relatedTarget.closest("[data-link-map] a[data-card], .lm-card") : null;
+    if (from && !to) {
+      clearTimeout(mapTimer);
+      mapTimer = setTimeout(closeMapCard, MAP_REST_MS);
+    }
+  });
+  document.addEventListener("focusin", (event) => {
+    const node = mapNodeOf(event.target);
+    if (node) {
+      clearTimeout(mapTimer);
+      openMapCard(node);
+    } else if (!(event.target instanceof Element && event.target.closest(".lm-card"))) {
+      closeMapCard();
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    mapTouch = event.pointerType === "touch";
+  });
+  document.addEventListener("click", (event) => {
+    const node = mapNodeOf(event.target);
+    if (node && mapTouch && mapNode !== node) {
+      // The first tap shows the card; its Open link, or a second tap,
+      // opens the document.
+      event.preventDefault();
+      openMapCard(node);
+      return;
+    }
+    if (!node && mapCard && !(event.target instanceof Element && event.target.closest(".lm-card"))) {
+      closeMapCard();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && mapCard) {
+      const node = mapNode;
+      closeMapCard();
+      if (node && node.matches(":focus") === false && document.activeElement?.closest(".lm-card")) {
+        node.focus();
+      }
+    }
+  });
+  document.addEventListener("joedocs:swapped", closeMapCard);
+  // A change of width can swap the drawing under an open card: close it.
+  // Height alone changes as a phone's address bar hides, so it does not.
+  let mapWidth = window.innerWidth;
+  window.addEventListener("resize", () => {
+    if (window.innerWidth !== mapWidth) {
+      mapWidth = window.innerWidth;
+      closeMapCard();
+    }
+  });
+
   // The top bar's suggestions (JD-112 REQ-06, D-07): the search box is a
   // combobox over a listbox the server fills (/admin/search/suggest). From
   // two characters, every change asks again at once: the request still
