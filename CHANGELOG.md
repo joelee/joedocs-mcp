@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.6.8] - 2026-12-08
+## [0.6.8] - 2026-12-09
 
 Loose ends before 0.7: the top bar's search box suggests documents as you type, with a `/` shortcut to reach it, `title:` and `body:` in the search syntax, the phone menu shown wherever the page is scrolled, and `just release` noticing a stalled approval gate. The database moves to version 12.
 
