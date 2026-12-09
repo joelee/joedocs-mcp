@@ -44,6 +44,11 @@ plugin-skills:
 test:
     cargo nextest run --all-features --workspace --locked
 
+# Not part of `just ci`: CI runs it in its own `browser` job.
+# The page scripts in headless Chrome and Firefox (needs chromedriver, geckodriver and both browsers)
+test-browser:
+    cargo nextest run --locked --test browser --run-ignored only
+
 # Run tests under coverage; fails below 80% line coverage
 coverage:
     cargo llvm-cov nextest --all-features --workspace --locked --fail-under-lines 80

@@ -162,8 +162,10 @@
 └── tests/
     ├── admin.rs            Admin commands through the binary
     ├── admin_api.rs        The admin API: off by default, login, lockout, sessions, audit
+    ├── browser.rs          Ignored tests of the page scripts in headless Chrome and Firefox (just test-browser)
     ├── client.rs           Client mode: login, sessions, prompts, parity with local commands
     ├── common/mod.rs       Shared MCP client and raw HTTP helpers
+    ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
     ├── cli.rs              End-to-end tests of the binary

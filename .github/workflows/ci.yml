@@ -125,3 +125,42 @@ jobs:
 
       - name: just docker-first-run-test
         run: just docker-first-run-test
+
+  # The page scripts in headless Chrome and Firefox, with the browsers and
+  # drivers the runner image ships (it sets CHROMEWEBDRIVER and
+  # GECKOWEBDRIVER, which tests/common/webdriver.rs reads).
+  browser:
+    name: just test-browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: taiki-e/install-action@b4a0145386adfac90a0e85917a881f5755a52721 # v2.90.15
+        with:
+          tool: just@1.59.0,cargo-nextest@0.9.145
+
+      - name: Browser and driver versions
+        run: |
+          google-chrome --version
+          firefox --version
+          "$CHROMEWEBDRIVER/chromedriver" --version
+          "$GECKOWEBDRIVER/geckodriver" --version | head -n 1
+
+      - name: just test-browser
+        run: just test-browser
+
+      - name: Upload failure screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-screenshots
+          path: target/browser-screenshots/
+          if-no-files-found: ignore

@@ -22,6 +22,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just fmt` | Format code. |
 | `just lint` | Clippy with warnings as errors. |
 | `just test` | Run tests with nextest. |
+| `just test-browser` | The page scripts in headless Chrome and Firefox (see Testing); needs chromedriver, geckodriver, Chrome or Chromium, and Firefox. Not part of `just ci`. |
 | `just coverage` | Tests under coverage; fails below 80% lines. |
 | `just coverage-html` | Browse the coverage report. |
 | `just doctest` | Run doc-tests (nextest skips them). |
@@ -48,6 +49,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 - `tests/history.rs` covers the phase 4 operations (history, diff, restore, move, edit, append, archive restore, `check`) and checks that each replays identically through `reindex`.
 - `tests/search.rs` searches a fixture vault built through the store, and `tests/reindex.rs` checks that rebuilding the index from the history gives the same tables, recovers a lost write or database, and refuses a history it cannot replay.
 - `tests/admin_api.rs` drives the admin API over raw HTTP with a `FixedClock` (expiry, lockout) and checks the audit rows; `tests/client.rs` runs the binary as a client of an in-process server on its own thread (the client runs its own runtime), compares remote and local output command by command, and drives the re-login prompt through the library with a scripted `Prompt`. TOTP codes in tests come from the token's secret and the server's clock (`joedocs::totp::code`).
+- `tests/browser.rs` runs the web interface's page scripts in real browsers: headless Chrome or Chromium through chromedriver, and headless Firefox through geckodriver. Its WebDriver client (`tests/common/webdriver.rs`) is plain HTTP over `reqwest` and `serde_json`, with no Node, npm or extra crate. Each test starts `joedocs serve` on a temporary store, writes documents over MCP, signs in on the sign-in page with an admin token, and checks the page through scripts it runs there, polling with a time limit rather than sleeping. The tests are ignored by `just test` and `just ci`; `just test-browser` runs them, and needs chromedriver, geckodriver, Chrome or Chromium, and Firefox. The drivers are found in the directories `CHROMEWEBDRIVER` and `GECKOWEBDRIVER` name (as the GitHub runner images set them), then on `PATH`, and each finds its own browser. A failing test keeps a screenshot in `target/browser-screenshots/<test>-<browser>.png`. They cover the document text's width after a live update (JD-118, which they fail without its fix), and that WebDriver's key actions (Enter and Space), a hover and a pointer click reach a button in both browsers; key actions do work in headless Firefox. Everything else the scripts do, and the look in both themes, at desktop width and at 390 px, is still checked by hand in both browsers ([DESIGN.md](../DESIGN.md)).
 - `tests/deployment.rs` is a black-box suite for a running server. It is ignored by `just test` and `just ci`; `just docker-test` runs it against Docker Compose, or set `JOEDOCS_TEST_URL`, `JOEDOCS_TEST_TOKEN` and `JOEDOCS_TEST_PROJECT` and run `cargo nextest run --test deployment --run-ignored only` against any server.
 
 ## Running with Docker
@@ -204,6 +206,7 @@ CI runs on GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.
 
 - `just ci` on Ubuntu and macOS, with full git history (for the gitleaks scan) and `NEXTEST_PROFILE=ci`; the JUnit report is uploaded as an artifact.
 - `just docker-test`, which builds the image and runs the deployment tests against it, then `just docker-first-run-test`, which checks the image's first run without Compose.
+- `just test-browser` (job `browser`), with the Chrome, Firefox, chromedriver and geckodriver of the `ubuntu-24.04` runner image, whose versions it prints first. A failing test's screenshots are uploaded as the `browser-screenshots` artifact.
 
 The RustSec advisory check runs on its own, in [`.github/workflows/advisories.yml`](../.github/workflows/advisories.yml) (job `cargo deny advisories`, `just advisories`), on pushes to `main`, pull requests, daily and by hand. It is not one of the checks `main` requires, so an advisory does not block a merge; it shows red while one is active, and blocks a production release.
 
