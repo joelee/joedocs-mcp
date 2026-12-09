@@ -148,6 +148,25 @@ docs.example.net {
 
 Add `docs.example.net` to `server.allowed_hosts`. If a browser-based client connects, also add its origin to `server.allowed_origins`.
 
+### Post-quantum key exchange
+
+The connection in front of JoeDocs carries API keys, session cookies and every document. Someone who records it today could decrypt it later with a quantum computer. Hybrid key exchange (X25519 with ML-KEM-768, named `X25519MLKEM768` in TLS) protects against that. It is hybrid, not a replacement: it keeps classical X25519, so older clients still connect, with classical key exchange only. Keep X25519 in any list you set.
+
+- **Tailscale** v1.106 and later adds ML-KEM-768 to the WireGuard handshake, on by default, between two devices that both run v1.106 or later (v1.106.3 is the first stable release). If either device runs an older version, the pair falls back to classical WireGuard. From v1.106.4, `tailscale status --verbose` shows `hybrid-pq` for a connection that uses it. Some parts stay classical: the connection to Tailscale's coordination server, the `tailscale cert` certificates, and Tailnet Lock signatures. Whether the HTTPS of `tailscale serve` offers `X25519MLKEM768` to browsers is unconfirmed; check it with `openssl` as below.
+- **Caddy** 2.10.0 and later offers `X25519MLKEM768` by default. No setting is needed.
+- **nginx** offers it when built with OpenSSL 3.5 or later, through its default `ssl_ecdh_curve auto`. It needs TLS 1.3. The simplest setup leaves `ssl_ecdh_curve` unset. An explicit list replaces OpenSSL's default, so a list of classical groups turns post-quantum off for every client. If you need a list, name `X25519MLKEM768` and keep `X25519`, for example `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;`, then test with `nginx -t`. OpenSSL 3.0 systems, such as Debian 12 and Ubuntu 24.04, cannot offer it, and naming the group there stops nginx from starting.
+
+**Check the result** with OpenSSL 3.5 or later, from a machine that can reach the server (example output from OpenSSL 4.1.1):
+
+```bash
+openssl s_client -groups X25519MLKEM768 -tls1_3 -connect docs.example.net:443 </dev/null 2>/dev/null | grep Negotiated
+# Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+Without `-groups`, the client offers both groups, and a server without post-quantum support picks X25519 (OpenSSL 4.1.1 then prints `Peer Temp Key: X25519`). With `-groups X25519MLKEM768` alone, such a server ends the handshake with an error. A browser's developer tools also show the connection's security details (Chrome: the Privacy and security panel; Firefox: a request's Security tab in the Network panel), but use `openssl` to be sure of the group.
+
+From 0.6.9, the `joedocs` command line offers `X25519MLKEM768` when it connects to a server over HTTPS.
+
 ## 6. Connect clients
 
 **Claude Code**, with user scope so every project on the machine sees it and the token stays outside any repository:
@@ -290,12 +309,47 @@ The admin API can also serve pages for a browser under `/admin/`: browse, search
 | Replace a leaked token | `joedocs key rotate NAME`, then update the client's header. `joedocs key revoke NAME` cuts a machine off at once; `joedocs key reactivate NAME` brings the key back later with a new token and its grants. |
 | Rename a key | `joedocs key rename NAME NEW_NAME`, or Rename on the key's page in the web interface. The token keeps working; earlier revisions keep the old name as their author, and no key can take it again. |
 | Bring back an archived document | `joedocs archive list`, then `joedocs archive restore JD-42`. |
-| Back up | `joedocs backup ~/joedocs-$(date +%F).tgz`, safe while the service runs. Keep the file private: it holds API key hashes. |
+| Back up | `joedocs backup ~/joedocs-$(date +%F).tgz`, safe while the service runs. Keep the file private: it holds API key hashes and users' authenticator secrets. Encrypt copies kept off the server ([below](#encrypting-off-site-backups)). |
 | Permissions | The state directory is private (`0700`, the database `0600`): it holds API key hashes and admin TOTP secrets. `serve` tightens an older install's permissions on start and logs it. Run admin commands as the account that owns it. |
 | Restore a backup | Stop the service, then `joedocs backup --restore --state-dir NEW_STATE --content-dir NEW_VAULT FILE.tgz` into empty or new directories. It checks the result and prints the `[storage]` settings to point the configuration at; set them (or move the directories into place), then start the service. |
 | Check consistency | `joedocs check` (exits `1` if it finds problems, and says how to fix each). `joedocs reindex` rebuilds the index from the history. |
 | Back up | Back up `state_dir` (the database holds the projects and keys; `history.git` holds every revision) and the vault. The document index can be rebuilt from `history.git` alone. `state_dir/cache/` (the PlantUML image cache) need not be backed up: `joedocs backup` leaves it out, and it fills again on its own. |
 | Browse in Obsidian | Copy the vault one way into an Obsidian vault on a schedule, for example `rsync -a --delete <home>/ <obsidian-vault>/JoeDocs/`. Edit through JoeDocs, not in the vault: JoeDocs refuses to overwrite files changed behind its back. |
+
+### Encrypting off-site backups
+
+A backup archive holds API key hashes, users' password hashes and their authenticator (TOTP) secrets, stored as they are. Encrypt every copy kept off the server, with [age](https://age-encryption.org) 1.3.0 or later and a post-quantum key, or with a passphrase. A copy encrypted to a classical public key (an age X25519 key, an SSH key, or a GnuPG RSA or ECC key) could be decrypted later by a quantum computer.
+
+**A post-quantum key.** Make the key once, on a machine you trust, and keep the key file away from the server and the backups. Its recipient (the public half, starting `age1pq1`) is safe to copy to the server:
+
+```bash
+age-keygen -pq -o joedocs-backup-key.txt      # age 1.3.x; from 1.4.0, plain age-keygen makes a post-quantum key
+age-keygen -y joedocs-backup-key.txt > joedocs-backup-recipient.txt
+```
+
+On the server, write the backup, encrypt it to the recipient, and delete the unencrypted file:
+
+```bash
+f=~/joedocs-$(date +%F).tgz
+joedocs backup "$f"
+age -R joedocs-backup-recipient.txt -o "$f.age" "$f" && rm "$f"
+```
+
+To restore, decrypt it with the key file first, then restore the `.tgz` as above:
+
+```bash
+age -d -i joedocs-backup-key.txt -o joedocs-2026-12-09.tgz joedocs-2026-12-09.tgz.age
+```
+
+**A passphrase.** `age -p -o "$f.age" "$f"` asks for a passphrase at the terminal, or offers to make a strong one. age's guidance is that passphrase-encrypted files are already post-quantum. It needs a terminal, so it does not suit scheduled backups.
+
+**Copies made with classical keys.** age 1.4.0 and later warn when a file is encrypted to a classical key. Re-encrypt those copies to a post-quantum key, then delete the old ones:
+
+```bash
+age -d -i old-key.txt joedocs-2026-11-22.tgz.age | age -R joedocs-backup-recipient.txt -o joedocs-2026-11-22.tgz.pq.age
+```
+
+A copy someone else already holds stays at risk: re-encrypting your own copy does not protect theirs.
 
 ## Troubleshooting
 

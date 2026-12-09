@@ -159,6 +159,14 @@ JoeDocs speaks plain HTTP. Inside the container it listens on port 8750; `-p` de
 
 The [deployment guide](deployment.md#5-reach-it-from-other-machines) has the details, including proxies that rewrite `Host` (`server.allowed_origins`).
 
+**Post-quantum key exchange.** The HTTPS front end decides whether the connection uses hybrid key exchange (X25519 with ML-KEM-768, `X25519MLKEM768`), which protects recorded traffic from a future quantum computer. It keeps classical X25519, so older clients still connect.
+
+- Tailscale v1.106 and later adds ML-KEM-768 to the WireGuard handshake between two devices that both run v1.106 or later; with an older device it falls back to classical WireGuard. Whether the HTTPS of `tailscale serve` offers `X25519MLKEM768` is unconfirmed.
+- Caddy 2.10.0 and later offers it by default.
+- nginx offers it when built with OpenSSL 3.5 or later, with `ssl_ecdh_curve` unset (`auto`). An explicit list must name `X25519MLKEM768` and keep `X25519`. OpenSSL 3.0 systems (Debian 12, Ubuntu 24.04) cannot offer it.
+
+Check it with OpenSSL 3.5 or later: `openssl s_client -groups X25519MLKEM768 -tls1_3 -connect docs.example.net:443 </dev/null 2>/dev/null | grep Negotiated` prints `Negotiated TLS1.3 group: X25519MLKEM768`. The [deployment guide](deployment.md#post-quantum-key-exchange) has what stays classical and how to keep the fallback.
+
 ## 8. Docker Compose
 
 A `compose.yaml` for the published image, with the data in local directories next to it:
@@ -239,6 +247,14 @@ docker exec joedocs rm /tmp/joedocs-backup.tgz
 ```
 
 Keep the archive private: it holds API key hashes and TOTP secrets.
+
+Encrypt every copy kept off the server, with age 1.3.0 or later on the host and a post-quantum key (its recipient starts `age1pq1`), or with a passphrase (`age -p`). A copy encrypted to a classical public key could be decrypted later by a quantum computer. After the `docker cp` above:
+
+```bash
+age -R joedocs-backup-recipient.txt -o joedocs-$(date +%F).tgz.age joedocs-$(date +%F).tgz && rm joedocs-$(date +%F).tgz
+```
+
+Decrypt with `age -d -i joedocs-backup-key.txt -o joedocs-2026-11-22.tgz joedocs-2026-11-22.tgz.age` before restoring. The [deployment guide](deployment.md#encrypting-off-site-backups) shows how to make the key, and how to re-encrypt copies made with classical keys.
 
 To restore, start from empty volumes or directories, with the server not running on them, and restore with the same version that made the archive or a newer one. The archive goes in on standard input, because the container's user cannot read your private copy through a mount:
 
