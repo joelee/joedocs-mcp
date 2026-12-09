@@ -73,6 +73,12 @@ The MSRV is declared in `Cargo.toml` as `rust-version`. Do not use APIs newer th
 - Secrets are not part of the `config.toml` schema and cannot be set through config env overrides. Hold them in `secrecy::SecretString` (or equivalent) so they cannot leak via `Debug` or logs.
 - Never commit tokens, passwords, API keys, private keys, or secret-bearing connection strings.
 - **No production release with an active RUSTSEC advisory.** Never make a production release (a `vX.Y.Z` tag, a crates.io publish, a Homebrew bump, the GitHub Latest release, container images tagged `X.Y.Z`, `X.Y` or `latest`, or a release by hand) while `cargo deny check advisories` reports an active RustSec advisory against the dependency tree, of any kind, `unmaintained` included. Never ignore an advisory in `deny.toml`, or narrow the advisory check, to make a release: file an issue, and wait for or make a fixed dependency. A pre-release (`vX.Y.Z-<pre>`, such as `v0.5.6-dev`, tagged from `main`) may go out with an active advisory, only as a GitHub pre-release that lists the advisory and as container images tagged with its exact version (`X.Y.Z-<pre>`), never `X.Y` or `latest`; the release workflow never publishes it to crates.io or Homebrew.
+- **Post-quantum protection is a high priority** (the maintainer, 2026-12-09). When planning, building or reviewing a change, look for post-quantum cryptography (PQC) protection JoeDocs can adopt, and recommend it.
+  - The risk is "harvest now, decrypt later": recorded traffic or stored copies decrypted later by a quantum computer. That risk sits in classical public-key cryptography: key exchange (X25519, ECDHE) and signatures (RSA, ECDSA, Ed25519).
+  - Prefer hybrid post-quantum key exchange (X25519 with ML-KEM-768) wherever a dependency or tool offers it. Prefer ML-DSA signatures once the tools in use support them.
+  - Symmetric keys, hashes and password hashing need no change at 256 bits: API token secrets, session and CSRF HMACs, SHA-256, Argon2. TOTP stays HMAC-SHA1 under RFC 6238, for authenticator apps.
+  - A change that adds or changes cryptography, a TLS or SSH connection, a signature or an encrypted file says how it stands against a quantum adversary. A review raises a missed post-quantum option as a finding.
+  - Record each recommendation as a JD-22 backlog item tagged `pqc`, for the maintainer to place. Never weaken a classical protection to add a post-quantum one: hybrid, not replacement.
 
 ## Configuration
 
