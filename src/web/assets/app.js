@@ -1500,7 +1500,10 @@
   // arrow keys move through the options while focus stays in the box
   // (aria-activedescendant); any change to the text clears the chosen
   // option at once, so Enter before the new reply searches the new text
-  // (JD-112 AMD01-REQ-07). Enter opens the active option, or with none the
+  // (JD-112 AMD01-REQ-07), and marks the rows shown stale (aria-busy) until
+  // the reply for the new text replaces them: a click or the arrow keys
+  // then pass them by, so nothing found for the old text opens (JD-119).
+  // Enter opens the active option, or with none the
   // form searches as before; Escape closes the list and stops a reply on
   // its way, keeping the text, and so do a click outside the search form
   // and focus leaving it. The parts are looked up
@@ -1519,6 +1522,7 @@
     return box instanceof HTMLInputElement && list ? { box, list } : null;
   };
   const suggestOptions = (list) => [...list.querySelectorAll('[role="option"]')];
+  const suggestStale = (list) => list.getAttribute("aria-busy") === "true";
   const suggestNotice = (parts) => {
     const next = parts.list.nextElementSibling;
     return next instanceof HTMLElement && next.matches("[data-suggest-notice]") ? next : null;
@@ -1542,6 +1546,7 @@
     suggestAsked += 1;
     if (parts) {
       parts.list.hidden = true;
+      parts.list.removeAttribute("aria-busy");
       parts.box.setAttribute("aria-expanded", "false");
       parts.box.removeAttribute("aria-activedescendant");
       const notice = suggestNotice(parts);
@@ -1582,6 +1587,7 @@
       notice.hidden = true;
     }
     parts.list.replaceChildren(...fresh.childNodes);
+    parts.list.removeAttribute("aria-busy");
     // On a narrow screen the list is fixed under the top bar, as the menu.
     placeNav();
     parts.list.scrollTop = 0;
@@ -1600,6 +1606,8 @@
       return;
     }
     suggestAbort?.abort();
+    // The rows shown, if any, are for other text until the reply comes.
+    parts.list.setAttribute("aria-busy", "true");
     const abort = new AbortController();
     suggestAbort = abort;
     suggestAsked += 1;
@@ -1647,7 +1655,7 @@
       return;
     }
     const open = !parts.list.hidden;
-    const options = open ? suggestOptions(parts.list) : [];
+    const options = open && !suggestStale(parts.list) ? suggestOptions(parts.list) : [];
     const at = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -1674,6 +1682,18 @@
       event.preventDefault();
     }
   });
+  // A click on a stale row follows nothing; the reply for the new text is
+  // on its way.
+  document.addEventListener(
+    "click",
+    (event) => {
+      const parts = suggestParts();
+      if (parts && suggestStale(parts.list) && event.target instanceof Node && parts.list.contains(event.target)) {
+        event.preventDefault();
+      }
+    },
+    true,
+  );
   // Focus leaving the search form, from the box or the notice's Reload
   // button, closes the list and the notice.
   const suggestShown = (parts) => !parts.list.hidden || suggestNotice(parts)?.hidden === false;

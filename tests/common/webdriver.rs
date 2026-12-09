@@ -31,6 +31,8 @@ const DRIVER_START: Duration = Duration::from_secs(30);
 pub const ENTER: &str = "\u{e007}";
 /// The Space key, for [`Session::press`].
 pub const SPACE: &str = " ";
+/// The down arrow key, for [`Session::press`].
+pub const ARROW_DOWN: &str = "\u{e015}";
 
 /// A browser the tests drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -392,18 +394,34 @@ impl Session {
         let started = Instant::now();
         loop {
             let value = self.run(script, &[]).await?;
-            let truthy = match &value {
-                Value::Null => false,
-                Value::Bool(b) => *b,
-                Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
-                Value::String(s) => !s.is_empty(),
-                Value::Array(_) | Value::Object(_) => true,
-            };
-            if truthy {
+            if truthy(&value) {
                 return Ok(value);
             }
             if started.elapsed() > limit {
                 return Err(format!("waited {limit:?} for {what}").into());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// As [`Session::wait_for`], while the window may be moving to another
+    /// page: a script that fails (the old page going, the new one not yet
+    /// there) is run again, and the last failure is named after `limit`.
+    pub async fn wait_across_pages(
+        &self,
+        what: &str,
+        script: &str,
+        limit: Duration,
+    ) -> TestResult<Value> {
+        let started = Instant::now();
+        loop {
+            let last = match self.run(script, &[]).await {
+                Ok(value) if truthy(&value) => return Ok(value),
+                Ok(value) => format!("it returned {value}"),
+                Err(e) => e.to_string(),
+            };
+            if started.elapsed() > limit {
+                return Err(format!("waited {limit:?} for {what}; {last}").into());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -471,6 +489,17 @@ impl Session {
         }
         std::fs::write(path, png)?;
         Ok(())
+    }
+}
+
+/// Whether a script's result counts as true, as JavaScript would have it.
+fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
     }
 }
 

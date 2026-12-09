@@ -69,6 +69,20 @@
       }
     };
     const reset = (group) => setLit(group, defaults(group));
+    // A group with a default subset never shows nothing: unlighting its
+    // last value, by its checkbox or a picker chip's ×, returns it to the
+    // default, and says so (JD-120).
+    const backToDefault = (group) => {
+      if (!group || !defaults(group).length || lit(group).length > 0) {
+        return;
+      }
+      reset(group);
+      const note = `${group.dataset.filterLabel || "Filter"}: back to ${group.dataset.filterDefaultLabel || "the defaults"}`;
+      // Said now, and kept for a page that announces its own update next,
+      // so it can say both.
+      form.dataset.filterNote = note;
+      announce(note);
+    };
     const switches = () => [...form.querySelectorAll('input[role="switch"]')];
     const texts = () => [...form.querySelectorAll("input[data-filter-chip]")];
     const changed = () => {
@@ -313,6 +327,7 @@
           chip("", name, `Remove ${name}`, (button) => {
             const index = [...chips.querySelectorAll("button")].indexOf(button);
             input.checked = false;
+            backToDefault(group);
             changed();
             refocus(chips, index, opener);
           }),
@@ -571,21 +586,12 @@
       )?.focus();
     });
 
-    // A group with a default subset never shows nothing: unlighting its
-    // last value returns it to the default, and says so.
+    // A checkbox unlit by hand: see backToDefault.
     form.addEventListener(
       "change",
       (event) => {
         const input = event.target instanceof HTMLInputElement ? event.target : null;
-        const group = input?.closest("[data-filter-group]");
-        if (group && defaults(group).length && lit(group).length === 0) {
-          reset(group);
-          const note = `${group.dataset.filterLabel || "Filter"}: back to ${group.dataset.filterDefaultLabel || "the defaults"}`;
-          // Said now, and kept for a page that announces its own update
-          // next, so it can say both.
-          form.dataset.filterNote = note;
-          announce(note);
-        }
+        backToDefault(input?.closest("[data-filter-group]"));
         refresh();
       },
       true,
