@@ -139,7 +139,9 @@ jobs:
           rustup toolchain install
           rustup target add "$TARGET"
 
-      - name: Install musl-gcc (SQLite and ring compile C)
+      # aws-lc-sys (rustls's aws-lc-rs provider) builds with the C compiler
+      # alone, from its ready-made bindings: no CMake, bindgen or Go.
+      - name: Install musl-gcc (SQLite and aws-lc-sys compile C)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Acquire::Retries=3 update

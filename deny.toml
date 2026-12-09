@@ -23,8 +23,9 @@ allow = [
     # Approved 2026-11-04 (docs/plan.md section 13, option A): needed by
     # matchit (via axum) and encoding_rs (via serde-saphyr).
     "BSD-3-Clause",
-    # Approved 2026-11-08 (JD-8 D-02): rustls with ring for the client's
-    # HTTPS (ring, rustls-webpki, untrusted).
+    # Approved 2026-11-08 (JD-8 D-02) for rustls with ring; since JD-122
+    # D-04, rustls with aws-lc-rs for the client's HTTPS (aws-lc-rs,
+    # aws-lc-sys, rustls-webpki, untrusted).
     "ISC",
     "MIT",
     "Unicode-3.0",

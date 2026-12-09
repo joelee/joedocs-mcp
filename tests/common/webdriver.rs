@@ -131,9 +131,8 @@ fn port_in(line: &str) -> Option<u16> {
 /// followed, and a time limit on every request.
 pub fn http() -> TestResult<reqwest::Client> {
     // reqwest is built with rustls but no crypto provider (the binary
-    // installs ring the same way, in src/client.rs).
-    #[expect(deprecated, reason = "the ring provider, as in src/client.rs")]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // installs aws-lc-rs the same way, in src/client.rs).
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     Ok(reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
