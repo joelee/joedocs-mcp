@@ -24,6 +24,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 /// itself as the MCP client `name` (the `client` of each revision).
 pub async fn connect(url: &str, token: &str, name: &str) -> Result<Client> {
     // reqwest is built with rustls but no crypto provider, as in the tests.
+    #[expect(deprecated, reason = "the ring provider, as in src/client.rs")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let transport = StreamableHttpClientTransport::from_config(
         StreamableHttpClientTransportConfig::with_uri(url.to_owned()).auth_header(token.to_owned()),

@@ -45,6 +45,7 @@ async fn main() -> Result<()> {
     let url = std::env::var("SCRATCH_MCP_URL").map_err(|_| "SCRATCH_MCP_URL is not set")?;
     let token = std::env::var("SCRATCH_TOKEN").map_err(|_| "SCRATCH_TOKEN is not set")?;
     // reqwest is built with rustls but no crypto provider, as in the tests.
+    #[expect(deprecated, reason = "the ring provider, as in src/client.rs")]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let transport = StreamableHttpClientTransport::from_config(
         StreamableHttpClientTransportConfig::with_uri(url).auth_header(token),
