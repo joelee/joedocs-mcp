@@ -896,6 +896,11 @@ fn http_client(
 ) -> Result<(reqwest::Client, tokio::runtime::Runtime), Error> {
     // ring for every rustls connection in this process; a second install
     // (by another remote in the same process) keeps the first.
+    #[expect(
+        deprecated,
+        reason = "rustls 0.23.48 deprecates the ring provider for lacking post-quantum \
+                  key exchange; JoeDocs keeps ring until a move to aws-lc-rs is decided"
+    )]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let http = reqwest::Client::builder()
         .user_agent(concat!("joedocs-cli/", env!("CARGO_PKG_VERSION")))
