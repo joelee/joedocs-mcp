@@ -200,10 +200,20 @@ impl Query {
         self.wanted().flat_map(|t| words(&t.text)).collect()
     }
 
-    /// The excluded words, in lower case: never offered as close matches.
+    /// The words never offered as close matches, in lower case: those of
+    /// one-word exclusions that are neither quoted nor `body:` (`-release`,
+    /// `-title:release`), which rule out every title the word could match.
+    /// A `body:` or phrase exclusion leaves its words to the close matches;
+    /// the exclusion itself still removes what matches it.
     #[must_use]
     pub fn excluded_words(&self) -> Vec<String> {
-        self.excluded.iter().flat_map(|t| words(&t.text)).collect()
+        self.excluded
+            .iter()
+            .filter(|t| !t.quoted && t.column != Some(Column::Body))
+            .map(|t| words(&t.text))
+            .filter(|w| w.len() == 1)
+            .flatten()
+            .collect()
     }
 
     /// The title steps' `MATCH` expression, and whether `close` changed it.
@@ -620,6 +630,20 @@ mod tests {
             "never an excluded word"
         );
         assert_eq!(query.excluded_words(), ["redis"]);
+    }
+
+    #[test]
+    fn only_one_word_exclusions_outside_the_text_hold_back_close_words() {
+        let excluded = |input: &str| Query::parse(input).unwrap().unwrap().excluded_words();
+        assert_eq!(excluded("relase -release"), ["release"]);
+        assert_eq!(excluded("relase -title:release"), ["release"]);
+        assert_eq!(excluded("relase -body:release"), Vec::<String>::new());
+        assert_eq!(
+            excluded(r#"relase -"release candidate""#),
+            Vec::<String>::new()
+        );
+        assert_eq!(excluded(r#"relase -"release""#), Vec::<String>::new());
+        assert_eq!(excluded("relase -items/aur"), Vec::<String>::new());
     }
 
     #[test]

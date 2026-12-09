@@ -134,6 +134,31 @@ fn short_and_excluded_words_are_never_corrected() {
 }
 
 #[test]
+fn a_column_or_phrase_exclusion_keeps_its_word_as_a_close_match() {
+    let mut fx = fixture();
+    let checklist = add(&mut fx, "Release checklist", "Steps to follow", json!({}));
+    add(
+        &mut fx,
+        "Release notes",
+        "What the release candidate changed",
+        json!({}),
+    );
+    let close = (checklist, None, true);
+    // -body:release rules out text holding "release", not the title word:
+    // the checklist is a close match, and the notes (whose text holds it)
+    // are excluded as on the Search page.
+    assert_eq!(
+        titles(&suggest(&fx, "relase -body:release")),
+        std::slice::from_ref(&close)
+    );
+    // A phrase excludes only the phrase.
+    assert_eq!(
+        titles(&suggest(&fx, r#"relase -"release candidate""#)),
+        [close]
+    );
+}
+
+#[test]
 fn full_words_search_the_text_below_three_title_documents() {
     let mut fx = fixture();
     let titled = add(
