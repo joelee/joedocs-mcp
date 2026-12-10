@@ -13,7 +13,7 @@ use joedocs::auth::CountingRandom;
 use joedocs::clock::FixedClock;
 use joedocs::history::GitCli;
 use joedocs::mcp::{ServerOptions, Shared, serve};
-use joedocs::store::{Actor, NewDocument, Paths, Settings, Store};
+use joedocs::store::{Actor, KeyScope, NewDocument, Paths, Settings, Store};
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -51,6 +51,11 @@ fn store(root: &Path) -> Result<Store, joedocs::store::Error> {
 /// a `laptop` key with `joedocs:write` and a `viewer` key with
 /// `joedocs:read`.
 async fn start() -> TestResult<Server> {
+    start_with(|_| Ok(())).await
+}
+
+/// [`start`], with `setup` run on the store before the server starts.
+async fn start_with(setup: impl FnOnce(&mut Store) -> TestResult<()>) -> TestResult<Server> {
     let dir = TempDir::new()?;
     let root = dir.path().to_owned();
     let mut store = store(&root)?;
@@ -67,6 +72,7 @@ async fn start() -> TestResult<Server> {
     )?;
     let writer = store.create_key("laptop", &["joedocs:write".parse()?], &CountingRandom(0))?;
     let reader = store.create_key("viewer", &["joedocs:read".parse()?], &CountingRandom(100))?;
+    setup(&mut store)?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -140,6 +146,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_project",
             "list_document_files",
             "list_documents",
+            "list_front_matter_keys",
             "list_projects",
             "move_document",
             "new_document",
@@ -166,6 +173,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_project",
             "list_document_files",
             "list_documents",
+            "list_front_matter_keys",
             "list_projects",
             "search_documents",
         ]
@@ -2146,4 +2154,143 @@ async fn front_matter_keys_off_the_list_are_refused_with_details() {
     .unwrap();
     assert!(made.get("warnings").is_none(), "{made}");
     writer.cancel().await.unwrap();
+}
+
+/// The key named `name` in a `list_front_matter_keys` result.
+fn listed_key<'a>(listed: &'a Value, name: &str) -> &'a Value {
+    listed["keys"]
+        .as_array()
+        .and_then(|keys| keys.iter().find(|k| k["name"] == name))
+        .unwrap_or(&Value::Null)
+}
+
+/// JD-124 REQ-06: the merged list for a project, type and file, each key
+/// with its layer, the keys the server keeps for itself, the mode and the
+/// `x_` rule.
+#[tokio::test]
+async fn list_front_matter_keys_shows_the_merged_list_with_layers() {
+    let server = start_with(|store| {
+        let admin = Actor::new("admin", "test");
+        let server_file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+        store.write_key_file(&admin, KeyScope::Server, server_file, 0, None)?;
+        let project_file = "version = 1\n[types.plans.keys.sprint]\ndescription = \"The sprint\"\nvalue = \"number\"\n[keys.team]\nrequired = true\n";
+        store.write_key_file(&admin, KeyScope::Project("joedocs"), project_file, 0, None)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let reader = server.client(&server.reader).await.unwrap();
+
+    let listed = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "plans"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed["mode"], "reject", "{listed}");
+    assert_eq!(listed["custom_prefix"], "x_");
+    assert!(
+        listed["custom_rule"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("x_")
+    );
+    let steps = listed_key(&listed, "steps_count");
+    assert_eq!(steps["layer"], "built-in", "{listed}");
+    assert_eq!(steps["value"], "number");
+    let plans = listed_key(&listed, "related_plans");
+    assert_eq!(
+        plans["aliases"],
+        json!(["related_plan", "resolved_by_plan"])
+    );
+    let team = listed_key(&listed, "team");
+    assert_eq!(team["layer"], "project", "{listed}");
+    assert_eq!(team["required"], true);
+    assert_eq!(team["description"], "The owning team");
+    assert_eq!(listed_key(&listed, "sprint")["layer"], "project");
+    for reserved in ["id", "revision", "updated_by_key"] {
+        assert!(
+            listed["reserved"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(reserved)),
+            "{listed}"
+        );
+    }
+    assert_eq!(listed["validated"], json!(["status", "tags", "aliases"]));
+    assert!(
+        listed["patterns"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("builder/*"))
+    );
+
+    // A sub-file: the first matching pattern, and the file's own keys.
+    let log = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "plans", "file": "builder/log"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(log["file"], "builder/log");
+    assert_eq!(log["pattern"], "builder/*", "{log}");
+    assert_eq!(listed_key(&log, "role")["layer"], "built-in");
+    assert_eq!(listed_key(&log, "steps_count"), &Value::Null);
+    assert_eq!(log["validated"], json!(["tags", "aliases"]));
+    assert!(
+        log["reserved"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("document"))
+    );
+    reader.cancel().await.unwrap();
+}
+
+/// The server layer alone where the project has no key file; refusals.
+#[tokio::test]
+async fn list_front_matter_keys_needs_read_and_a_known_type() {
+    let server = start().await.unwrap();
+    let reader = server.client(&server.reader).await.unwrap();
+    let listed = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "issues"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed_key(&listed, "severity")["required"],
+        true,
+        "{listed}"
+    );
+    assert!(listed.get("pattern").is_none(), "{listed}");
+    let hidden = error(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "secret", "type": "plans"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hidden["code"], "not_found", "{hidden}");
+    let unknown = error(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "recipes"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unknown["code"], "invalid_argument", "{unknown}");
+    assert_eq!(unknown["field"], "type");
+    let unmatched = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "plans", "file": "elsewhere/x"}),
+    )
+    .await
+    .unwrap();
+    assert!(unmatched.get("pattern").is_none(), "{unmatched}");
+    assert_eq!(listed_key(&unmatched, "related")["layer"], "built-in");
+    reader.cancel().await.unwrap();
 }

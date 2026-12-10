@@ -53,7 +53,8 @@ file exists). list_projects shows each project's revision, 0 when it has neither
 since the revision you last read. restore_document_version brings back an earlier revision as \
 a new one.
 - Front matter: id, title, project, type, revision, created*, updated*, client are set by the \
-server; status, tags and aliases are validated; other keys are yours. Values are strings, \
+server; status, tags and aliases are validated. Other keys must be on the key list \
+(list_front_matter_keys shows it for a type) or start with x_ (your own keys). Values are strings, \
 numbers, booleans or lists of those. In the strings you write, ${api_key_name}, ${client} and \
 ${now} are filled by the server (the key's name, the client and the write's time); write $${ \
 for a literal ${. Any other ${ is refused.
@@ -394,6 +395,21 @@ pub struct GetProjectParams {
     pub version: Option<u64>,
 }
 
+/// Arguments of `list_front_matter_keys`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListKeysParams {
+    /// Project name, from `list_projects`.
+    pub project: String,
+    /// Document type, e.g. plans.
+    #[serde(rename = "type")]
+    pub doc_type: String,
+    /// A sub-file of a multi-file document, e.g. builder/log; omit for the
+    /// main file.
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
 /// Arguments of `update_project`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -640,6 +656,60 @@ pub struct ProjectOut {
     /// The revision of the project's own files (AGENTS.md, ABOUT.md), 0
     /// before either exists; read them with `get_project`.
     pub revision: u64,
+}
+
+/// One key of `list_front_matter_keys`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct KeyOut {
+    /// The key's name.
+    pub name: String,
+    /// What it means.
+    pub description: String,
+    /// Whether a new document (or matching file) must have it; it cannot
+    /// be removed.
+    pub required: bool,
+    /// The kind of value: string, number, boolean, list, id or ids.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The only values allowed; absent for any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<serde_json::Value>,
+    /// Old names, refused with this key's name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// Where its settings came from: built-in, server or project.
+    pub layer: String,
+}
+
+/// Result of `list_front_matter_keys`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct KeyListOut {
+    /// Project name.
+    pub project: String,
+    /// Document type.
+    #[serde(rename = "type")]
+    pub doc_type: String,
+    /// The sub-file asked about; absent for the main file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The sub-file pattern whose keys apply; absent for the main file or
+    /// a file no pattern matches (the keys for every file still apply).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// The type's sub-file patterns, in the order they are tried.
+    pub patterns: Vec<String>,
+    /// The keys you may write.
+    pub keys: Vec<KeyOut>,
+    /// Keys the server writes itself; you cannot set them.
+    pub reserved: Vec<String>,
+    /// Keys the server checks against its own rules (status, tags, aliases).
+    pub validated: Vec<String>,
+    /// What the server does with a key off the list: reject, warn or off.
+    pub mode: String,
+    /// The prefix of your own keys, which are always allowed.
+    pub custom_prefix: String,
+    /// The rule for keys off the list, in words.
+    pub custom_rule: String,
 }
 
 /// Result of `get_project`.
@@ -1076,6 +1146,72 @@ fn identify(ctx: &RequestContext<RoleServer>) -> Result<(Caller, Actor), ToolErr
     Ok((caller, actor))
 }
 
+/// The `list_front_matter_keys` result for `params`, whose project the
+/// caller may read.
+fn key_list_out(store: &Store, params: ListKeysParams) -> Result<KeyListOut, ToolError> {
+    use crate::config::FrontMatterKeys;
+    use crate::document::front_matter::{FILE_SERVER_OWNED, SERVER_OWNED, VALIDATED};
+    use crate::document::keys::CUSTOM_PREFIX;
+    if !store.projects()?.iter().any(|p| p.name == params.project) {
+        return Err(store::Error::ProjectNotFound(params.project).into());
+    }
+    let settings = store.settings();
+    if !settings.types.contains(&params.doc_type) {
+        return Err(store::Error::invalid("type", "is not a document type of this server").into());
+    }
+    let list = store.key_list(Some(&params.project))?;
+    let file = params
+        .file
+        .as_deref()
+        .map(str::trim)
+        .filter(|f| !f.is_empty());
+    let rules = list.rules_for(&params.doc_type, file);
+    let keys = rules
+        .keys
+        .into_iter()
+        .map(|(name, rule)| KeyOut {
+            name,
+            description: rule.description,
+            required: rule.required,
+            value: rule.value.map(|v| v.name().to_owned()),
+            values: rule.values,
+            aliases: rule.aliases,
+            layer: rule.layer.name().to_owned(),
+        })
+        .collect();
+    let (reserved, validated): (Vec<&str>, Vec<&str>) = if file.is_some() {
+        let mut reserved = FILE_SERVER_OWNED.to_vec();
+        reserved.extend(crate::document::front_matter::KEY_IDS);
+        (reserved, vec!["tags", "aliases"])
+    } else {
+        (SERVER_OWNED.to_vec(), VALIDATED.to_vec())
+    };
+    let mode = match settings.front_matter_keys {
+        FrontMatterKeys::Reject => "reject",
+        FrontMatterKeys::Warn => "warn",
+        FrontMatterKeys::Off => "off",
+    };
+    Ok(KeyListOut {
+        pattern: file.and_then(|f| list.pattern_for(&params.doc_type, f).map(str::to_owned)),
+        patterns: list
+            .patterns(&params.doc_type)
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+        file: file.map(str::to_owned),
+        project: params.project,
+        doc_type: params.doc_type,
+        keys,
+        reserved: reserved.into_iter().map(str::to_owned).collect(),
+        validated: validated.into_iter().map(str::to_owned).collect(),
+        mode: mode.to_owned(),
+        custom_prefix: CUSTOM_PREFIX.to_owned(),
+        custom_rule: format!(
+            "A key not listed here is refused unless it starts with \"{CUSTOM_PREFIX}\" (your own keys); an old name is refused with the key to use."
+        ),
+    })
+}
+
 fn require_project(caller: &Caller, project: &str, needed: Permission) -> Result<(), ToolError> {
     match caller.permission(project) {
         Some(permission) if permission.allows(needed) => Ok(()),
@@ -1267,6 +1403,22 @@ impl JoeDocsServer {
                 agents_md: files.agents,
                 about_md: files.about,
             })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List the front matter keys you may write on a document type in a project (or on one of its files, with file): each key's meaning, kind of value, allowed values, old names and the layer it comes from (built-in, server or project), the keys JoeDocs keeps for itself, and the rule for your own keys, which start with x_. A key off the list is refused unless the server is set to warn.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_front_matter_keys(
+        &self,
+        Parameters(params): Parameters<ListKeysParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<KeyListOut>, CallToolResult> {
+        self.read(&ctx, move |store, caller| {
+            require_project(caller, &params.project, Permission::Read)?;
+            key_list_out(store, params)
         })
         .await
     }

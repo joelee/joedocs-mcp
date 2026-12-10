@@ -562,6 +562,18 @@ impl KeyList {
         Self::rules_from(&self.common, scoped)
     }
 
+    /// The first sub-file pattern of `doc_type` that `file` matches, the
+    /// one whose keys [`KeyList::rules_for`] uses.
+    #[must_use]
+    pub fn pattern_for(&self, doc_type: &str, file: &str) -> Option<&str> {
+        self.types.get(doc_type).and_then(|t| {
+            t.files
+                .keys()
+                .find(|pattern| pattern_matches(pattern, file))
+                .map(String::as_str)
+        })
+    }
+
     /// The document types the list names.
     #[must_use]
     pub fn types(&self) -> Vec<&str> {
@@ -743,6 +755,16 @@ mod tests {
     use serde_json::json;
 
     const NONE: Vec<KeyProblem> = Vec::new();
+
+    #[test]
+    fn the_pattern_a_file_uses_is_the_first_it_matches() {
+        let list = KeyList::built_in().unwrap();
+        assert_eq!(list.pattern_for("plans", "builder/log"), Some("builder/*"));
+        assert_eq!(list.pattern_for("research", "sources/a"), Some("sources/*"));
+        assert_eq!(list.pattern_for("research", "other"), Some("*"));
+        assert_eq!(list.pattern_for("plans", "elsewhere/x"), None);
+        assert_eq!(list.pattern_for("recipes", "x"), None);
+    }
 
     fn file(text: &str) -> KeyFile {
         KeyFile::parse(text).unwrap()
