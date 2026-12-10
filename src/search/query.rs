@@ -328,12 +328,26 @@ fn words(text: &str) -> Vec<String> {
 
 /// The finished words of `text`, a term still being typed: all of it up to
 /// the end of its second-to-last word (`rate-limit` in `rate-limit/ret`).
-/// `None` when it has only the word being typed.
+/// `None` when it has only the word being typed, and for a document ID
+/// being typed (`JD-1`, in any case), whose key is no word to search the
+/// text for (JD-122 DEV-03).
 fn finished(text: &str) -> Option<&str> {
+    if is_id_start(text) {
+        return None;
+    }
     let done = text
         .trim_end_matches(char::is_alphanumeric)
         .trim_end_matches(|c: char| !c.is_alphanumeric());
     (!done.is_empty()).then_some(done)
+}
+
+/// Whether `text` is a document ID or the start of one: a project key,
+/// in any case, a dash, and digits or none.
+fn is_id_start(text: &str) -> bool {
+    text.split_once('-').is_some_and(|(key, n)| {
+        crate::document::is_project_key(&key.to_ascii_uppercase())
+            && n.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// `parts` joined by `OR`, in parentheses when there are several.
@@ -702,6 +716,21 @@ mod tests {
         // The title step still searches the term as written.
         assert_eq!(titles("cache,r").unwrap(), r#""cache,r"*"#);
         assert_eq!(titles("items/aur").unwrap(), r#""items/aur"*"#);
+    }
+
+    #[test]
+    fn a_document_id_being_typed_has_no_finished_word() {
+        // JD-122 DEV-03: the key of an ID being typed is not a word to
+        // search the text for, in any case. (`JD-` ends in punctuation, so
+        // it is a finished term, searched as written as before JD-117.)
+        for typed in ["JD-1", "JD-12", "jd-1", "NS8-4"] {
+            assert_eq!(text(typed, false), None, "{typed}");
+        }
+        // Finished terms before it still count; so do other dashed words.
+        assert_eq!(text("cache JD-1", false).unwrap(), r#"body : "cache""#);
+        assert_eq!(text("rate-l", false).unwrap(), r#"body : "rate""#);
+        // Forced, the ID is a prefix as before.
+        assert_eq!(text("JD-1", true).unwrap(), r#"body : "JD-1"*"#);
     }
 
     #[test]

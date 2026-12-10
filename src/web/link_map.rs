@@ -15,7 +15,9 @@ use crate::store::{
 
 /// Most nodes of one type on one side before "+N more" (JD-122 D-09).
 pub(crate) const GROUP_CAP: usize = 5;
-/// Most nodes drawn in the whole map (D-09).
+/// Most documents the map names, drawn or listed in a "+N more" pop-up
+/// (D-09, as changed at CHECKPOINT 1: the pop-up lists a group's other
+/// documents, so the cap of 30 for a group drawn in full is gone).
 pub(crate) const MAP_CAP: usize = 150;
 /// The longest title a node shows, in characters, before it is cut.
 const TITLE_CHARS: usize = 26;
@@ -119,6 +121,10 @@ pub(crate) struct Group {
     pub(crate) nodes: Vec<MapNode>,
     /// How many more there are.
     pub(crate) more: usize,
+    /// The ones of them its pop-up lists, in order.
+    pub(crate) entries: Vec<Entry>,
+    /// The ones it leaves out, once the map names [`MAP_CAP`] documents.
+    pub(crate) unlisted: usize,
 }
 
 impl Group {
@@ -128,6 +134,51 @@ impl Group {
             .as_deref()
             .unwrap_or("outside your project set")
     }
+
+    /// The element ID of its "+N more" pop-up: one per side and type, so
+    /// the same group has the same pop-up after a live update.
+    pub(crate) fn pop_key(&self) -> String {
+        format!(
+            "lm-pop-{}-{}",
+            side_name(self.side),
+            self.doc_type.as_deref().unwrap_or("outside")
+        )
+    }
+
+    /// The name of its "+N more" button and the title of its pop-up.
+    pub(crate) fn pop_label(&self) -> String {
+        let way = match self.side {
+            Side::Incoming => "linking here",
+            Side::Outgoing => "linked from here",
+        };
+        format!("{}: {} more {way}", self.heading(), self.more)
+    }
+}
+
+/// `in` or `out`, for markup.
+fn side_name(side: Side) -> &'static str {
+    match side {
+        Side::Incoming => "in",
+        Side::Outgoing => "out",
+    }
+}
+
+/// A document a "+N more" pop-up lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Entry {
+    pub(crate) id: String,
+    /// Its title, or `None` outside the project set.
+    pub(crate) title: Option<String>,
+    pub(crate) status: Option<String>,
+}
+
+/// A group's "+N more" pop-up: the documents of the group not drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Pop {
+    pub(crate) key: String,
+    pub(crate) label: String,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) unlisted: usize,
 }
 
 /// The map of one document page.
@@ -142,6 +193,8 @@ pub(crate) struct LinkMap {
     pub(crate) narrow: Drawing,
     /// One card per node drawn.
     pub(crate) cards: Vec<Card>,
+    /// One pop-up per group with "+N more".
+    pub(crate) pops: Vec<Pop>,
 }
 
 impl LinkMap {
@@ -158,6 +211,9 @@ pub(crate) struct Center {
     pub(crate) title: String,
     pub(crate) doc_type: String,
 }
+
+/// A linked document and what the viewer sees of it.
+type Member<'a> = (&'a Node, &'a Visibility);
 
 /// The map of the document `shown` for `view`: its links (with `text`, the
 /// links the renderer resolved in `file`), what the viewer sees of each,
@@ -183,11 +239,12 @@ pub(crate) fn build(
         }
     }
     let count = seen.len();
-    let mut groups: Vec<Group> = Vec::new();
-    let mut cards = Vec::new();
-    let mut drawn = 0;
+    // Each group's members: declared links before text mentions, so
+    // mentions are the first to go under "+N more" (D-09); the graph's ID
+    // order within each.
+    let mut members: Vec<(Side, Option<String>, Vec<Member<'_>>)> = Vec::new();
     for side in [Side::Incoming, Side::Outgoing] {
-        let mut by_type: HashMap<Option<String>, Vec<(&Node, &Visibility)>> = HashMap::new();
+        let mut by_type: HashMap<Option<String>, Vec<Member<'_>>> = HashMap::new();
         for (node, vis) in seen.iter().filter(|(n, _)| n.side == side) {
             let key = match vis {
                 Visibility::Full(info) => Some(info.doc_type.clone()),
@@ -198,27 +255,44 @@ pub(crate) fn build(
         let mut keys: Vec<Option<String>> = by_type.keys().cloned().collect();
         keys.sort_by_key(|k| type_rank(k.as_deref()));
         for key in keys {
-            let mut members = by_type.remove(&key).unwrap_or_default();
-            // Declared links before text mentions, so mentions are the
-            // first to go under "+N more" (D-09); the graph's ID order
-            // within each.
-            members.sort_by_key(|(n, _)| std::cmp::Reverse(n.style));
-            let room = GROUP_CAP.min(MAP_CAP.saturating_sub(drawn));
-            let mut nodes = Vec::new();
-            for (node, vis) in members.iter().take(room) {
-                let (map_node, card) = describe(store, node, vis, cards.len())?;
-                nodes.push(map_node);
-                cards.push(card);
-            }
-            drawn += nodes.len();
-            groups.push(Group {
-                side,
-                doc_type: key,
-                more: members.len() - nodes.len(),
-                nodes,
-            });
+            let mut group = by_type.remove(&key).unwrap_or_default();
+            group.sort_by_key(|(n, _)| std::cmp::Reverse(n.style));
+            members.push((side, key, group));
         }
     }
+    let sizes: Vec<usize> = members.iter().map(|(_, _, m)| m.len()).collect();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut cards = Vec::new();
+    for ((side, doc_type, group), (drawn, listed)) in members.into_iter().zip(allot(&sizes)) {
+        let mut nodes = Vec::new();
+        for (node, vis) in &group[..drawn] {
+            let (map_node, card) = describe(store, node, vis, cards.len())?;
+            nodes.push(map_node);
+            cards.push(card);
+        }
+        let entries = group[drawn..drawn + listed]
+            .iter()
+            .map(|(node, vis)| entry(node, vis))
+            .collect();
+        groups.push(Group {
+            side,
+            doc_type,
+            more: group.len() - drawn,
+            unlisted: group.len() - drawn - listed,
+            entries,
+            nodes,
+        });
+    }
+    let pops = groups
+        .iter()
+        .filter(|g| g.more > 0)
+        .map(|g| Pop {
+            key: g.pop_key(),
+            label: g.pop_label(),
+            entries: g.entries.clone(),
+            unlisted: g.unlisted,
+        })
+        .collect();
     let center = Center {
         id: shown.id.clone(),
         title: cut(&shown.title),
@@ -230,7 +304,49 @@ pub(crate) fn build(
         narrow: narrow(&groups, &center),
         center,
         cards,
+        pops,
     })
+}
+
+/// How many of each group's members, of `sizes`, are drawn and how many
+/// listed in its pop-up: up to [`GROUP_CAP`] drawn in every group first,
+/// then the rest listed in order while the map names fewer than
+/// [`MAP_CAP`].
+fn allot(sizes: &[usize]) -> Vec<(usize, usize)> {
+    let mut named = 0;
+    let drawn: Vec<usize> = sizes
+        .iter()
+        .map(|size| {
+            let n = (*size).min(GROUP_CAP).min(MAP_CAP.saturating_sub(named));
+            named += n;
+            n
+        })
+        .collect();
+    sizes
+        .iter()
+        .zip(drawn)
+        .map(|(size, drawn)| {
+            let listed = (size - drawn).min(MAP_CAP.saturating_sub(named));
+            named += listed;
+            (drawn, listed)
+        })
+        .collect()
+}
+
+/// The pop-up entry of `node`.
+fn entry(node: &Node, vis: &Visibility) -> Entry {
+    match vis {
+        Visibility::Full(info) => Entry {
+            id: info.id.clone(),
+            title: Some(info.title.clone()),
+            status: Some(info.status.clone()),
+        },
+        _ => Entry {
+            id: node.id.clone(),
+            title: None,
+            status: None,
+        },
+    }
 }
 
 fn type_rank(doc_type: Option<&str>) -> (usize, String) {
@@ -399,6 +515,10 @@ impl Placed {
         }
         classes
     }
+    /// `in` or `out`: the side the node sits on.
+    pub(crate) fn side(&self) -> &'static str {
+        side_name(self.node.side)
+    }
     pub(crate) fn text_x(&self) -> i32 {
         self.x + 14
     }
@@ -432,7 +552,15 @@ pub(crate) struct More {
     pub(crate) w: i32,
     pub(crate) h: i32,
     pub(crate) count: usize,
-    pub(crate) heading: String,
+    /// Its pop-up's ID and name.
+    pub(crate) key: String,
+    pub(crate) label: String,
+}
+
+impl More {
+    pub(crate) fn text_y(&self) -> i32 {
+        self.y + self.h / 2 + 4
+    }
 }
 
 /// An arrow.
@@ -609,15 +737,18 @@ fn column(groups: &[&Group], x: i32, (w, h): (i32, i32), top: i32, drawing: &mut
             y += h + ROW - NODE_H;
         }
         if group.more > 0 {
+            // As tall as a node in the narrow drawing, a touch target.
+            let more_h = if h > NODE_H { h } else { MORE_H };
             drawing.mores.push(More {
                 x,
                 y,
                 w,
-                h: MORE_H,
+                h: more_h,
                 count: group.more,
-                heading: group.heading().to_owned(),
+                key: group.pop_key(),
+                label: group.pop_label(),
             });
-            y += MORE_H + 8;
+            y += more_h + 8;
         }
         y += GROUP_GAP;
     }
@@ -785,5 +916,116 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn group(side: Side, doc_type: &str, drawn: usize, more: usize) -> Group {
+        let nodes = (0..drawn)
+            .map(|n| MapNode {
+                id: format!("JD-{n}"),
+                title: Some(format!("Document {n}")),
+                doc_type: Some(doc_type.to_owned()),
+                status: Some("draft".into()),
+                side,
+                arrow: Arrow::FromShown,
+                style: Style::Field,
+                label: String::new(),
+                card: format!("lm-card-{n}"),
+            })
+            .collect();
+        Group {
+            side,
+            doc_type: Some(doc_type.to_owned()),
+            nodes,
+            more,
+            entries: Vec::new(),
+            unlisted: 0,
+        }
+    }
+
+    fn middle() -> Center {
+        Center {
+            id: "JD-9".into(),
+            title: "This one".into(),
+            doc_type: "issues".into(),
+        }
+    }
+
+    #[test]
+    fn the_documents_own_box_is_in_the_middle_of_both_drawings() {
+        // JD-122 CHECKPOINT 1: with no links, one side only (one node or
+        // several), or both sides, wide and narrow.
+        let cases: Vec<(&str, Vec<Group>)> = vec![
+            ("no links", vec![]),
+            ("one outgoing", vec![group(Side::Outgoing, "plans", 1, 0)]),
+            ("one incoming", vec![group(Side::Incoming, "plans", 1, 0)]),
+            (
+                "outgoing only",
+                vec![
+                    group(Side::Outgoing, "plans", 5, 3),
+                    group(Side::Outgoing, "notes", 2, 0),
+                ],
+            ),
+            (
+                "both, uneven",
+                vec![
+                    group(Side::Incoming, "reviews", 1, 0),
+                    group(Side::Outgoing, "plans", 5, 7),
+                    group(Side::Outgoing, "issues", 4, 0),
+                ],
+            ),
+        ];
+        for (name, groups) in &cases {
+            for drawing in [wide(groups, &middle()), narrow(groups, &middle())] {
+                let center = &drawing.center;
+                assert_eq!(
+                    2 * center.x + center.w,
+                    drawing.width,
+                    "{name}, {}: across",
+                    drawing.name
+                );
+                if drawing.name == "w" {
+                    assert!(
+                        (2 * center.y + center.h - drawing.height).abs() <= 1,
+                        "{name}: down"
+                    );
+                }
+                for placed in &drawing.nodes {
+                    assert!(
+                        placed.x >= 0 && placed.x + placed.w <= drawing.width,
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn nodes_are_drawn_first_and_the_rest_listed_up_to_the_map_cap() {
+        // Five drawn per group; every hidden one listed in its group's
+        // pop-up while the map names fewer than 150 (D-09, as changed at
+        // CHECKPOINT 1: no cap of 30 per group).
+        assert_eq!(allot(&[3, 8, 40]), vec![(3, 0), (5, 3), (5, 35)]);
+        // Drawn nodes come first in every group, then the lists in order.
+        let big = allot(&[200, 30]);
+        assert_eq!(big, vec![(5, 140), (5, 0)]);
+        let named: usize = big.iter().map(|(d, l)| d + l).sum();
+        assert_eq!(named, MAP_CAP);
+        assert_eq!(allot(&[]), Vec::<(usize, usize)>::new());
+    }
+
+    #[test]
+    fn a_pop_up_is_named_for_its_group_and_side() {
+        let mut incoming = group(Side::Incoming, "plans", 5, 7);
+        assert_eq!(incoming.pop_key(), "lm-pop-in-plans");
+        assert_eq!(incoming.pop_label(), "plans: 7 more linking here");
+        incoming.doc_type = None;
+        assert_eq!(incoming.pop_key(), "lm-pop-in-outside");
+        assert_eq!(
+            incoming.pop_label(),
+            "outside your project set: 7 more linking here"
+        );
+        let outgoing = group(Side::Outgoing, "notes", 5, 1);
+        assert_eq!(outgoing.pop_key(), "lm-pop-out-notes");
+        assert_eq!(outgoing.pop_label(), "notes: 1 more linked from here");
     }
 }

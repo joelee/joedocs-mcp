@@ -10862,12 +10862,21 @@ async fn start_with_sets(
     sets: &'static [SetSpec],
     active: Option<&'static str>,
 ) -> TestResult<(Server, String)> {
+    start_with_sets_on(fixture, sets, active).await
+}
+
+/// [`start_with_sets`] on the documents `documents` makes.
+async fn start_with_sets_on(
+    documents: fn(&mut Store) -> TestResult<()>,
+    sets: &'static [SetSpec],
+    active: Option<&'static str>,
+) -> TestResult<(Server, String)> {
     let initial = Arc::new(std::sync::Mutex::new(String::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(
         |_| {},
         move |store| {
-            fixture(store)?;
+            documents(store)?;
             let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
             let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
             let user = store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
@@ -13366,5 +13375,446 @@ async fn a_plans_page_holds_the_link_map_with_a_node_per_linked_document() -> Te
         .await?;
     assert_eq!(old.status, 200, "{}", old.body);
     assert!(!old.body.contains("id=\"links\""), "{}", old.body);
+    server.stop().await
+}
+
+/// [`link_fixture`] and more around it: JD-2 links back to JD-1; JD-7, a
+/// hub, names the missing JD-99 and is named by an archived issue (JD-8),
+/// eight live issues (JD-9 to JD-16) and a note in another project
+/// (NT-1); JD-17, a multi-file note, names JD-1 in its main file and JD-3
+/// in its file `items/one`, whose text mentions JD-6.
+fn map_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile, Update};
+    link_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.add_project("notes", "NT", None)?;
+    let fields = |value: serde_json::Value| match value {
+        serde_json::Value::Object(map) => map.into_iter().collect(),
+        _ => joedocs::document::front_matter::Fields::new(),
+    };
+    let new =
+        |project: &str, doc_type: &str, title: &str, front_matter: serde_json::Value| NewDocument {
+            project: project.into(),
+            doc_type: Some(doc_type.into()),
+            title: title.into(),
+            content: "Body.\n".into(),
+            front_matter: fields(front_matter),
+            ..NewDocument::default()
+        };
+    store.update(
+        &actor,
+        Update {
+            id: "JD-2".into(),
+            content: "Body.\n".into(),
+            expected_revision: 1,
+            front_matter: fields(serde_json::json!({"related": ["JD-1"]})),
+            summary: None,
+        },
+    )?;
+    store.create(
+        &actor,
+        new(
+            "joedocs",
+            "plans",
+            "Hub plan",
+            serde_json::json!({"related": ["JD-99"]}),
+        ),
+    )?;
+    store.create(
+        &actor,
+        new(
+            "joedocs",
+            "issues",
+            "Old issue",
+            serde_json::json!({"related": ["JD-7"]}),
+        ),
+    )?;
+    store.archive(&actor, "JD-8", "old")?;
+    for n in 1..=8 {
+        store.create(
+            &actor,
+            new(
+                "joedocs",
+                "issues",
+                &format!("Hub issue {n}"),
+                serde_json::json!({"related": ["JD-7"]}),
+            ),
+        )?;
+    }
+    store.create(
+        &actor,
+        new(
+            "notes",
+            "notes",
+            "Private note",
+            serde_json::json!({"related": ["JD-7"]}),
+        ),
+    )?;
+    store.create(
+        &actor,
+        NewDocument {
+            multifile: true,
+            ..new(
+                "joedocs",
+                "notes",
+                "Delivery notes",
+                serde_json::json!({"related": ["JD-1"]}),
+            )
+        },
+    )?;
+    store.create_file(
+        &actor,
+        &NewFile {
+            document_id: "JD-17".into(),
+            file: "items/one".into(),
+            content: "Mentions JD-6.\n".into(),
+            front_matter: fields(serde_json::json!({"related": ["JD-3"]})),
+            expected_revision: None,
+            summary: None,
+        },
+    )?;
+    Ok(())
+}
+
+/// `text` with the entities askama writes for quotes turned back.
+fn unescaped(text: &str) -> String {
+    text.replace("&#x27;", "'")
+        .replace("&#39;", "'")
+        .replace("&quot;", "\"")
+        .replace("&#34;", "\"")
+        .replace("&amp;", "&")
+}
+
+/// The markup of one of the map's drawings (`w` or `n`).
+fn drawing<'a>(body: &'a str, name: &str) -> &'a str {
+    let open = format!("class=\"lm-drawing lm-{name}\"");
+    let start = body.find(&open).unwrap_or(body.len());
+    let end = body[start..]
+        .find("</svg>")
+        .map_or(body.len(), |e| start + e);
+    &body[start..end]
+}
+
+/// The node links of a drawing, in reading order.
+fn map_nodes(svg: &str) -> Vec<Tag> {
+    tags(svg)
+        .into_iter()
+        .filter(|t| t.name == "a" && t.get("class").is_some_and(|c| c.contains("lm-node")))
+        .collect()
+}
+
+fn node_id(tag: &Tag) -> &str {
+    tag.get("href")
+        .and_then(|h| h.strip_prefix("/admin/documents/"))
+        .unwrap_or("")
+}
+
+#[tokio::test]
+async fn ac09_incoming_links_sit_left_outgoing_right_one_node_per_document() -> TestResult<()> {
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    for name in ["w", "n"] {
+        let nodes = map_nodes(drawing(&view.body, name));
+        let sides: Vec<(&str, &str)> = nodes
+            .iter()
+            .map(|t| (node_id(t), t.get("data-side").unwrap_or("")))
+            .collect();
+        // Incoming first (the review and the multi-file note), then
+        // outgoing by type: the successor JD-5, JD-2 (both ways), the
+        // issue, the note it mentions.
+        assert_eq!(
+            sides,
+            vec![
+                ("JD-4", "in"),
+                ("JD-17", "in"),
+                ("JD-5", "out"),
+                ("JD-2", "out"),
+                ("JD-3", "out"),
+                ("JD-6", "out"),
+            ],
+            "{name}"
+        );
+    }
+    // One two-headed arrow: JD-2, linked both ways.
+    let wide = drawing(&view.body, "w");
+    let both = tags(wide)
+        .into_iter()
+        .filter(|t| {
+            t.name == "path" && t.get("marker-start").is_some() && t.get("marker-end").is_some()
+        })
+        .count();
+    assert_eq!(both, 1, "{wide}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn ac10_succession_is_bold_front_matter_plain_and_mentions_dashed() -> TestResult<()> {
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    let wide = drawing(&view.body, "w");
+    let edges: Vec<String> = tags(wide)
+        .into_iter()
+        .filter(|t| t.name == "path" && t.get("class").is_some_and(|c| c.starts_with("lm-edge")))
+        .map(|t| t.get("class").unwrap_or("").to_owned())
+        .collect();
+    // In the nodes' order: JD-4, JD-17, JD-5, JD-2, JD-3, JD-6.
+    assert_eq!(
+        edges,
+        vec![
+            "lm-edge lm-edge-field",
+            "lm-edge lm-edge-field",
+            "lm-edge lm-edge-succession",
+            "lm-edge lm-edge-field",
+            "lm-edge lm-edge-field",
+            "lm-edge lm-edge-text",
+        ]
+    );
+    // The arrows are hidden from assistive technology.
+    assert!(wide.contains("<g class=\"lm-edges\" aria-hidden=\"true\">"));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn ac11_a_group_past_five_shows_more_and_lists_the_rest_in_a_pop_up() -> TestResult<()> {
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-7", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let all = tags(&view.body);
+    // The trigger, in each drawing: a button that opens the pop-up.
+    let triggers: Vec<&Tag> = all
+        .iter()
+        .filter(|t| t.get("class") == Some("lm-more"))
+        .collect();
+    assert_eq!(triggers.len(), 2, "{}", view.body);
+    for trigger in &triggers {
+        assert_eq!(trigger.name, "a");
+        assert_eq!(trigger.get("role"), Some("button"));
+        assert_eq!(trigger.get("aria-haspopup"), Some("dialog"));
+        assert_eq!(trigger.get("aria-expanded"), Some("false"));
+        assert_eq!(trigger.get("aria-controls"), Some("lm-pop-in-issues"));
+        assert_eq!(
+            trigger.get("aria-label"),
+            Some("issues: 3 more linking here")
+        );
+    }
+    assert!(view.body.contains(">+3 more</text>"), "{}", view.body);
+    // The pop-up: hidden, named, a link per hidden issue with its ID and
+    // title.
+    let start = view
+        .body
+        .find("id=\"lm-pop-in-issues\"")
+        .ok_or("no pop-up")?;
+    let end = view.body[start..]
+        .find("</ul>")
+        .map_or(view.body.len(), |e| start + e);
+    let pop = &view.body[start..end];
+    let head = &all
+        .iter()
+        .find(|t| t.get("id") == Some("lm-pop-in-issues"))
+        .ok_or("no pop-up tag")?;
+    assert_eq!(head.get("role"), Some("dialog"));
+    assert!(head.get("hidden").is_some());
+    assert_eq!(head.get("aria-labelledby"), Some("lm-pop-in-issues-title"));
+    let listed: Vec<String> = tags(pop)
+        .into_iter()
+        .filter(|t| t.name == "a")
+        .map(|t| node_id(&t).to_owned())
+        .collect();
+    assert_eq!(listed.len(), 3, "{pop}");
+    // Each of the eight issues is named once: drawn, or listed.
+    let drawn: Vec<String> = map_nodes(drawing(&view.body, "w"))
+        .iter()
+        .map(|t| node_id(t).to_owned())
+        .filter(|id| id != "NT-1")
+        .collect();
+    assert_eq!(drawn.len(), 5);
+    let mut named: Vec<String> = drawn.iter().chain(&listed).cloned().collect();
+    named.sort();
+    let mut issues: Vec<String> = (9..=16).map(|n| format!("JD-{n}")).collect();
+    issues.sort();
+    assert_eq!(named, issues);
+    for id in &listed {
+        let n: u32 = id.trim_start_matches("JD-").parse()?;
+        assert!(pop.contains(&format!("Hub issue {}", n - 8)), "{id}: {pop}");
+    }
+    // No more address key: the pop-up replaces D-08's `links=`.
+    assert!(!view.body.contains("links="), "{}", view.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn ac12_a_document_outside_the_set_is_a_muted_id_only_node() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets_on(map_fixture, SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let view = server.get("/admin/documents/JD-7", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let nodes = map_nodes(drawing(&view.body, "w"));
+    let outside = nodes
+        .iter()
+        .find(|t| node_id(t) == "NT-1")
+        .ok_or("no NT-1 node")?;
+    assert!(outside.get("class").is_some_and(|c| c.contains("lm-muted")));
+    assert_eq!(
+        outside.get("aria-label").map(unescaped).as_deref(),
+        Some("NT-1, outside your project set. Names this document in related")
+    );
+    assert!(
+        !view.body.contains("Private note"),
+        "the title is never sent"
+    );
+    // Everyone else sees it in full.
+    let admin = server.login().await?;
+    let full = server.get("/admin/documents/JD-7", Some(&admin)).await?;
+    assert!(full.body.contains("Private note"), "{}", full.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn ac12_archived_and_missing_documents_are_left_out() -> TestResult<()> {
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-7", Some(&cookie)).await?;
+    // Eight live issues and the note; not JD-8 (archived) or JD-99.
+    assert!(
+        view.body
+            .contains("Linked documents <span class=\"lm-count\">9</span>")
+    );
+    for gone in ["JD-8", "JD-99"] {
+        assert!(
+            !view.body.contains(&format!("/admin/documents/{gone}\"")),
+            "{gone}"
+        );
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn ac12_a_files_page_shows_the_documents_links_and_its_own_text_links() -> TestResult<()> {
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    let ids = |body: &str| -> Vec<String> {
+        map_nodes(drawing(body, "w"))
+            .iter()
+            .map(|t| node_id(t).to_owned())
+            .collect()
+    };
+    let main = server.get("/admin/documents/JD-17", Some(&cookie)).await?;
+    assert_eq!(ids(&main.body), vec!["JD-1", "JD-3"], "{}", main.body);
+    let file = server
+        .get("/admin/documents/JD-17?file=items%2Fone", Some(&cookie))
+        .await?;
+    assert_eq!(file.status, 200, "{}", file.body);
+    assert_eq!(
+        ids(&file.body),
+        vec!["JD-1", "JD-3", "JD-6"],
+        "{}",
+        file.body
+    );
+    // The card names the file a front matter link comes from.
+    let body = unescaped(&file.body);
+    assert!(
+        body.contains("<li>This document's related, in items/one</li>"),
+        "{body}"
+    );
+    assert!(
+        body.contains("<li>Mentioned in the text, in items/one</li>"),
+        "{body}"
+    );
+    // So does the Source view.
+    let source = server
+        .get(
+            "/admin/documents/JD-17?file=items%2Fone&view=source",
+            Some(&cookie),
+        )
+        .await?;
+    assert_eq!(
+        ids(&source.body),
+        vec!["JD-1", "JD-3", "JD-6"],
+        "{}",
+        source.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn ac12_no_map_on_an_older_revision_history_diff_or_print() -> TestResult<()> {
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    for path in [
+        "/admin/documents/JD-1?version=1",
+        "/admin/documents/JD-1/history",
+        "/admin/documents/JD-1/diff?from=1",
+        "/admin/documents/JD-1/print",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(!page.body.contains("data-link-map"), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn ac13_each_node_is_named_with_id_title_type_status_and_how_it_is_linked() -> TestResult<()>
+{
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    let names: Vec<String> = map_nodes(drawing(&view.body, "w"))
+        .iter()
+        .map(|t| unescaped(t.get("aria-label").unwrap_or("")))
+        .collect();
+    assert_eq!(
+        names,
+        vec![
+            "JD-4 Review of the rollout, reviews, draft. Names this document in related_plan",
+            "JD-17 Delivery notes, notes, draft. Names this document in related",
+            "JD-5 Rollout plan, second take, plans, draft. Successor (previous_plan)",
+            "JD-2 Faster rollout, ideas, draft. This document's source_ideas; Names this document in related",
+            "JD-3 Slow rollout, issues, draft. This document's source_issues",
+            "JD-6 Release notes, notes, draft. Mentioned in the text",
+        ]
+    );
+    // The drawing is a named group; the middle box and the headings are
+    // hidden, so a screen reader reads the links alone.
+    assert!(
+        view.body
+            .contains("<g class=\"lm-center\" aria-hidden=\"true\">")
+    );
+    assert!(
+        view.body
+            .contains("<g class=\"lm-headings\" aria-hidden=\"true\">")
+    );
+    // Without a Mermaid block the page keeps the strict policy.
+    assert_eq!(view.header("content-security-policy"), Some(CSP));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_drawings_sit_in_a_frame_that_centres_them() -> TestResult<()> {
+    let server = start_full(|_| {}, map_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-3", Some(&cookie)).await?;
+    let frame = view
+        .body
+        .find("<div class=\"lm-frame\">")
+        .ok_or("no frame")?;
+    let first = view
+        .body
+        .find("class=\"lm-drawing lm-w\"")
+        .ok_or("no drawing")?;
+    assert!(frame < first);
+    let (_, path) = asset_link(&view.body, "app.css").ok_or("app.css not linked")?;
+    let css = server.get(&path, Some(&cookie)).await?;
+    assert!(css.body.contains(".lm-frame {"), "a frame rule");
+    assert!(
+        css.body
+            .contains(".lm-drawing { display: block; margin-inline: auto;"),
+        "centred"
+    );
     server.stop().await
 }

@@ -2,6 +2,7 @@
   <details class="lm-fold" open data-link-map-fold>
     <summary><h2 id="links-heading">Linked documents <span class="lm-count">{{ map.count }}</span></h2></summary>
     {% if map.count == 0 %}<p class="hint">No document links here, and this one links to none.</p>{% else %}
+    <div class="lm-frame">
     {% for drawing in map.drawings() %}
     <svg class="lm-drawing lm-{{ drawing.name }}" viewBox="0 0 {{ drawing.width }} {{ drawing.height }}" width="{{ drawing.width }}" height="{{ drawing.height }}" role="group" aria-label="Linked documents: links to this document, then links from it">
       <defs aria-hidden="true">
@@ -22,16 +23,17 @@
         <text class="lm-title" x="{{ drawing.center.text_x() }}" y="{{ drawing.center.title_y() }}">{% if let Some(title) = drawing.center.node.title %}{{ title }}{% endif %}</text></g>
       </g>
       {% for placed in drawing.nodes %}
-      <a class="{{ placed.classes() }}" href="/admin/documents/{{ placed.node.id }}" aria-label="{{ placed.node.label }}" data-card="{{ placed.node.card }}">
+      <a class="{{ placed.classes() }}" href="/admin/documents/{{ placed.node.id }}" aria-label="{{ placed.node.label }}" data-card="{{ placed.node.card }}" data-side="{{ placed.side() }}">
         <path class="lm-shape" d="{{ placed.shape }}"/>{% if !placed.detail.is_empty() %}<path class="lm-detail" d="{{ placed.detail }}"/>{% endif %}
         <g clip-path="url(#lm-{{ drawing.name }}-clip-{{ loop.index }})" aria-hidden="true"><text class="lm-id" x="{{ placed.text_x() }}" y="{{ placed.id_y() }}">{{ placed.node.id }}</text>
         <text class="lm-title" x="{{ placed.text_x() }}" y="{{ placed.title_y() }}">{% if let Some(title) = placed.node.title %}{{ title }}{% else %}outside your project set{% endif %}</text></g>
         {% if let Some(status) = placed.node.status %}<circle class="lm-status lm-status-{{ status }}" cx="{{ placed.mark_x() }}" cy="{{ placed.mark_y() }}" r="5" aria-hidden="true"/>{% endif %}
       </a>
       {% endfor %}
-      {% for more in drawing.mores %}<g class="lm-more" aria-hidden="true"><rect x="{{ more.x }}" y="{{ more.y }}" width="{{ more.w }}" height="{{ more.h }}" rx="6"/><text x="{{ more.x + 14 }}" y="{{ more.y + 20 }}">+{{ more.count }} more</text></g>{% endfor %}
+      {% for more in drawing.mores %}<a class="lm-more" href="#{{ more.key }}" role="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="{{ more.key }}" aria-label="{{ more.label }}" data-pop="{{ more.key }}"><rect x="{{ more.x }}" y="{{ more.y }}" width="{{ more.w }}" height="{{ more.h }}" rx="6"/><text x="{{ more.x + 14 }}" y="{{ more.text_y() }}" aria-hidden="true">+{{ more.count }} more</text></a>{% endfor %}
     </svg>
     {% endfor %}
+    </div>
     {% for card in map.cards %}
     <div class="lm-card bcard" id="{{ card.key }}" hidden>
       {% if let Some(title) = card.title %}
@@ -42,8 +44,15 @@
       <p class="bcard-meta">Outside your project set</p>
       {% endif %}
       <ul class="lm-ways">{% for way in card.ways %}<li>{{ way }}</li>{% endfor %}</ul>
-      {% if let Some(reason) = card.attention %}<p class="bcard-reason"><span aria-hidden="true">&#9873;</span> {{ reason }}</p>{% endif %}
+      {% include "card_reason.html" %}
       <p><a class="lm-open" href="/admin/documents/{{ card.id }}">Open {{ card.id }}</a></p>
+    </div>
+    {% endfor %}
+    {% for pop in map.pops %}
+    <div class="lm-pop bcard" id="{{ pop.key }}" role="dialog" aria-labelledby="{{ pop.key }}-title" hidden>
+      <div class="lm-pop-head"><p class="bcard-top" id="{{ pop.key }}-title"><strong>{{ pop.label }}</strong></p><button type="button" class="secondary lm-pop-close" data-pop-close aria-label="Close">&times;</button></div>
+      <ul class="lm-pop-list">{% for entry in pop.entries %}<li><a href="/admin/documents/{{ entry.id }}"><span class="bcard-id">{{ entry.id }}</span> {% if let Some(title) = entry.title %}{{ title }}{% else %}<span class="lm-pop-outside">outside your project set</span>{% endif %}</a>{% if let Some(s) = entry.status %} <span class="badge badge-status-{{ s }}">{{ s }}</span>{% endif %}</li>{% endfor %}</ul>
+      {% if pop.unlisted > 0 %}<p class="hint">And {{ pop.unlisted }} more, not listed here.</p>{% endif %}
     </div>
     {% endfor %}
     {% endif %}
