@@ -106,6 +106,13 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.6.8 to 0.6.9
+
+- **No migration:** the database stays at version 12, so going back to 0.6.8 needs no restore.
+- **The command line's HTTPS** (client mode, `--server https://...`) now uses rustls with the aws-lc-rs provider and offers the post-quantum hybrid key exchange X25519MLKEM768 first, keeping X25519 and the other classical groups for servers without it. Nothing to configure; a server that offered only classical groups still connects. To have the key exchange in front of your server too, see the TLS notes in the [deployment guide](deployment.md).
+- **The web interface:** a document's page shows its "Linked documents" map between its title and its tabs.
+- **No change** to the configuration, the MCP tools' names and parameters, the admin API or the agent skills.
+
 ### 0.6.7 to 0.6.8
 
 - **Migration 12** runs on the first start, making the database version 12: it adds an index of titles, aliases and sub-file paths for the top bar's suggestions, filled from the search index, so no reindex runs. Nothing existing changes. **Take the backup in step 1 first:** going back to 0.6.7 means restoring it, because 0.6.7 refuses a version 12 database (`database schema version 12 is newer than this build supports (11)`), and changes made after the backup are lost ([going back](#4-going-back)).
