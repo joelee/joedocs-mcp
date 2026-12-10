@@ -18,7 +18,7 @@
         </div>
         <p class="bcard-meta"><span class="bcard-id">{{ card.id }}{% if card.multifile %} {% include "multifile_mark.html" %}{% endif %}{% if card.starred %} <span class="star-mark" title="Starred"><span aria-hidden="true">★</span><span class="visually-hidden">Starred</span></span>{% endif %}</span> <span class="bcard-type">{{ card.doc_type }}</span> <span class="bcard-rev">r{{ card.revision }}</span></p>
         <p class="bcard-meta">{% if let Some(recorded) = card.updated_by.recorded %}<span class="bcard-who" title="Recorded as {{ recorded }}">{{ card.updated_by.name }}</span>{% else %}<span class="bcard-who" title="Last changed by">{{ card.updated_by.name }}</span>{% endif %} <time datetime="{{ card.updated }}" data-ago title="{{ card.updated }}">{{ card.updated }}</time>{% if let Some(build) = card.building %}<span class="bcard-build" role="img" aria-label="Being built{% if let Some(phrase) = build.phrase() %}, {{ phrase }}{% endif %}{% if let Some(step) = build.step %}, {{ step }}{% endif %}" title="Being built{% if let Some(phrase) = build.phrase() %} ({{ phrase }}){% endif %}{% if let Some(step) = build.step %}: {{ step }}{% endif %}"><span aria-hidden="true">&#127959;&#65039;</span>{% if let Some(step) = build.step %} <span class="bcard-step">{{ step }}</span>{% endif %}</span>{% endif %}</p>
-        {% if let Some(reason) = card.attention %}<p class="bcard-reason"><span aria-hidden="true">&#9873;</span> {{ reason }}</p>{% endif %}
+        {% include "card_reason.html" %}
       </article>
       {% endfor %}{% endif %}
     </div>

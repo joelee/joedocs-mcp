@@ -97,13 +97,48 @@
 
   // A document's text stops at admin.web_text_width characters (JD-103):
   // the server gives the number, and the style sheet uses it as
-  // --text-width (an inline style attribute would break the CSP).
-  for (const text of document.querySelectorAll("[data-text-width]")) {
-    const width = Number(text.dataset.textWidth);
-    if (width > 0) {
-      text.style.setProperty("--text-width", `${width}ch`);
+  // --text-width (an inline style attribute would break the CSP). It runs
+  // at start and again on a live update's new text (JD-118), which comes
+  // without the property.
+  const applyTextWidth = (root) => {
+    const texts = [...root.querySelectorAll("[data-text-width]")];
+    if (root instanceof Element && root.matches("[data-text-width]")) {
+      texts.push(root);
     }
-  }
+    for (const text of texts) {
+      const width = Number(text.dataset.textWidth);
+      if (width > 0) {
+        text.style.setProperty("--text-width", `${width}ch`);
+      }
+    }
+  };
+  applyTextWidth(document);
+
+  // Relative times (`<time data-ago>`, its full time as its title): the
+  // Board's cards and the link map's (JD-122 D-11). board.js, loaded
+  // before this script, calls it through `window.JoeDocs` for what it
+  // swaps in; this script fills the page at start and after a live update.
+  const ago = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
+  const fillAgo = (root) => {
+    const now = Date.now();
+    for (const el of root.querySelectorAll("time[data-ago]")) {
+      const then = Date.parse(el.getAttribute("datetime"));
+      if (Number.isNaN(then)) {
+        continue;
+      }
+      const s = Math.round((then - now) / 1000);
+      const abs = Math.abs(s);
+      el.textContent =
+        abs < 60 ? ago.format(s, "second")
+        : abs < 3600 ? ago.format(Math.round(s / 60), "minute")
+        : abs < 86400 ? ago.format(Math.round(s / 3600), "hour")
+        : abs < 86400 * 30 ? ago.format(Math.round(s / 86400), "day")
+        : abs < 86400 * 365 ? ago.format(Math.round(s / (86400 * 30)), "month")
+        : ago.format(Math.round(s / (86400 * 365)), "year");
+    }
+  };
+  window.JoeDocs = Object.freeze({ fillAgo });
+  fillAgo(document);
 
   // The print page (JD-84) is always light and its own width: neither
   // choice is applied.
@@ -1351,11 +1386,303 @@
   document.addEventListener("joedocs:swapped", (event) => {
     const region = event.target instanceof Element ? event.target : null;
     if (region) {
+      applyTextWidth(region);
+      fillAgo(region);
+      applyMapFold(region);
       drawDiagrams(region);
       expandImages(region);
       setUpSorting(region);
       setUpFiles(region);
       setUpPanel(region);
+    }
+  });
+
+  // The link map's detail cards (JD-122 REQ-06): each node names
+  // its card, rendered by the server and hidden. A card opens when the
+  // pointer rests on a node, when a node has focus, and on a first tap on a
+  // touch screen (the tap then follows the link only when its card is
+  // already open); it closes on Escape, on leaving, and on a live update.
+  // Listeners sit on the document, so swapped content needs nothing.
+  const MAP_REST_MS = 350;
+  let mapCard = null;
+  let mapNode = null;
+  let mapTimer = 0;
+  let mapTouch = false;
+  // The node whose card was open when a touch went down: a tap opens the
+  // card first, even where the browser focuses the link on the way.
+  let mapTapFrom = null;
+
+  const closeMapCard = () => {
+    clearTimeout(mapTimer);
+    if (mapCard) {
+      mapCard.hidden = true;
+    }
+    mapCard = null;
+    mapNode = null;
+  };
+
+  // Places `box` (a card or a pop-up) through the CSSOM (the content
+  // policy allows no style attribute): beside `anchor`, inside `map`, kept
+  // in the window; below it when neither side has room.
+  const placeInMap = (box, anchor, map) => {
+    const frame = map.getBoundingClientRect();
+    const at = anchor.getBoundingClientRect();
+    const width = box.offsetWidth;
+    const right = at.right - frame.left + 8;
+    const left = at.left - frame.left - width - 8;
+    const fitsRight = right + width <= frame.width && at.right + 8 + width <= window.innerWidth;
+    const fitsLeft = left >= 0 && at.left - width - 8 >= 0;
+    if (fitsRight || fitsLeft) {
+      box.style.left = `${fitsRight ? right : left}px`;
+      box.style.top = `${at.top - frame.top}px`;
+    } else {
+      box.style.left = `${Math.max(0, Math.min(at.left - frame.left, frame.width - width))}px`;
+      box.style.top = `${at.bottom - frame.top + 6}px`;
+    }
+  };
+
+  const openMapCard = (node) => {
+    const map = node.closest("[data-link-map]");
+    const card = map && document.getElementById(node.dataset.card || "");
+    if (!map || !card) {
+      return;
+    }
+    if (mapCard && mapCard !== card) {
+      mapCard.hidden = true;
+    }
+    mapCard = card;
+    mapNode = node;
+    card.hidden = false;
+    placeInMap(card, node, map);
+  };
+
+  const mapNodeOf = (target) =>
+    target instanceof Element ? target.closest("[data-link-map] a[data-card]") : null;
+
+  document.addEventListener("pointerover", (event) => {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    const node = mapNodeOf(event.target);
+    if (node) {
+      clearTimeout(mapTimer);
+      if (node !== mapNode) {
+        mapTimer = setTimeout(() => openMapCard(node), MAP_REST_MS);
+      }
+    } else if (event.target instanceof Element && event.target.closest(".lm-card")) {
+      clearTimeout(mapTimer);
+    }
+  });
+  document.addEventListener("pointerout", (event) => {
+    if (event.pointerType === "touch") {
+      return;
+    }
+    const from = event.target instanceof Element ? event.target.closest("[data-link-map] a[data-card], .lm-card") : null;
+    const to = event.relatedTarget instanceof Element ? event.relatedTarget.closest("[data-link-map] a[data-card], .lm-card") : null;
+    if (from && !to) {
+      clearTimeout(mapTimer);
+      mapTimer = setTimeout(closeMapCard, MAP_REST_MS);
+    }
+  });
+  document.addEventListener("focusin", (event) => {
+    const node = mapNodeOf(event.target);
+    if (node) {
+      clearTimeout(mapTimer);
+      openMapCard(node);
+    } else if (!(event.target instanceof Element && event.target.closest(".lm-card"))) {
+      closeMapCard();
+    }
+  });
+  document.addEventListener("pointerdown", (event) => {
+    mapTouch = event.pointerType === "touch";
+    mapTapFrom = mapNode;
+  });
+  document.addEventListener("click", (event) => {
+    const node = mapNodeOf(event.target);
+    if (node && mapTouch && mapTapFrom !== node) {
+      // The first tap shows the card; its Open link, or a second tap,
+      // opens the document.
+      event.preventDefault();
+      openMapCard(node);
+      return;
+    }
+    if (!node && mapCard && !(event.target instanceof Element && event.target.closest(".lm-card"))) {
+      closeMapCard();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && mapCard) {
+      const node = mapNode;
+      closeMapCard();
+      if (node && node.matches(":focus") === false && document.activeElement?.closest(".lm-card")) {
+        node.focus();
+      }
+    }
+  });
+  document.addEventListener("joedocs:swapped", closeMapCard);
+  // A change of width can swap the drawing under an open card: close it.
+  // Height alone changes as a phone's address bar hides, so it does not.
+  let mapWidth = window.innerWidth;
+  window.addEventListener("resize", () => {
+    if (window.innerWidth !== mapWidth) {
+      mapWidth = window.innerWidth;
+      closeMapCard();
+      closeMapPop(false);
+    }
+  });
+
+  // The map's fold (D-13): open at first, then as the viewer left it, kept
+  // under its own key, so the side panel's Expand all and Collapse all
+  // (which act on `details[data-fold]`) leave it alone.
+  const MAP_FOLD_KEY = "joedocs-link-map";
+  function applyMapFold(root) {
+    let stored = null;
+    try {
+      stored = localStorage.getItem(MAP_FOLD_KEY);
+    } catch {
+      // Nothing is remembered.
+    }
+    for (const fold of root.querySelectorAll("details[data-link-map-fold]")) {
+      if (stored === "closed" || stored === "open") {
+        fold.open = stored === "open";
+      }
+    }
+  }
+  applyMapFold(document);
+  document.addEventListener("click", (event) => {
+    const summary = event.target instanceof Element ? event.target.closest("[data-link-map-fold] > summary") : null;
+    const fold = summary?.parentElement;
+    if (!(fold instanceof HTMLDetailsElement)) {
+      return;
+    }
+    // The click toggles the fold after this listener: save what it becomes.
+    try {
+      localStorage.setItem(MAP_FOLD_KEY, fold.open ? "closed" : "open");
+    } catch {
+      // Nothing is remembered.
+    }
+  });
+
+  // A group's "+N more" pop-up (JD-122 CHECKPOINT 1): the button
+  // (`[data-pop]`, one in each drawing) opens the list the server rendered
+  // hidden, beside it, with focus on its first link. Escape and Close shut
+  // it and give focus back to the button; a click or tap elsewhere, focus
+  // moving out, and a change of width shut it. A live update opens it
+  // again from the new markup (each group's pop-up keeps its ID), with
+  // focus where it was.
+  let mapPop = null;
+  let mapPopFrom = null;
+  let mapPopFocus = null;
+
+  const popButtons = (pop) =>
+    document.querySelectorAll(`[data-link-map] [data-pop="${CSS.escape(pop.id)}"]`);
+
+  function closeMapPop(refocus) {
+    if (!mapPop) {
+      return;
+    }
+    mapPop.hidden = true;
+    for (const button of popButtons(mapPop)) {
+      button.setAttribute("aria-expanded", "false");
+    }
+    const from = mapPopFrom;
+    mapPop = null;
+    mapPopFrom = null;
+    mapPopFocus = null;
+    if (refocus && from?.isConnected) {
+      from.focus();
+    }
+  }
+
+  const openMapPop = (button, focus, keepScroll) => {
+    const map = button.closest("[data-link-map]");
+    const pop = map && document.getElementById(button.dataset.pop || "");
+    if (!map || !pop) {
+      return;
+    }
+    closeMapPop(false);
+    closeMapCard();
+    mapPop = pop;
+    mapPopFrom = button;
+    pop.hidden = false;
+    for (const other of popButtons(pop)) {
+      other.setAttribute("aria-expanded", "true");
+    }
+    placeInMap(pop, button, map);
+    const links = [...pop.querySelectorAll("a[href]")];
+    const target =
+      (focus === "close" && pop.querySelector("[data-pop-close]")) ||
+      links.find((a) => a.getAttribute("href") === focus) ||
+      links[0] ||
+      pop.querySelector("[data-pop-close]");
+    // Focus scrolls the list into view, except when a live update opens
+    // it again where it was.
+    target?.focus({ preventScroll: keepScroll });
+  };
+
+  const popButtonOf = (target) =>
+    target instanceof Element ? target.closest("[data-link-map] [data-pop]") : null;
+
+  const togglePop = (button) => {
+    if (mapPop && mapPopFrom === button) {
+      closeMapPop(true);
+    } else {
+      openMapPop(button, null, false);
+    }
+  };
+
+  document.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const button = popButtonOf(target);
+    if (button) {
+      event.preventDefault();
+      togglePop(button);
+      return;
+    }
+    if (target?.closest("[data-pop-close]") && mapPop?.contains(target)) {
+      closeMapPop(true);
+      return;
+    }
+    if (mapPop && !(target && mapPop.contains(target))) {
+      closeMapPop(false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    const button = popButtonOf(event.target);
+    if (button && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      togglePop(button);
+    } else if (event.key === "Escape" && mapPop) {
+      event.preventDefault();
+      closeMapPop(true);
+    }
+  });
+  document.addEventListener("focusin", (event) => {
+    if (!mapPop) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && mapPop.contains(target)) {
+      mapPopFocus = target.matches("[data-pop-close]") ? "close" : target.getAttribute("href");
+    } else if (target !== mapPopFrom) {
+      closeMapPop(false);
+    }
+  });
+  document.addEventListener("joedocs:swapped", (event) => {
+    if (!mapPop) {
+      return;
+    }
+    const key = mapPop.id;
+    const focus = mapPopFocus;
+    mapPop = null;
+    mapPopFrom = null;
+    mapPopFocus = null;
+    const region = event.target instanceof Element ? event.target : document;
+    const button = [...region.querySelectorAll(`[data-link-map] [data-pop="${CSS.escape(key)}"]`)].find(
+      (b) => b.getClientRects().length > 0,
+    );
+    if (button) {
+      openMapPop(button, focus, true);
     }
   });
 
@@ -1366,7 +1693,10 @@
   // arrow keys move through the options while focus stays in the box
   // (aria-activedescendant); any change to the text clears the chosen
   // option at once, so Enter before the new reply searches the new text
-  // (JD-112 AMD01-REQ-07). Enter opens the active option, or with none the
+  // (JD-112 AMD01-REQ-07), and marks the rows shown stale (aria-busy) until
+  // the reply for the new text replaces them: a click or the arrow keys
+  // then pass them by, so nothing found for the old text opens (JD-119).
+  // Enter opens the active option, or with none the
   // form searches as before; Escape closes the list and stops a reply on
   // its way, keeping the text, and so do a click outside the search form
   // and focus leaving it. The parts are looked up
@@ -1385,6 +1715,7 @@
     return box instanceof HTMLInputElement && list ? { box, list } : null;
   };
   const suggestOptions = (list) => [...list.querySelectorAll('[role="option"]')];
+  const suggestStale = (list) => list.getAttribute("aria-busy") === "true";
   const suggestNotice = (parts) => {
     const next = parts.list.nextElementSibling;
     return next instanceof HTMLElement && next.matches("[data-suggest-notice]") ? next : null;
@@ -1408,6 +1739,7 @@
     suggestAsked += 1;
     if (parts) {
       parts.list.hidden = true;
+      parts.list.removeAttribute("aria-busy");
       parts.box.setAttribute("aria-expanded", "false");
       parts.box.removeAttribute("aria-activedescendant");
       const notice = suggestNotice(parts);
@@ -1448,6 +1780,7 @@
       notice.hidden = true;
     }
     parts.list.replaceChildren(...fresh.childNodes);
+    parts.list.removeAttribute("aria-busy");
     // On a narrow screen the list is fixed under the top bar, as the menu.
     placeNav();
     parts.list.scrollTop = 0;
@@ -1466,6 +1799,8 @@
       return;
     }
     suggestAbort?.abort();
+    // The rows shown, if any, are for other text until the reply comes.
+    parts.list.setAttribute("aria-busy", "true");
     const abort = new AbortController();
     suggestAbort = abort;
     suggestAsked += 1;
@@ -1513,7 +1848,7 @@
       return;
     }
     const open = !parts.list.hidden;
-    const options = open ? suggestOptions(parts.list) : [];
+    const options = open && !suggestStale(parts.list) ? suggestOptions(parts.list) : [];
     const at = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
@@ -1540,6 +1875,18 @@
       event.preventDefault();
     }
   });
+  // A click on a stale row follows nothing; the reply for the new text is
+  // on its way.
+  document.addEventListener(
+    "click",
+    (event) => {
+      const parts = suggestParts();
+      if (parts && suggestStale(parts.list) && event.target instanceof Node && parts.list.contains(event.target)) {
+        event.preventDefault();
+      }
+    },
+    true,
+  );
   // Focus leaving the search form, from the box or the notice's Reload
   // button, closes the list and the notice.
   const suggestShown = (parts) => !parts.list.hidden || suggestNotice(parts)?.hidden === false;

@@ -1050,3 +1050,69 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
   .print-doc .diagram, .print-doc figure, .print-doc pre, .print-doc table, .print-doc img { break-inside: avoid; }
   .print-doc a { color: inherit; }
 }
+
+/* --- Link map (JD-122) -------------------------------------------------
+   The server draws two SVGs: wide (left, this document, right) and narrow
+   (top to bottom); the media query shows one. Colours are existing pairs
+   only: text, muted and accent on surface and surface-2. */
+.link-map { position: relative; margin: var(--space-3) 0 var(--space-4); }
+.lm-fold > summary { cursor: pointer; list-style-position: outside; }
+.lm-fold > summary h2 { display: inline; font-size: var(--text-sm); font-weight: 600; color: var(--muted); }
+.lm-count { font-weight: 400; }
+.lm-count::before { content: "("; }
+.lm-count::after { content: ")"; }
+/* The frame spans the section and the drawing sits in its middle, so this
+   document's box is in the middle of the page whatever the sides hold. */
+.lm-frame { margin-top: var(--space-2); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.lm-drawing { display: block; margin-inline: auto; max-width: 100%; height: auto; }
+.lm-n { display: none; }
+@media (max-width: 40rem) {
+  .lm-w { display: none; }
+  .lm-n { display: block; width: 100%; }
+}
+.lm-shape { fill: var(--surface-2); stroke: var(--muted); stroke-width: 1.5; }
+.lm-detail { fill: none; stroke: var(--muted); stroke-width: 1; }
+.lm-center .lm-shape { fill: var(--surface); stroke: var(--text); stroke-width: 2.5; }
+.lm-id { font: 600 12px var(--mono); fill: var(--accent); }
+.lm-center .lm-id { fill: var(--text); }
+.lm-title { font: 12px var(--font); fill: var(--text); }
+.lm-heading { font: 600 11px var(--font); fill: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.lm-node { cursor: pointer; }
+.lm-node:hover .lm-shape, .lm-node:focus .lm-shape { fill: var(--accent-soft); stroke: var(--accent); }
+.lm-node:focus { outline: none; }
+.lm-node:focus-visible .lm-shape { stroke-width: 3; }
+.lm-muted .lm-shape { fill: var(--surface); stroke-dasharray: 4 3; }
+.lm-muted .lm-id { fill: var(--muted); }
+.lm-muted .lm-title { fill: var(--muted); font-style: italic; }
+.lm-edge { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.lm-edge-succession { stroke: var(--text); stroke-width: 3.5; }
+.lm-edge-text { stroke-dasharray: 6 4; }
+.lm-arrowhead { fill: var(--muted); }
+.lm-status { stroke: var(--surface); stroke-width: 1; fill: var(--muted); }
+.lm-status-review { fill: var(--warn); }
+.lm-status-approved, .lm-status-done { fill: var(--ok); }
+.lm-status-rejected, .lm-status-superseded { fill: var(--bad); }
+.lm-status-parked { fill: var(--accent); }
+.lm-more { cursor: pointer; }
+.lm-more rect { fill: var(--surface); stroke: var(--muted); stroke-dasharray: 3 3; }
+.lm-more text { font: 12px var(--font); fill: var(--muted); }
+.lm-more:hover rect, .lm-more:focus rect, .lm-more[aria-expanded="true"] rect { stroke: var(--accent); }
+.lm-more:hover text, .lm-more:focus text, .lm-more[aria-expanded="true"] text { fill: var(--accent); }
+.lm-more:focus { outline: none; }
+.lm-more:focus-visible rect { stroke-width: 3; stroke-dasharray: none; }
+/* A group's "+N more" pop-up (CHECKPOINT 1): the documents not drawn.
+   It and the cards stay under the sticky top bar (z-index 5). */
+.lm-pop { position: absolute; z-index: 4; width: min(22rem, calc(100vw - 2rem)); max-height: min(24rem, 70vh); overflow-y: auto; }
+.lm-pop[hidden] { display: none; }
+.lm-pop-head { display: flex; gap: var(--space-2); align-items: start; justify-content: space-between; }
+.lm-pop-close { flex: none; padding: 0 0.6em; line-height: 1.6; }
+.lm-pop-list { list-style: none; margin: var(--space-1) 0 0; padding: 0; font-size: var(--text-sm); }
+.lm-pop-list li { padding: 0.2rem 0; }
+.lm-pop-outside { color: var(--muted); font-style: italic; }
+.lm-card { position: absolute; z-index: 3; width: min(20rem, 90vw); box-shadow: var(--shadow); }
+.lm-card[hidden] { display: none; }
+.lm-ways { margin: var(--space-1) 0; padding-left: 1.1rem; font-size: var(--text-sm); }
+@media (max-width: 40rem) {
+  .lm-open, .lm-pop-list a { display: inline-block; min-height: 44px; line-height: 44px; }
+  .lm-pop-close { min-width: 44px; min-height: 44px; }
+}

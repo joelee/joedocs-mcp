@@ -42,7 +42,7 @@
 ├── .env.example            Supported secret variables with placeholders
 ├── .gitleaks.toml          Secret-scan rules and allowlists
 ├── .githooks/pre-commit    Git hook running `just pre-commit` (enabled by just setup)
-├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, and suggest.html (with suggest_row.html) the top bar's suggestion list
+├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, suggest.html (with suggest_row.html) the top bar's suggestion list, link_map.html the document page's link map, and card_reason.html the attention line the Board's cards and the map's cards share
 ├── docs/                   Maintained documentation (rules in docs/AGENTS.md)
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
@@ -88,6 +88,7 @@
 │   │   ├── users.rs        User, device, user session and sign-in lock queries (by user ID)
 │   │   ├── documents.rs    Document, listing and revision queries
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
+│   │   ├── links.rs        A document's front matter links: values shaped like IDs in its files, and other documents' values naming it (JD-122)
 │   │   ├── search.rs       Search index upkeep (doc_fts and the title index doc_titles) and the search query
 │   │   ├── suggest.rs      The top bar's suggestion queries: by ID, by title (doc_titles), by text, the title word list (JD-112)
 │   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles)
@@ -113,7 +114,8 @@
 │   │   ├── assets.rs       Static files and the generated themes.css under content-hashed paths
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
-│   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML (tests in markdown_tests.rs)
+│   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML, and the links it resolved (tests in markdown_tests.rs)
+│   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   ├── themes/         Themes (0.6.6): mod.rs (the catalogue: the built-in, bundled and themes-directory themes, the keys' checks, themes.css), palette.rs (the palette reader), colour.rs (contrast, mixing, OKLCH), generate.rs (the tokens from a palette and the pair list), palettes/ (the bundled palettes and their licences)
 │   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
@@ -146,6 +148,7 @@
 │       ├── index_file.rs   INDEX.md, no longer maintained: retires the files left in a vault
 │       ├── project_files.rs A project's own AGENTS.md and ABOUT.md: their revisions from the history, writes and checks (JD-89)
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
+│       ├── linked.rs       Store::document_links: a document's links as edges, and the graph of the documents they name (JD-122)
 │       ├── search.rs       Store::search
 │       ├── suggest.rs      Store::suggest: the top bar's suggestion steps and their limits (JD-112)
 │       ├── reindex.rs      Rebuilding the index from the history
@@ -154,12 +157,15 @@
 │       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)
 │       ├── suggest_tests.rs Store tests of the suggestions (a module of tests.rs)
+│       ├── linked_tests.rs Store tests of a document's links and their graph (a module of tests.rs)
 │       └── sign_in_tests.rs Store tests of user sign-in (a module of tests.rs)
 └── tests/
     ├── admin.rs            Admin commands through the binary
     ├── admin_api.rs        The admin API: off by default, login, lockout, sessions, audit
+    ├── browser.rs          Ignored tests of the page scripts in headless Chrome and Firefox (just test-browser)
     ├── client.rs           Client mode: login, sessions, prompts, parity with local commands
     ├── common/mod.rs       Shared MCP client and raw HTTP helpers
+    ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
     ├── cli.rs              End-to-end tests of the binary

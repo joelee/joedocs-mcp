@@ -1,0 +1,60 @@
+<section class="link-map" id="links" aria-labelledby="links-heading" data-link-map>
+  <details class="lm-fold" open data-link-map-fold>
+    <summary><h2 id="links-heading">Linked documents <span class="lm-count">{{ map.count }}</span></h2></summary>
+    {% if map.count == 0 %}<p class="hint">No document links here, and this one links to none.</p>{% else %}
+    <div class="lm-frame">
+    {% for drawing in map.drawings() %}
+    <svg class="lm-drawing lm-{{ drawing.name }}" viewBox="0 0 {{ drawing.width }} {{ drawing.height }}" width="{{ drawing.width }}" height="{{ drawing.height }}" role="group" aria-label="Linked documents: links to this document, then links from it">
+      <defs aria-hidden="true">
+        <marker id="lm-{{ drawing.name }}-head" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path class="lm-arrowhead" d="M0,0L10,5L0,10Z"/></marker>
+        <marker id="lm-{{ drawing.name }}-tail" viewBox="0 0 10 10" refX="1" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path class="lm-arrowhead" d="M10,0L0,5L10,10Z"/></marker>
+        {% for placed in drawing.nodes %}<clipPath id="lm-{{ drawing.name }}-clip-{{ loop.index }}"><rect x="{{ placed.x }}" y="{{ placed.y }}" width="{{ placed.w - 22 }}" height="{{ placed.h }}"/></clipPath>{% endfor %}
+        <clipPath id="lm-{{ drawing.name }}-clip-center"><rect x="{{ drawing.center.x }}" y="{{ drawing.center.y }}" width="{{ drawing.center.w - 10 }}" height="{{ drawing.center.h }}"/></clipPath>
+      </defs>
+      <g class="lm-edges" aria-hidden="true">
+        {% for edge in drawing.edges %}<path class="{{ edge.class }}" d="{{ edge.d }}"{% if edge.head %} marker-end="url(#lm-{{ drawing.name }}-head)"{% endif %}{% if edge.tail %} marker-start="url(#lm-{{ drawing.name }}-tail)"{% endif %}/>{% endfor %}
+      </g>
+      <g class="lm-headings" aria-hidden="true">
+        {% for heading in drawing.headings %}<text class="lm-heading" x="{{ heading.x }}" y="{{ heading.y }}">{{ heading.text }}</text>{% endfor %}
+      </g>
+      <g class="lm-center" aria-hidden="true">
+        <path class="lm-shape" d="{{ drawing.center.shape }}"/>{% if !drawing.center.detail.is_empty() %}<path class="lm-detail" d="{{ drawing.center.detail }}"/>{% endif %}
+        <g clip-path="url(#lm-{{ drawing.name }}-clip-center)"><text class="lm-id" x="{{ drawing.center.text_x() }}" y="{{ drawing.center.id_y() }}">{{ drawing.center.node.id }} · this document</text>
+        <text class="lm-title" x="{{ drawing.center.text_x() }}" y="{{ drawing.center.title_y() }}">{% if let Some(title) = drawing.center.node.title %}{{ title }}{% endif %}</text></g>
+      </g>
+      {% for placed in drawing.nodes %}
+      <a class="{{ placed.classes() }}" href="/admin/documents/{{ placed.node.id }}" aria-label="{{ placed.node.label }}" data-card="{{ placed.node.card }}" data-side="{{ placed.side() }}">
+        <path class="lm-shape" d="{{ placed.shape }}"/>{% if !placed.detail.is_empty() %}<path class="lm-detail" d="{{ placed.detail }}"/>{% endif %}
+        <g clip-path="url(#lm-{{ drawing.name }}-clip-{{ loop.index }})" aria-hidden="true"><text class="lm-id" x="{{ placed.text_x() }}" y="{{ placed.id_y() }}">{{ placed.node.id }}</text>
+        <text class="lm-title" x="{{ placed.text_x() }}" y="{{ placed.title_y() }}">{% if let Some(title) = placed.node.title %}{{ title }}{% else %}outside your project set{% endif %}</text></g>
+        {% if let Some(status) = placed.node.status %}<circle class="lm-status lm-status-{{ status }}" cx="{{ placed.mark_x() }}" cy="{{ placed.mark_y() }}" r="5" aria-hidden="true"/>{% endif %}
+      </a>
+      {% endfor %}
+      {% for more in drawing.mores %}<a class="lm-more" href="#{{ more.key }}" role="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="{{ more.key }}" aria-label="{{ more.label }}" data-pop="{{ more.key }}"><rect x="{{ more.x }}" y="{{ more.y }}" width="{{ more.w }}" height="{{ more.h }}" rx="6"/><text x="{{ more.x + 14 }}" y="{{ more.text_y() }}" aria-hidden="true">+{{ more.count }} more</text></a>{% endfor %}
+    </svg>
+    {% endfor %}
+    </div>
+    {% for card in map.cards %}
+    <div class="lm-card bcard" id="{{ card.key }}" hidden>
+      {% if let Some(title) = card.title %}
+      <p class="bcard-top"><strong>{{ title }}</strong></p>
+      <p class="bcard-meta"><span class="bcard-id">{{ card.id }}{% if card.multifile %} {% include "multifile_mark.html" %}{% endif %}</span>{% if let Some(t) = card.doc_type %} <span class="bcard-type">{{ t }}</span>{% endif %}{% if let Some(s) = card.status %} <span class="badge badge-status-{{ s }}">{{ s }}</span>{% endif %}{% if let Some(u) = card.updated %} <time datetime="{{ u }}" data-ago title="{{ u }}">{{ u }}</time>{% endif %}</p>
+      {% else %}
+      <p class="bcard-top"><strong>{{ card.id }}</strong></p>
+      <p class="bcard-meta">Outside your project set</p>
+      {% endif %}
+      <ul class="lm-ways">{% for way in card.ways %}<li>{{ way }}</li>{% endfor %}</ul>
+      {% include "card_reason.html" %}
+      <p><a class="lm-open" href="/admin/documents/{{ card.id }}">Open {{ card.id }}</a></p>
+    </div>
+    {% endfor %}
+    {% for pop in map.pops %}
+    <div class="lm-pop bcard" id="{{ pop.key }}" role="dialog" aria-labelledby="{{ pop.key }}-title" hidden>
+      <div class="lm-pop-head"><p class="bcard-top" id="{{ pop.key }}-title"><strong>{{ pop.label }}</strong></p><button type="button" class="secondary lm-pop-close" data-pop-close aria-label="Close">&times;</button></div>
+      <ul class="lm-pop-list">{% for entry in pop.entries %}<li><a href="/admin/documents/{{ entry.id }}"><span class="bcard-id">{{ entry.id }}</span> {% if let Some(title) = entry.title %}{{ title }}{% else %}<span class="lm-pop-outside">outside your project set</span>{% endif %}</a>{% if let Some(s) = entry.status %} <span class="badge badge-status-{{ s }}">{{ s }}</span>{% endif %}</li>{% endfor %}</ul>
+      {% if pop.unlisted > 0 %}<p class="hint">And {{ pop.unlisted }} more, not listed here.</p>{% endif %}
+    </div>
+    {% endfor %}
+    {% endif %}
+  </details>
+</section>

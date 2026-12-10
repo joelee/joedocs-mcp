@@ -4,7 +4,8 @@
 //!
 //! Every call sends the admin token (`JOEDOCS_ADMIN_TOKEN`) and the session,
 //! so a copied session file is useless without the token. HTTPS uses rustls
-//! with the ring provider and the operating system's root certificates.
+//! with the aws-lc-rs provider (post-quantum key exchange, X25519MLKEM768,
+//! with X25519 kept) and the operating system's root certificates.
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -894,14 +895,11 @@ impl Remote<'_> {
 fn http_client(
     read_timeout: Duration,
 ) -> Result<(reqwest::Client, tokio::runtime::Runtime), Error> {
-    // ring for every rustls connection in this process; a second install
-    // (by another remote in the same process) keeps the first.
-    #[expect(
-        deprecated,
-        reason = "rustls 0.23.48 deprecates the ring provider for lacking post-quantum \
-                  key exchange; JoeDocs keeps ring until a move to aws-lc-rs is decided"
-    )]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // aws-lc-rs for every rustls connection in this process: it offers the
+    // hybrid post-quantum group X25519MLKEM768 first and keeps X25519 for
+    // servers without it. A second install (by another remote in the same
+    // process) keeps the first.
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let http = reqwest::Client::builder()
         .user_agent(concat!("joedocs-cli/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
@@ -1049,6 +1047,25 @@ fn without_url(error: &reqwest::Error) -> String {
 mod tests {
     use super::*;
     use crate::env::MapEnv;
+
+    #[test]
+    fn the_http_client_offers_post_quantum_key_exchange_first_and_keeps_x25519() {
+        // nextest runs each test in its own process, so the provider seen
+        // here is the one `http_client` installed.
+        http_client(Duration::from_secs(5)).unwrap();
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let groups: Vec<rustls::NamedGroup> = provider
+            .kx_groups
+            .iter()
+            .map(|group| group.name())
+            .collect();
+        assert_eq!(
+            groups.first(),
+            Some(&rustls::NamedGroup::X25519MLKEM768),
+            "{groups:?}"
+        );
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "{groups:?}");
+    }
 
     #[test]
     fn the_session_file_follows_xdg_state_home_then_home() {

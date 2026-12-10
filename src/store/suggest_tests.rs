@@ -121,6 +121,37 @@ fn close_matches_come_after_the_others_and_are_marked() {
 }
 
 #[test]
+fn close_words_come_only_from_the_projects_searched() {
+    // JD-116: five words one edit from "relase", each sorting before
+    // "release", only in another project or in archived documents, never
+    // push out the close match in the projects searched.
+    let mut fx = fixture();
+    let release = add(&mut fx, "Release checklist", "Body", json!({}));
+    fx.store.add_project("other", "OT", Some("Other")).unwrap();
+    for word in ["Rebase", "Relace", "Relapse", "Relate", "Relaxe"] {
+        let mut doc = new_doc(&format!("{word} notes"));
+        doc.project = "other".into();
+        fx.store.create(&actor(), doc).unwrap();
+        let gone = add(&mut fx, &format!("{word} plan"), "Body", json!({}));
+        fx.store.archive(&actor(), &gone, "obsolete").unwrap();
+    }
+    for input in ["relase", "relase "] {
+        assert_eq!(
+            titles(&suggest(&fx, input)),
+            [(release.clone(), None, true)],
+            "{input}"
+        );
+    }
+    // With both projects searched, the closer and more used words win.
+    let both = fx
+        .store
+        .suggest(&["joedocs".to_owned(), "other".to_owned()], "relase ")
+        .unwrap();
+    assert_eq!(both.titles.len(), 5, "{both:?}");
+    assert!(both.titles.iter().all(|r| r.document.id.starts_with("OT-")));
+}
+
+#[test]
 fn short_and_excluded_words_are_never_corrected() {
     let mut fx = fixture();
     add(&mut fx, "Cat care", "Body", json!({}));
@@ -186,6 +217,21 @@ fn full_words_search_the_text_below_three_title_documents() {
     assert!(!found.texts[0].close);
     // Text matches are never close matches.
     assert_eq!(suggest(&fx, "tailscsle ").texts, []);
+}
+
+#[test]
+fn a_word_ended_by_punctuation_still_searches_the_text() {
+    // JD-117: punctuation ends "cache", so typing "r" after it leaves out
+    // only the unfinished "r".
+    let mut fx = fixture();
+    let text = add(&mut fx, "Remote access", "We cache the replies", json!({}));
+    for input in ["cache,", "cache,r", "cache/re"] {
+        let found = suggest(&fx, input);
+        assert_eq!(found.titles, [], "{input}");
+        assert_eq!(ids(&found.texts), [text.as_str()], "{input}");
+    }
+    // A word still being typed stays out of the text.
+    assert_eq!(suggest(&fx, "cach").texts, []);
 }
 
 #[test]

@@ -185,7 +185,9 @@ pub fn text_matches<S: BuildHasher>(
     Ok(found)
 }
 
-/// Every word of the title index, with the number of entries holding it.
+/// Every word of the title index, with the number of entries holding it,
+/// in every project: close matches are chosen from it, and each is kept
+/// only when [`title_word_held`] finds it in the projects searched.
 ///
 /// # Errors
 ///
@@ -194,4 +196,32 @@ pub fn title_words(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
     conn.prepare("SELECT term, doc FROM doc_title_terms")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect()
+}
+
+/// Whether a live entry of `project_ids` holds `word` in its title,
+/// aliases or sub-file path (a word starting with it when `prefix`), so a
+/// close word used only outside the projects searched is never offered in
+/// place of one inside them (JD-116). At most one row is read.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn title_word_held(
+    conn: &Connection,
+    word: &str,
+    prefix: bool,
+    project_ids: &[i64],
+) -> rusqlite::Result<bool> {
+    if project_ids.is_empty() {
+        return Ok(false);
+    }
+    let (from, ids) = entries("doc_titles", project_ids, None);
+    let star = if prefix { "*" } else { "" };
+    let mut values = vec![SqlValue::Text(format!(
+        "\"{}\"{star}",
+        word.replace('"', "\"\"")
+    ))];
+    values.extend(ids);
+    conn.prepare(&format!("SELECT 1 {from} LIMIT 1"))?
+        .exists(params_from_iter(&values))
 }

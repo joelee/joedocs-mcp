@@ -73,25 +73,9 @@
 
   // --- Relative times ------------------------------------------------
 
-  const ago = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
-  const fillAgo = (root) => {
-    const now = Date.now();
-    for (const el of root.querySelectorAll("time[data-ago]")) {
-      const then = Date.parse(el.getAttribute("datetime"));
-      if (Number.isNaN(then)) {
-        continue;
-      }
-      const s = Math.round((then - now) / 1000);
-      const abs = Math.abs(s);
-      el.textContent =
-        abs < 60 ? ago.format(s, "second")
-        : abs < 3600 ? ago.format(Math.round(s / 60), "minute")
-        : abs < 86400 ? ago.format(Math.round(s / 3600), "hour")
-        : abs < 86400 * 30 ? ago.format(Math.round(s / 86400), "day")
-        : abs < 86400 * 365 ? ago.format(Math.round(s / (86400 * 30)), "month")
-        : ago.format(Math.round(s / (86400 * 365)), "year");
-    }
-  };
+  // app.js, which runs after this script, fills the page's times at start
+  // and holds the one `fillAgo` (JD-122 D-11).
+  const fillAgo = (root) => window.JoeDocs?.fillAgo(root);
 
   // --- The filter band -----------------------------------------------
 
@@ -927,7 +911,6 @@
     }
   }, 60000);
 
-  fillAgo(document);
   countLit();
   open();
 })();

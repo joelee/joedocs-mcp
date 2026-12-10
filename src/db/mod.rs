@@ -10,6 +10,7 @@ mod admin;
 mod documents;
 mod files;
 mod keys;
+mod links;
 mod marks;
 mod projects;
 mod search;
@@ -39,6 +40,7 @@ pub use keys::{
     insert_key, insert_past_name, key_name_rows, key_name_taken, key_secret, list_keys, past_names,
     reactivate_key, remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
+pub use links::{FieldLink, incoming_fields, main_field, outgoing_fields};
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
     set_mark,
@@ -58,7 +60,9 @@ pub use settings::{
     create_project_set, delete_project_set, is_set_id, set_active_project_set, set_themes,
     update_project_set, web_ui_config,
 };
-pub use suggest::{Entry, documents_by_number, text_matches, title_matches, title_words};
+pub use suggest::{
+    Entry, documents_by_number, text_matches, title_matches, title_word_held, title_words,
+};
 pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,
     devices_of, end_setup, find_device, find_user_by_id, find_user_by_name, find_user_session,

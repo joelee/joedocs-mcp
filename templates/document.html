@@ -74,6 +74,7 @@
   <p class="notice">You are reading revision {{ fetched.revision.revision }}. <a href="{{ latest_href }}">Read the latest</a>.</p>
   {% endif %}
 </div>
+{% if let Some(map) = link_map %}{% include "link_map.html" %}{% endif %}
 
 <nav class="tabs" aria-label="View">
   <a href="{{ rendered_href }}"{% if !source %} aria-current="page"{% endif %}>Rendered</a>

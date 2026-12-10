@@ -8,7 +8,9 @@ use axum::response::Response;
 use serde_json::Value;
 
 use super::super::assets::{self, Urls};
+use super::super::link_map::{self, LinkMap};
 use super::super::markdown::{self, Heading, Resolver, Target};
+use super::super::plantuml::Diagrams;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
@@ -109,6 +111,8 @@ struct DocumentPage<'a> {
     live: Option<String>,
     /// The star toggle, for a signed-in user (JD-84 REQ-11).
     star: Option<String>,
+    /// The link map, on the latest revision only (JD-122).
+    link_map: Option<LinkMap>,
 }
 
 /// The Actions menu of the page shown.
@@ -302,6 +306,7 @@ pub(crate) fn view(
     } else {
         render_body(store, state, &fetched.markdown, &resolver)
     };
+    let link_map = page_link_map(store, session, &fetched, file, &resolver, &rendered, source)?;
     let fields = front_matter::parse(&fetched.markdown)
         .map(|parsed| parsed.fields)
         .unwrap_or_default();
@@ -372,6 +377,7 @@ pub(crate) fn view(
             )
         }),
         star: star_toggle(store, session, &document.id, file),
+        link_map,
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;
@@ -412,6 +418,32 @@ pub(crate) fn render_project_file(
         folder: None,
     };
     render_body(store, state, markdown, &resolver)
+}
+
+/// The link map, on the latest revision only (JD-122). Its text links come
+/// from the render; the Source view, which does not render, runs it once
+/// for them alone (D-14).
+fn page_link_map(
+    store: &Store,
+    session: &Session,
+    fetched: &Fetched,
+    file: Option<&str>,
+    resolver: &StoreResolver<'_>,
+    rendered: &markdown::Rendered,
+    source: bool,
+) -> Result<Option<LinkMap>, WebError> {
+    let document = &fetched.document;
+    if fetched.revision.revision != document.revision {
+        return Ok(None);
+    }
+    let text = if source {
+        markdown::render_with(&fetched.markdown, resolver, &Diagrams::Source).links
+    } else {
+        rendered.links.clone()
+    };
+    link_map::build(store, &session.view, document, file, &text)
+        .map(Some)
+        .map_err(|e| WebError::from_store(&e))
 }
 
 /// `markdown` rendered, with its `PlantUML` sources saved for the image

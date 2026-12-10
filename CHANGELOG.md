@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.9] - 2026-12-10
+
+The last 0.6 release: a map of each document's links on its page, automated Chrome and Firefox tests of the page scripts, post-quantum key exchange for the command line's HTTPS, and loose ends in search suggestions and filters.
+
+### Added
+
+- **Linked documents** on a document's page (JD-121, JD-122): between the title and the tabs of the latest revision (Rendered and Source, the main file and each file), a drawing of the documents it links with: those linking to it on the left, this document in the middle, those it links to on the right (top to bottom on a phone), grouped by type, each type in its own shape with a dot for its status. Front matter values that are exactly a live document's ID count (from any of its files, and from other documents naming it), and so do the wiki links and bare IDs in the text of the file shown. Succession (`superseded_by`, `previous_plan`, `previous_review`) is a bold arrow from old to new, front matter links plain arrows and text mentions dashed. Archived and missing documents are left out; one outside the active project set shows its ID only. Five per type and side, then "+N more", which opens a list of the rest (the map names at most 150). Each document's card (title, ID, type, status, last change, how it is linked, why it needs attention, Open) shows on a pointer rest, on focus or on a tap. The section folds, and the browser remembers it; it keeps up with live updates.
+- Tests of the page scripts in real browsers (JD-122): `tests/browser.rs` drives headless Chrome and Firefox over WebDriver, run with `just test-browser` and in CI's new `browser` job. They cover the text width after a live update, stale suggestion rows, the last status chip, and the link map's card, pop-up and fold.
+- Post-quantum notes in the documentation: TLS in front of the server (Tailscale, Caddy, nginx with OpenSSL 3.5) in the deployment and Docker guides, and post-quantum `age` keys for backups.
+
+### Changed
+
+- The command line's HTTPS uses rustls with the aws-lc-rs provider in place of *ring*, and offers the post-quantum hybrid key exchange X25519MLKEM768 first, keeping X25519 for servers without it (JD-22). *ring* leaves the dependency tree.
+
+### Fixed
+
+- After a live update, a document's text keeps its width; it collapsed to one character per line (JD-118).
+- Close matches in the top bar's suggestions come only from the projects being searched (JD-116).
+- While a word is being typed after punctuation (`cache,r`, `items/aur`), the suggestions' text step searches the words already finished instead of nothing; a document ID being typed (`JD-1`) is not taken for a word (JD-117).
+- A suggestion row shown for older text can no longer be opened by a click or by ArrowDown then Enter while the reply for the new text is on its way; Enter then searches the new text (JD-119).
+- Removing the last status chip from the Board's long status picker returns the open statuses and says so, as unticking the last status does; it left an empty "Statuses:" chip (JD-120).
+
 ## [0.6.8] - 2026-12-09
 
 Loose ends before 0.7: the top bar's search box suggests documents as you type, with a `/` shortcut to reach it, `title:` and `body:` in the search syntax, the phone menu shown wherever the page is scrolled, and `just release` noticing a stalled approval gate. The database moves to version 12.
