@@ -9,6 +9,7 @@
 //! files (never from the vault, so a hand edit changes nothing), and builds
 //! it again when the history moves.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,7 +18,9 @@ use super::documents::tidy_line;
 use super::journal::Journal;
 use super::project_files::{CLIENT, DOCUMENT, REVISION};
 use super::{Actor, Error, ProjectFile, ProjectWrite, Store, begin_write};
+use crate::config::FrontMatterKeys;
 use crate::db;
+use crate::document::front_matter::Fields;
 use crate::document::keys::{self, KeyFile, KeyList, Layer};
 use crate::history::{Change, Commit, History};
 
@@ -57,7 +60,110 @@ pub(super) struct KeyLists {
 /// The cache on the store.
 pub(super) type KeyListCache = Mutex<KeyLists>;
 
+/// The key list check for one write (JD-124 REQ-04): the mode, and the
+/// merged list of the document's project. In `warn` mode the problems are
+/// kept for the write's result instead of refusing it.
+#[derive(Debug)]
+pub(crate) struct KeyGuard {
+    mode: FrontMatterKeys,
+    list: Arc<KeyList>,
+    warnings: RefCell<Vec<String>>,
+}
+
+impl KeyGuard {
+    /// Checks one file's change of custom front matter, `before` to
+    /// `after`: the main file of a `doc_type` document (`file` `None`) or
+    /// its sub-file at `file`; `creating` for a new document or file.
+    ///
+    /// # Errors
+    ///
+    /// In `reject` mode, [`Error::FrontMatterKey`] naming the first key at
+    /// fault and, in its message, every problem.
+    pub(super) fn check(
+        &self,
+        doc_type: &str,
+        file: Option<&str>,
+        before: &Fields,
+        after: &Fields,
+        creating: bool,
+    ) -> Result<(), Error> {
+        let rules = self.list.rules_for(doc_type, file);
+        let problems = keys::check_change(
+            &rules,
+            &keys::place(doc_type, file),
+            before,
+            after,
+            creating,
+            file.is_none(),
+        );
+        let Some(first) = problems.first() else {
+            return Ok(());
+        };
+        match self.mode {
+            FrontMatterKeys::Reject => Err(Error::FrontMatterKey {
+                key: first.key.clone(),
+                use_key: first.use_key.clone(),
+                message: problems
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            }),
+            FrontMatterKeys::Warn => {
+                let mut warnings = self.warnings.borrow_mut();
+                for problem in &problems {
+                    let text = problem.to_string();
+                    if !warnings.contains(&text) {
+                        warnings.push(text);
+                    }
+                }
+                Ok(())
+            }
+            FrontMatterKeys::Off => Ok(()),
+        }
+    }
+
+    /// The problems kept in `warn` mode, once.
+    pub(super) fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(&mut self.warnings.borrow_mut())
+    }
+}
+
+/// The warnings of an optional guard.
+pub(super) fn warnings_of(guard: Option<&KeyGuard>) -> Vec<String> {
+    guard.map(KeyGuard::take_warnings).unwrap_or_default()
+}
+
 impl Store {
+    /// The key guard for a write to a document of `project`; `None` when
+    /// the mode is `off`.
+    pub(super) fn key_guard(&self, project: &str) -> Result<Option<KeyGuard>, Error> {
+        if self.settings.front_matter_keys == FrontMatterKeys::Off {
+            return Ok(None);
+        }
+        Ok(Some(KeyGuard {
+            mode: self.settings.front_matter_keys,
+            list: self.key_list(Some(project))?,
+            warnings: RefCell::default(),
+        }))
+    }
+
+    /// The key guard for a write to the document `id`, read before the
+    /// write lock is taken. `None` for an ID that is not a document: the
+    /// write itself then reports it.
+    pub(super) fn key_guard_for(&self, id: &str) -> Result<Option<KeyGuard>, Error> {
+        if self.settings.front_matter_keys == FrontMatterKeys::Off {
+            return Ok(None);
+        }
+        let Ok(id) = id.parse::<crate::document::DocumentId>() else {
+            return Ok(None);
+        };
+        match db::get_document(&self.conn, &id.to_string())? {
+            Some(row) => self.key_guard(&row.project),
+            None => Ok(None),
+        }
+    }
+
     /// A key file's revision and committed text: for the server's, its own
     /// revision; for a project's, the project's revision. The text is
     /// `None` before the file was first written.

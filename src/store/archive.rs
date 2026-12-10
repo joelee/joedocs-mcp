@@ -169,6 +169,7 @@ impl Store {
             path: row.path.clone(),
             file: None,
             front_matter: fields,
+            warnings: Vec::new(),
         };
         let commit = Change {
             row: &row,

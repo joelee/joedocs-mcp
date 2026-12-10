@@ -22,7 +22,9 @@ use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::front_matter::{FILE_SERVER_OWNED, SERVER_OWNED, VALIDATED, is_key_name};
+use super::front_matter::{
+    FILE_SERVER_OWNED, Fields, KEY_IDS, SERVER_OWNED, VALIDATED, is_key_name,
+};
 
 /// The key file's name, at the vault root and in each project's folder.
 pub const FILE_NAME: &str = ".joedocs.toml";
@@ -307,7 +309,9 @@ fn check_name(at: &str, name: &str, scope: Scope) -> Result<(), KeyFileError> {
 /// Common keys reach both main files and sub-files, so they are checked
 /// against both lists.
 fn is_reserved(name: &str, scope: Scope) -> bool {
-    let in_file = FILE_SERVER_OWNED.contains(&name) || matches!(name, "tags" | "aliases");
+    let in_file = FILE_SERVER_OWNED.contains(&name)
+        || KEY_IDS.contains(&name)
+        || matches!(name, "tags" | "aliases");
     match scope {
         Scope::Main => SERVER_OWNED.contains(&name) || VALIDATED.contains(&name) || in_file,
         Scope::File => in_file,
@@ -574,9 +578,171 @@ impl KeyList {
     }
 }
 
+/// One way a write breaks the key list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyProblem {
+    /// The key at fault.
+    pub key: String,
+    /// The official key to use instead, when `key` is an old name.
+    pub use_key: Option<String>,
+    /// What is wrong, in a sentence.
+    pub message: String,
+}
+
+impl std::fmt::Display for KeyProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Where a file sits, for messages: `a plans document`, `an issues
+/// document`, or `file builder/steps of a plans document`.
+#[must_use]
+pub fn place(doc_type: &str, file: Option<&str>) -> String {
+    let article = if doc_type.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    match file {
+        None => format!("{article} {doc_type} document"),
+        Some(path) => format!("file {path} of {article} {doc_type} document"),
+    }
+}
+
+/// Checks a change of one file's custom front matter, `before` to
+/// `after`, against `rules`. Only the keys the change sets (new, or with
+/// another value) and removes are checked, so keys a file already carries
+/// never stop an unrelated write (JD-124 REQ-05). When `creating`, every
+/// required key must be present. Keys the server writes or validates itself
+/// are left to their own checks (`main`: the main file's set, else a
+/// sub-file's).
+#[must_use]
+pub fn check_change(
+    rules: &Rules,
+    place: &str,
+    before: &Fields,
+    after: &Fields,
+    creating: bool,
+    main: bool,
+) -> Vec<KeyProblem> {
+    let skipped = |key: &str| {
+        if main {
+            SERVER_OWNED.contains(&key) || VALIDATED.contains(&key)
+        } else {
+            FILE_SERVER_OWNED.contains(&key)
+                || KEY_IDS.contains(&key)
+                || matches!(key, "tags" | "aliases")
+        }
+    };
+    let mut problems = Vec::new();
+    for (key, value) in after {
+        if skipped(key) || before.get(key) == Some(value) {
+            continue;
+        }
+        if let Some(official) = rules.replacement(key) {
+            problems.push(KeyProblem {
+                key: key.clone(),
+                use_key: Some(official.to_owned()),
+                message: format!("\"{key}\" is an old name; use \"{official}\""),
+            });
+            continue;
+        }
+        if key.starts_with(CUSTOM_PREFIX) {
+            continue;
+        }
+        let Some(rule) = rules.get(key) else {
+            problems.push(KeyProblem {
+                key: key.clone(),
+                use_key: None,
+                message: format!(
+                    "\"{key}\" is not a front matter key for {place}; list_front_matter_keys lists them, and your own keys start with \"{CUSTOM_PREFIX}\""
+                ),
+            });
+            continue;
+        };
+        if let Some(message) = value_problem(key, rule, value) {
+            problems.push(KeyProblem {
+                key: key.clone(),
+                use_key: None,
+                message,
+            });
+        }
+    }
+    for (key, rule) in &rules.keys {
+        if !rule.required || skipped(key) {
+            continue;
+        }
+        let removed = before.contains_key(key) && !after.contains_key(key);
+        if removed {
+            problems.push(KeyProblem {
+                key: key.clone(),
+                use_key: None,
+                message: format!("\"{key}\" is required for {place}, so it cannot be removed"),
+            });
+        } else if creating && !after.contains_key(key) {
+            problems.push(KeyProblem {
+                key: key.clone(),
+                use_key: None,
+                message: format!("\"{key}\" is required for {place}"),
+            });
+        }
+    }
+    problems
+}
+
+fn value_problem(key: &str, rule: &Rule, value: &Value) -> Option<String> {
+    let is_id = |v: &Value| {
+        v.as_str()
+            .is_some_and(|text| text.parse::<super::DocumentId>().is_ok())
+    };
+    let fits = match rule.value {
+        None => true,
+        Some(ValueKind::String) => value.is_string(),
+        Some(ValueKind::Number) => value.is_number(),
+        Some(ValueKind::Boolean) => value.is_boolean(),
+        Some(ValueKind::List) => value.is_array(),
+        Some(ValueKind::Id) => is_id(value),
+        Some(ValueKind::Ids) => value.as_array().is_some_and(|list| list.iter().all(is_id)),
+    };
+    if !fits {
+        let wanted = match rule.value {
+            Some(ValueKind::String) => "text",
+            Some(ValueKind::Number) => "a number",
+            Some(ValueKind::Boolean) => "true or false",
+            Some(ValueKind::List) => "a list",
+            Some(ValueKind::Id) => "a document ID, such as JD-42",
+            Some(ValueKind::Ids) => "a list of document IDs, such as [JD-42]",
+            None => "",
+        };
+        return Some(format!("\"{key}\" must be {wanted}"));
+    }
+    if rule.values.is_empty() {
+        return None;
+    }
+    let items: Vec<&Value> = match value {
+        Value::Array(list) => list.iter().collect(),
+        other => vec![other],
+    };
+    let allowed = |item: &Value| rule.values.iter().any(|v| v == item);
+    if items.into_iter().all(allowed) {
+        None
+    } else {
+        let names: Vec<String> = rule
+            .values
+            .iter()
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            .collect();
+        Some(format!("\"{key}\" must be one of: {}", names.join(", ")))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    const NONE: Vec<KeyProblem> = Vec::new();
 
     fn file(text: &str) -> KeyFile {
         KeyFile::parse(text).unwrap()
@@ -852,5 +1018,167 @@ mod tests {
             .unwrap_err()
             .0;
         assert!(message.contains("both a key and an alias"), "{message}");
+    }
+    fn fm(value: serde_json::Value) -> Fields {
+        match value {
+            Value::Object(map) => map.into_iter().collect(),
+            _ => Fields::new(),
+        }
+    }
+
+    fn problems(
+        doc_type: &str,
+        file: Option<&str>,
+        before: Value,
+        after: Value,
+        creating: bool,
+    ) -> Vec<KeyProblem> {
+        let list = KeyList::built_in().unwrap();
+        let rules = list.rules_for(doc_type, file);
+        check_change(
+            &rules,
+            &place(doc_type, file),
+            &fm(before),
+            &fm(after),
+            creating,
+            file.is_none(),
+        )
+    }
+
+    #[test]
+    fn unknown_keys_are_refused_and_x_keys_allowed() {
+        let found = problems(
+            "plans",
+            None,
+            json!({}),
+            json!({"colour": "red", "x_colour": "red"}),
+            false,
+        );
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].key, "colour");
+        assert!(found[0].message.contains("list_front_matter_keys"));
+        assert!(found[0].message.contains("a plans document"));
+        assert_eq!(place("issues", None), "an issues document");
+    }
+
+    #[test]
+    fn an_old_name_is_refused_naming_the_official_key() {
+        let found = problems(
+            "reviews",
+            None,
+            json!({}),
+            json!({"related_plan": ["JD-1"]}),
+            false,
+        );
+        assert_eq!(found[0].use_key.as_deref(), Some("related_plans"));
+        let promoted =
+            file("version = 1\n[keys.team]\ndescription = \"t\"\naliases = [\"x_team\"]");
+        let list = KeyList::merge(&[(Layer::BuiltIn, &promoted)]).unwrap();
+        let rules = list.rules_for("notes", None);
+        let found = check_change(
+            &rules,
+            "here",
+            &Fields::new(),
+            &fm(json!({"x_team": "a"})),
+            false,
+            true,
+        );
+        assert_eq!(found[0].use_key.as_deref(), Some("team"));
+    }
+
+    #[test]
+    fn values_are_checked_against_value_and_values() {
+        for (key, value) in [
+            ("build_ready", json!("yes")),
+            ("steps_count", json!("3")),
+            ("previous_plan", json!("plan 3")),
+            ("source_ideas", json!(["JD-1", "nope"])),
+            ("plan_kind", json!("other")),
+            ("sources", json!("https://x")),
+        ] {
+            let found = problems("plans", None, json!({}), json!({key: value}), false);
+            assert_eq!(found.len(), 1, "{key}");
+            assert!(
+                found[0].message.starts_with(&format!("\"{key}\" must be")),
+                "{}",
+                found[0].message
+            );
+        }
+        let fine = json!({"build_ready": true, "steps_count": 3, "previous_plan": "JD-3",
+            "source_ideas": ["JD-1"], "plan_kind": "initial", "sources": ["https://x"],
+            "related": ["JD-7", "src/lib.rs"], "target_version": "0.7.0"});
+        assert_eq!(problems("plans", None, json!({}), fine, false), NONE);
+    }
+
+    #[test]
+    fn only_keys_the_write_sets_are_checked() {
+        let before = json!({"legacy": 1, "x_old": 2, "related_plan": "JD-1"});
+        let mut after = before.clone();
+        after["confidence"] = json!("high");
+        assert_eq!(problems("plans", None, before.clone(), after, false), NONE);
+        let found = problems("plans", None, before, json!({"legacy": 2}), false);
+        assert_eq!(
+            found.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(),
+            ["legacy"]
+        );
+    }
+
+    #[test]
+    fn required_keys_on_creation_and_removal() {
+        let found = problems("issues", None, json!({}), json!({"kind": "bug"}), true);
+        let keys: Vec<&str> = found.iter().map(|p| p.key.as_str()).collect();
+        assert_eq!(keys, ["found_in", "reported_by", "repository", "severity"]);
+        let full = json!({"kind": "bug", "severity": "low", "repository": "o/r",
+            "found_in": "0.6.9", "reported_by": "user"});
+        assert_eq!(
+            problems("issues", None, json!({}), full.clone(), true),
+            NONE
+        );
+        let mut less = full.clone();
+        less.as_object_mut().unwrap().remove("severity");
+        let found = problems("issues", None, full, less, false);
+        assert!(
+            found[0].message.contains("cannot be removed"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
+    fn reserved_keys_are_left_to_their_own_checks() {
+        let credit = json!({"updated_by_key": "k", "created_by_key": "k"});
+        assert_eq!(
+            problems("plans", Some("builder/log"), json!({}), credit, false),
+            NONE
+        );
+        assert!(
+            error("version = 1\n[types.plans.files.\"a/*\".keys.updated_by_key]\nrequired = true")
+                .contains("reserves")
+        );
+        let after = json!({"tags": ["a"], "aliases": ["b"], "created_by_key": "k"});
+        assert_eq!(problems("plans", None, json!({}), after, true), NONE);
+        let found = problems(
+            "plans",
+            Some("builder/log"),
+            json!({}),
+            json!({"status": "done"}),
+            false,
+        );
+        assert_eq!(found[0].key, "status");
+        assert!(
+            found[0]
+                .message
+                .contains("file builder/log of a plans document")
+        );
+        assert_eq!(
+            problems(
+                "plans",
+                Some("amendments/01-x"),
+                json!({}),
+                json!({"status": "done"}),
+                false
+            ),
+            NONE
+        );
     }
 }

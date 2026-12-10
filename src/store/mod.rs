@@ -189,6 +189,17 @@ pub enum Error {
         /// Current project revision.
         current: u64,
     },
+    /// A write set a front matter key the key list does not allow, or a
+    /// value it does not allow (JD-124 D-11).
+    #[error("{message}")]
+    FrontMatterKey {
+        /// The key at fault.
+        key: String,
+        /// The official key to use, when `key` is an old name.
+        use_key: Option<String>,
+        /// What is wrong, naming every problem found.
+        message: String,
+    },
     /// A key file write named an older revision than the current one.
     #[error(
         "{path} is at revision {current}, not {expected}; read it again and reapply the change"
@@ -335,6 +346,7 @@ impl Error {
                 | Self::Conflict { .. }
                 | Self::ProjectConflict { .. }
                 | Self::KeyFileConflict { .. }
+                | Self::FrontMatterKey { .. }
                 | Self::TooLarge { .. }
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
@@ -415,6 +427,8 @@ pub struct Settings {
     pub max_document_bytes: u64,
     /// Most live sub-files a multi-file document may hold.
     pub max_files: u64,
+    /// What a write does with a key the key list does not allow.
+    pub front_matter_keys: crate::config::FrontMatterKeys,
 }
 
 impl Settings {
@@ -428,6 +442,7 @@ impl Settings {
             default_status: config.documents.default_status.clone(),
             max_document_bytes: config.server.max_document_bytes,
             max_files: u64::from(config.documents.max_files),
+            front_matter_keys: config.documents.front_matter_keys,
         }
     }
 }

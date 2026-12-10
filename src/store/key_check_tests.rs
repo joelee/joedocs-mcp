@@ -1,0 +1,442 @@
+//! Store tests of the key list check on every write (JD-124 STEP-03):
+//! unknown keys, old names and bad values refused, `x_` keys allowed,
+//! required keys, only the keys a write sets checked, the `warn` and `off`
+//! modes, and the writes that are never checked.
+
+use super::super::*;
+use super::{Fixture, actor, fields, fixture, git_for, new_doc, read};
+use crate::config::FrontMatterKeys;
+use crate::document::front_matter::Fields;
+use serde_json::{Value, json};
+
+/// `fx` with its store opened again in `mode`.
+fn reopen(fx: &mut Fixture, mode: FrontMatterKeys) {
+    let mut config = Config::default();
+    config.documents.front_matter_keys = mode;
+    fx.store = Store::open(
+        fx.paths.clone(),
+        Settings::from_config(&config),
+        Box::new(git_for(&fx.paths)),
+        Arc::clone(&fx.clock) as Arc<dyn Clock>,
+    )
+    .unwrap();
+}
+
+fn with(doc_type: &str, title: &str, front_matter: Value) -> NewDocument {
+    NewDocument {
+        doc_type: Some(doc_type.into()),
+        front_matter: fields(front_matter),
+        ..new_doc(title)
+    }
+}
+
+fn refused(result: Result<Changed, Error>) -> (String, Option<String>, String) {
+    match result {
+        Err(Error::FrontMatterKey {
+            key,
+            use_key,
+            message,
+        }) => (key, use_key, message),
+        other => panic!("expected a key refusal, got {other:?}"),
+    }
+}
+
+fn commits(fx: &Fixture) -> usize {
+    git_for(&fx.paths).log().unwrap().len()
+}
+
+fn issue_keys() -> Value {
+    json!({"kind": "bug", "severity": "low", "repository": "o/r",
+           "found_in": "0.6.9", "reported_by": "user"})
+}
+
+#[test]
+fn a_new_document_with_an_unknown_key_is_refused_and_changes_nothing() {
+    let mut fx = fixture();
+    let before = commits(&fx);
+    let (key, use_key, message) = refused(
+        fx.store
+            .create(&actor(), with("plans", "Plan", json!({"colour": "red"}))),
+    );
+    assert_eq!((key.as_str(), use_key), ("colour", None));
+    assert!(message.contains("list_front_matter_keys"), "{message}");
+    assert!(message.contains("\"x_\""), "{message}");
+    assert_eq!(commits(&fx), before);
+    assert!(!fx.paths.home.join("joedocs/plans/Plan.md").exists());
+    let made = fx
+        .store
+        .create(
+            &actor(),
+            with(
+                "plans",
+                "Plan",
+                json!({"x_colour": "red", "steps_count": 3}),
+            ),
+        )
+        .unwrap();
+    assert_eq!(made.front_matter["x_colour"], json!("red"));
+    assert_eq!(made.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn an_old_name_is_refused_naming_the_key_to_use() {
+    let mut fx = fixture();
+    let (key, use_key, message) = refused(fx.store.create(
+        &actor(),
+        with("reviews", "Review", json!({"related_plan": "JD-9"})),
+    ));
+    assert_eq!(key, "related_plan");
+    assert_eq!(use_key.as_deref(), Some("related_plans"));
+    assert!(message.contains("use \"related_plans\""), "{message}");
+}
+
+#[test]
+fn values_are_checked_after_variables_are_filled() {
+    let mut fx = fixture();
+    let (key, _, message) = refused(fx.store.create(
+        &actor(),
+        with("plans", "Plan", json!({"build_ready": "yes"})),
+    ));
+    assert_eq!(key, "build_ready");
+    assert!(message.contains("true or false"), "{message}");
+    let (key, _, _) = refused(fx.store.create(
+        &actor(),
+        with("plans", "Plan", json!({"previous_plan": "${now}"})),
+    ));
+    assert_eq!(key, "previous_plan");
+    fx.store
+        .create(
+            &actor(),
+            with("plans", "Plan", json!({"approved_by": "${api_key_name}"})),
+        )
+        .unwrap();
+}
+
+#[test]
+fn an_issue_needs_its_required_keys_and_keeps_them() {
+    let mut fx = fixture();
+    let (key, _, message) = refused(
+        fx.store
+            .create(&actor(), with("issues", "Issue", json!({"kind": "bug"}))),
+    );
+    assert_eq!(key, "found_in");
+    for wanted in ["found_in", "reported_by", "repository", "severity"] {
+        assert!(message.contains(wanted), "{message}");
+    }
+    let made = fx
+        .store
+        .create(&actor(), with("issues", "Issue", issue_keys()))
+        .unwrap();
+    let (key, _, message) = refused(fx.store.change_front_matter(
+        &actor(),
+        &made.id,
+        &Fields::new(),
+        &["severity".to_owned()],
+        Some(1),
+    ));
+    assert_eq!(key, "severity");
+    assert!(message.contains("cannot be removed"), "{message}");
+}
+
+#[test]
+fn updates_check_only_the_keys_they_set() {
+    let mut fx = fixture();
+    reopen(&mut fx, FrontMatterKeys::Off);
+    let made = fx
+        .store
+        .create(&actor(), with("plans", "Legacy", json!({"legacy": "kept"})))
+        .unwrap();
+    reopen(&mut fx, FrontMatterKeys::Reject);
+    // The body changes, and the client sends the keys it read back.
+    let updated = fx
+        .store
+        .update(
+            &actor(),
+            Update {
+                id: made.id.clone(),
+                content: "New body\n".into(),
+                expected_revision: 1,
+                front_matter: fields(json!({"legacy": "kept", "confidence": "high"})),
+                summary: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.front_matter["legacy"], json!("kept"));
+    fx.store
+        .change_front_matter(
+            &actor(),
+            &made.id,
+            &fields(json!({"steps_count": 2})),
+            &[],
+            Some(2),
+        )
+        .unwrap();
+    let edited = fx
+        .store
+        .edit(
+            &actor(),
+            &made.id,
+            &[edit_of("New body", "Newer body")],
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(edited.revision, 4);
+    let (key, _, _) = refused(fx.store.change_front_matter(
+        &actor(),
+        &made.id,
+        &fields(json!({"legacy": "changed"})),
+        &[],
+        Some(4),
+    ));
+    assert_eq!(key, "legacy");
+    let (key, _, _) = refused(fx.store.update(
+        &actor(),
+        Update {
+            id: made.id.clone(),
+            content: "x\n".into(),
+            expected_revision: 4,
+            front_matter: fields(json!({"colour": "red"})),
+            summary: None,
+        },
+    ));
+    assert_eq!(key, "colour");
+    // Removing a key that is not required is fine, listed or not.
+    fx.store
+        .change_front_matter(
+            &actor(),
+            &made.id,
+            &Fields::new(),
+            &["legacy".to_owned()],
+            Some(4),
+        )
+        .unwrap();
+}
+
+fn edit_of(old: &str, new: &str) -> Replacement {
+    Replacement {
+        old: old.into(),
+        new: new.into(),
+    }
+}
+
+fn multi(fx: &mut Fixture) -> String {
+    fx.store
+        .create(
+            &actor(),
+            NewDocument {
+                multifile: true,
+                ..new_doc("Roadmap")
+            },
+        )
+        .unwrap()
+        .id
+}
+
+fn new_file(id: &str, file: &str, front_matter: Value) -> NewFile {
+    NewFile {
+        document_id: id.into(),
+        file: file.into(),
+        content: "Body\n".into(),
+        front_matter: fields(front_matter),
+        ..NewFile::default()
+    }
+}
+
+#[test]
+fn sub_files_are_checked_by_their_path() {
+    let mut fx = fixture();
+    let id = multi(&mut fx);
+    let (key, _, message) = refused(fx.store.create_file(
+        &actor(),
+        &new_file(&id, "builder/log", json!({"status": "done"})),
+    ));
+    assert_eq!(key, "status");
+    assert!(
+        message.contains("file builder/log of a plans document"),
+        "{message}"
+    );
+    fx.store
+        .create_file(
+            &actor(),
+            &new_file(&id, "builder/log", json!({"role": "builder"})),
+        )
+        .unwrap();
+    fx.store
+        .create_file(
+            &actor(),
+            &new_file(
+                &id,
+                "amendments/01-fix",
+                json!({"status": "draft", "steps_count": 1}),
+            ),
+        )
+        .unwrap();
+    // A plan's own keys do not reach a file that matches no pattern.
+    let (key, _, _) = refused(
+        fx.store
+            .create_file(&actor(), &new_file(&id, "notes", json!({"steps_count": 1}))),
+    );
+    assert_eq!(key, "steps_count");
+    let (key, _, _) = refused(fx.store.change_file_front_matter(
+        &actor(),
+        &id,
+        "builder/log",
+        &fields(json!({"colour": "red"})),
+        &[],
+        None,
+    ));
+    assert_eq!(key, "colour");
+    let (key, _, _) = refused(fx.store.update_file(
+        &actor(),
+        &id,
+        "builder/log",
+        "New\n",
+        &fields(json!({"role": "other"})),
+        None,
+        None,
+    ));
+    assert_eq!(key, "role");
+    let before = commits(&fx);
+    let writes = WriteFiles {
+        document_id: id.clone(),
+        files: vec![
+            FileWrite {
+                file: "builder/steps".into(),
+                content: "Steps\n".into(),
+                front_matter: fields(json!({"role": "builder"})),
+            },
+            FileWrite {
+                file: "builder/other".into(),
+                content: "x\n".into(),
+                front_matter: fields(json!({"colour": "red"})),
+            },
+        ],
+        expected_revision: None,
+        summary: None,
+    };
+    match fx.store.write_files(&actor(), &writes) {
+        Err(Error::FrontMatterKey { key, .. }) => assert_eq!(key, "colour"),
+        other => panic!("expected a key refusal, got {other:?}"),
+    }
+    assert_eq!(commits(&fx), before);
+    assert!(
+        !fx.paths
+            .home
+            .join("joedocs/plans/Roadmap/builder/steps.md")
+            .exists()
+    );
+}
+
+#[test]
+fn warn_mode_writes_and_returns_the_problems() {
+    let mut fx = fixture();
+    reopen(&mut fx, FrontMatterKeys::Warn);
+    let made = fx
+        .store
+        .create(
+            &actor(),
+            with(
+                "plans",
+                "Plan",
+                json!({"colour": "red", "related_plan": ["JD-1"]}),
+            ),
+        )
+        .unwrap();
+    assert_eq!(made.warnings.len(), 2, "{:?}", made.warnings);
+    assert!(
+        made.warnings[0].contains("\"colour\""),
+        "{:?}",
+        made.warnings
+    );
+    assert!(read(&fx, &made.path).contains("colour: red"));
+    let changed = fx
+        .store
+        .change_front_matter(
+            &actor(),
+            &made.id,
+            &fields(json!({"size": 1})),
+            &[],
+            Some(1),
+        )
+        .unwrap();
+    assert_eq!(changed.warnings.len(), 1);
+    let id = multi(&mut fx);
+    let written = fx
+        .store
+        .write_files(
+            &actor(),
+            &WriteFiles {
+                document_id: id,
+                files: vec![FileWrite {
+                    file: "builder/log".into(),
+                    content: "Log\n".into(),
+                    front_matter: fields(json!({"colour": "red"})),
+                }],
+                expected_revision: None,
+                summary: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(written.warnings.len(), 1, "{:?}", written.warnings);
+}
+
+#[test]
+fn off_mode_checks_nothing() {
+    let mut fx = fixture();
+    reopen(&mut fx, FrontMatterKeys::Off);
+    let made = fx
+        .store
+        .create(&actor(), with("issues", "Issue", json!({"colour": "red"})))
+        .unwrap();
+    assert_eq!(made.warnings, Vec::<String>::new());
+}
+
+#[test]
+fn restoring_brings_back_keys_the_list_no_longer_allows() {
+    let mut fx = fixture();
+    reopen(&mut fx, FrontMatterKeys::Off);
+    let made = fx
+        .store
+        .create(&actor(), with("plans", "Plan", json!({"legacy": 1})))
+        .unwrap();
+    reopen(&mut fx, FrontMatterKeys::Reject);
+    fx.store
+        .change_front_matter(
+            &actor(),
+            &made.id,
+            &Fields::new(),
+            &["legacy".to_owned()],
+            Some(1),
+        )
+        .unwrap();
+    let restored = fx
+        .store
+        .restore_version(&actor(), &made.id, 1, Some(2), None)
+        .unwrap();
+    assert_eq!(restored.front_matter["legacy"], json!(1));
+}
+
+#[test]
+fn a_project_key_file_extends_the_list_for_that_project_only() {
+    let mut fx = fixture();
+    fx.store.add_project("other", "OT", None).unwrap();
+    fx.store
+        .write_key_file(
+            &actor(),
+            KeyScope::Project("joedocs"),
+            "version = 1\n[keys.team]\ndescription = \"The owning team\"\n",
+            0,
+            None,
+        )
+        .unwrap();
+    fx.store
+        .create(&actor(), with("plans", "Plan", json!({"team": "docs"})))
+        .unwrap();
+    let elsewhere = NewDocument {
+        project: "other".into(),
+        ..with("plans", "Plan", json!({"team": "docs"}))
+    };
+    let (key, _, _) = refused(fx.store.create(&actor(), elsewhere));
+    assert_eq!(key, "team");
+}

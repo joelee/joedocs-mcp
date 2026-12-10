@@ -71,6 +71,8 @@ pub struct WrittenFiles {
     /// The files that changed, in the order given; files whose content was
     /// already the same are left out.
     pub files: Vec<WrittenFile>,
+    /// Key list problems accepted in `warn` mode (JD-124 D-03).
+    pub warnings: Vec<String>,
 }
 
 /// The editable parts of a sub-file during a change.
@@ -448,6 +450,7 @@ impl Store {
         request: &FileEdit<'_>,
         edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Changed, Error> {
+        let guard = self.key_guard_for(request.id)?;
         let id = parse_id(request.id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
@@ -481,11 +484,28 @@ impl Store {
             id: row.id.clone(),
             path: old_vault.clone(),
         })?;
-        edit(&mut draft, &WriteContext { actor, now: &now })?;
+        let before = draft.extra.clone();
+        edit(
+            &mut draft,
+            &WriteContext {
+                actor,
+                now: &now,
+                keys: guard.as_ref(),
+            },
+        )?;
         let from = match request.new_file {
             Some(new_file) => Some(rename_to(&paths.home, &row, &live, &mut file, new_file)?),
             None => None,
         };
+        if let Some(guard) = &guard {
+            guard.check(
+                &row.doc_type,
+                Some(&file.path),
+                &before,
+                &draft.extra,
+                false,
+            )?;
+        }
 
         bump(&tx, &mut row, actor, &now)?;
         let text = render(&row, &now, &draft, settings)?;
@@ -526,6 +546,7 @@ impl Store {
             path: new_vault,
             file: Some(file.path),
             front_matter: fields,
+            warnings: super::key_files::warnings_of(guard.as_ref()),
         })
     }
 
@@ -554,7 +575,12 @@ impl Store {
         let id = parse_id(&request.document_id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
-        let vars = WriteContext { actor, now: &now };
+        let guard = self.key_guard_for(&request.document_id)?;
+        let vars = WriteContext {
+            actor,
+            now: &now,
+            keys: guard.as_ref(),
+        };
         let Self {
             paths,
             settings,
@@ -639,6 +665,7 @@ impl Store {
             id: row.id,
             revision: row.revision,
             files: written,
+            warnings: super::key_files::warnings_of(guard.as_ref()),
         })
     }
 }
@@ -788,7 +815,17 @@ fn plan_writes(
             Error::Invalid { message, .. } => entry_error(message),
             other => other,
         })?;
+        let before_keys = draft.extra.clone();
         front_matter::apply_file(&mut draft.extra, &set, &[]).map_err(|e| entry_error(e.0))?;
+        if let Some(guard) = vars.keys {
+            guard.check(
+                &row.doc_type,
+                Some(&file.path),
+                &before_keys,
+                &draft.extra,
+                file.id == 0,
+            )?;
+        }
         entry.content.clone_into(&mut draft.body);
         if before.as_ref() != Some(&draft) {
             planned.push((file, draft));

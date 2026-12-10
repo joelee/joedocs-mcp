@@ -61,7 +61,7 @@ fn fixture() -> TestResult<Fixture> {
             doc_type: Some("ideas".into()),
             title: "Plan".into(),
             content: "# Plan\n\nStep one.\n".into(),
-            front_matter: fields(&json!({"tags": ["draft-idea"], "owner": "joel"})),
+            front_matter: fields(&json!({"tags": ["draft-idea"], "x_owner": "joel"})),
             ..NewDocument::default()
         },
     )?;
@@ -130,7 +130,7 @@ fn edits_replace_exact_text_in_the_body() {
     let (_, message) =
         invalid(
             fx.store
-                .edit(&actor(), "JD-1", &[edit("owner: joel", "x")], None, None),
+                .edit(&actor(), "JD-1", &[edit("x_owner: joel", "x")], None, None),
         );
     assert!(message.contains("not found"), "{message}");
     assert!(matches!(
@@ -277,7 +277,7 @@ fn restoring_brings_back_body_and_front_matter_but_keeps_title_and_type() {
             &actor(),
             "JD-1",
             &Fields::new(),
-            &["owner".to_owned()],
+            &["x_owner".to_owned()],
             None,
         )
         .unwrap();
@@ -300,7 +300,7 @@ fn restoring_brings_back_body_and_front_matter_but_keeps_title_and_type() {
         (&json!("Better plan"), &json!("plans"), &json!("draft"))
     );
     assert_eq!(fm["tags"], json!(["draft-idea"]));
-    assert_eq!(fm["owner"], json!("joel"));
+    assert_eq!(fm["x_owner"], json!("joel"));
     assert_eq!(fm["aliases"], json!(["Plan"]));
     assert_eq!(body(&fx, "JD-1").unwrap(), "# Plan\n\nStep one.\n");
     let history = fx.store.history("JD-1", 1, 1).unwrap();
@@ -377,7 +377,7 @@ fn archived_documents_are_listed_and_restored() {
     assert_eq!(restored.revision, 3);
     assert_eq!(restored.path, "joedocs/ideas/Plan (JD-1).md");
     assert_eq!(restored.front_matter["updated_by"], "admin");
-    assert_eq!(restored.front_matter["owner"], "joel");
+    assert_eq!(restored.front_matter["x_owner"], "joel");
     assert_eq!(body(&fx, "JD-1").unwrap(), "# Plan\n\nStep one.\n");
     assert_eq!(fx.store.archived(None, None).unwrap().len(), 1);
     // The archive revision has no content to read or diff.

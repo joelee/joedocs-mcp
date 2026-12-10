@@ -1343,7 +1343,7 @@ fn fixture(store: &mut Store) -> TestResult<()> {
             front_matter: fields(serde_json::json!({
                 "tags": ["release", "web"],
                 "related": ["JD-2"],
-                "source": "https://example.net/brief",
+                "sources": ["https://example.net/brief"],
                 "steps_count": 3,
             })),
             ..NewDocument::default()
@@ -7440,7 +7440,12 @@ fn board_fixture(store: &mut Store) -> TestResult<()> {
             json!({}),
         )?;
     }
-    board_doc(store, ("beta", "issues", "draft"), "Beta issue", json!({}))?;
+    board_doc(
+        store,
+        ("beta", "issues", "draft"),
+        "Beta issue",
+        json!({"kind": "bug", "severity": "low", "repository": "o/r", "found_in": "0.6.9", "reported_by": "user"}),
+    )?;
     let backlog = board_doc(store, ("beta", "notes", "draft"), "Beta backlog", json!({}))?;
     store.create_file(
         &Actor::new("laptop-key", "claude-code"),
@@ -7448,7 +7453,7 @@ fn board_fixture(store: &mut Store) -> TestResult<()> {
             document_id: backlog,
             file: "items/one".into(),
             content: "Item.\n".into(),
-            front_matter: front(json!({"attention": "only on a file"})),
+            front_matter: front(json!({"x_attention": "only on a file"})),
             expected_revision: None,
             summary: None,
         },
@@ -12243,7 +12248,7 @@ async fn documents_under_an_empty_set_lists_nothing_and_says_why() -> TestResult
 // --- JD-100 STEP-10: full filters on Search ---------------------------------------
 
 /// Three projects (`alpha`, `beta`, `gamma`), each with a `plans` document
-/// (`draft`) and a `notes` one (`approved`, `state: planned`), all holding
+/// (`draft`) and a `notes` one (`approved`, `x_state: planned`), all holding
 /// the word "walrus".
 fn search_filters_fixture(store: &mut Store) -> TestResult<()> {
     use joedocs::store::{Actor, NewDocument};
@@ -12253,7 +12258,7 @@ fn search_filters_fixture(store: &mut Store) -> TestResult<()> {
         for (doc_type, status) in [("plans", "draft"), ("notes", "approved")] {
             let mut front_matter = joedocs::document::front_matter::Fields::new();
             front_matter.insert(
-                "state".to_owned(),
+                "x_state".to_owned(),
                 serde_json::Value::String("planned".to_owned()),
             );
             store.create(
@@ -12320,7 +12325,7 @@ async fn search_filters_by_several_projects_types_and_statuses() -> TestResult<(
             &["AL-1", "BE-1"],
         ),
         (
-            "/admin/search?project=alpha&filter=state%3Dplanned",
+            "/admin/search?project=alpha&filter=x_state%3Dplanned",
             &["AL-1", "AL-2"],
         ),
     ] {
@@ -12382,7 +12387,7 @@ async fn search_has_the_filter_parts_and_chips() -> TestResult<()> {
     let cookie = server.login().await?;
     let page = server
         .get(
-            "/admin/search?q=walrus&project=alpha,beta&type=notes&status=approved&filter=state%3Dplanned",
+            "/admin/search?q=walrus&project=alpha,beta&type=notes&status=approved&filter=x_state%3Dplanned",
             Some(&cookie),
         )
         .await?;
@@ -13313,13 +13318,20 @@ fn link_fixture(store: &mut Store) -> TestResult<()> {
         &actor,
         new("ideas", "Faster rollout", serde_json::json!({})),
     )?;
-    store.create(&actor, new("issues", "Slow rollout", serde_json::json!({})))?;
+    store.create(
+        &actor,
+        new(
+            "issues",
+            "Slow rollout",
+            serde_json::json!({"kind": "bug", "severity": "low", "repository": "o/r", "found_in": "0.6.9", "reported_by": "user"}),
+        ),
+    )?;
     store.create(
         &actor,
         new(
             "reviews",
             "Review of the rollout",
-            serde_json::json!({"related_plan": "JD-1"}),
+            serde_json::json!({"related_plans": ["JD-1"]}),
         ),
     )?;
     store.create(
@@ -13426,7 +13438,8 @@ fn map_fixture(store: &mut Store) -> TestResult<()> {
             "joedocs",
             "issues",
             "Old issue",
-            serde_json::json!({"related": ["JD-7"]}),
+            serde_json::json!({"related": ["JD-7"], "kind": "bug", "severity": "low",
+                    "repository": "o/r", "found_in": "0.6.9", "reported_by": "user"}),
         ),
     )?;
     store.archive(&actor, "JD-8", "old")?;
@@ -13437,7 +13450,8 @@ fn map_fixture(store: &mut Store) -> TestResult<()> {
                 "joedocs",
                 "issues",
                 &format!("Hub issue {n}"),
-                serde_json::json!({"related": ["JD-7"]}),
+                serde_json::json!({"related": ["JD-7"], "kind": "bug", "severity": "low",
+                    "repository": "o/r", "found_in": "0.6.9", "reported_by": "user"}),
             ),
         )?;
     }
@@ -13771,7 +13785,7 @@ async fn ac13_each_node_is_named_with_id_title_type_status_and_how_it_is_linked(
     assert_eq!(
         names,
         vec![
-            "JD-4 Review of the rollout, reviews, draft. Names this document in related_plan",
+            "JD-4 Review of the rollout, reviews, draft. Names this document in related_plans",
             "JD-17 Delivery notes, notes, draft. Names this document in related",
             "JD-5 Rollout plan, second take, plans, draft. Successor (previous_plan)",
             "JD-2 Faster rollout, ideas, draft. This document's source_ideas; Names this document in related",

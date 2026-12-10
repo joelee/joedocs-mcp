@@ -21,6 +21,9 @@ mod project_files;
 #[path = "key_files_tests.rs"]
 mod key_files;
 
+#[path = "key_check_tests.rs"]
+mod key_check;
+
 #[path = "settings_tests.rs"]
 mod settings;
 
@@ -292,19 +295,19 @@ fn open_requires_init() {
 fn create_writes_the_file_commits_and_indexes_it() {
     let mut fx = fixture();
     let mut request = new_doc("Initial plan: v1");
-    request.front_matter = fields(json!({"owner": "joel", "tags": ["mvp"]}));
+    request.front_matter = fields(json!({"x_owner": "joel", "tags": ["mvp"]}));
     let created = fx.store.create(&actor(), request).unwrap();
     assert_eq!(created.id, "JD-1");
     assert_eq!(created.revision, 1);
     assert_eq!(created.path, "joedocs/plans/Initial plan v1.md");
-    assert_eq!(created.front_matter["owner"], json!("joel"));
+    assert_eq!(created.front_matter["x_owner"], json!("joel"));
 
     assert_eq!(
         read(&fx, &created.path),
         "---\nid: JD-1\ntitle: \"Initial plan: v1\"\nproject: joedocs\ntype: plans\n\
          status: draft\nrevision: 1\ncreated: \"2026-10-26T07:33:20Z\"\ncreated_by: laptop\n\
          updated: \"2026-10-26T07:33:20Z\"\nupdated_by: laptop\nclient: claude-code\n\
-         tags:\n- mvp\nowner: joel\n---\nBody\n"
+         tags:\n- mvp\nx_owner: joel\n---\nBody\n"
     );
     assert_eq!(
         git_log(&fx),
@@ -407,12 +410,12 @@ fn clashing_file_names_get_the_id_appended() {
 fn update_replaces_the_body_and_merges_front_matter() {
     let mut fx = fixture();
     let mut request = new_doc("Plan");
-    request.front_matter = fields(json!({"owner": "joel"}));
+    request.front_matter = fields(json!({"x_owner": "joel"}));
     let created = fx.store.create(&actor(), request).unwrap();
     fx.clock.advance(60);
 
     let mut change = update("JD-1", "New body\n", 1);
-    change.front_matter = fields(json!({"status": "review", "due": "2026-12-01"}));
+    change.front_matter = fields(json!({"status": "review", "x_due": "2026-12-01"}));
     change.summary = Some("tighten scope".into());
     let other = Actor::new("desktop", "");
     let updated = fx.store.update(&other, change).unwrap();
@@ -421,7 +424,7 @@ fn update_replaces_the_body_and_merges_front_matter() {
 
     let text = read(&fx, &created.path);
     assert!(
-        text.ends_with("owner: joel\ndue: \"2026-12-01\"\n---\nNew body\n"),
+        text.ends_with("x_owner: joel\nx_due: \"2026-12-01\"\n---\nNew body\n"),
         "{text}"
     );
     assert!(text.contains("status: review\nrevision: 2\n"), "{text}");
@@ -547,7 +550,7 @@ fn rename_moves_the_file_and_keeps_the_old_title_as_an_alias() {
 fn front_matter_keys_can_be_set_and_removed() {
     let mut fx = fixture();
     fx.store.create(&actor(), new_doc("Plan")).unwrap();
-    let set = fields(json!({"owner": "joel", "status": "approved", "tags": ["a"]}));
+    let set = fields(json!({"x_owner": "joel", "status": "approved", "tags": ["a"]}));
     let changed = fx
         .store
         .change_front_matter(&actor(), "JD-1", &set, &[], Some(1))
@@ -559,11 +562,11 @@ fn front_matter_keys_can_be_set_and_removed() {
             &actor(),
             "JD-1",
             &Fields::new(),
-            &["owner".to_owned()],
+            &["x_owner".to_owned()],
             None,
         )
         .unwrap();
-    assert!(!changed.front_matter.contains_key("owner"));
+    assert!(!changed.front_matter.contains_key("x_owner"));
     assert_eq!(changed.revision, 3);
     assert!(read(&fx, &changed.path).ends_with("tags:\n- a\n---\nBody\n"));
     assert!(git_log(&fx).starts_with("laptop|Change front matter of JD-1|front_matter\n"));
@@ -1386,7 +1389,7 @@ fn replacement(old: &str, new: &str) -> Replacement {
 fn changes_that_change_nothing_are_refused() {
     let mut fx = fixture();
     let mut request = new_doc("Plan");
-    request.front_matter = fields(json!({"owner": "joel"}));
+    request.front_matter = fields(json!({"x_owner": "joel"}));
     let created = fx.store.create(&actor(), request).unwrap();
     let file = read(&fx, &created.path);
     let log = git_log(&fx);
@@ -1404,7 +1407,7 @@ fn changes_that_change_nothing_are_refused() {
     let same = [
         update("JD-1", "Body\n", 1),
         Update {
-            front_matter: fields(json!({"owner": "joel", "status": "draft"})),
+            front_matter: fields(json!({"x_owner": "joel", "status": "draft"})),
             ..update("JD-1", "Body\n", 1)
         },
     ];
@@ -1417,7 +1420,7 @@ fn changes_that_change_nothing_are_refused() {
             )
         );
     }
-    let current = fields(json!({"owner": "joel", "status": "draft"}));
+    let current = fields(json!({"x_owner": "joel", "status": "draft"}));
     assert_eq!(
         invalid_parts(
             fx.store
@@ -1433,7 +1436,7 @@ fn changes_that_change_nothing_are_refused() {
         &actor(),
         "JD-1",
         &Fields::new(),
-        &["due".to_owned()],
+        &["x_due".to_owned()],
         None,
     ));
     assert_eq!(field, "front_matter");
@@ -1449,16 +1452,16 @@ fn changes_that_change_nothing_are_refused() {
 fn changes_to_only_the_body_or_only_the_front_matter_still_succeed() {
     let mut fx = fixture();
     let mut request = new_doc("Plan");
-    request.front_matter = fields(json!({"owner": "joel"}));
+    request.front_matter = fields(json!({"x_owner": "joel"}));
     fx.store.create(&actor(), request).unwrap();
 
     let body_only = Update {
-        front_matter: fields(json!({"owner": "joel"})),
+        front_matter: fields(json!({"x_owner": "joel"})),
         ..update("JD-1", "New body\n", 1)
     };
     assert_eq!(fx.store.update(&actor(), body_only).unwrap().revision, 2);
     let front_matter_only = Update {
-        front_matter: fields(json!({"owner": "ana"})),
+        front_matter: fields(json!({"x_owner": "ana"})),
         ..update("JD-1", "New body\n", 2)
     };
     assert_eq!(
@@ -1468,7 +1471,7 @@ fn changes_to_only_the_body_or_only_the_front_matter_still_succeed() {
             .revision,
         3
     );
-    let set = fields(json!({"owner": "ana", "status": "review"}));
+    let set = fields(json!({"x_owner": "ana", "status": "review"}));
     assert_eq!(
         fx.store
             .change_front_matter(&actor(), "JD-1", &set, &[], Some(3))
@@ -2389,7 +2392,7 @@ fn a_failed_history_commit_leaves_no_partial_folder() {
             FileWrite {
                 file: "c/d".into(),
                 content: "z\n".into(),
-                front_matter: fields(json!({"k": 1})),
+                front_matter: fields(json!({"x_k": 1})),
             },
         ],
         expected_revision: None,

@@ -9,7 +9,7 @@ version = 1
 
 # Keys for every file of every type.
 [keys]
-related = { description = "Related documents of mixed types", value = "ids", aliases = ["related_documents"] }
+related = { description = "Related documents of mixed types, and repository paths", value = "list", aliases = ["related_documents"] }
 related_plans = { description = "Plans the document relates to", value = "ids", aliases = ["related_plan", "resolved_by_plan"] }
 related_ideas = { description = "Ideas the document relates to", value = "ids" }
 related_issues = { description = "Issues the document relates to", value = "ids" }

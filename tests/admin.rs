@@ -674,7 +674,7 @@ fn archive_list_filters_by_type() {
 }
 
 /// `browse_store`, plus project `q` (key `Q`) with Q-1, a `plans` document
-/// about a zebra (front matter `kind: bug`, and an escape sequence in its
+/// about a zebra (front matter `x_kind: bug`, and an escape sequence in its
 /// body), and a zebra page `pages/zoo` in P-2.
 fn search_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     use joedocs::store::{Actor, NewDocument, NewFile};
@@ -692,7 +692,7 @@ fn search_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             title: "Zebra plan".into(),
             doc_type: Some("plans".into()),
             content: "a zebra \u{1b}[31m crossing\n".into(),
-            front_matter: [("kind".to_owned(), "bug".into())].into_iter().collect(),
+            front_matter: [("x_kind".to_owned(), "bug".into())].into_iter().collect(),
             ..NewDocument::default()
         },
     )?;
@@ -747,7 +747,7 @@ fn search_finds_documents_in_every_project() {
         .stdout(predicate::str::contains("Q-1"))
         .stdout(predicate::str::contains("pages/zoo").not());
     cmd(root.path())
-        .args(["search", "-F", "kind=bug"])
+        .args(["search", "-F", "x_kind=bug"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Q-1"))
@@ -756,7 +756,7 @@ fn search_finds_documents_in_every_project() {
         .args([
             "search",
             "--filters",
-            r#"{"kind": {"in": ["bug", "chore"]}}"#,
+            r#"{"x_kind": {"in": ["bug", "chore"]}}"#,
             "-j",
         ])
         .assert()

@@ -60,8 +60,33 @@ pub async fn front(client: &Client, id: &str, set: Value, remove: &[&str]) -> Re
     Ok(())
 }
 
+/// The keys version 0.7.0 requires on an issue, filled in where a sample
+/// issue gives none, so it passes the key list.
+fn with_issue_keys(doc_type: &str, mut front_matter: Value) -> Value {
+    if doc_type != "issues" {
+        return front_matter;
+    }
+    if !front_matter.is_object() {
+        front_matter = json!({});
+    }
+    if let Some(map) = front_matter.as_object_mut() {
+        for (key, value) in [
+            ("kind", "bug"),
+            ("severity", "low"),
+            ("repository", "example/sample"),
+            ("found_in", "0.7.0"),
+            ("reported_by", "user"),
+        ] {
+            map.entry(key).or_insert_with(|| json!(value));
+        }
+    }
+    front_matter
+}
+
 /// Creates a document and returns its ID.
-pub async fn create(client: &Client, args: Value) -> Result<String> {
+pub async fn create(client: &Client, mut args: Value) -> Result<String> {
+    let doc_type = args["type"].as_str().unwrap_or_default().to_owned();
+    args["front_matter"] = with_issue_keys(&doc_type, args["front_matter"].take());
     let made = call(client, "new_document", args).await?;
     Ok(made["document_id"]
         .as_str()

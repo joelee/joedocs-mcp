@@ -22,6 +22,9 @@ pub(crate) struct WriteContext<'a> {
     pub actor: &'a Actor,
     /// The write's time, as the revision's `updated` records it.
     pub now: &'a str,
+    /// The key list check for the write, when it sets front matter that
+    /// is checked (JD-124).
+    pub keys: Option<&'a super::key_files::KeyGuard>,
 }
 
 /// One server-filled variable.
@@ -155,6 +158,7 @@ mod tests {
         let ctx = WriteContext {
             actor: &actor,
             now: "2026-12-05T17:00:00Z",
+            keys: None,
         };
         let fields: Fields = serde_json::from_value(fields.clone()).unwrap();
         fill(&fields, &ctx).map(|f| serde_json::to_value(f).unwrap())

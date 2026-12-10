@@ -77,20 +77,20 @@ fn outgoing_links_come_from_the_main_file_and_every_sub_file() {
     let plan = add_multi(
         &mut fx,
         "Plan",
-        json!({"source_ideas": [a.clone()]}),
+        json!({"x_source_ideas": [a.clone()]}),
         &[
-            ("builder/log", json!({"related": b.clone()})),
-            ("notes/review", json!({"reviews": [c.clone(), b.clone()]})),
+            ("builder/log", json!({"x_related": b.clone()})),
+            ("notes/review", json!({"x_reviews": [c.clone(), b.clone()]})),
         ],
     );
     let edges = fx.store.document_links(&plan, None, &[]).unwrap();
     assert_eq!(
         summary(&edges),
         [
-            out(&a, "source_ideas", None),
-            out(&b, "related", Some("builder/log")),
-            out(&c, "reviews", Some("notes/review")),
-            out(&b, "reviews", Some("notes/review")),
+            out(&a, "x_source_ideas", None),
+            out(&b, "x_related", Some("builder/log")),
+            out(&c, "x_reviews", Some("notes/review")),
+            out(&b, "x_reviews", Some("notes/review")),
         ]
     );
     assert!(edges.iter().all(|e| e.source == plan));
@@ -100,19 +100,19 @@ fn outgoing_links_come_from_the_main_file_and_every_sub_file() {
 fn incoming_links_come_from_other_documents_main_files_and_sub_files() {
     let mut fx = fixture();
     let idea = add(&mut fx, "Idea", json!({}));
-    let issue = add(&mut fx, "Issue", json!({"related": idea.clone()}));
+    let issue = add(&mut fx, "Issue", json!({"x_related": idea.clone()}));
     let plan = add_multi(
         &mut fx,
         "Plan",
         json!({}),
-        &[("builder/log", json!({"source_ideas": [idea.clone()]}))],
+        &[("builder/log", json!({"x_source_ideas": [idea.clone()]}))],
     );
     let edges = fx.store.document_links(&idea, None, &[]).unwrap();
     assert_eq!(
         summary(&edges),
         [
-            inc(&issue, "related", None),
-            inc(&plan, "source_ideas", Some("builder/log")),
+            inc(&issue, "x_related", None),
+            inc(&plan, "x_source_ideas", Some("builder/log")),
         ]
     );
     assert!(edges.iter().all(|e| e.target == idea));
@@ -128,14 +128,14 @@ fn the_documents_own_rows_and_values_that_are_not_live_ids_are_not_links() {
         &mut fx,
         "Plan",
         json!({
-            "cited": format!("{live} r82"),
-            "path": "joedocs/plans/JD-1.md",
-            "missing": "JD-999",
-            "archived": gone.clone(),
-            "lower": live.to_lowercase(),
-            "self": "JD-0",
+            "x_cited": format!("{live} r82"),
+            "x_path": "joedocs/plans/JD-1.md",
+            "x_missing": "JD-999",
+            "x_archived": gone.clone(),
+            "x_lower": live.to_lowercase(),
+            "x_self": "JD-0",
         }),
-        &[("items/one", json!({"also": "x"}))],
+        &[("items/one", json!({"x_also": "x"}))],
     );
     // The main file's own `id` row and the sub-file's `document` key name
     // the plan itself; with the values above, none is a link.
@@ -162,7 +162,7 @@ fn the_documents_own_rows_and_values_that_are_not_live_ids_are_not_links() {
         []
     );
     // An archived document's links to a live one are not shown.
-    let other = add(&mut fx, "Other", json!({"related": live.clone()}));
+    let other = add(&mut fx, "Other", json!({"x_related": live.clone()}));
     fx.store.archive(&actor(), &other, "done").unwrap();
     assert_eq!(
         summary(&fx.store.document_links(&live, None, &[]).unwrap()),
@@ -234,11 +234,11 @@ fn nodes(graph: &LinkGraph) -> Vec<(&str, Side, Arrow, Style)> {
 #[test]
 fn one_node_per_document_with_its_strongest_style_and_every_way() {
     use Direction::{Incoming, Outgoing};
-    let mut logged = edge("JD-1", "JD-2", field("related"), Outgoing);
+    let mut logged = edge("JD-1", "JD-2", field("x_related"), Outgoing);
     logged.source_file = Some("builder/log".into());
     let edges = [
         edge("JD-1", "JD-2", LinkKind::Mention, Outgoing),
-        edge("JD-1", "JD-2", field("related"), Outgoing),
+        edge("JD-1", "JD-2", field("x_related"), Outgoing),
         logged,
         edge("JD-1", "JD-2", LinkKind::Wiki, Outgoing),
         edge("JD-1", "JD-2", LinkKind::Wiki, Outgoing),
@@ -263,8 +263,8 @@ fn one_node_per_document_with_its_strongest_style_and_every_way() {
         ways,
         [
             (LinkKind::Mention, None),
-            (field("related"), None),
-            (field("related"), Some("builder/log")),
+            (field("x_related"), None),
+            (field("x_related"), Some("builder/log")),
             (LinkKind::Wiki, None),
         ]
     );
@@ -276,7 +276,7 @@ fn one_node_per_document_with_its_strongest_style_and_every_way() {
 fn a_document_linked_both_ways_is_one_node_on_the_right_with_two_heads() {
     use Direction::{Incoming, Outgoing};
     let edges = [
-        edge("JD-5", "JD-1", field("related"), Incoming),
+        edge("JD-5", "JD-1", field("x_related"), Incoming),
         edge("JD-1", "JD-5", LinkKind::Mention, Outgoing),
     ];
     assert_eq!(
@@ -316,7 +316,7 @@ fn succession_runs_from_old_to_new_whichever_document_holds_the_key() {
         // Both say so, and a plain link too: still one bold arrow.
         (
             vec![
-                edge("JD-1", "JD-2", field("related"), Outgoing),
+                edge("JD-1", "JD-2", field("x_related"), Outgoing),
                 edge("JD-1", "JD-2", field("previous_plan"), Outgoing),
                 edge("JD-2", "JD-1", field("superseded_by"), Incoming),
             ],

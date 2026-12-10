@@ -82,7 +82,9 @@ fn populate(store: &mut Store) -> TestResult<()> {
     }
     store.update(&actor(), update("JD-1", "Plan v2\n", 1))?;
     store.rename(&actor(), "JD-1", "Plan renamed", Some(2))?;
-    let set: Fields = [("owner".to_owned(), json!("joel"))].into_iter().collect();
+    let set: Fields = [("x_owner".to_owned(), json!("joel"))]
+        .into_iter()
+        .collect();
     store.change_front_matter(&actor(), "JD-2", &set, &[], None)?;
     store.archive(&actor(), "JD-3", "superseded by IN-1")?;
     Ok(())

@@ -950,6 +950,10 @@ pub struct ChangedOut {
     /// The complete front matter now in the document (or file).
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub front_matter: Fields,
+    /// Front matter key list problems accepted because the server runs
+    /// with `documents.front_matter_keys = "warn"`; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Result of `rename_document`.
@@ -980,6 +984,7 @@ impl From<Changed> for ChangedOut {
             path: changed.path,
             file: changed.file,
             front_matter: changed.front_matter,
+            warnings: changed.warnings,
         }
     }
 }
@@ -1004,6 +1009,10 @@ pub struct WrittenFilesOut {
     pub revision: u64,
     /// The files that changed, in the order given.
     pub files: Vec<WrittenFileOut>,
+    /// Front matter key list problems accepted because the server runs
+    /// with `documents.front_matter_keys = "warn"`; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl AuditId for WrittenFilesOut {
@@ -1597,6 +1606,7 @@ impl JoeDocsServer {
                             created: f.created,
                         })
                         .collect(),
+                    warnings: written.warnings,
                 })
             },
         )
