@@ -18,6 +18,9 @@ mod sign_in;
 #[path = "project_files_tests.rs"]
 mod project_files;
 
+#[path = "key_files_tests.rs"]
+mod key_files;
+
 #[path = "settings_tests.rs"]
 mod settings;
 

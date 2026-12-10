@@ -31,6 +31,7 @@ mod files;
 mod folders;
 mod index_file;
 mod journal;
+mod key_files;
 mod linked;
 mod links;
 mod marks;
@@ -71,6 +72,7 @@ pub use editing::{MAX_EDITS, Replacement};
 pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
+pub use key_files::{KeyFileWritten, KeyScope};
 pub use linked::{
     Arrow, Direction, Edge, LinkGraph, LinkKind, Node, Side, Style, Succession, TextLink, Way,
     is_document_id, succession,
@@ -186,6 +188,24 @@ pub enum Error {
         expected: u64,
         /// Current project revision.
         current: u64,
+    },
+    /// A key file write named an older revision than the current one.
+    #[error(
+        "{path} is at revision {current}, not {expected}; read it again and reapply the change"
+    )]
+    KeyFileConflict {
+        /// Vault-relative path.
+        path: String,
+        /// Revision the caller expected.
+        expected: u64,
+        /// Current revision.
+        current: u64,
+    },
+    /// The server key file on disk is not the one the store last committed.
+    #[error("{path} was changed, added or removed outside JoeDocs, so it will not be overwritten")]
+    KeyFileIntegrity {
+        /// Vault-relative path.
+        path: String,
     },
     /// A project's file on disk is not the one the store last committed.
     #[error(
@@ -314,6 +334,7 @@ impl Error {
                 | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
                 | Self::ProjectConflict { .. }
+                | Self::KeyFileConflict { .. }
                 | Self::TooLarge { .. }
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
@@ -495,6 +516,7 @@ pub struct Store {
     unknown_names: std::sync::Mutex<throttle::UnknownNames>,
     /// The project-file revisions, read from the history (JD-89).
     project_log: std::sync::Mutex<project_files::ProjectLog>,
+    key_lists: key_files::KeyListCache,
 }
 
 impl std::fmt::Debug for Store {
@@ -648,6 +670,7 @@ impl Store {
             clock,
             unknown_names: std::sync::Mutex::new(unknown_names),
             project_log: std::sync::Mutex::default(),
+            key_lists: key_files::KeyListCache::default(),
         })
     }
 

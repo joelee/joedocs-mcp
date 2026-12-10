@@ -1,0 +1,309 @@
+//! The front matter key files (JD-124): `<home>/.joedocs.toml`, the
+//! server's, with its own revision line, and `<project>/.joedocs.toml`, a
+//! project file beside `AGENTS.md` and `ABOUT.md` (D-02). Each write is one
+//! history commit with the project-file trailers and no document trailer, so
+//! `reindex` skips it. Only an administrator writes them; MCP cannot name
+//! them.
+//!
+//! The store keeps each project's merged key list, read from the committed
+//! files (never from the vault, so a hand edit changes nothing), and builds
+//! it again when the history moves.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::documents::tidy_line;
+use super::journal::Journal;
+use super::project_files::{CLIENT, DOCUMENT, REVISION};
+use super::{Actor, Error, ProjectFile, ProjectWrite, Store, begin_write};
+use crate::db;
+use crate::document::keys::{self, KeyFile, KeyList, Layer};
+use crate::history::{Change, Commit, History};
+
+/// Which key file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyScope<'a> {
+    /// The server's, at the vault root.
+    Server,
+    /// A project's, in its folder.
+    Project(&'a str),
+}
+
+/// The result of [`Store::write_key_file`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyFileWritten {
+    /// The new revision: the server key file's, or the project's.
+    pub revision: u64,
+    /// When, as RFC 3339 text.
+    pub updated: String,
+}
+
+/// One revision of the server key file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ServerRevision {
+    commit: String,
+}
+
+/// The merged key lists, for the history head they were read at.
+#[derive(Debug, Default)]
+pub(super) struct KeyLists {
+    /// Whether `lists` was read at all, and at which head.
+    loaded: bool,
+    head: Option<String>,
+    lists: BTreeMap<Option<String>, Arc<KeyList>>,
+}
+
+/// The cache on the store.
+pub(super) type KeyListCache = Mutex<KeyLists>;
+
+impl Store {
+    /// A key file's revision and committed text: for the server's, its own
+    /// revision; for a project's, the project's revision. The text is
+    /// `None` before the file was first written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], and history and database errors.
+    pub fn key_file(&self, scope: KeyScope<'_>) -> Result<(u64, Option<String>), Error> {
+        match scope {
+            KeyScope::Server => {
+                let log = server_log(self.history.as_ref())?;
+                let text = log
+                    .last()
+                    .map(|last| self.committed_server_file(last))
+                    .transpose()?;
+                Ok((log.len() as u64, text))
+            }
+            KeyScope::Project(project) => {
+                let files = self.project_files(project, None)?;
+                Ok((files.revision, files.keys))
+            }
+        }
+    }
+
+    /// Writes a key file as one history commit, after checking it parses,
+    /// keeps the key file rules, and merges with the built-in list (and,
+    /// for a project's, the server's file).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] (field `content`) for a file that breaks a
+    /// rule, is empty or unchanged; [`Error::KeyFileConflict`] or
+    /// [`Error::ProjectConflict`] for a stale `expected_revision`;
+    /// [`Error::KeyFileIntegrity`] or [`Error::ProjectIntegrity`] when the
+    /// vault file is not the one last committed; [`Error::ProjectNotFound`];
+    /// and storage errors. A failed write changes nothing.
+    pub fn write_key_file(
+        &mut self,
+        actor: &Actor,
+        scope: KeyScope<'_>,
+        content: &str,
+        expected_revision: u64,
+        summary: Option<&str>,
+    ) -> Result<KeyFileWritten, Error> {
+        if let KeyScope::Project(project) = scope {
+            let written = self.write_project_file(
+                actor,
+                &ProjectWrite {
+                    project,
+                    file: ProjectFile::Keys,
+                    content,
+                    expected_revision,
+                    summary,
+                },
+            )?;
+            return Ok(KeyFileWritten {
+                revision: written.revision,
+                updated: written.updated,
+            });
+        }
+        if content.is_empty() {
+            return Err(Error::invalid(
+                "content",
+                "must not be empty: a key file cannot be removed",
+            ));
+        }
+        self.check_key_file(None, content)?;
+        let at = self.clock.now();
+        let now = crate::clock::format_timestamp(at);
+        let path = keys::FILE_NAME.to_owned();
+        let full = self.paths.home.join(&path);
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        let log = server_log(self.history.as_ref())?;
+        let current = log.len() as u64;
+        if expected_revision != current {
+            return Err(Error::KeyFileConflict {
+                path,
+                expected: expected_revision,
+                current,
+            });
+        }
+        let committed_text = log
+            .last()
+            .map(|last| self.committed_server_file(last))
+            .transpose()?;
+        if fs::read(&full).ok().as_deref() != committed_text.as_deref().map(str::as_bytes) {
+            return Err(Error::KeyFileIntegrity { path });
+        }
+        if committed_text.as_deref() == Some(content) {
+            return Err(Error::invalid("content", "is unchanged"));
+        }
+        let revision = current + 1;
+        let subject = tidy_line(summary).unwrap_or_else(|| format!("Update {path}"));
+        let message = format!(
+            "{subject}\n\n{REVISION}: {revision}\n{CLIENT}: {}\n",
+            actor.client()
+        );
+        let tx = self.conn.transaction()?;
+        let mut journal = Journal::default();
+        journal.write(&full, content.as_bytes())?;
+        let commit_id = self.history.commit(&Commit {
+            paths: vec![path],
+            author: actor.name().to_owned(),
+            at,
+            message,
+        })?;
+        journal.complete();
+        db::set_history_head(&tx, &commit_id)?;
+        tx.commit()?;
+        Ok(KeyFileWritten {
+            revision,
+            updated: now,
+        })
+    }
+
+    /// The merged key list for `project` (built-in, server, project), or
+    /// for the server alone when `None`. A committed file that no longer
+    /// merges (after an upgrade changed the built-in list) is left out,
+    /// with a warning.
+    ///
+    /// # Errors
+    ///
+    /// Returns history and database errors, and [`Error::Invalid`] if the
+    /// built-in list itself is broken.
+    pub fn key_list(&self, project: Option<&str>) -> Result<Arc<KeyList>, Error> {
+        let head = self.history.head()?;
+        let key = project.map(str::to_owned);
+        {
+            let mut cache = self
+                .key_lists
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !cache.loaded || cache.head != head {
+                *cache = KeyLists {
+                    loaded: true,
+                    head: head.clone(),
+                    lists: BTreeMap::new(),
+                };
+            }
+            if let Some(list) = cache.lists.get(&key) {
+                return Ok(Arc::clone(list));
+            }
+        }
+        let list = Arc::new(self.build_key_list(project)?);
+        let mut cache = self
+            .key_lists
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if cache.loaded && cache.head == head {
+            cache.lists.insert(key, Arc::clone(&list));
+        }
+        Ok(list)
+    }
+
+    fn build_key_list(&self, project: Option<&str>) -> Result<KeyList, Error> {
+        let built_in = built_in()?;
+        let mut layers = vec![(Layer::BuiltIn, built_in)];
+        let mut add = |layer: Layer, name: &str, text: Option<String>| {
+            let Some(text) = text else { return };
+            match KeyFile::parse(&text) {
+                Ok(file) => {
+                    let mut trial: Vec<(Layer, &KeyFile)> =
+                        layers.iter().map(|(l, f)| (*l, f)).collect();
+                    trial.push((layer, &file));
+                    match KeyList::merge(&trial) {
+                        Ok(_) => layers.push((layer, file)),
+                        Err(error) => {
+                            tracing::warn!(file = name, %error, "key file left out of the key list");
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(file = name, %error, "key file left out of the key list");
+                }
+            }
+        };
+        add(
+            Layer::Server,
+            keys::FILE_NAME,
+            self.key_file(KeyScope::Server)?.1,
+        );
+        if let Some(project) = project
+            && db::find_project(&self.conn, project)?.is_some_and(|p| p.name == project)
+        {
+            let text = self.key_file(KeyScope::Project(project))?.1;
+            add(Layer::Project, &ProjectFile::Keys.vault_path(project), text);
+        }
+        let refs: Vec<(Layer, &KeyFile)> = layers.iter().map(|(l, f)| (*l, f)).collect();
+        KeyList::merge(&refs).map_err(|e| Error::invalid("keys", e.0))
+    }
+
+    /// Checks a key file's text before it is written: it parses, keeps the
+    /// rules, and merges with the layers below it.
+    pub(super) fn check_key_file(&self, project: Option<&str>, text: &str) -> Result<(), Error> {
+        let file = KeyFile::parse(text).map_err(|e| Error::invalid("content", e.0))?;
+        let built_in = built_in()?;
+        let mut layers: Vec<(Layer, &KeyFile)> = vec![(Layer::BuiltIn, &built_in)];
+        let server = match project {
+            Some(_) => self
+                .key_file(KeyScope::Server)?
+                .1
+                .and_then(|text| KeyFile::parse(&text).ok()),
+            None => None,
+        };
+        if let Some(server) = &server {
+            layers.push((Layer::Server, server));
+        }
+        layers.push((
+            if project.is_some() {
+                Layer::Project
+            } else {
+                Layer::Server
+            },
+            &file,
+        ));
+        KeyList::merge(&layers)
+            .map(|_| ())
+            .map_err(|e| Error::invalid("content", e.0))
+    }
+
+    fn committed_server_file(&self, revision: &ServerRevision) -> Result<String, Error> {
+        let bytes = self.history.show(&revision.commit, keys::FILE_NAME)?;
+        String::from_utf8(bytes).map_err(|_| Error::KeyFileIntegrity {
+            path: keys::FILE_NAME.to_owned(),
+        })
+    }
+}
+
+fn built_in() -> Result<KeyFile, Error> {
+    KeyFile::parse(keys::BUILT_IN).map_err(|e| Error::invalid("keys", e.0))
+}
+
+/// The server key file's commits: no document trailer, a revision trailer,
+/// and exactly one added or modified path, `.joedocs.toml`.
+fn server_log(history: &dyn History) -> Result<Vec<ServerRevision>, Error> {
+    Ok(history
+        .log_paths(&[keys::FILE_NAME.to_owned()])?
+        .into_iter()
+        .filter(|commit| {
+            commit.trailer(DOCUMENT).is_none()
+                && commit.trailer(REVISION).is_some()
+                && matches!(
+                    commit.changes.as_slice(),
+                    [(Change::Added | Change::Modified, path)] if path == keys::FILE_NAME
+                )
+        })
+        .map(|commit| ServerRevision { commit: commit.id })
+        .collect())
+}

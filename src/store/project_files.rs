@@ -20,11 +20,11 @@ use crate::db::{self, ProjectRow};
 use crate::history::{Change, Commit, History, Logged};
 
 /// The trailer holding a project-file commit's project revision.
-const REVISION: &str = "JoeDocs-Revision";
+pub(super) const REVISION: &str = "JoeDocs-Revision";
 /// The trailer naming the client that wrote it.
-const CLIENT: &str = "JoeDocs-Client";
+pub(super) const CLIENT: &str = "JoeDocs-Client";
 /// A document commit's trailer; a project-file commit never has one.
-const DOCUMENT: &str = "JoeDocs-Document";
+pub(super) const DOCUMENT: &str = "JoeDocs-Document";
 
 /// One of a project's own files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -33,11 +33,18 @@ pub enum ProjectFile {
     Agents,
     /// `ABOUT.md`: about the project.
     About,
+    /// `.joedocs.toml`: the project's front matter key list (JD-124). Only
+    /// an administrator writes it, through [`Store::write_key_file`].
+    Keys,
 }
 
 impl ProjectFile {
-    /// Both files.
-    pub const ALL: [Self; 2] = [Self::Agents, Self::About];
+    /// Every project file.
+    pub const ALL: [Self; 3] = [Self::Agents, Self::About, Self::Keys];
+
+    /// The files tools name with [`ProjectFile::from_param`]: not the key
+    /// file, which MCP never writes.
+    pub const TEXT: [Self; 2] = [Self::Agents, Self::About];
 
     /// The file's name in the project folder.
     #[must_use]
@@ -45,22 +52,24 @@ impl ProjectFile {
         match self {
             Self::Agents => "AGENTS.md",
             Self::About => "ABOUT.md",
+            Self::Keys => crate::document::keys::FILE_NAME,
         }
     }
 
-    /// The name tools and pages use for it: `AGENTS` or `ABOUT`.
+    /// The name tools and pages use for it: `AGENTS`, `ABOUT` or `KEYS`.
     #[must_use]
     pub fn param(self) -> &'static str {
         match self {
             Self::Agents => "AGENTS",
             Self::About => "ABOUT",
+            Self::Keys => "KEYS",
         }
     }
 
     /// The file named `AGENTS` or `ABOUT`.
     #[must_use]
     pub fn from_param(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|file| file.param() == name)
+        Self::TEXT.into_iter().find(|file| file.param() == name)
     }
 
     fn from_file_name(name: &str) -> Option<Self> {
@@ -108,6 +117,8 @@ pub struct ProjectFiles {
     pub agents: Option<String>,
     /// `ABOUT.md` at `revision`, absent before it was written.
     pub about: Option<String>,
+    /// `.joedocs.toml` at `revision`, absent before it was written.
+    pub keys: Option<String>,
 }
 
 /// A write to one of a project's files.
@@ -248,6 +259,7 @@ impl Store {
             change: upto.last().cloned(),
             agents: content(ProjectFile::Agents)?,
             about: content(ProjectFile::About)?,
+            keys: content(ProjectFile::Keys)?,
             project,
         })
     }
@@ -279,6 +291,9 @@ impl Store {
                 size,
                 limit: self.settings.max_document_bytes,
             });
+        }
+        if request.file == ProjectFile::Keys {
+            self.check_key_file(Some(&project.name), request.content)?;
         }
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);

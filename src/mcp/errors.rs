@@ -114,6 +114,14 @@ impl From<store::Error> for ToolError {
             } => Self::new("conflict", message)
                 .with("project", project)
                 .with("current_revision", current),
+            E::KeyFileConflict { path, current, .. } => Self::new("conflict", message)
+                .with("path", path)
+                .with("current_revision", current),
+            E::KeyFileIntegrity { path } => Self::new(
+                "integrity",
+                format!("{message}; an administrator must resolve it (joedocs check)"),
+            )
+            .with("path", path),
             E::ProjectIntegrity { project, path } => Self::new(
                 "integrity",
                 format!("{message}; an administrator must resolve it (joedocs check)"),

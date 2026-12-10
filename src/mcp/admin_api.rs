@@ -153,9 +153,10 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         | E::UserNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         E::Archived(_) => (StatusCode::CONFLICT, "archived"),
         E::AlreadyExists(_) | E::KeyNameRetired(_) => (StatusCode::CONFLICT, "already_exists"),
-        E::Conflict { .. } | E::FileConflict { .. } | E::ProjectConflict { .. } => {
-            (StatusCode::CONFLICT, "conflict")
-        }
+        E::Conflict { .. }
+        | E::FileConflict { .. }
+        | E::ProjectConflict { .. }
+        | E::KeyFileConflict { .. } => (StatusCode::CONFLICT, "conflict"),
         other if other.is_user_error() => (StatusCode::BAD_REQUEST, "invalid_argument"),
         other => {
             tracing::error!(error = %other, "admin API store failure");

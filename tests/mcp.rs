@@ -1474,6 +1474,12 @@ async fn project_refusals(writer: &Client, reader: &Client, root: &Path) -> Test
             "invalid_argument",
             Some("file"),
         ),
+        // The key file is the administrator's only (JD-124).
+        (
+            project_write("KEYS", "version = 1\n", 2),
+            "invalid_argument",
+            Some("file"),
+        ),
         (
             project_write("AGENTS", "", 2),
             "invalid_argument",
@@ -1551,6 +1557,7 @@ async fn project_files_round_trip() {
             "update_project - ok",
             "update_project - conflict",
             "update_project - ok",
+            "update_project - invalid_argument",
             "update_project - invalid_argument",
             "update_project - invalid_argument",
             "update_project - invalid_argument",
