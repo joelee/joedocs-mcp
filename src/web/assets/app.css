@@ -1100,15 +1100,16 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .lm-more:hover text, .lm-more:focus text, .lm-more[aria-expanded="true"] text { fill: var(--accent); }
 .lm-more:focus { outline: none; }
 .lm-more:focus-visible rect { stroke-width: 3; stroke-dasharray: none; }
-/* A group's "+N more" pop-up (CHECKPOINT 1): the documents not drawn. */
-.lm-pop { position: absolute; z-index: 21; width: min(22rem, calc(100vw - 2rem)); max-height: min(24rem, 70vh); overflow-y: auto; }
+/* A group's "+N more" pop-up (CHECKPOINT 1): the documents not drawn.
+   It and the cards stay under the sticky top bar (z-index 5). */
+.lm-pop { position: absolute; z-index: 4; width: min(22rem, calc(100vw - 2rem)); max-height: min(24rem, 70vh); overflow-y: auto; }
 .lm-pop[hidden] { display: none; }
 .lm-pop-head { display: flex; gap: var(--space-2); align-items: start; justify-content: space-between; }
 .lm-pop-close { flex: none; padding: 0 0.6em; line-height: 1.6; }
 .lm-pop-list { list-style: none; margin: var(--space-1) 0 0; padding: 0; font-size: var(--text-sm); }
 .lm-pop-list li { padding: 0.2rem 0; }
 .lm-pop-outside { color: var(--muted); font-style: italic; }
-.lm-card { position: absolute; z-index: 20; width: min(20rem, 90vw); box-shadow: var(--shadow); }
+.lm-card { position: absolute; z-index: 3; width: min(20rem, 90vw); box-shadow: var(--shadow); }
 .lm-card[hidden] { display: none; }
 .lm-ways { margin: var(--space-1) 0; padding-left: 1.1rem; font-size: var(--text-sm); }
 @media (max-width: 40rem) {

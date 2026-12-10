@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use common::TestResult;
-use webdriver::{ARROW_DOWN, Browser, Driver, ENTER, SPACE, Session};
+use webdriver::{ARROW_DOWN, Browser, Driver, ENTER, ESCAPE, SPACE, Session};
 
 /// How long a page may take to show what a test waits for.
 const WAIT: Duration = Duration::from_secs(15);
@@ -779,4 +779,383 @@ async fn firefox_the_last_status_chip_returns_the_open_statuses() -> TestResult<
         the_last_status_chip_returns_the_open_statuses,
     )
     .await
+}
+
+// --- JD-122: the link map's card, pop-up and fold ----------------------------
+
+/// A hub note named by seven notes: the hub's map draws five of them and
+/// lists the other two behind "+2 more". Returns the hub's ID.
+async fn map_hub(server: &Server) -> TestResult<String> {
+    let hub = server.new_document("Hub", "The hub.\n").await?;
+    for n in 1..=7 {
+        server
+            .new_document_with(json!({
+                "title": format!("Spoke {n}"),
+                "content": "A spoke.\n",
+                "front_matter": { "related": [hub] },
+            }))
+            .await?;
+    }
+    Ok(hub)
+}
+
+/// The ID of the one card showing, or `null`.
+const CARD_SHOWING: &str = "const shown = [...document.querySelectorAll('.lm-card')].filter((c) => !c.hidden); return shown.length === 1 ? shown[0].id : (shown.length === 0 ? null : 'several');";
+
+/// The card the first node of the wide drawing names.
+const FIRST_CARD: &str = "return document.querySelector('.lm-w a.lm-node').dataset.card;";
+
+/// The pop-up behind "+N more": `null` while hidden, else its state.
+const POP_STATE: &str = r"
+const pop = document.getElementById('lm-pop-in-notes');
+const button = document.querySelector('.lm-w [data-pop]');
+if (!pop || pop.hidden) { return null; }
+const active = document.activeElement;
+return {
+  expanded: button.getAttribute('aria-expanded'),
+  links: pop.querySelectorAll('a[href]').length,
+  focus: pop.contains(active) ? (active.getAttribute('href') || active.className) : 'outside',
+};";
+
+/// The pop-up open, with focus on its first link.
+const POP_OPEN: &str = r"
+const pop = document.getElementById('lm-pop-in-notes');
+const button = document.querySelector('.lm-w [data-pop]');
+const first = pop.querySelector('a[href]');
+return !pop.hidden && button.getAttribute('aria-expanded') === 'true'
+  && pop.querySelectorAll('a[href]').length === 2 && document.activeElement === first;";
+
+/// The pop-up closed.
+const POP_CLOSED: &str = "return document.getElementById('lm-pop-in-notes').hidden && document.querySelector('.lm-w [data-pop]').getAttribute('aria-expanded') === 'false';";
+
+/// Focus on the "+N more" button.
+const ON_BUTTON: &str =
+    "return document.activeElement === document.querySelector('.lm-w [data-pop]');";
+
+/// Waits until the card showing is `want` (a card's ID, or null for none).
+async fn card_is(page: &Page, what: &str, want: Value) -> TestResult<()> {
+    let script = format!("return (() => {{ {CARD_SHOWING} }})() === {want};");
+    page.session.wait_for(what, &script, WAIT).await.map(|_| ())
+}
+
+/// The map's card shows on a pointer rest, stays while the pointer is on
+/// it, closes on Escape; shows on focus; and on a first tap, which then
+/// does not follow the link (JD-122 AC-14).
+async fn the_map_card_opens_on_hover_focus_and_tap(page: &Page) -> TestResult<()> {
+    let hub = map_hub(&page.server).await?;
+    page.goto(&format!("/admin/documents/{hub}")).await?;
+    let first = page.session.run(FIRST_CARD, &[]).await?;
+    let node = page.session.find(".lm-w a.lm-node").await?;
+    // A pointer rest.
+    page.session.hover(&node).await?;
+    card_is(page, "the card after a pointer rest", first.clone()).await?;
+    let card = page
+        .session
+        .find(&format!("#{}", first.as_str().unwrap_or("")))
+        .await?;
+    page.session.hover(&card).await?;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let still = page.session.run(CARD_SHOWING, &[]).await?;
+    ensure(still == first, || {
+        format!("the card closed under the pointer: {still}")
+    })?;
+    page.session.press(ESCAPE).await?;
+    card_is(page, "Escape to close the card", Value::Null).await?;
+    // Focus, then Escape: the card closes and focus stays on the node.
+    page.session
+        .run("document.querySelector('.lm-w a.lm-node').focus();", &[])
+        .await?;
+    card_is(page, "the card on focus", first.clone()).await?;
+    page.session.press(ESCAPE).await?;
+    card_is(page, "Escape to close the focused node's card", Value::Null).await?;
+    let kept = page
+        .session
+        .run(
+            "return document.activeElement === document.querySelector('.lm-w a.lm-node');",
+            &[],
+        )
+        .await?;
+    ensure(kept == json!(true), || {
+        "focus left the node on Escape".to_owned()
+    })?;
+    page.session
+        .run("document.activeElement.blur();", &[])
+        .await?;
+    // A first tap shows the card and stays on the page.
+    let path = format!("/admin/documents/{hub}");
+    page.session.tap(&node).await?;
+    card_is(page, "the card on a first tap", first).await?;
+    let here = page.session.run("return location.pathname;", &[]).await?;
+    ensure(here == json!(path), || {
+        format!("the first tap left the page for {here}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_map_card_opens_on_hover_focus_and_tap() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "map-card",
+        the_map_card_opens_on_hover_focus_and_tap,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_map_card_opens_on_hover_focus_and_tap() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "map-card",
+        the_map_card_opens_on_hover_focus_and_tap,
+    )
+    .await
+}
+
+/// "+N more" opens a pop-up listing the group's other documents: by a
+/// click, Enter or Space; focus moves to its first link; Escape and its
+/// Close button close it and give focus back; a tap elsewhere dismisses
+/// it (JD-122 CHECKPOINT 1).
+async fn the_more_button_opens_a_pop_up_list(page: &Page) -> TestResult<()> {
+    let hub = map_hub(&page.server).await?;
+    page.goto(&format!("/admin/documents/{hub}")).await?;
+    let (opened, closed, on_button) = (POP_OPEN, POP_CLOSED, ON_BUTTON);
+    let button = page.session.find(".lm-w [data-pop]").await?;
+    // A click.
+    page.session.pointer_click(&button).await?;
+    page.session
+        .wait_for("a click to open the pop-up", opened, WAIT)
+        .await?;
+    page.session.press(ESCAPE).await?;
+    page.session
+        .wait_for("Escape to close the pop-up", closed, WAIT)
+        .await?;
+    page.session
+        .wait_for("focus back on the button", on_button, WAIT)
+        .await?;
+    // Enter, then Close.
+    page.session.press(ENTER).await?;
+    page.session
+        .wait_for("Enter to open the pop-up", opened, WAIT)
+        .await?;
+    page.session
+        .click(
+            &page
+                .session
+                .find("#lm-pop-in-notes [data-pop-close]")
+                .await?,
+        )
+        .await?;
+    page.session
+        .wait_for("Close to close the pop-up", closed, WAIT)
+        .await?;
+    page.session
+        .wait_for("focus back on the button after Close", on_button, WAIT)
+        .await?;
+    // Space, then a tap elsewhere.
+    page.session.press(SPACE).await?;
+    page.session
+        .wait_for("Space to open the pop-up", opened, WAIT)
+        .await?;
+    let same = page.session.run("return location.pathname;", &[]).await?;
+    ensure(same == json!(format!("/admin/documents/{hub}")), || {
+        format!("Space left the page for {same}")
+    })?;
+    page.session.tap(&page.session.find("h1").await?).await?;
+    page.session
+        .wait_for("a tap elsewhere to close the pop-up", closed, WAIT)
+        .await?;
+    // Its links lead to the documents.
+    page.session.pointer_click(&button).await?;
+    page.session
+        .wait_for("the pop-up again", opened, WAIT)
+        .await?;
+    let href = page
+        .session
+        .run(
+            "return document.querySelector('#lm-pop-in-notes a[href]').getAttribute('href');",
+            &[],
+        )
+        .await?;
+    page.session.press(ENTER).await?;
+    let want = format!("return location.pathname === {href};");
+    page.session
+        .wait_across_pages("Enter on a listed document to open it", &want, WAIT)
+        .await
+        .map(|_| ())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_more_button_opens_a_pop_up_list() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "map-pop-up",
+        the_more_button_opens_a_pop_up_list,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_more_button_opens_a_pop_up_list() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "map-pop-up",
+        the_more_button_opens_a_pop_up_list,
+    )
+    .await
+}
+
+/// After a live update no old card stays, the card opens beside the new
+/// node, and an open pop-up is open again with focus where it was
+/// (JD-122 AC-15, CHECKPOINT 1).
+async fn the_map_works_after_a_live_update(page: &Page) -> TestResult<()> {
+    let hub = map_hub(&page.server).await?;
+    page.goto(&format!("/admin/documents/{hub}")).await?;
+    page.session
+        .run(
+            "window.joedocsSwaps = 0; document.addEventListener('joedocs:swapped', () => { window.joedocsSwaps += 1; });",
+            &[],
+        )
+        .await?;
+    // A card open, and the pop-up open with focus on its second link.
+    let first = page.session.run(FIRST_CARD, &[]).await?;
+    page.session
+        .hover(&page.session.find(".lm-w a.lm-node").await?)
+        .await?;
+    card_is(page, "the card before the update", first.clone()).await?;
+    page.session
+        .pointer_click(&page.session.find(".lm-w [data-pop]").await?)
+        .await?;
+    let second = page
+        .session
+        .run(
+            "const link = document.querySelectorAll('#lm-pop-in-notes a[href]')[1]; link.focus(); return link.getAttribute('href');",
+            &[],
+        )
+        .await?;
+    page.server
+        .update_document(&hub, 1, "The hub, again.\n")
+        .await?;
+    page.session
+        .wait_for(
+            "joedocs:swapped after the new revision",
+            "return window.joedocsSwaps > 0 && document.querySelector('[data-doc-page]').dataset.revision === '2';",
+            WAIT,
+        )
+        .await?;
+    let after = page.session.run(POP_STATE, &[]).await?;
+    ensure(
+        after == json!({ "expanded": "true", "links": 2, "focus": second }),
+        || format!("the pop-up after the update: {after}, focus was on {second}"),
+    )?;
+    let card = page.session.run(CARD_SHOWING, &[]).await?;
+    ensure(card == Value::Null, || {
+        format!("a card stayed after the update: {card}")
+    })?;
+    page.session.press(ESCAPE).await?;
+    // The card opens beside the new node.
+    page.session
+        .hover(&page.session.find(".lm-w a.lm-node:nth-of-type(2)").await?)
+        .await?;
+    let second_card = page
+        .session
+        .run(
+            "return document.querySelectorAll('.lm-w a.lm-node')[1].dataset.card;",
+            &[],
+        )
+        .await?;
+    card_is(page, "the card on the new node", second_card).await?;
+    let beside = page
+        .session
+        .run(
+            r"const node = document.querySelectorAll('.lm-w a.lm-node')[1].getBoundingClientRect();
+const card = [...document.querySelectorAll('.lm-card')].find((c) => !c.hidden).getBoundingClientRect();
+return Math.abs(card.top - node.top) < 2 && card.left >= node.right;",
+            &[],
+        )
+        .await?;
+    ensure(beside == json!(true), || {
+        "the card is not beside the new node".to_owned()
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_map_works_after_a_live_update() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "map-live",
+        the_map_works_after_a_live_update,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_map_works_after_a_live_update() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "map-live",
+        the_map_works_after_a_live_update,
+    )
+    .await
+}
+
+/// The map's fold is remembered across a reload, under its own key, and
+/// Expand all and Collapse all leave it alone (JD-122 AC-16, D-13).
+async fn the_map_fold_is_remembered(page: &Page) -> TestResult<()> {
+    let hub = map_hub(&page.server).await?;
+    let path = format!("/admin/documents/{hub}");
+    page.goto(&path).await?;
+    let open = "return document.querySelector('[data-link-map-fold]').open;";
+    let first = page.session.run(open, &[]).await?;
+    ensure(first == json!(true), || "the map starts folded".to_owned())?;
+    page.session
+        .click(&page.session.find("[data-link-map-fold] > summary").await?)
+        .await?;
+    page.session
+        .wait_for("the fold to close", "return !document.querySelector('[data-link-map-fold]').open && localStorage.getItem('joedocs-link-map') === 'closed';", WAIT)
+        .await?;
+    page.goto(&path).await?;
+    let reloaded = page.session.run(open, &[]).await?;
+    ensure(reloaded == json!(false), || {
+        "the fold opened again after a reload".to_owned()
+    })?;
+    page.session
+        .click(&page.session.find("[data-folds=\"open\"]").await?)
+        .await?;
+    let after_expand = page.session.run(open, &[]).await?;
+    ensure(after_expand == json!(false), || {
+        "Expand all opened the map".to_owned()
+    })?;
+    page.session
+        .click(&page.session.find("[data-link-map-fold] > summary").await?)
+        .await?;
+    page.session
+        .click(&page.session.find("[data-folds=\"close\"]").await?)
+        .await?;
+    let after_collapse = page.session.run(open, &[]).await?;
+    ensure(after_collapse == json!(true), || {
+        "Collapse all folded the map".to_owned()
+    })?;
+    page.goto(&path).await?;
+    let last = page.session.run(open, &[]).await?;
+    ensure(last == json!(true), || {
+        "the open fold was not remembered".to_owned()
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_map_fold_is_remembered() -> TestResult<()> {
+    in_browser(Browser::Chrome, "map-fold", the_map_fold_is_remembered).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_map_fold_is_remembered() -> TestResult<()> {
+    in_browser(Browser::Firefox, "map-fold", the_map_fold_is_remembered).await
 }

@@ -114,6 +114,32 @@
   };
   applyTextWidth(document);
 
+  // Relative times (`<time data-ago>`, its full time as its title): the
+  // Board's cards and the link map's (JD-122 D-11). board.js, loaded
+  // before this script, calls it through `window.JoeDocs` for what it
+  // swaps in; this script fills the page at start and after a live update.
+  const ago = new Intl.RelativeTimeFormat(undefined, { numeric: "auto", style: "short" });
+  const fillAgo = (root) => {
+    const now = Date.now();
+    for (const el of root.querySelectorAll("time[data-ago]")) {
+      const then = Date.parse(el.getAttribute("datetime"));
+      if (Number.isNaN(then)) {
+        continue;
+      }
+      const s = Math.round((then - now) / 1000);
+      const abs = Math.abs(s);
+      el.textContent =
+        abs < 60 ? ago.format(s, "second")
+        : abs < 3600 ? ago.format(Math.round(s / 60), "minute")
+        : abs < 86400 ? ago.format(Math.round(s / 3600), "hour")
+        : abs < 86400 * 30 ? ago.format(Math.round(s / 86400), "day")
+        : abs < 86400 * 365 ? ago.format(Math.round(s / (86400 * 30)), "month")
+        : ago.format(Math.round(s / (86400 * 365)), "year");
+    }
+  };
+  window.JoeDocs = Object.freeze({ fillAgo });
+  fillAgo(document);
+
   // The print page (JD-84) is always light and its own width: neither
   // choice is applied.
   if (!document.documentElement.hasAttribute("data-print")) {
@@ -1361,6 +1387,8 @@
     const region = event.target instanceof Element ? event.target : null;
     if (region) {
       applyTextWidth(region);
+      fillAgo(region);
+      applyMapFold(region);
       drawDiagrams(region);
       expandImages(region);
       setUpSorting(region);
@@ -1369,7 +1397,7 @@
     }
   });
 
-  // The link map's detail cards (JD-122 STEP-03, a spike): each node names
+  // The link map's detail cards (JD-122 REQ-06): each node names
   // its card, rendered by the server and hidden. A card opens when the
   // pointer rests on a node, when a node has focus, and on a first tap on a
   // touch screen (the tap then follows the link only when its card is
@@ -1380,6 +1408,9 @@
   let mapNode = null;
   let mapTimer = 0;
   let mapTouch = false;
+  // The node whose card was open when a touch went down: a tap opens the
+  // card first, even where the browser focuses the link on the way.
+  let mapTapFrom = null;
 
   const closeMapCard = () => {
     clearTimeout(mapTimer);
@@ -1388,6 +1419,26 @@
     }
     mapCard = null;
     mapNode = null;
+  };
+
+  // Places `box` (a card or a pop-up) through the CSSOM (the content
+  // policy allows no style attribute): beside `anchor`, inside `map`, kept
+  // in the window; below it when neither side has room.
+  const placeInMap = (box, anchor, map) => {
+    const frame = map.getBoundingClientRect();
+    const at = anchor.getBoundingClientRect();
+    const width = box.offsetWidth;
+    const right = at.right - frame.left + 8;
+    const left = at.left - frame.left - width - 8;
+    const fitsRight = right + width <= frame.width && at.right + 8 + width <= window.innerWidth;
+    const fitsLeft = left >= 0 && at.left - width - 8 >= 0;
+    if (fitsRight || fitsLeft) {
+      box.style.left = `${fitsRight ? right : left}px`;
+      box.style.top = `${at.top - frame.top}px`;
+    } else {
+      box.style.left = `${Math.max(0, Math.min(at.left - frame.left, frame.width - width))}px`;
+      box.style.top = `${at.bottom - frame.top + 6}px`;
+    }
   };
 
   const openMapCard = (node) => {
@@ -1402,22 +1453,7 @@
     mapCard = card;
     mapNode = node;
     card.hidden = false;
-    // Placed through the CSSOM (the content policy allows no style
-    // attribute): beside the node, inside the map, kept in the window.
-    const box = map.getBoundingClientRect();
-    const at = node.getBoundingClientRect();
-    const width = card.offsetWidth;
-    let left = at.right - box.left + 8;
-    if (at.right + 8 + width > window.innerWidth) {
-      left = Math.max(0, at.left - box.left - width - 8);
-    }
-    if (left + width > box.width) {
-      left = Math.max(0, at.left - box.left);
-      card.style.top = `${at.bottom - box.top + 6}px`;
-    } else {
-      card.style.top = `${at.top - box.top}px`;
-    }
-    card.style.left = `${left}px`;
+    placeInMap(card, node, map);
   };
 
   const mapNodeOf = (target) =>
@@ -1459,10 +1495,11 @@
   });
   document.addEventListener("pointerdown", (event) => {
     mapTouch = event.pointerType === "touch";
+    mapTapFrom = mapNode;
   });
   document.addEventListener("click", (event) => {
     const node = mapNodeOf(event.target);
-    if (node && mapTouch && mapNode !== node) {
+    if (node && mapTouch && mapTapFrom !== node) {
       // The first tap shows the card; its Open link, or a second tap,
       // opens the document.
       event.preventDefault();
@@ -1490,6 +1527,162 @@
     if (window.innerWidth !== mapWidth) {
       mapWidth = window.innerWidth;
       closeMapCard();
+      closeMapPop(false);
+    }
+  });
+
+  // The map's fold (D-13): open at first, then as the viewer left it, kept
+  // under its own key, so the side panel's Expand all and Collapse all
+  // (which act on `details[data-fold]`) leave it alone.
+  const MAP_FOLD_KEY = "joedocs-link-map";
+  function applyMapFold(root) {
+    let stored = null;
+    try {
+      stored = localStorage.getItem(MAP_FOLD_KEY);
+    } catch {
+      // Nothing is remembered.
+    }
+    for (const fold of root.querySelectorAll("details[data-link-map-fold]")) {
+      if (stored === "closed" || stored === "open") {
+        fold.open = stored === "open";
+      }
+    }
+  }
+  applyMapFold(document);
+  document.addEventListener("click", (event) => {
+    const summary = event.target instanceof Element ? event.target.closest("[data-link-map-fold] > summary") : null;
+    const fold = summary?.parentElement;
+    if (!(fold instanceof HTMLDetailsElement)) {
+      return;
+    }
+    // The click toggles the fold after this listener: save what it becomes.
+    try {
+      localStorage.setItem(MAP_FOLD_KEY, fold.open ? "closed" : "open");
+    } catch {
+      // Nothing is remembered.
+    }
+  });
+
+  // A group's "+N more" pop-up (JD-122 CHECKPOINT 1): the button
+  // (`[data-pop]`, one in each drawing) opens the list the server rendered
+  // hidden, beside it, with focus on its first link. Escape and Close shut
+  // it and give focus back to the button; a click or tap elsewhere, focus
+  // moving out, and a change of width shut it. A live update opens it
+  // again from the new markup (each group's pop-up keeps its ID), with
+  // focus where it was.
+  let mapPop = null;
+  let mapPopFrom = null;
+  let mapPopFocus = null;
+
+  const popButtons = (pop) =>
+    document.querySelectorAll(`[data-link-map] [data-pop="${CSS.escape(pop.id)}"]`);
+
+  function closeMapPop(refocus) {
+    if (!mapPop) {
+      return;
+    }
+    mapPop.hidden = true;
+    for (const button of popButtons(mapPop)) {
+      button.setAttribute("aria-expanded", "false");
+    }
+    const from = mapPopFrom;
+    mapPop = null;
+    mapPopFrom = null;
+    mapPopFocus = null;
+    if (refocus && from?.isConnected) {
+      from.focus();
+    }
+  }
+
+  const openMapPop = (button, focus, keepScroll) => {
+    const map = button.closest("[data-link-map]");
+    const pop = map && document.getElementById(button.dataset.pop || "");
+    if (!map || !pop) {
+      return;
+    }
+    closeMapPop(false);
+    closeMapCard();
+    mapPop = pop;
+    mapPopFrom = button;
+    pop.hidden = false;
+    for (const other of popButtons(pop)) {
+      other.setAttribute("aria-expanded", "true");
+    }
+    placeInMap(pop, button, map);
+    const links = [...pop.querySelectorAll("a[href]")];
+    const target =
+      (focus === "close" && pop.querySelector("[data-pop-close]")) ||
+      links.find((a) => a.getAttribute("href") === focus) ||
+      links[0] ||
+      pop.querySelector("[data-pop-close]");
+    // Focus scrolls the list into view, except when a live update opens
+    // it again where it was.
+    target?.focus({ preventScroll: keepScroll });
+  };
+
+  const popButtonOf = (target) =>
+    target instanceof Element ? target.closest("[data-link-map] [data-pop]") : null;
+
+  const togglePop = (button) => {
+    if (mapPop && mapPopFrom === button) {
+      closeMapPop(true);
+    } else {
+      openMapPop(button, null, false);
+    }
+  };
+
+  document.addEventListener("click", (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const button = popButtonOf(target);
+    if (button) {
+      event.preventDefault();
+      togglePop(button);
+      return;
+    }
+    if (target?.closest("[data-pop-close]") && mapPop?.contains(target)) {
+      closeMapPop(true);
+      return;
+    }
+    if (mapPop && !(target && mapPop.contains(target))) {
+      closeMapPop(false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    const button = popButtonOf(event.target);
+    if (button && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      togglePop(button);
+    } else if (event.key === "Escape" && mapPop) {
+      event.preventDefault();
+      closeMapPop(true);
+    }
+  });
+  document.addEventListener("focusin", (event) => {
+    if (!mapPop) {
+      return;
+    }
+    const target = event.target instanceof Element ? event.target : null;
+    if (target && mapPop.contains(target)) {
+      mapPopFocus = target.matches("[data-pop-close]") ? "close" : target.getAttribute("href");
+    } else if (target !== mapPopFrom) {
+      closeMapPop(false);
+    }
+  });
+  document.addEventListener("joedocs:swapped", (event) => {
+    if (!mapPop) {
+      return;
+    }
+    const key = mapPop.id;
+    const focus = mapPopFocus;
+    mapPop = null;
+    mapPopFrom = null;
+    mapPopFocus = null;
+    const region = event.target instanceof Element ? event.target : document;
+    const button = [...region.querySelectorAll(`[data-link-map] [data-pop="${CSS.escape(key)}"]`)].find(
+      (b) => b.getClientRects().length > 0,
+    );
+    if (button) {
+      openMapPop(button, focus, true);
     }
   });
 

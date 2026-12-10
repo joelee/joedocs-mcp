@@ -33,6 +33,8 @@ pub const ENTER: &str = "\u{e007}";
 pub const SPACE: &str = " ";
 /// The down arrow key, for [`Session::press`].
 pub const ARROW_DOWN: &str = "\u{e015}";
+/// The Escape key, for [`Session::press`].
+pub const ESCAPE: &str = "\u{e00c}";
 
 /// A browser the tests drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -469,6 +471,23 @@ impl Session {
             "type": "pointer",
             "id": "mouse",
             "parameters": { "pointerType": "mouse" },
+            "actions": [
+                { "type": "pointerMove", "duration": 0, "x": 0, "y": 0,
+                  "origin": { (ELEMENT): &element.0 } },
+                { "type": "pointerDown", "button": 0 },
+                { "type": "pointerUp", "button": 0 },
+            ],
+        }))
+        .await
+    }
+
+    /// Touches the centre of `element` and lifts, through a touch pointer
+    /// input source: a tap on a touch screen.
+    pub async fn tap(&self, element: &Element) -> TestResult<()> {
+        self.perform(json!({
+            "type": "pointer",
+            "id": "finger",
+            "parameters": { "pointerType": "touch" },
             "actions": [
                 { "type": "pointerMove", "duration": 0, "x": 0, "y": 0,
                   "origin": { (ELEMENT): &element.0 } },
