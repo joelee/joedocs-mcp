@@ -214,7 +214,8 @@ fn notice(request: &WebRequest) -> Option<String> {
 }
 
 /// `POST /admin/archive/{id}/restore`: back to the document, which reports
-/// the new revision.
+/// the new revision, with a warning when the restore could not convert it
+/// to multi-file (JD-124 AMD02-REQ-04).
 pub(crate) fn restore(
     store: &mut Store,
     session: &Session,
@@ -225,6 +226,13 @@ pub(crate) fn restore(
         .map_err(|e| refused_with_link(&e, "/admin/archive", "Back to the Archive"))?;
     Ok(redirect(&link(
         &format!("/admin/documents/{}", restored.id),
-        &[("done", Some("unarchived"))],
+        &[(
+            "done",
+            Some(if restored.warnings.is_empty() {
+                "unarchived"
+            } else {
+                "unarchived-single"
+            }),
+        )],
     )))
 }

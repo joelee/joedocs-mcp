@@ -14144,6 +14144,112 @@ async fn a_conflicting_project_key_file_save_keeps_its_base_revision() -> TestRe
     server.stop().await
 }
 
+/// [`project_fixture`] with two archived single-file notes from before
+/// 0.7.0: "Blocked", whose two folder names are then taken by other
+/// documents, and "Free"; returns nothing, the IDs are looked up by title.
+fn blocked_restore_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    project_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    let note = |title: &str, multifile: bool| NewDocument {
+        project: "joedocs".into(),
+        doc_type: Some("notes".into()),
+        title: title.into(),
+        content: "Body\n".into(),
+        multifile,
+        ..NewDocument::default()
+    };
+    let blocked = store.create(&actor, note("Blocked", false))?;
+    store.archive(&actor, &blocked.id, "old")?;
+    let free = store.create(&actor, note("Free", false))?;
+    store.archive(&actor, &free.id, "old")?;
+    for title in ["Blocked".to_owned(), format!("Blocked ({})", blocked.id)] {
+        store.create(&actor, note(&title, true))?;
+    }
+    Ok(())
+}
+
+/// JD-124 AMD02-REQ-04: a web archive restore left single-file (no folder
+/// name free) says so in a warning on the document page; an ordinary
+/// restore keeps its notice, and an unknown `done` code shows nothing.
+#[tokio::test]
+async fn a_restore_left_single_file_shows_a_warning() -> TestResult<()> {
+    let server = start_full(|_| {}, blocked_restore_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let archive = server.get("/admin/archive", Some(&cookie)).await?;
+    let id_of = |title: &str| -> TestResult<String> {
+        let at = archive.body.find(title).ok_or(format!("no {title}"))?;
+        let before = &archive.body[..at];
+        let start = before.rfind("data-archived=\"").ok_or("no row")? + 15;
+        let end = start + before[start..].find('"').ok_or("no end")?;
+        Ok(before[start..end].to_owned())
+    };
+    let (blocked, free) = (id_of("Blocked")?, id_of("Free")?);
+
+    let restored = server
+        .post_form(
+            &format!("/admin/archive/{blocked}/restore"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(restored.status, 303, "{}", restored.body);
+    let location = restored.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(
+        location,
+        format!("/admin/documents/{blocked}?done=unarchived-single")
+    );
+    let view = server.get(&location, Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let warning = segment(
+        &view.body,
+        "<p class=\"notice warn\" role=\"status\">",
+        "</p>",
+    );
+    assert!(
+        warning.contains(&format!(
+            "Restored {blocked} from the archive at revision 3, as a single-file document"
+        )) && warning.contains("joedocs check")
+            && warning.contains("joedocs document convert --all"),
+        "{}",
+        view.body
+    );
+    assert!(!view.body.contains("notice ok"), "{}", view.body);
+
+    let ordinary = server
+        .post_form(
+            &format!("/admin/archive/{free}/restore"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    let location = ordinary.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(location, format!("/admin/documents/{free}?done=unarchived"));
+    let view = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        view.body.contains(&format!(
+            "<p class=\"notice ok\" role=\"status\">Restored {free} from the archive;"
+        )),
+        "{}",
+        view.body
+    );
+    let unknown = server
+        .get(&format!("/admin/documents/{free}?done=nope"), Some(&cookie))
+        .await?;
+    assert!(
+        !unknown.body.contains("class=\"notice ok\"")
+            && !unknown
+                .body
+                .contains("class=\"notice warn\" role=\"status\">Restored"),
+        "{}",
+        unknown.body
+    );
+    server.stop().await
+}
+
 /// [`project_fixture`] with two plans carrying the custom key `x_plans`.
 fn rename_fixture(store: &mut Store) -> TestResult<()> {
     use joedocs::store::{Actor, NewDocument};
