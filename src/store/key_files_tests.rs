@@ -145,6 +145,32 @@ fn a_project_file_is_checked_against_the_server_file() {
 }
 
 #[test]
+fn a_server_file_that_would_leave_a_project_file_out_is_refused() {
+    // JD-124 AMD01-REQ-05: the project's file defines `horizon` and makes
+    // `team` required on plans; a server alias `horizon` would no longer
+    // merge with it, dropping the whole project file.
+    let mut fx = fixture();
+    write(&mut fx, KeyScope::Project("joedocs"), PROJECT_FILE, 0).unwrap();
+    let commits = git_for(&fx.paths).log().unwrap().len();
+    let clash = "version = 1\n[keys.outlook]\ndescription = \"o\"\naliases = [\"horizon\"]\n";
+    let error = write(&mut fx, KeyScope::Server, clash, 0).unwrap_err();
+    let Error::Invalid { field, message } = &error else {
+        panic!("expected invalid_argument, got {error:?}");
+    };
+    assert_eq!(*field, "content");
+    assert!(message.contains("project joedocs"), "{message}");
+    assert!(message.contains("both a key and an alias"), "{message}");
+    assert_eq!(git_for(&fx.paths).log().unwrap().len(), commits);
+    assert_eq!(fx.store.key_file(KeyScope::Server).unwrap(), (0, None));
+    // The project's file still counts: its required key is enforced.
+    let missing = fx.store.create(&actor(), new_doc("No team")).unwrap_err();
+    assert!(missing.to_string().contains("team"), "{missing}");
+    // A server change that merges with every project file is written.
+    write(&mut fx, KeyScope::Server, SERVER_FILE, 0).unwrap();
+    assert_eq!(fx.store.key_file(KeyScope::Server).unwrap().0, 1);
+}
+
+#[test]
 fn an_unknown_project_is_refused() {
     let mut fx = fixture();
     assert!(matches!(

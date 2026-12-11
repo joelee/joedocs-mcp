@@ -452,7 +452,10 @@ impl Store {
     }
 
     /// Checks a key file's text before it is written: it parses, keeps the
-    /// rules, and merges with the layers below it.
+    /// rules, and merges with the layers below it, and the server's also
+    /// with every project's committed key file above it, so a server write
+    /// never drops a project's file from the key list (JD-124
+    /// AMD01-REQ-05).
     pub(super) fn check_key_file(&self, project: Option<&str>, text: &str) -> Result<(), Error> {
         let file = KeyFile::parse(text).map_err(|e| Error::invalid("content", e.0))?;
         if project.is_none() && !file.project.is_empty() {
@@ -481,9 +484,42 @@ impl Store {
             },
             &file,
         ));
-        KeyList::merge(&layers)
-            .map(|_| ())
-            .map_err(|e| Error::invalid("content", e.0))
+        KeyList::merge(&layers).map_err(|e| Error::invalid("content", e.0))?;
+        if project.is_none() {
+            self.check_project_merges(&layers)?;
+        }
+        Ok(())
+    }
+
+    /// Refuses a server key file (the last of `layers`) that a project's
+    /// committed key file no longer merges with, naming each project.
+    /// A project file that does not parse is left to `check`.
+    fn check_project_merges(&self, layers: &[(Layer, &KeyFile)]) -> Result<(), Error> {
+        let mut broken = Vec::new();
+        for project in self.projects()? {
+            let Some(text) = self.key_file(KeyScope::Project(&project.name))?.1 else {
+                continue;
+            };
+            let Ok(file) = KeyFile::parse(&text) else {
+                continue;
+            };
+            let mut trial = layers.to_vec();
+            trial.push((Layer::Project, &file));
+            if let Err(error) = KeyList::merge(&trial) {
+                broken.push(format!("project {}: {}", project.name, error.0));
+            }
+        }
+        if broken.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::invalid(
+                "content",
+                format!(
+                    "it would leave a project's key file out of the key list; change the server file or the project's first ({})",
+                    broken.join("; ")
+                ),
+            ))
+        }
     }
 
     /// Problems with the key files, for `check` (JD-124 REQ-07): the
