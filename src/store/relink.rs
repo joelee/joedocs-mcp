@@ -62,11 +62,11 @@ pub(super) fn relink_summary(renamed: &str) -> String {
 /// A document with links to rewrite, read and checked before anything is
 /// written.
 pub(super) struct Plan {
-    row: DocumentRow,
+    pub(super) row: DocumentRow,
     /// The main file's front matter and new body, when it has links.
-    main: Option<(Fields, String)>,
+    pub(super) main: Option<(Fields, String)>,
     /// The sub-files with links, with their new drafts, by path.
-    files: Vec<(FileRow, FileDraft)>,
+    pub(super) files: Vec<(FileRow, FileDraft)>,
 }
 
 /// One rewritten document, for the commit.
@@ -196,6 +196,31 @@ pub(super) fn write(
     now: &str,
     plans: Vec<Plan>,
 ) -> Result<(Journal, Vec<Written>), Error> {
+    write_for(
+        conn,
+        home,
+        settings,
+        (actor, now),
+        plans,
+        ("rewrite_links", "rewriting the links in"),
+    )
+}
+
+/// [`write`], for other many-document changes: `(field, doing)` name the
+/// argument and the work in the too-large error.
+///
+/// # Errors
+///
+/// A rewritten file over `server.max_document_bytes` is
+/// [`Error::Invalid`] on `field`, naming the document.
+pub(super) fn write_for(
+    conn: &Connection,
+    home: &std::path::Path,
+    settings: &Settings,
+    (actor, now): (&Actor, &str),
+    plans: Vec<Plan>,
+    (field, doing): (&'static str, &str),
+) -> Result<(Journal, Vec<Written>), Error> {
     let mut journal = Journal::default();
     let mut written = Vec::with_capacity(plans.len());
     for Plan {
@@ -207,9 +232,9 @@ pub(super) fn write(
         let id = row.id.clone();
         let too_large = |error: Error| match error {
             Error::TooLarge { size, limit } => Error::invalid(
-                "rewrite_links",
+                field,
                 format!(
-                    "rewriting the links in {id} would make a file {size} bytes, over the limit of {limit} (server.max_document_bytes)"
+                    "{doing} {id} would make a file {size} bytes, over the limit of {limit} (server.max_document_bytes)"
                 ),
             ),
             other => other,

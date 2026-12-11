@@ -16,7 +16,8 @@ use secrecy::ExposeSecret as _;
 use tempfile::TempDir;
 
 /// Fills a store: project `joedocs`, JD-1 at revision 2, JD-2 archived,
-/// JD-3 a multi-file `notes` document with the file `notes/a b&c`, and an
+/// JD-3 a multi-file `notes` document with the file `notes/a b&c` (which
+/// has `x_owner`), and an
 /// API key `laptop`.
 fn seed(store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
     use joedocs::store::{Actor, NewDocument, NewFile};
@@ -52,6 +53,9 @@ fn seed(store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
             document_id: "JD-3".into(),
             file: "notes/a b&c".into(),
             content: "one\n".into(),
+            front_matter: [("x_owner".to_owned(), serde_json::json!("jo"))]
+                .into_iter()
+                .collect(),
             ..NewFile::default()
         },
     )?;
@@ -698,6 +702,39 @@ fn front_matter_steps() -> Vec<Vec<&'static str>> {
         ],
         vec!["front-matter", "show", "-t", "nope"],
         vec!["front-matter", "default"],
+        vec![
+            "front-matter",
+            "rename",
+            "x_owner",
+            "x_lead",
+            "-p",
+            "joedocs",
+        ],
+        vec![
+            "front-matter",
+            "rename",
+            "x_owner",
+            "x_lead",
+            "-p",
+            "joedocs",
+        ],
+        vec![
+            "front-matter",
+            "rename",
+            "x_lead",
+            "colour",
+            "-p",
+            "joedocs",
+        ],
+        vec![
+            "front-matter",
+            "rename",
+            "status",
+            "x_status",
+            "-p",
+            "joedocs",
+        ],
+        vec!["front-matter", "rename", "x_lead", "x_who", "-p", "nope"],
     ]
 }
 
@@ -742,11 +779,22 @@ fn remote_commands_print_what_local_commands_print() {
     }
     std::fs::write(local.dir.path().join("vault/stray.md"), "x").unwrap();
     let steps = parity_steps();
+    let mut renamed = None;
     for step in &steps {
         let local_run = outcome(local.cmd(), step).unwrap();
         let remote_run = outcome(server.cmd(), step).unwrap();
         assert_eq!(remote_run, local_run, "joedocs {}", step.join(" "));
+        if step.starts_with(&["front-matter", "rename", "x_owner"]) && renamed.is_none() {
+            renamed = Some(local_run);
+        }
     }
+    let (code, output) = renamed.map(|run| (run.0, run.1)).unwrap();
+    assert_eq!(code, Some(0), "{output}");
+    assert!(
+        output.contains("Renamed x_owner to x_lead in 1 document of project joedocs:")
+            && output.contains("JD-3 revision 3"),
+        "{output}"
+    );
     assert_eq!(
         outcome(local.cmd(), &["check"]).unwrap().0,
         Some(1),

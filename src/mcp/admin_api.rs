@@ -515,6 +515,7 @@ enum Route {
     FrontMatterShow,
     FrontMatterGet(Option<String>),
     FrontMatterPut(Option<String>),
+    FrontMatterRename(String),
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -576,6 +577,9 @@ impl Route {
             ["projects", name, "front-matter"] if put => {
                 Self::FrontMatterPut(Some(percent_decode(name)))
             }
+            ["projects", name, "front-matter", "rename"] if post => {
+                Self::FrontMatterRename(percent_decode(name))
+            }
             ["keys"] if get => Self::KeysList,
             ["keys"] if post => Self::KeysCreate,
             ["keys", name, "grants"] if post => Self::KeysGrant((*name).to_owned()),
@@ -634,6 +638,7 @@ impl Route {
             Self::FrontMatterShow => "admin:front_matter.show",
             Self::FrontMatterGet(_) => "admin:front_matter.get",
             Self::FrontMatterPut(_) => "admin:front_matter.put",
+            Self::FrontMatterRename(_) => "admin:front_matter.rename",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",
@@ -748,6 +753,7 @@ async fn route_call(
         Route::FrontMatterShow => front_matter_show(state, call, uri).await,
         Route::FrontMatterGet(project) => front_matter_get(state, call, project).await,
         Route::FrontMatterPut(project) => front_matter_put(state, call, project, body).await,
+        Route::FrontMatterRename(project) => front_matter_rename(state, call, project, body).await,
         Route::KeysList => keys_list(state, call).await,
         Route::KeysCreate => keys_create(state, call, body).await,
         Route::KeysGrant(name) => keys_grant(state, call, name, body).await,
@@ -1264,6 +1270,25 @@ async fn front_matter_put(
             summary,
         };
         text(|out| crate::admin::front_matter_put(store, &actor, &write, out))
+    })
+    .await
+}
+
+/// `POST /admin/v1/projects/{name}/front-matter/rename` with
+/// `{"old": "related_plan", "new": "related_plans"}`: as
+/// `joedocs front-matter rename` (JD-124 REQ-08).
+async fn front_matter_rename(
+    state: Arc<ApiState>,
+    call: Call,
+    project: String,
+    body: Bytes,
+) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let old = field(&body, "old")?;
+        let new = field(&body, "new")?;
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| crate::admin::front_matter_rename(store, &actor, (&project, &old, &new), out))
     })
     .await
 }

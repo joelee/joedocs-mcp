@@ -538,6 +538,19 @@ pub enum FrontMatterCommand {
         #[arg(long)]
         summary: Option<String>,
     },
+    /// Rename a front matter key in every live document and file of a
+    /// project that has it, in one history commit. Refused, changing
+    /// nothing, when NEW is not allowed where OLD is used, or a file has
+    /// both.
+    Rename {
+        /// The key to rename: an old name, or a custom key.
+        old: String,
+        /// The key to use instead.
+        new: String,
+        /// The project whose documents to change.
+        #[arg(short = 'p', long)]
+        project: String,
+    },
     /// Print the built-in key list this binary carries.
     Default,
 }
@@ -550,6 +563,7 @@ impl FrontMatterCommand {
             Self::Show { .. } => "front-matter show",
             Self::Get { .. } => "front-matter get",
             Self::Put { .. } => "front-matter put",
+            Self::Rename { .. } => "front-matter rename",
             Self::Default => "front-matter default",
         }
     }

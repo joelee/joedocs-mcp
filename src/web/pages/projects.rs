@@ -236,6 +236,9 @@ struct ProjectPage<'a> {
     /// The text the key file dialog holds: what was sent, after a
     /// refusal, else the file.
     keys_value: String,
+    /// The old and new keys the rename dialog holds, after a refusal.
+    rename_old: String,
+    rename_new: String,
     /// Which dialog opens with the page, after a refusal.
     open: Option<Dialog>,
 }
@@ -245,6 +248,7 @@ struct ProjectPage<'a> {
 enum Dialog {
     Title,
     Keys,
+    Rename,
 }
 
 /// What a form leaves on the Project page: its outcome, and after a
@@ -255,6 +259,8 @@ struct Outcome {
     error: Option<String>,
     title_value: Option<String>,
     keys_value: Option<String>,
+    /// The keys the rename dialog holds, after a refusal.
+    rename: Option<(String, String)>,
     open: Option<Dialog>,
 }
 
@@ -282,6 +288,8 @@ pub(crate) fn project(
                 files.project.name
             )
         })
+    } else if let Some(count) = request.query("renamed") {
+        renamed_message(count, request.query("old"), request.query("new"))
     } else {
         request
             .query("reviewed")
@@ -377,6 +385,12 @@ fn project_page(
             .keys_value
             .or_else(|| files.keys.clone())
             .unwrap_or_default(),
+        rename_old: outcome
+            .rename
+            .as_ref()
+            .map(|r| r.0.clone())
+            .unwrap_or_default(),
+        rename_new: outcome.rename.map(|r| r.1).unwrap_or_default(),
         open: outcome.open,
     };
     let response = render(status, &page);
@@ -458,6 +472,69 @@ pub(crate) fn front_matter(
                 error: Some(refused.message.clone()),
                 keys_value: Some(content),
                 open: Some(Dialog::Keys),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+    }
+}
+
+/// The message after a key rename, from the redirect's query: only a
+/// count and key names (letters, digits, `_` and `-`) are shown, so a
+/// crafted link cannot put other text on the page.
+fn renamed_message(count: &str, old: Option<&str>, new: Option<&str>) -> Option<String> {
+    let count = count.parse::<u64>().ok()?;
+    let (old, new) = (key_name(old?)?, key_name(new?)?);
+    let noun = if count == 1 { "document" } else { "documents" };
+    Some(format!("Renamed {old} to {new} in {count} {noun}."))
+}
+
+/// `key` when it is a plain key name: letters, digits, `_` and `-`.
+fn key_name(key: &str) -> Option<&str> {
+    let plain = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    plain.then_some(key)
+}
+
+/// `POST /admin/projects/{name}/front-matter/rename`: `old` and `new`, as
+/// `joedocs front-matter rename` (JD-124 REQ-08). A refusal shows the
+/// page with the dialog open and the keys kept.
+pub(crate) fn rename_key(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let old = request.form("old").unwrap_or("").trim().to_owned();
+    let new = request.form("new").unwrap_or("").trim().to_owned();
+    let renamed = store
+        .rename_front_matter_key(&super::actor(session), name, &old, &new)
+        .map_err(|e| WebError::from_store(&e));
+    match renamed {
+        Ok(renamed) => {
+            let count = renamed.documents.len().to_string();
+            Ok(redirect(&link(
+                &format!("/admin/projects/{name}"),
+                &[
+                    ("renamed", Some(&count)),
+                    ("old", Some(&old)),
+                    ("new", Some(&new)),
+                ],
+            )))
+        }
+        Err(refused) if refused.status == StatusCode::NOT_FOUND => Err(refused),
+        Err(refused) => {
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                rename: Some((old, new)),
+                open: Some(Dialog::Rename),
                 ..Outcome::default()
             };
             let shown = project_page(store, state, session, refused.status, &files, outcome)?;

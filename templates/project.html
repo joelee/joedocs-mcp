@@ -12,11 +12,12 @@
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
     <button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
     <button type="button" role="menuitem" commandfor="project-keys" command="show-modal">Edit front matter keys</button>
+    <button type="button" role="menuitem" commandfor="project-rename-key" command="show-modal">Rename a front matter key</button>
   </div>
 </div>
 
 {% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
-{% if open != Some(Dialog::Keys) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+{% if open != Some(Dialog::Keys) && open != Some(Dialog::Rename) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
 {% if let Some(notice) = notice %}{% include "agents_notice.html" %}{% endif %}
 
 <section class="cards" aria-label="Project">
@@ -101,6 +102,23 @@
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="project-keys" command="close">Cancel</button>
       <button type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="project-rename-key" aria-labelledby="project-rename-key-heading"{% if open == Some(Dialog::Rename) %} open{% endif %}>
+  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter/rename" class="stack">
+    <h2 id="project-rename-key-heading">Rename a front matter key</h2>
+    {% if open == Some(Dialog::Rename) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+    <p class="hint">Every live document and file of this project that has the old key gets the new one, in one revision each. The new key must be allowed where the old one is used, or start with <code>x_</code>.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="rk-old">Old key</label>
+    <input id="rk-old" name="old" value="{{ rename_old }}" required autocomplete="off" spellcheck="false">
+    <label for="rk-new">New key</label>
+    <input id="rk-new" name="new" value="{{ rename_new }}" required autocomplete="off" spellcheck="false">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="project-rename-key" command="close">Cancel</button>
+      <button type="submit">Rename</button>
     </div>
   </form>
 </dialog>

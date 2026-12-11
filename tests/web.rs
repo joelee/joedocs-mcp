@@ -10850,7 +10850,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 21, "every dialog is checked");
+    assert_eq!(dialogs, 22, "every dialog is checked");
     Ok(())
 }
 
@@ -14035,5 +14035,103 @@ async fn the_front_matter_page_writes_the_server_key_file() -> TestResult<()> {
             "admin:front_matter.put invalid_argument"
         ]
     );
+    server.stop().await
+}
+
+/// [`project_fixture`] with two plans carrying the custom key `x_plans`.
+fn rename_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    project_fixture(store)?;
+    for title in ["Rename one", "Rename two"] {
+        store.create(
+            &Actor::new("laptop-key", "claude-code"),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                title: title.into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(serde_json::json!({"x_plans": ["JD-1"]}))?,
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// JD-124 REQ-08: the Project page renames a front matter key across the
+/// project from a dialog in its Actions menu; a refusal shows the error in
+/// the dialog, sent open with the keys kept.
+#[tokio::test]
+async fn the_project_page_renames_a_front_matter_key() -> TestResult<()> {
+    let server = start_full(|_| {}, rename_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    assert!(
+        page.body
+            .contains("commandfor=\"project-rename-key\" command=\"show-modal\">Rename a front matter key</button>"),
+        "{}",
+        page.body
+    );
+    let path = "/admin/projects/joedocs/front-matter/rename";
+    let refused = server
+        .post_form(
+            path,
+            &cookie,
+            Some(&csrf),
+            &[("old", "x_plans"), ("new", "colour")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let dialog = segment(
+        &refused.body,
+        "<dialog id=\"project-rename-key\"",
+        "</dialog>",
+    );
+    assert!(dialog.contains(" open"), "{dialog}");
+    assert!(dialog.contains("not a front matter key"), "{dialog}");
+    assert!(
+        dialog.contains("value=\"x_plans\"") && dialog.contains("value=\"colour\""),
+        "{dialog}"
+    );
+    let renamed = server
+        .post_form(
+            path,
+            &cookie,
+            Some(&csrf),
+            &[("old", "x_plans"), ("new", "related_plans")],
+        )
+        .await?;
+    assert_eq!(renamed.status, 303, "{}", renamed.body);
+    let location = renamed.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(
+        location,
+        "/admin/projects/joedocs?renamed=2&old=x_plans&new=related_plans"
+    );
+    let page = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        page.body
+            .contains("Renamed x_plans to related_plans in 2 documents."),
+        "{}",
+        page.body
+    );
+    let odd = server
+        .get(
+            "/admin/projects/joedocs?renamed=2&old=%3Cb%3E&new=x",
+            Some(&cookie),
+        )
+        .await?;
+    assert!(!odd.body.contains("Renamed"), "only key names are shown");
+    let forged = server
+        .post_form(path, &cookie, None, &[("old", "x_a"), ("new", "x_b")])
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let outcomes: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:front_matter.rename")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(outcomes, ["invalid_argument", "ok", "forbidden"]);
     server.stop().await
 }

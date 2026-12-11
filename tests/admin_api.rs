@@ -67,6 +67,15 @@ async fn start(admin: bool) -> TestResult<Server> {
 }
 
 async fn start_with(admin: bool, config: Config) -> TestResult<Server> {
+    start_seeded(admin, config, |_| Ok(())).await
+}
+
+/// [`start_with`], with `seed` run on the store before the server starts.
+async fn start_seeded(
+    admin: bool,
+    config: Config,
+    seed: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<Server> {
     let dir = TempDir::new()?;
     let paths = Paths {
         home: dir.path().join("vault"),
@@ -81,6 +90,7 @@ async fn start_with(admin: bool, config: Config) -> TestResult<Server> {
         Box::new(git),
         Arc::clone(&clock) as Arc<dyn joedocs::clock::Clock>,
     )?;
+    seed(&mut store)?;
     let created = store.create_admin_token("laptop", &joedocs::auth::OsRandom)?;
     let secret =
         joedocs::totp::base32_decode(created.totp_secret.expose_secret()).ok_or("bad base32")?;
@@ -1381,4 +1391,69 @@ async fn project_key_file_routes(server: &Server, auth: &str) -> TestResult<()> 
         );
     }
     Ok(())
+}
+
+/// JD-124 REQ-08: `POST /admin/v1/projects/{name}/front-matter/rename`
+/// renames a key in the project's documents, as the signed-in
+/// administrator; a refusal is `invalid_argument` and changes nothing.
+#[tokio::test]
+async fn the_rename_route_renames_a_key_across_a_project() -> TestResult<()> {
+    let server = start_seeded(true, Config::default(), |store| {
+        store.add_project("p", "P", None)?;
+        for title in ["One", "Two"] {
+            store.create(
+                &joedocs::store::Actor::new("laptop", "test"),
+                joedocs::store::NewDocument {
+                    project: "p".into(),
+                    doc_type: Some("plans".into()),
+                    title: title.into(),
+                    content: "Body\n".into(),
+                    front_matter: serde_json::from_value(json!({"x_plans": ["P-9"]}))?,
+                    ..joedocs::store::NewDocument::default()
+                },
+            )?;
+        }
+        Ok(())
+    })
+    .await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let path = "/admin/v1/projects/p/front-matter/rename";
+    let refused = server
+        .send("POST", path, &auth, r#"{"old":"x_plans","new":"colour"}"#)
+        .await?;
+    assert_eq!(refused.status, 400, "{:?}", refused.json);
+    assert_eq!(refused.json["error"]["code"], "invalid_argument");
+    let renamed = server
+        .send(
+            "POST",
+            path,
+            &auth,
+            r#"{"old":"x_plans","new":"related_plans"}"#,
+        )
+        .await?;
+    assert_eq!(renamed.status, 200, "{:?}", renamed.json);
+    assert_eq!(
+        renamed.json["output"],
+        "Renamed x_plans to related_plans in 2 documents of project p:\n  P-1 revision 2\n  P-2 revision 2\n"
+    );
+    let missing = server
+        .send("POST", path, &auth, r#"{"old":"x_plans"}"#)
+        .await?;
+    assert_eq!(missing.status, 400, "{:?}", missing.json);
+    let audit = server.audit()?;
+    let outcomes: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool == "admin:front_matter.rename")
+        .map(|(_, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(outcomes, ["invalid_argument", "ok", "invalid_argument"]);
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%an%n%B"])
+        .current_dir(server.dir.path().join("vault"))
+        .env("GIT_DIR", server.dir.path().join("state/history.git"))
+        .output()?;
+    let log = String::from_utf8(log.stdout)?;
+    assert!(log.starts_with("laptop\nRename front matter key"), "{log}");
+    server.stop().await
 }

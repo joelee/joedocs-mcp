@@ -64,6 +64,7 @@
 //! | `POST /admin/projects/{name}/title` | `admin:projects.title` |
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
 //! | `POST /admin/projects/{name}/front-matter` | `admin:projects.front_matter` |
+//! | `POST /admin/projects/{name}/front-matter/rename` | `admin:front_matter.rename` |
 //! | `GET /admin/front-matter` | `admin:front_matter.get` |
 //! | `POST /admin/front-matter` | `admin:front_matter.put` |
 //! | `GET /admin/keys` | `admin:keys.list` |
@@ -317,6 +318,9 @@ pub(crate) enum Route {
     /// `POST /admin/projects/{name}/front-matter`: the project key file
     /// (JD-124 D-09).
     ProjectFrontMatter(String),
+    /// `POST /admin/projects/{name}/front-matter/rename`: renames a key
+    /// in the project's documents (JD-124 REQ-08).
+    ProjectKeyRename(String),
     /// `GET /admin/front-matter`: the server key file and the built-in
     /// list (JD-124 D-09).
     FrontMatter,
@@ -474,7 +478,8 @@ impl Route {
     }
 
     /// A project's page and its sub-pages (JD-89):
-    /// `/admin/projects/{name}[/history|/diff|/title|/agents-reviewed]`.
+    /// `/admin/projects/{name}[/history|/diff|/title|/agents-reviewed]`,
+    /// and its key file and key rename (JD-124).
     fn project(get: bool, post: bool, name: &str, rest: &[&str]) -> Self {
         let name = percent_decode(name);
         match (rest, get, post) {
@@ -484,6 +489,7 @@ impl Route {
             (["title"], _, true) => Self::ProjectTitle(name),
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
+            (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
             _ => Self::Unknown,
         }
     }
@@ -544,6 +550,7 @@ impl Route {
             Self::ProjectTitle(_) => "admin:projects.title",
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
             Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
+            Self::ProjectKeyRename(_) => "admin:front_matter.rename",
             Self::FrontMatter => "admin:front_matter.get",
             Self::FrontMatterWrite => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",

@@ -976,6 +976,10 @@ pub fn front_matter(
             };
             front_matter_put(store, &actor, &write, out)
         }
+        FrontMatterCommand::Rename { old, new, project } => {
+            let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+            front_matter_rename(store, &actor, (project, old, new), out)
+        }
         FrontMatterCommand::Default => front_matter_default(out),
     }
 }
@@ -1143,6 +1147,36 @@ pub fn front_matter_put(
             "Wrote the server key file: revision {}",
             written.revision
         )?,
+    }
+    Ok(())
+}
+
+/// `front-matter rename`: renames the key `old` to `new` in every live
+/// document and file of `project` that has it, as `actor`, and prints the
+/// documents changed with their new revisions.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_rename(
+    store: &mut Store,
+    actor: &Actor,
+    (project, old, new): (&str, &str, &str),
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let renamed = store.rename_front_matter_key(actor, project, old, new)?;
+    let count = renamed.documents.len();
+    let noun = if count == 1 { "document" } else { "documents" };
+    writeln!(
+        out,
+        "Renamed {old} to {new} in {count} {noun} of project {project}:"
+    )?;
+    for document in &renamed.documents {
+        writeln!(
+            out,
+            "  {} revision {}",
+            document.document_id, document.revision
+        )?;
     }
     Ok(())
 }

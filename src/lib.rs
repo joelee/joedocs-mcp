@@ -934,6 +934,11 @@ fn remote_front_matter(
                 out,
             )
         }
+        C::Rename { old, new, project } => {
+            let body = serde_json::json!({"old": old, "new": new});
+            let path = format!("{}/rename", file_path(Some(project)));
+            remote_text(remote, &Method::POST, &path, Some(&body), out)
+        }
         C::Default => admin::front_matter_default(out),
     };
     result.map_err(|e| match e {
