@@ -164,6 +164,9 @@ impl Store {
         let project_row = self
             .project(project)?
             .ok_or_else(|| Error::ProjectNotFound(project.to_owned()))?;
+        // The rules are read under the write lock, so a key file committed
+        // first decides the wrapping and the checks (JD-124 AMD02-REQ-02).
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let list = self.key_list(Some(project))?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
@@ -174,7 +177,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut plans = Vec::new();
         for row in db::live_documents_in(&tx, project_row.id)? {
