@@ -4,9 +4,10 @@
 //! converted gets a `convert` revision, all in one history commit, which
 //! names each by a [`CONVERTED_TRAILER`] followed by a
 //! [`CONVERTED_PATH_TRAILER`] giving its new main file, so `reindex`
-//! replays it. A document whose file was changed by hand is left as it
-//! is (`joedocs check` reports it), so one such file does not stop the
-//! others.
+//! replays it. A document whose file was changed by hand, or for which
+//! no folder name is free (JD-124 AMD01-REQ-02), is left as it is
+//! (`joedocs check` reports it), so one such document does not stop the
+//! others, or `serve`.
 
 use std::fmt::Write as _;
 
@@ -45,8 +46,9 @@ pub struct ConvertedAll {
     /// The documents converted, in document order; empty when there were
     /// none, and then nothing was written.
     pub documents: Vec<ConvertedDocument>,
-    /// The single-file documents left as they were, because their file
-    /// was changed by hand: `"JD-7 <path>"`.
+    /// The single-file documents left as they were, each with why:
+    /// `"JD-7 <path> (its file was changed by hand)"`, or no free folder
+    /// name.
     pub skipped: Vec<String>,
 }
 
@@ -68,7 +70,8 @@ struct Converted {
 
 impl Store {
     /// Whether [`Store::convert_all`] has work to do: a live single-file
-    /// document whose file was not changed by hand.
+    /// document whose file was not changed by hand and for which a folder
+    /// name is free.
     ///
     /// # Errors
     ///
@@ -78,6 +81,7 @@ impl Store {
             !row.multifile
                 && read_verified(&self.paths.home, row)
                     .is_ok_and(|text| front_matter::parse(&text).is_ok())
+                && folder_for(&self.conn, &self.paths.home, row).is_ok()
         }))
     }
 
@@ -88,8 +92,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::AlreadyExists`] when no folder name is free for a
-    /// document, and storage errors; then nothing is converted.
+    /// Returns storage errors; then nothing is converted.
     pub fn convert_all(&mut self, actor: &Actor) -> Result<ConvertedAll, Error> {
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
@@ -109,27 +112,16 @@ impl Store {
             if row.multifile {
                 continue;
             }
-            let parsed = read_verified(&paths.home, &row).and_then(|text| {
-                front_matter::parse(&text)
-                    .map(|parsed| (front_matter::extras(&parsed.fields), parsed.body.to_owned()))
-                    .map_err(|_| integrity(&row))
-            });
-            let (extra, body) = match parsed {
-                Ok(parsed) => parsed,
-                Err(Error::Integrity { id, path }) => {
-                    tracing::warn!(
-                        document = %id,
-                        %path,
-                        "not converted to multi-file: its file was changed by hand"
-                    );
-                    skipped.push(format!("{id} {path}"));
+            let (extra, body, folder) = match prepare(&tx, &paths.home, &row)? {
+                Ok(prepared) => prepared,
+                Err(reason) => {
+                    skipped.push(format!("{} {} ({reason})", row.id, row.path));
                     continue;
                 }
-                Err(error) => return Err(error),
             };
             let (item, written) = convert_one(
                 &tx,
-                (&paths.home, settings),
+                (&paths.home, settings, folder),
                 (actor, &now),
                 row,
                 (&extra, &body),
@@ -184,22 +176,13 @@ impl Store {
 /// its front matter keys `extra` and `body`, as its folder's main file.
 fn convert_one(
     tx: &db::Connection,
-    (home, settings): (&std::path::Path, &super::Settings),
+    (home, settings, folder): (&std::path::Path, &super::Settings, String),
     (actor, now): (&Actor, &str),
     mut row: DocumentRow,
     (extra, body): (&front_matter::Fields, &str),
 ) -> Result<(Converted, Journal), Error> {
     let old_path = row.path.clone();
-    row.path = choose_path(
-        tx,
-        home,
-        &row.project,
-        &row.doc_type,
-        &row.title,
-        &row.id,
-        None,
-        &Layout::Folder(&[]),
-    )?;
+    row.path = folder;
     row.multifile = true;
     row.revision += 1;
     row.main_revision = row.revision;
@@ -232,6 +215,66 @@ fn convert_one(
         },
         journal,
     ))
+}
+
+/// What converting the single-file document `row` needs: its front matter
+/// keys, its body and its folder's main file. `Ok(Err(reason))` when it is
+/// left as it is, logged: its file was changed by hand, or no folder name
+/// is free. Nothing is written, so a skipped document leaves nothing in
+/// the commit (JD-124 AMD01-REQ-02).
+fn prepare(
+    tx: &db::Connection,
+    home: &std::path::Path,
+    row: &DocumentRow,
+) -> Result<Result<(front_matter::Fields, String, String), &'static str>, Error> {
+    let parsed = read_verified(home, row).and_then(|text| {
+        front_matter::parse(&text)
+            .map(|parsed| (front_matter::extras(&parsed.fields), parsed.body.to_owned()))
+            .map_err(|_| integrity(row))
+    });
+    let (extra, body) = match parsed {
+        Ok(parsed) => parsed,
+        Err(Error::Integrity { .. }) => {
+            tracing::warn!(
+                document = %row.id,
+                path = %row.path,
+                "not converted to multi-file: its file was changed by hand"
+            );
+            return Ok(Err("its file was changed by hand"));
+        }
+        Err(error) => return Err(error),
+    };
+    match folder_for(tx, home, row) {
+        Ok(folder) => Ok(Ok((extra, body, folder))),
+        Err(Error::AlreadyExists(_)) => {
+            tracing::warn!(
+                document = %row.id,
+                path = %row.path,
+                "not converted to multi-file: no folder name is free for it"
+            );
+            Ok(Err("no free folder name: rename it, then convert again"))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Where the single-file document `row`'s main file goes as a folder, as
+/// `choose_path` picks it; [`Error::AlreadyExists`] when no name is free.
+fn folder_for(
+    conn: &db::Connection,
+    home: &std::path::Path,
+    row: &DocumentRow,
+) -> Result<String, Error> {
+    choose_path(
+        conn,
+        home,
+        &row.project,
+        &row.doc_type,
+        &row.title,
+        &row.id,
+        None,
+        &Layout::Folder(&[]),
+    )
 }
 
 /// Records the `convert` revision of each document converted, in commit

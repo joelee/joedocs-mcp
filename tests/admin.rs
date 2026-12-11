@@ -2918,6 +2918,6 @@ fn a_failing_backup_stops_serve_without_converting() {
         .code(1)
         .stdout(predicate::str::contains(
             "Single-file documents (every document is multi-file since 0.7.0; \
-             run `joedocs document convert --all`):\n  JD-1 joedocs/home/One.md\n  JD-2 joedocs/home/Two.md\n",
+             run `joedocs document convert --all`, after renaming any whose folder name is taken):\n  JD-1 joedocs/home/One.md\n  JD-2 joedocs/home/Two.md\n",
         ));
 }

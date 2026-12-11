@@ -139,6 +139,9 @@ pub fn archive(
                 "Restored {} at revision {}: {}",
                 restored.id, restored.revision, restored.path
             )?;
+            for warning in &restored.warnings {
+                writeln!(out, "Warning: {warning}")?;
+            }
         }
     }
     Ok(())
@@ -737,10 +740,7 @@ fn convert_all(store: &mut Store, out: &mut dyn Write) -> Result<(), Error> {
         )?;
     }
     if !converted.skipped.is_empty() {
-        writeln!(
-            out,
-            "Left as they are, because their files were changed by hand (see `joedocs check`):"
-        )?;
+        writeln!(out, "Left as single-file documents (see `joedocs check`):")?;
         for skipped in &converted.skipped {
             writeln!(out, "  {skipped}")?;
         }
@@ -1089,7 +1089,7 @@ fn report_key_checks(
     if !report.single_file.is_empty() {
         writeln!(
             out,
-            "Single-file documents (every document is multi-file since 0.7.0; run `joedocs document convert --all`):"
+            "Single-file documents (every document is multi-file since 0.7.0; run `joedocs document convert --all`, after renaming any whose folder name is taken):"
         )?;
         for document in &report.single_file {
             writeln!(out, "  {document}")?;

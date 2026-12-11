@@ -188,9 +188,36 @@ impl Store {
         }
         // Every document is multi-file since 0.7.0 (JD-124 REQ-12): a
         // single-file one comes back, then converts, in a second revision.
+        // The restore is committed by then, so a conversion that fails (no
+        // free folder name) leaves it single-file, with a warning, and
+        // `check` reports it (AMD01-REQ-02).
         let id = parse_id(&row.id)?;
-        super::admin_files::convert_locked(conn, paths, settings, history.as_ref(), actor, at, &id)
+        let converted = super::admin_files::convert_locked(
+            conn,
+            paths,
+            settings,
+            history.as_ref(),
+            actor,
+            at,
+            &id,
+        );
+        Ok(converted_or_warned(changed, converted))
     }
+}
+
+/// The restored document `changed` after its conversion: the conversion's
+/// result, or, when it failed, `changed` with a warning.
+fn converted_or_warned(changed: Changed, converted: Result<Changed, Error>) -> Changed {
+    converted.unwrap_or_else(|error| {
+        tracing::warn!(document = %changed.id, %error, "restored, but not converted to multi-file");
+        Changed {
+            warnings: vec![format!(
+                "{} was restored as a single-file document, but not converted to multi-file: {error}. `joedocs check` lists it; rename it, then run `joedocs document convert --all`.",
+                changed.id
+            )],
+            ..changed
+        }
+    })
 }
 
 /// Where an archived document comes back (as `choose_path` picks it, never
