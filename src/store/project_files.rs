@@ -72,6 +72,13 @@ impl ProjectFile {
         Self::TEXT.into_iter().find(|file| file.param() == name)
     }
 
+    /// Any project file by its name, the key file's `KEYS` included: for
+    /// an administrator's pages, which read every file.
+    #[must_use]
+    pub fn from_any_param(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|file| file.param() == name)
+    }
+
     fn from_file_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|file| file.file_name() == name)
     }

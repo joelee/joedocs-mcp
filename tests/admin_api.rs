@@ -11,7 +11,7 @@ use joedocs::history::GitCli;
 use joedocs::mcp::{AdminOptions, ServerOptions, Shared, serve};
 use joedocs::store::{Paths, Settings, Store};
 use secrecy::ExposeSecret as _;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpSocket};
@@ -1246,4 +1246,139 @@ async fn empty_query_values_are_values_not_omissions() -> TestResult<()> {
         all.json
     );
     server.stop().await
+}
+
+/// JD-124 REQ-03: the key files through the admin API, as the CLI prints
+/// them; a stale revision is a conflict, a bad file is refused; each call
+/// is audited.
+#[tokio::test]
+async fn the_front_matter_routes_read_and_write_key_files() -> TestResult<()> {
+    let server = start(true).await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let added = server
+        .send(
+            "POST",
+            "/admin/v1/projects",
+            &auth,
+            r#"{"name":"p","key":"P"}"#,
+        )
+        .await?;
+    assert_eq!(added.status, 200, "{:?}", added.json);
+    let empty = server
+        .send("GET", "/admin/v1/front-matter", &auth, "")
+        .await?;
+    assert_eq!(empty.status, 200, "{:?}", empty.json);
+    assert_eq!(empty.json["output"], "");
+    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    let body = json!({"content": file, "expected_revision": 0, "summary": "Add team"}).to_string();
+    let put = server
+        .send("PUT", "/admin/v1/front-matter", &auth, &body)
+        .await?;
+    assert_eq!(put.status, 200, "{:?}", put.json);
+    assert_eq!(
+        put.json["output"],
+        "Wrote the server key file: revision 1\n"
+    );
+    let stale = server
+        .send("PUT", "/admin/v1/front-matter", &auth, &body)
+        .await?;
+    assert_eq!(stale.status, 409, "{:?}", stale.json);
+    let bad =
+        json!({"content": "version = 1\n[keys.x_mine]\n", "expected_revision": 1}).to_string();
+    let refused = server
+        .send("PUT", "/admin/v1/front-matter", &auth, &bad)
+        .await?;
+    assert_eq!(refused.status, 400, "{:?}", refused.json);
+    let got = server
+        .send("GET", "/admin/v1/front-matter", &auth, "")
+        .await?;
+    assert_eq!(got.json["output"], file);
+
+    project_key_file_routes(&server, &auth).await?;
+    let audit = server.audit()?;
+    let puts: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool == "admin:front_matter.put")
+        .map(|(_, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(
+        puts,
+        [
+            "ok",
+            "conflict",
+            "invalid_argument",
+            "ok",
+            "invalid_argument",
+            "invalid_argument"
+        ]
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|(tool, _)| tool == "admin:front_matter.show")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|(tool, _)| tool == "admin:front_matter.get")
+    );
+    server.stop().await
+}
+
+/// The project key file through the admin API, `show`, and refusals.
+async fn project_key_file_routes(server: &Server, auth: &str) -> TestResult<()> {
+    let project =
+        json!({"content": "version = 1\n[keys.team]\nrequired = true\n", "expected_revision": 0})
+            .to_string();
+    let put = server
+        .send("PUT", "/admin/v1/projects/p/front-matter", auth, &project)
+        .await?;
+    assert_eq!(put.status, 200, "{:?}", put.json);
+    assert_eq!(
+        put.json["output"],
+        "Wrote the key file of project p: project revision 1\n"
+    );
+    let shown = server
+        .send(
+            "GET",
+            "/admin/v1/front-matter/keys?type=plans&project=p",
+            auth,
+            "",
+        )
+        .await?;
+    let output = shown.json["output"].as_str().unwrap_or_default();
+    assert!(
+        output.contains("Keys for plans documents in project p"),
+        "{output}"
+    );
+    assert!(
+        output.contains("Project key file: project revision 1"),
+        "{output}"
+    );
+    let team = output
+        .lines()
+        .find(|l| l.starts_with("team "))
+        .unwrap_or_default();
+    assert!(team.contains("project") && team.contains("yes"), "{team}");
+    for (method, path, body, status) in [
+        ("GET", "/admin/v1/front-matter/keys", "", 400),
+        ("GET", "/admin/v1/front-matter/keys?type=nope", "", 400),
+        ("GET", "/admin/v1/projects/nowhere/front-matter", "", 404),
+        ("PUT", "/admin/v1/front-matter", r#"{"content":"x"}"#, 400),
+        (
+            "PUT",
+            "/admin/v1/front-matter",
+            r#"{"expected_revision":1}"#,
+            400,
+        ),
+    ] {
+        let refused = server.send(method, path, auth, body).await?;
+        assert_eq!(
+            refused.status, status,
+            "{method} {path}: {:?}",
+            refused.json
+        );
+    }
+    Ok(())
 }

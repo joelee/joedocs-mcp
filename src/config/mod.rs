@@ -68,6 +68,18 @@ pub enum FrontMatterKeys {
     Off,
 }
 
+impl FrontMatterKeys {
+    /// The name in the configuration: `reject`, `warn` or `off`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reject => "reject",
+            Self::Warn => "warn",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Log verbosity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]

@@ -507,6 +507,8 @@ dialog {
   padding: var(--space-6); max-width: min(32rem, calc(100vw - 2rem));
 }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+dialog.wide { width: 100%; max-width: min(48rem, calc(100vw - 2rem)); }
+textarea.key-file { width: 100%; font-family: var(--mono); font-size: var(--text-sm); resize: vertical; }
 dialog h2 { margin-top: 0; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
 fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-2) var(--space-3); display: grid; gap: var(--space-2); }

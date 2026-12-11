@@ -10850,7 +10850,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 19, "every dialog is checked");
+    assert_eq!(dialogs, 21, "every dialog is checked");
     Ok(())
 }
 
@@ -13829,6 +13829,211 @@ async fn the_drawings_sit_in_a_frame_that_centres_them() -> TestResult<()> {
         css.body
             .contains(".lm-drawing { display: block; margin-inline: auto;"),
         "centred"
+    );
+    server.stop().await
+}
+
+/// JD-124 D-09: the Project page shows the project key file and writes it
+/// from a dialog; a bad file or a stale revision shows the error with the
+/// dialog open and the text kept; the history and diff list the key file.
+#[tokio::test]
+async fn the_project_page_writes_the_project_key_file() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    let section = segment(
+        &page.body,
+        "aria-labelledby=\"keys-file-heading\"",
+        "</section>",
+    );
+    assert!(section.contains("No project key file"), "{section}");
+    assert!(
+        page.body
+            .contains("action=\"/admin/projects/joedocs/front-matter\"")
+            && page.body.contains("name=\"expected_revision\" value=\"1\""),
+        "{}",
+        page.body
+    );
+    let path = "/admin/projects/joedocs/front-matter";
+    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    let written = server
+        .post_form(
+            path,
+            &cookie,
+            Some(&csrf),
+            &[
+                ("content", file),
+                ("expected_revision", "1"),
+                ("summary", "Team key"),
+            ],
+        )
+        .await?;
+    assert_eq!(written.status, 303, "{}", written.body);
+    assert_eq!(
+        written.header("location"),
+        Some("/admin/projects/joedocs?keys=2")
+    );
+    let page = server
+        .get("/admin/projects/joedocs?keys=2", Some(&cookie))
+        .await?;
+    assert!(
+        page.body
+            .contains("Wrote the key file of project joedocs: project revision 2"),
+        "{}",
+        page.body
+    );
+    let section = segment(
+        &page.body,
+        "aria-labelledby=\"keys-file-heading\"",
+        "</section>",
+    );
+    assert!(section.contains("[keys.team]"), "{section}");
+    key_file_refusals(&server, &cookie, &csrf).await?;
+    key_file_history(&server, &cookie).await?;
+    let outcomes: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:projects.front_matter")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(
+        outcomes,
+        ["ok", "conflict", "invalid_argument", "forbidden"]
+    );
+    server.stop().await
+}
+
+/// A stale revision, a bad file and a forged form, after revision 2.
+async fn key_file_refusals(server: &Server, cookie: &str, csrf: &str) -> TestResult<()> {
+    let path = "/admin/projects/joedocs/front-matter";
+    let stale = server
+        .post_form(
+            path,
+            cookie,
+            Some(csrf),
+            &[("content", "version = 1\n"), ("expected_revision", "1")],
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(stale.body.contains("not 1"), "{}", stale.body);
+    let bad = "version = 1\n[keys.x_mine]\n";
+    let refused = server
+        .post_form(
+            path,
+            cookie,
+            Some(csrf),
+            &[("content", bad), ("expected_revision", "2")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("custom keys"), "{}", refused.body);
+    let dialog = segment(&refused.body, "<dialog id=\"project-keys\"", "</dialog>");
+    assert!(dialog.contains(" open"), "{dialog}");
+    assert!(dialog.contains("[keys.x_mine]"), "{dialog}");
+    let forged = server
+        .post_form(
+            path,
+            cookie,
+            None,
+            &[("content", bad), ("expected_revision", "2")],
+        )
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    Ok(())
+}
+
+/// The project history lists the key file's revision, and its diff opens.
+async fn key_file_history(server: &Server, cookie: &str) -> TestResult<()> {
+    let history = server
+        .get("/admin/projects/joedocs/history", Some(cookie))
+        .await?;
+    assert!(history.body.contains(".joedocs.toml"), "{}", history.body);
+    assert!(history.body.contains("file=KEYS"), "{}", history.body);
+    let diff = server
+        .get(
+            "/admin/projects/joedocs/diff?file=KEYS&from=1&to=2",
+            Some(cookie),
+        )
+        .await?;
+    assert_eq!(diff.status, 200, "{}", diff.body);
+    assert!(diff.body.contains("[keys.team]"), "{}", diff.body);
+    Ok(())
+}
+
+/// JD-124 D-09: `/admin/front-matter`, linked from the Projects page,
+/// shows the server key file and the built-in list, and writes the
+/// server key file.
+#[tokio::test]
+async fn the_front_matter_page_writes_the_server_key_file() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let projects = server.get("/admin/projects", Some(&cookie)).await?;
+    assert!(
+        projects.body.contains("href=\"/admin/front-matter\""),
+        "{}",
+        projects.body
+    );
+    let page = server.get("/admin/front-matter", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("No server key file"), "{}", page.body);
+    assert!(page.body.contains("related_plans"), "the built-in list");
+    assert!(
+        page.body.contains("name=\"expected_revision\" value=\"0\""),
+        "{}",
+        page.body
+    );
+    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    let written = server
+        .post_form(
+            "/admin/front-matter",
+            &cookie,
+            Some(&csrf),
+            &[("content", file), ("expected_revision", "0")],
+        )
+        .await?;
+    assert_eq!(written.status, 303, "{}", written.body);
+    assert_eq!(
+        written.header("location"),
+        Some("/admin/front-matter?written=1")
+    );
+    let page = server
+        .get("/admin/front-matter?written=1", Some(&cookie))
+        .await?;
+    assert!(
+        page.body.contains("Wrote the server key file: revision 1"),
+        "{}",
+        page.body
+    );
+    let refused = server
+        .post_form(
+            "/admin/front-matter",
+            &cookie,
+            Some(&csrf),
+            &[("content", "version = 2\n"), ("expected_revision", "1")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let dialog = segment(&refused.body, "<dialog id=\"server-keys\"", "</dialog>");
+    assert!(
+        dialog.contains(" open") && dialog.contains("version = 2"),
+        "{dialog}"
+    );
+    let outcomes: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool.starts_with("admin:front_matter."))
+        .map(|(tool, _, outcome)| format!("{tool} {outcome}"))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            "admin:front_matter.get ok",
+            "admin:front_matter.put ok",
+            "admin:front_matter.get ok",
+            "admin:front_matter.put invalid_argument"
+        ]
     );
     server.stop().await
 }

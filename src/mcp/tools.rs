@@ -1148,66 +1148,39 @@ fn identify(ctx: &RequestContext<RoleServer>) -> Result<(Caller, Actor), ToolErr
 
 /// The `list_front_matter_keys` result for `params`, whose project the
 /// caller may read.
-fn key_list_out(store: &Store, params: ListKeysParams) -> Result<KeyListOut, ToolError> {
-    use crate::config::FrontMatterKeys;
-    use crate::document::front_matter::{FILE_SERVER_OWNED, SERVER_OWNED, VALIDATED};
-    use crate::document::keys::CUSTOM_PREFIX;
-    if !store.projects()?.iter().any(|p| p.name == params.project) {
-        return Err(store::Error::ProjectNotFound(params.project).into());
-    }
-    let settings = store.settings();
-    if !settings.types.contains(&params.doc_type) {
-        return Err(store::Error::invalid("type", "is not a document type of this server").into());
-    }
-    let list = store.key_list(Some(&params.project))?;
-    let file = params
-        .file
-        .as_deref()
-        .map(str::trim)
-        .filter(|f| !f.is_empty());
-    let rules = list.rules_for(&params.doc_type, file);
-    let keys = rules
-        .keys
-        .into_iter()
-        .map(|(name, rule)| KeyOut {
-            name,
-            description: rule.description,
-            required: rule.required,
-            value: rule.value.map(|v| v.name().to_owned()),
-            values: rule.values,
-            aliases: rule.aliases,
-            layer: rule.layer.name().to_owned(),
-        })
-        .collect();
-    let (reserved, validated): (Vec<&str>, Vec<&str>) = if file.is_some() {
-        let mut reserved = FILE_SERVER_OWNED.to_vec();
-        reserved.extend(crate::document::front_matter::KEY_IDS);
-        (reserved, vec!["tags", "aliases"])
-    } else {
-        (SERVER_OWNED.to_vec(), VALIDATED.to_vec())
-    };
-    let mode = match settings.front_matter_keys {
-        FrontMatterKeys::Reject => "reject",
-        FrontMatterKeys::Warn => "warn",
-        FrontMatterKeys::Off => "off",
-    };
+fn key_list_out(store: &Store, params: &ListKeysParams) -> Result<KeyListOut, ToolError> {
+    let view = store.key_list_view(
+        Some(&params.project),
+        &params.doc_type,
+        params.file.as_deref(),
+    )?;
+    let prefix = crate::document::keys::CUSTOM_PREFIX;
     Ok(KeyListOut {
-        pattern: file.and_then(|f| list.pattern_for(&params.doc_type, f).map(str::to_owned)),
-        patterns: list
-            .patterns(&params.doc_type)
+        project: params.project.clone(),
+        doc_type: view.doc_type,
+        file: view.file,
+        pattern: view.pattern,
+        patterns: view.patterns,
+        keys: view
+            .rules
+            .keys
             .into_iter()
-            .map(str::to_owned)
+            .map(|(name, rule)| KeyOut {
+                name,
+                description: rule.description,
+                required: rule.required,
+                value: rule.value.map(|v| v.name().to_owned()),
+                values: rule.values,
+                aliases: rule.aliases,
+                layer: rule.layer.name().to_owned(),
+            })
             .collect(),
-        file: file.map(str::to_owned),
-        project: params.project,
-        doc_type: params.doc_type,
-        keys,
-        reserved: reserved.into_iter().map(str::to_owned).collect(),
-        validated: validated.into_iter().map(str::to_owned).collect(),
-        mode: mode.to_owned(),
-        custom_prefix: CUSTOM_PREFIX.to_owned(),
+        reserved: view.reserved.into_iter().map(str::to_owned).collect(),
+        validated: view.validated.into_iter().map(str::to_owned).collect(),
+        mode: view.mode.name().to_owned(),
+        custom_prefix: prefix.to_owned(),
         custom_rule: format!(
-            "A key not listed here is refused unless it starts with \"{CUSTOM_PREFIX}\" (your own keys); an old name is refused with the key to use."
+            "A key not listed here is refused unless it starts with \"{prefix}\" (your own keys); an old name is refused with the key to use."
         ),
     })
 }
@@ -1418,7 +1391,7 @@ impl JoeDocsServer {
     ) -> Result<Json<KeyListOut>, CallToolResult> {
         self.read(&ctx, move |store, caller| {
             require_project(caller, &params.project, Permission::Read)?;
-            key_list_out(store, params)
+            key_list_out(store, &params)
         })
         .await
     }

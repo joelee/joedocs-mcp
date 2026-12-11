@@ -72,7 +72,7 @@ pub use editing::{MAX_EDITS, Replacement};
 pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
-pub use key_files::{KeyFileWritten, KeyScope};
+pub use key_files::{KeyFileWritten, KeyListView, KeyScope};
 pub use linked::{
     Arrow, Direction, Edge, LinkGraph, LinkKind, Node, Side, Style, Succession, TextLink, Way,
     is_document_id, succession,

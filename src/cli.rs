@@ -75,6 +75,13 @@ pub enum Command {
     /// Report drift between the vault, the history and the index (changes
     /// nothing; exits 1 if it finds problems).
     Check,
+    /// Read and write the front matter key lists (`.joedocs.toml`): the
+    /// server's, and each project's.
+    FrontMatter {
+        /// What to do.
+        #[command(subcommand)]
+        command: FrontMatterCommand,
+    },
     /// Register and list projects.
     Project {
         /// What to do.
@@ -431,6 +438,7 @@ impl Command {
                 command: DocumentCommand::RestoreFile { .. },
             } => "document restore-file",
             Self::Check => "check",
+            Self::FrontMatter { command } => command.name(),
             Self::Project {
                 command: ProjectCommand::Add { .. },
             } => "project add",
@@ -487,6 +495,62 @@ impl Command {
             Self::History(_) => "history",
             Self::Diff(_) => "diff",
             Self::Audit(_) => "audit",
+        }
+    }
+}
+
+/// `front-matter` subcommands (JD-124).
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum FrontMatterCommand {
+    /// Print the keys allowed on a document type (or one of its files),
+    /// with the layer each comes from: built-in, server or project.
+    Show {
+        /// The document type, e.g. plans.
+        #[arg(short = 't', long = "type", value_name = "TYPE")]
+        doc_type: String,
+        /// The project, whose key file applies too.
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// A sub-file path of a multi-file document, e.g. builder/log.
+        #[arg(long, value_name = "PATH")]
+        file: Option<String>,
+    },
+    /// Print a key file exactly as stored: the server's, or a project's
+    /// with --project (nothing before it is first written).
+    Get {
+        /// The project whose key file to print.
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+    },
+    /// Write a key file from FILE, after checking it: the server's, or a
+    /// project's with --project. One history commit.
+    Put {
+        /// The new key file (TOML).
+        file: PathBuf,
+        /// The project whose key file to write.
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// The revision last read: the server key file's, or the
+        /// project's (0 before it exists). `show` prints both.
+        #[arg(long, value_name = "N")]
+        expected_revision: u64,
+        /// One line for the history.
+        #[arg(long)]
+        summary: Option<String>,
+    },
+    /// Print the built-in key list this binary carries.
+    Default,
+}
+
+impl FrontMatterCommand {
+    /// The command's name, for logs.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Show { .. } => "front-matter show",
+            Self::Get { .. } => "front-matter get",
+            Self::Put { .. } => "front-matter put",
+            Self::Default => "front-matter default",
         }
     }
 }

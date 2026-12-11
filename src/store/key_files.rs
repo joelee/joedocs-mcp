@@ -33,6 +33,36 @@ pub enum KeyScope<'a> {
     Project(&'a str),
 }
 
+/// The keys allowed on one document type, or one of its files, in a
+/// project (or anywhere, without one): what `list_front_matter_keys` and
+/// `joedocs front-matter show` print.
+#[derive(Debug, Clone)]
+pub struct KeyListView {
+    /// The project, when one was named.
+    pub project: Option<String>,
+    /// The document type.
+    pub doc_type: String,
+    /// The sub-file, when one was named.
+    pub file: Option<String>,
+    /// The sub-file pattern whose keys apply, when one matches.
+    pub pattern: Option<String>,
+    /// The type's sub-file patterns, in the order they are tried.
+    pub patterns: Vec<String>,
+    /// The merged keys.
+    pub rules: keys::Rules,
+    /// Keys the server writes itself.
+    pub reserved: Vec<&'static str>,
+    /// Keys the server checks against its own rules.
+    pub validated: Vec<&'static str>,
+    /// What the server does with a key off the list.
+    pub mode: FrontMatterKeys,
+    /// The server key file's revision (0 before it exists).
+    pub server_revision: u64,
+    /// The project's revision and whether it has a key file, when a
+    /// project was named.
+    pub project_file: Option<(u64, bool)>,
+}
+
 /// The result of [`Store::write_key_file`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyFileWritten {
@@ -162,6 +192,62 @@ impl Store {
             Some(row) => self.key_guard(&row.project),
             None => Ok(None),
         }
+    }
+
+    /// The keys allowed on `doc_type` (or its sub-file `file`) in
+    /// `project`, or with the built-in and server lists only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] (field
+    /// `type`) for a type the server does not have, and history and
+    /// database errors.
+    pub fn key_list_view(
+        &self,
+        project: Option<&str>,
+        doc_type: &str,
+        file: Option<&str>,
+    ) -> Result<KeyListView, Error> {
+        use crate::document::front_matter::{FILE_SERVER_OWNED, KEY_IDS, SERVER_OWNED, VALIDATED};
+        if let Some(name) = project
+            && self.project(name)?.is_none()
+        {
+            return Err(Error::ProjectNotFound(name.to_owned()));
+        }
+        super::documents::check_member("type", doc_type, &self.settings.types)?;
+        let file = file.map(str::trim).filter(|f| !f.is_empty());
+        let list = self.key_list(project)?;
+        let (reserved, validated) = if file.is_some() {
+            let mut reserved = FILE_SERVER_OWNED.to_vec();
+            reserved.extend(KEY_IDS);
+            (reserved, vec!["tags", "aliases"])
+        } else {
+            (SERVER_OWNED.to_vec(), VALIDATED.to_vec())
+        };
+        let project_file = match project {
+            Some(name) => {
+                let (revision, text) = self.key_file(KeyScope::Project(name))?;
+                Some((revision, text.is_some()))
+            }
+            None => None,
+        };
+        Ok(KeyListView {
+            project: project.map(str::to_owned),
+            doc_type: doc_type.to_owned(),
+            file: file.map(str::to_owned),
+            pattern: file.and_then(|f| list.pattern_for(doc_type, f).map(str::to_owned)),
+            patterns: list
+                .patterns(doc_type)
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            rules: list.rules_for(doc_type, file),
+            reserved,
+            validated,
+            mode: self.settings.front_matter_keys,
+            server_revision: self.key_file(KeyScope::Server)?.0,
+            project_file,
+        })
     }
 
     /// A key file's revision and committed text: for the server's, its own

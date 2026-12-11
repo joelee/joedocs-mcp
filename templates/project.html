@@ -11,11 +11,12 @@
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
     <button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
+    <button type="button" role="menuitem" commandfor="project-keys" command="show-modal">Edit front matter keys</button>
   </div>
 </div>
 
 {% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
-{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+{% if open != Some(Dialog::Keys) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
 {% if let Some(notice) = notice %}{% include "agents_notice.html" %}{% endif %}
 
 <section class="cards" aria-label="Project">
@@ -25,7 +26,7 @@
       <dt>Name</dt><dd>{{ files.project.name }}</dd>
       <dt>Key</dt><dd><code>{{ files.project.key }}</code></dd>
       <dt>Created</dt><dd><time datetime="{{ files.project.created_at }}">{{ files.project.created_at }}</time></dd>
-      <dt>Revision</dt><dd>{{ files.revision }} <span class="hint">of AGENTS.md and ABOUT.md</span>{% if files.revision > 0 %} · <a href="/admin/projects/{{ files.project.name }}/history">History</a>{% endif %}</dd>
+      <dt>Revision</dt><dd>{{ files.revision }} <span class="hint">of AGENTS.md, ABOUT.md and .joedocs.toml</span>{% if files.revision > 0 %} · <a href="/admin/projects/{{ files.project.name }}/history">History</a>{% endif %}</dd>
     </dl>
   </article>
   <article class="card" aria-labelledby="documents-heading">
@@ -62,7 +63,17 @@
 </section>
 {% endfor %}
 
-<dialog id="project-title" aria-labelledby="project-title-heading"{% if open %} open{% endif %}>
+<section class="project-file" aria-labelledby="keys-file-heading">
+  <h2 id="keys-file-heading">Front matter keys <code>.joedocs.toml</code></h2>
+  {% if let Some(text) = files.keys %}
+  <article class="doc-body"><pre class="source"><code>{{ text }}</code></pre></article>
+  {% else %}
+  <p class="empty">No project key file: the built-in and server lists apply. Add keys for this project with Edit front matter keys in the Actions menu.</p>
+  {% endif %}
+  <p><a href="/admin/front-matter">Server key file and built-in list</a></p>
+</section>
+
+<dialog id="project-title" aria-labelledby="project-title-heading"{% if open == Some(Dialog::Title) %} open{% endif %}>
   <form method="post" action="/admin/projects/{{ files.project.name }}/title" class="stack">
     <h2 id="project-title-heading">Change the title</h2>
     <p class="hint">The name ({{ files.project.name }}) and key ({{ files.project.key }}) never change.</p>
@@ -72,6 +83,24 @@
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="project-title" command="close">Cancel</button>
       <button type="submit">Change title</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="project-keys" class="wide" aria-labelledby="project-keys-heading"{% if open == Some(Dialog::Keys) %} open{% endif %}>
+  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter" class="stack">
+    <h2 id="project-keys-heading">Edit front matter keys</h2>
+    {% if open == Some(Dialog::Keys) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+    <p class="hint">This project's <code>.joedocs.toml</code>: TOML, starting <code>version = 1</code>. It adds to the server and built-in lists, key by key. The server checks the file before it writes it.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <input type="hidden" name="expected_revision" value="{{ files.revision }}">
+    <label for="pk-content">Key file</label>
+    <textarea id="pk-content" name="content" class="key-file" rows="16" spellcheck="false" autocomplete="off">{{ keys_value }}</textarea>
+    <label for="pk-summary">Summary <span class="hint">(optional)</span></label>
+    <input id="pk-summary" name="summary" autocomplete="off">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="project-keys" command="close">Cancel</button>
+      <button type="submit">Save</button>
     </div>
   </form>
 </dialog>

@@ -11,7 +11,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::Error;
 use crate::auth::{Grant, RandomSource};
 use crate::cli::{
-    AdminTokenCommand, ArchiveCommand, DocumentCommand, KeyCommand, ProjectCommand, UserCommand,
+    AdminTokenCommand, ArchiveCommand, DocumentCommand, FrontMatterCommand, KeyCommand,
+    ProjectCommand, UserCommand,
 };
 use crate::db::{AdminTokenRow, KeyRow};
 use crate::store::{self, Actor, CheckReport, InitOutcome, Paths, Reindexed, Store};
@@ -936,6 +937,212 @@ pub(crate) fn report_check(
     }
     if report.problems() == 0 {
         writeln!(out, "No problems found.")?;
+    }
+    Ok(())
+}
+
+/// Runs a `front-matter` subcommand on this machine's store (JD-124),
+/// writing as the administrator. `put` reads its file here.
+///
+/// # Errors
+///
+/// Returns store errors, [`Error::Read`] when `put`'s file cannot be read,
+/// and [`Error::Output`].
+pub fn front_matter(
+    store: &mut Store,
+    command: &FrontMatterCommand,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    match command {
+        FrontMatterCommand::Show {
+            doc_type,
+            project,
+            file,
+        } => front_matter_show(store, project.as_deref(), doc_type, file.as_deref(), out),
+        FrontMatterCommand::Get { project } => front_matter_get(store, project.as_deref(), out),
+        FrontMatterCommand::Put {
+            file,
+            project,
+            expected_revision,
+            summary,
+        } => {
+            let content = read_input(file)?;
+            let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+            let write = KeyFilePut {
+                project: project.as_deref(),
+                content: &content,
+                expected_revision: *expected_revision,
+                summary: summary.as_deref(),
+            };
+            front_matter_put(store, &actor, &write, out)
+        }
+        FrontMatterCommand::Default => front_matter_default(out),
+    }
+}
+
+/// The text of the file the user named.
+///
+/// # Errors
+///
+/// Returns [`Error::Read`].
+pub fn read_input(path: &Path) -> Result<String, Error> {
+    std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// `joedocs front-matter default`: the built-in key list.
+///
+/// # Errors
+///
+/// Returns [`Error::Output`].
+pub fn front_matter_default(out: &mut dyn Write) -> Result<(), Error> {
+    out.write_all(crate::document::keys::BUILT_IN.as_bytes())?;
+    Ok(())
+}
+
+/// `joedocs front-matter show`: the keys allowed on a type, or one of its
+/// files, with each key's layer.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_show(
+    store: &Store,
+    project: Option<&str>,
+    doc_type: &str,
+    file: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let view = store.key_list_view(project, doc_type, file)?;
+    let mut place = format!("{} documents", view.doc_type);
+    if let Some(file) = &view.file {
+        place = format!("file {file} of {place}");
+    }
+    match &view.project {
+        Some(name) => writeln!(out, "Keys for {place} in project {name}")?,
+        None => writeln!(out, "Keys for {place} (built-in and server lists)")?,
+    }
+    match &view.pattern {
+        Some(pattern) => writeln!(out, "File pattern: {pattern}")?,
+        None if view.file.is_some() => writeln!(
+            out,
+            "File pattern: none matches; the keys for every file apply"
+        )?,
+        None => {}
+    }
+    writeln!(out, "Mode: {}", view.mode.name())?;
+    writeln!(out, "Server key file: revision {}", view.server_revision)?;
+    if let Some((revision, exists)) = view.project_file {
+        let state = if exists { "" } else { ", no key file" };
+        writeln!(out, "Project key file: project revision {revision}{state}")?;
+    }
+    writeln!(out)?;
+    let rows: Vec<Vec<String>> = view
+        .rules
+        .keys
+        .into_iter()
+        .map(|(name, rule)| {
+            vec![
+                name,
+                rule.layer.name().to_owned(),
+                rule.value.map_or("-", |v| v.name()).to_owned(),
+                if rule.required { "yes" } else { "no" }.to_owned(),
+                if rule.aliases.is_empty() {
+                    "-".to_owned()
+                } else {
+                    rule.aliases.join(", ")
+                },
+                rule.description,
+            ]
+        })
+        .collect();
+    write_table(
+        out,
+        &[
+            "KEY",
+            "LAYER",
+            "VALUE",
+            "REQUIRED",
+            "OLD NAMES",
+            "DESCRIPTION",
+        ],
+        &rows,
+    )?;
+    writeln!(out)?;
+    writeln!(out, "Set by the server: {}", view.reserved.join(", "))?;
+    writeln!(out, "Checked by the server: {}", view.validated.join(", "))?;
+    writeln!(
+        out,
+        "Your own keys start with \"{}\"; any other key is refused.",
+        crate::document::keys::CUSTOM_PREFIX
+    )?;
+    Ok(())
+}
+
+/// `joedocs front-matter get`: a key file exactly as stored.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_get(
+    store: &Store,
+    project: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let scope = project.map_or(store::KeyScope::Server, store::KeyScope::Project);
+    if let (_, Some(text)) = store.key_file(scope)? {
+        out.write_all(text.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// A key file to write: [`front_matter_put`]'s arguments.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyFilePut<'a> {
+    /// The project, or `None` for the server's file.
+    pub project: Option<&'a str>,
+    /// The new file.
+    pub content: &'a str,
+    /// The revision last read.
+    pub expected_revision: u64,
+    /// One line for the history.
+    pub summary: Option<&'a str>,
+}
+
+/// `joedocs front-matter put`: writes a key file as `actor`.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_put(
+    store: &mut Store,
+    actor: &Actor,
+    write: &KeyFilePut<'_>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let scope = write
+        .project
+        .map_or(store::KeyScope::Server, store::KeyScope::Project);
+    let written = store.write_key_file(
+        actor,
+        scope,
+        write.content,
+        write.expected_revision,
+        write.summary,
+    )?;
+    match write.project {
+        Some(name) => writeln!(
+            out,
+            "Wrote the key file of project {name}: project revision {}",
+            written.revision
+        )?,
+        None => writeln!(
+            out,
+            "Wrote the server key file: revision {}",
+            written.revision
+        )?,
     }
     Ok(())
 }

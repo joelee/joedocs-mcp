@@ -13,7 +13,7 @@ use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
-use crate::store::{AgentsNotice, ProjectFile, ProjectFiles, STARRED, Store};
+use crate::store::{AgentsNotice, KeyScope, ProjectFile, ProjectFiles, STARRED, Store};
 
 /// One project in the table.
 pub(crate) struct ProjectLine {
@@ -233,7 +233,29 @@ struct ProjectPage<'a> {
     message: Option<String>,
     error: Option<String>,
     title_value: String,
-    open: bool,
+    /// The text the key file dialog holds: what was sent, after a
+    /// refusal, else the file.
+    keys_value: String,
+    /// Which dialog opens with the page, after a refusal.
+    open: Option<Dialog>,
+}
+
+/// A Project page dialog that the server can send open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Title,
+    Keys,
+}
+
+/// What a form leaves on the Project page: its outcome, and after a
+/// refusal the values sent and the dialog to open again.
+#[derive(Default)]
+struct Outcome {
+    message: Option<String>,
+    error: Option<String>,
+    title_value: Option<String>,
+    keys_value: Option<String>,
+    open: Option<Dialog>,
 }
 
 /// `GET /admin/projects/{name}`, with the outcome of the last action when
@@ -253,36 +275,32 @@ pub(crate) fn project(
             "Changed the title of project {} to: {}",
             files.project.name, files.project.title
         ))
+    } else if let Some(revision) = request.query("keys") {
+        revision.parse::<u64>().is_ok().then(|| {
+            format!(
+                "Wrote the key file of project {}: project revision {revision}",
+                files.project.name
+            )
+        })
     } else {
         request
             .query("reviewed")
             .map(|_| "Marked AGENTS.md reviewed.".to_owned())
     };
-    project_page(
-        store,
-        state,
-        session,
-        StatusCode::OK,
-        &files,
+    let outcome = Outcome {
         message,
-        None,
-        None,
-    )
+        ..Outcome::default()
+    };
+    project_page(store, state, session, StatusCode::OK, &files, outcome)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the page, its status and the outcome of a form, as the Projects page has"
-)]
 fn project_page(
     store: &Store,
     state: &WebState,
     session: &Session,
     status: StatusCode,
     files: &ProjectFiles,
-    message: Option<String>,
-    error: Option<String>,
-    title_value: Option<String>,
+    outcome: Outcome,
 ) -> Result<Response, WebError> {
     let name = &files.project.name;
     let stored = |e: crate::store::Error| WebError::from_store(&e);
@@ -338,7 +356,6 @@ fn project_page(
         }
     })
     .collect();
-    let open = error.is_some();
     let page = ProjectPage {
         title: &files.project.title,
         assets: assets::urls(&session.look),
@@ -351,10 +368,16 @@ fn project_page(
         notice,
         panels,
         needs_pele,
-        message,
-        error,
-        title_value: title_value.unwrap_or_else(|| files.project.title.clone()),
-        open,
+        message: outcome.message,
+        error: outcome.error,
+        title_value: outcome
+            .title_value
+            .unwrap_or_else(|| files.project.title.clone()),
+        keys_value: outcome
+            .keys_value
+            .or_else(|| files.keys.clone())
+            .unwrap_or_default(),
+        open: outcome.open,
     };
     let response = render(status, &page);
     Ok(if needs_pele {
@@ -386,16 +409,58 @@ pub(crate) fn title(
             let files = store
                 .project_files(name, None)
                 .map_err(|e| WebError::from_store(&e))?;
-            let shown = project_page(
-                store,
-                state,
-                session,
-                refused.status,
-                &files,
-                None,
-                Some(refused.message.clone()),
-                Some(wanted),
-            )?;
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                title_value: Some(wanted),
+                open: Some(Dialog::Title),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+    }
+}
+
+/// `POST /admin/projects/{name}/front-matter`: `content`,
+/// `expected_revision` (the project revision the page showed) and an
+/// optional `summary`, as `joedocs front-matter put --project` (JD-124
+/// D-09).
+pub(crate) fn front_matter(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
+    let written = super::front_matter::expected_revision(request).and_then(|expected| {
+        store
+            .write_key_file(
+                &super::actor(session),
+                KeyScope::Project(name),
+                &content,
+                expected,
+                super::front_matter::summary(request),
+            )
+            .map_err(|e| WebError::from_store(&e))
+    });
+    match written {
+        Ok(written) => Ok(redirect(&format!(
+            "/admin/projects/{name}?keys={}",
+            written.revision
+        ))),
+        Err(refused) if refused.status == StatusCode::NOT_FOUND => Err(refused),
+        Err(refused) => {
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                keys_value: Some(content),
+                open: Some(Dialog::Keys),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
             Err(refused.with_page(shown))
         }
     }
@@ -497,7 +562,7 @@ struct DiffPage<'a> {
     lines: Vec<DiffLine>,
 }
 
-/// `GET /admin/projects/{name}/diff?file=AGENTS|ABOUT&from=N[&to=M][&context=C]`.
+/// `GET /admin/projects/{name}/diff?file=AGENTS|ABOUT|KEYS&from=N[&to=M][&context=C]`.
 pub(crate) fn diff(
     store: &Store,
     request: &WebRequest,
@@ -508,8 +573,8 @@ pub(crate) fn diff(
         |message: String| WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
     let file = request
         .query("file")
-        .and_then(ProjectFile::from_param)
-        .ok_or_else(|| invalid("`file` must be AGENTS or ABOUT".to_owned()))?;
+        .and_then(ProjectFile::from_any_param)
+        .ok_or_else(|| invalid("`file` must be AGENTS, ABOUT or KEYS".to_owned()))?;
     if request.query("from").is_none_or(str::is_empty) {
         return Err(invalid(
             "`from` is required: the older revision to compare".to_owned(),

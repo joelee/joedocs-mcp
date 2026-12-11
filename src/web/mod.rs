@@ -63,6 +63,9 @@
 //! | `GET /admin/projects/{name}/diff` | `admin:projects.diff` |
 //! | `POST /admin/projects/{name}/title` | `admin:projects.title` |
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
+//! | `POST /admin/projects/{name}/front-matter` | `admin:projects.front_matter` |
+//! | `GET /admin/front-matter` | `admin:front_matter.get` |
+//! | `POST /admin/front-matter` | `admin:front_matter.put` |
 //! | `GET /admin/keys` | `admin:keys.list` |
 //! | `POST /admin/keys` | `admin:keys.create` |
 //! | `GET /admin/keys/{name}` | `admin:keys.get` (a past name redirects to the current one) |
@@ -311,6 +314,14 @@ pub(crate) enum Route {
     ProjectTitle(String),
     /// `POST /admin/projects/{name}/agents-reviewed`: a signed-in user only.
     AgentsReviewed(String),
+    /// `POST /admin/projects/{name}/front-matter`: the project key file
+    /// (JD-124 D-09).
+    ProjectFrontMatter(String),
+    /// `GET /admin/front-matter`: the server key file and the built-in
+    /// list (JD-124 D-09).
+    FrontMatter,
+    /// `POST /admin/front-matter`: writes the server key file.
+    FrontMatterWrite,
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -414,6 +425,8 @@ impl Route {
             ("/admin/search/suggest", _) if get => Self::SearchSuggest,
             ("/admin/projects", _) if get => Self::ProjectsList,
             ("/admin/projects", _) if post => Self::ProjectsAdd,
+            ("/admin/front-matter", _) if get => Self::FrontMatter,
+            ("/admin/front-matter", _) if post => Self::FrontMatterWrite,
             (_, ["projects", name, rest @ ..]) if !name.is_empty() => {
                 Self::project(get, post, name, rest)
             }
@@ -470,6 +483,7 @@ impl Route {
             (["diff"], true, _) => Self::ProjectDiff(name),
             (["title"], _, true) => Self::ProjectTitle(name),
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
+            (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             _ => Self::Unknown,
         }
     }
@@ -529,6 +543,9 @@ impl Route {
             Self::ProjectDiff(_) => "admin:projects.diff",
             Self::ProjectTitle(_) => "admin:projects.title",
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
+            Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
+            Self::FrontMatter => "admin:front_matter.get",
+            Self::FrontMatterWrite => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",

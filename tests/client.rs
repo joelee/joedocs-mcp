@@ -628,8 +628,77 @@ fn parity_steps() -> Vec<Vec<&'static str>> {
         vec!["list", "-p", "joedocs", "-j", "--sort", "title"],
         vec!["search", "first", "-d", "JD-1"],
     ];
-    steps.extend(empty_value_steps());
+    steps.extend(front_matter_steps().into_iter().chain(empty_value_steps()));
     steps
+}
+
+/// The `front-matter` steps (JD-124): `keys.toml` and `bad.toml` sit in
+/// both working directories.
+fn front_matter_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["front-matter", "get"],
+        vec![
+            "front-matter",
+            "put",
+            "keys.toml",
+            "--expected-revision",
+            "0",
+        ],
+        vec![
+            "front-matter",
+            "put",
+            "keys.toml",
+            "--expected-revision",
+            "0",
+        ],
+        vec![
+            "front-matter",
+            "put",
+            "bad.toml",
+            "--expected-revision",
+            "1",
+        ],
+        vec![
+            "front-matter",
+            "put",
+            "missing.toml",
+            "--expected-revision",
+            "1",
+        ],
+        vec!["front-matter", "get"],
+        vec![
+            "front-matter",
+            "put",
+            "keys.toml",
+            "-p",
+            "joedocs",
+            "--expected-revision",
+            "0",
+            "--summary",
+            "Team key",
+        ],
+        vec!["front-matter", "get", "-p", "joedocs"],
+        vec!["front-matter", "get", "-p", "nope"],
+        vec!["front-matter", "show", "-t", "plans", "-p", "joedocs"],
+        vec![
+            "front-matter",
+            "show",
+            "-t",
+            "plans",
+            "--file",
+            "builder/log",
+        ],
+        vec![
+            "front-matter",
+            "show",
+            "-t",
+            "plans",
+            "--file",
+            "elsewhere/x",
+        ],
+        vec!["front-matter", "show", "-t", "nope"],
+        vec!["front-matter", "default"],
+    ]
 }
 
 /// Steps that pass an option as `""`: an empty value is a value, which
@@ -666,6 +735,11 @@ fn remote_commands_print_what_local_commands_print() {
         let _ = std::fs::remove_file(server.root.path().join(name));
     }
     std::fs::write(server.root.path().join("vault/stray.md"), "x").unwrap();
+    let keys = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    for dir in [server.root.path(), local.dir.path()] {
+        std::fs::write(dir.join("keys.toml"), keys).unwrap();
+        std::fs::write(dir.join("bad.toml"), "version = 2\n").unwrap();
+    }
     std::fs::write(local.dir.path().join("vault/stray.md"), "x").unwrap();
     let steps = parity_steps();
     for step in &steps {

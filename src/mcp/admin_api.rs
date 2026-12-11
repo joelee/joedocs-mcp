@@ -512,6 +512,9 @@ enum Route {
     ProjectsList,
     ProjectsAdd,
     ProjectsTitle(String),
+    FrontMatterShow,
+    FrontMatterGet(Option<String>),
+    FrontMatterPut(Option<String>),
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -544,6 +547,7 @@ impl Route {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         let get = *method == M::GET;
         let post = *method == M::POST;
+        let put = *method == M::PUT;
         match parts.as_slice() {
             ["session"] if post => Self::Login,
             ["session"] if *method == M::DELETE => Self::Logout,
@@ -563,6 +567,15 @@ impl Route {
             ["projects"] if get => Self::ProjectsList,
             ["projects"] if post => Self::ProjectsAdd,
             ["projects", name, "title"] if post => Self::ProjectsTitle((*name).to_owned()),
+            ["front-matter", "keys"] if get => Self::FrontMatterShow,
+            ["front-matter"] if get => Self::FrontMatterGet(None),
+            ["front-matter"] if put => Self::FrontMatterPut(None),
+            ["projects", name, "front-matter"] if get => {
+                Self::FrontMatterGet(Some(percent_decode(name)))
+            }
+            ["projects", name, "front-matter"] if put => {
+                Self::FrontMatterPut(Some(percent_decode(name)))
+            }
             ["keys"] if get => Self::KeysList,
             ["keys"] if post => Self::KeysCreate,
             ["keys", name, "grants"] if post => Self::KeysGrant((*name).to_owned()),
@@ -618,6 +631,9 @@ impl Route {
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::ProjectsTitle(_) => "admin:projects.title",
+            Self::FrontMatterShow => "admin:front_matter.show",
+            Self::FrontMatterGet(_) => "admin:front_matter.get",
+            Self::FrontMatterPut(_) => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",
@@ -729,6 +745,9 @@ async fn route_call(
         Route::ProjectsList => projects_list(state, call).await,
         Route::ProjectsAdd => projects_add(state, call, body).await,
         Route::ProjectsTitle(name) => projects_title(state, call, name, body).await,
+        Route::FrontMatterShow => front_matter_show(state, call, uri).await,
+        Route::FrontMatterGet(project) => front_matter_get(state, call, project).await,
+        Route::FrontMatterPut(project) => front_matter_put(state, call, project, body).await,
         Route::KeysList => keys_list(state, call).await,
         Route::KeysCreate => keys_create(state, call, body).await,
         Route::KeysGrant(name) => keys_grant(state, call, name, body).await,
@@ -1176,6 +1195,75 @@ async fn projects_title(state: Arc<ApiState>, call: Call, name: String, body: By
             title: field(&body_json(&body)?, "title")?,
         };
         text(|out| crate::admin::project(store, &command, out))
+    })
+    .await
+}
+
+/// `GET /admin/v1/front-matter/keys?type=T[&project=P][&file=F]`: as
+/// `joedocs front-matter show` (JD-124).
+async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
+    authorized(state, call, move |store, _, _| {
+        let doc_type = decoded(&uri, "type").ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "`type` (a document type) is required",
+            )
+        })?;
+        let project = decoded(&uri, "project");
+        let file = decoded(&uri, "file");
+        text(|out| {
+            crate::admin::front_matter_show(
+                store,
+                project.as_deref(),
+                &doc_type,
+                file.as_deref(),
+                out,
+            )
+        })
+    })
+    .await
+}
+
+/// `GET /admin/v1/front-matter` and `GET /admin/v1/projects/{name}/front-matter`:
+/// the key file as stored.
+async fn front_matter_get(state: Arc<ApiState>, call: Call, project: Option<String>) -> Response {
+    authorized(state, call, move |store, _, _| {
+        text(|out| crate::admin::front_matter_get(store, project.as_deref(), out))
+    })
+    .await
+}
+
+/// `PUT /admin/v1/front-matter` and `PUT /admin/v1/projects/{name}/front-matter`
+/// with `{"content": "...", "expected_revision": N, "summary": "..."}`.
+async fn front_matter_put(
+    state: Arc<ApiState>,
+    call: Call,
+    project: Option<String>,
+    body: Bytes,
+) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let content = field(&body, "content")?;
+        let expected_revision = body
+            .get("expected_revision")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_argument",
+                    "`expected_revision` (the revision last read) is required",
+                )
+            })?;
+        let summary = body.get("summary").and_then(Value::as_str);
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        let write = crate::admin::KeyFilePut {
+            project: project.as_deref(),
+            content: &content,
+            expected_revision,
+            summary,
+        };
+        text(|out| crate::admin::front_matter_put(store, &actor, &write, out))
     })
     .await
 }

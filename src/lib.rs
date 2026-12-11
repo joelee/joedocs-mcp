@@ -88,6 +88,14 @@ pub enum Error {
         /// Cause.
         source: io::Error,
     },
+    /// Reading the file the user named (`front-matter put`) failed.
+    #[error("cannot read {}: {source}", path.display())]
+    Read {
+        /// The path as given.
+        path: std::path::PathBuf,
+        /// Cause.
+        source: io::Error,
+    },
     /// A store operation failed.
     #[error(transparent)]
     Store(#[from] store::Error),
@@ -134,6 +142,7 @@ impl Error {
             Self::Archived(_) => EXIT_DATA,
             Self::Output(_)
             | Self::Write { .. }
+            | Self::Read { .. }
             | Self::Systemd(systemd::Error::Output(_))
             | Self::Backup(backup::Error::Io { .. }) => EXIT_IO,
             Self::Store(_) | Self::Backup(_) => EXIT_SOFTWARE,
@@ -258,6 +267,12 @@ pub fn execute(
         Command::Systemd { command } => systemd_command(command, loaded, ctx, out)?,
         Command::Project { command } => {
             admin::project(&mut open_store(loaded, ctx)?, command, out)?;
+        }
+        Command::FrontMatter {
+            command: cli::FrontMatterCommand::Default,
+        } => admin::front_matter_default(out)?,
+        Command::FrontMatter { command } => {
+            admin::front_matter(&mut open_store(loaded, ctx)?, command, out)?;
         }
         Command::Key { command } => {
             admin::key(&mut open_store(loaded, ctx)?, command, ctx.random, out)?;
@@ -400,7 +415,11 @@ fn remote(
         });
     }
     let local_only = match &cli.command {
-        Command::Config { .. } => return None,
+        // The binary's own list: no server needed.
+        Command::Config { .. }
+        | Command::FrontMatter {
+            command: cli::FrontMatterCommand::Default,
+        } => return None,
         Command::Init => Some("init"),
         Command::Serve => Some("serve"),
         Command::Systemd { .. } => Some("systemd"),
@@ -837,6 +856,7 @@ fn remote_admin(
             out,
         ),
         Command::Document { command } => remote_document(remote, command, out),
+        Command::FrontMatter { command } => remote_front_matter(remote, command, out),
         Command::Check => remote_text(remote, &Method::GET, "check", None, out),
         Command::Reindex => remote_text(remote, &Method::POST, "reindex", None, out),
         command @ Command::Get { .. } => match GetRequest::of(command) {
@@ -858,6 +878,68 @@ fn remote_admin(
         // Handled by `run_remote`, or refused by `remote` before it.
         _ => Ok(()),
     }
+}
+
+/// `joedocs front-matter` through the admin API (`default` runs here).
+fn remote_front_matter(
+    remote: &client::Remote<'_>,
+    command: &cli::FrontMatterCommand,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    use cli::FrontMatterCommand as C;
+    use reqwest::Method;
+    let file_path = |project: Option<&str>| match project {
+        Some(name) => format!("projects/{}/front-matter", percent_encode(name)),
+        None => "front-matter".to_owned(),
+    };
+    let result = match command {
+        C::Show {
+            doc_type,
+            project,
+            file,
+        } => {
+            let path = with_query(
+                "front-matter/keys",
+                &[
+                    ("type", Some(doc_type)),
+                    ("project", project.as_deref()),
+                    ("file", file.as_deref()),
+                ],
+            );
+            remote_text(remote, &Method::GET, &path, None, out)
+        }
+        C::Get { project } => remote_text(
+            remote,
+            &Method::GET,
+            &file_path(project.as_deref()),
+            None,
+            out,
+        ),
+        C::Put {
+            file,
+            project,
+            expected_revision,
+            summary,
+        } => {
+            let body = serde_json::json!({
+                "content": admin::read_input(file)?,
+                "expected_revision": expected_revision,
+                "summary": summary,
+            });
+            remote_text(
+                remote,
+                &Method::PUT,
+                &file_path(project.as_deref()),
+                Some(&body),
+                out,
+            )
+        }
+        C::Default => admin::front_matter_default(out),
+    };
+    result.map_err(|e| match e {
+        Error::Client(error) => newer_route(error, remote.server(), command.name()).into(),
+        other => other,
+    })
 }
 
 /// `path?name=value&...` with each value percent-encoded; `None` values are
