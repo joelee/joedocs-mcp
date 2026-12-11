@@ -226,7 +226,8 @@ async fn showcase(client: &Client) -> Result<()> {
         ("specs", "approved"),
         "Architecture overview",
         overview,
-        json!({"tags": ["architecture"], "x_owner": "dev"}),
+        // `team` is the demo project's own key, from its key file.
+        json!({"tags": ["architecture"], "team": "platform", "x_owner": "dev"}),
     )
     .await?;
     say("showcase document")?;
@@ -319,7 +320,6 @@ async fn backlog(client: &Client) -> Result<()> {
             "status": "draft",
             "title": "Product backlog",
             "content": "# Product backlog\n\nOne file per item, each with its own `state`.\n",
-            "multifile": true,
             "summary": "Sample data",
         }),
     )
@@ -364,7 +364,6 @@ async fn research(client: &Client) -> Result<()> {
             "status": "draft",
             "title": "Research - Sample layout",
             "content": "# Research - Sample layout\n\nA sample research document: its files sit in folders, as the research workflow writes them.\n",
-            "multifile": true,
             "summary": "Sample data",
         }),
     )
@@ -474,8 +473,14 @@ async fn project_files(client: &Client) -> Result<()> {
             "Ask for a plan for larger changes",
         ),
     ];
-    for (expected, (file, content, summary)) in writes.into_iter().enumerate() {
-        call(
+    // The project's key file and fields were written first (JD-124), so
+    // start from its revision now.
+    let project = call(client, "get_project", json!({"project": "demo"})).await?;
+    let mut expected = project["revision"]
+        .as_u64()
+        .ok_or("get_project returned no revision")?;
+    for (file, content, summary) in writes {
+        let written = call(
             client,
             "update_project",
             json!({
@@ -487,6 +492,9 @@ async fn project_files(client: &Client) -> Result<()> {
             }),
         )
         .await?;
+        expected = written["revision"]
+            .as_u64()
+            .ok_or("update_project returned no revision")?;
     }
     say("demo's AGENTS.md and ABOUT.md")?;
     Ok(())
@@ -610,7 +618,6 @@ async fn links(client: &Client) -> Result<()> {
                 "source_issues": [issue],
                 "related": [hub, outside, "docs/link-map.md"],
             },
-            "multifile": true,
             "summary": "Sample data",
         }),
     )

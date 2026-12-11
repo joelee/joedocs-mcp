@@ -171,6 +171,18 @@ seed() {
     local token
     jd project add demo --key DEMO --title "Demo" >/dev/null
     jd project add sandbox --key SBX --title "Sandbox" >/dev/null
+    # A project key file and the project fields (JD-124), which only an
+    # administrator writes: through the CLI, not over MCP.
+    cat >"$scratch/demo-keys.toml" <<'TOML'
+version = 1
+
+[types.specs.keys]
+team = { description = "The team that owns the specification" }
+TOML
+    jd front-matter put --project demo --expected-revision 0 "$scratch/demo-keys.toml" >/dev/null
+    rm -f "$scratch/demo-keys.toml"
+    jd project set demo --git-origin git@github.com:example/demo.git \
+        --agent-profile "Sample data for trying JoeDocs: write freely." --owner dev >/dev/null
     token="$(token_for scratch-seed demo:write sandbox:write)"
     start_server "$scratch/seed-server.log"
     (cd "$root" && SCRATCH_MCP_URL="http://127.0.0.1:$port/mcp" SCRATCH_TOKEN="$token" \
