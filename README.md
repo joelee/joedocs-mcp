@@ -8,9 +8,11 @@
 [![crates.io](https://img.shields.io/crates/v/joedocs.svg)](https://crates.io/crates/joedocs)
 [![Licence](https://img.shields.io/crates/l/joedocs.svg)](https://github.com/joelee/joedocs-mcp/blob/main/LICENSE)
 
-**One home for every project's plans, ideas, issues, reviews and specs, shared by all your coding agents, on every machine.**
+**A shared workspace for you and your coding agents: every plan, idea, issue and review, on every machine, with every change in git.**
 
-JoeDocs is a self-hosted [MCP](https://modelcontextprotocol.io) server. Claude Code (or any MCP client) on your laptop, desktop and servers reads and writes the same documents through it. Every document is a plain Markdown file with YAML front matter, so you can read, grep or back up the whole collection with ordinary tools. Every change is a git commit, so nothing is ever lost.
+JoeDocs is a self-hosted [MCP](https://modelcontextprotocol.io) server where your coding agents keep their work, and where you follow and steer it. Claude Code, Codex or any MCP client on any of your machines reads and writes the same documents. The web interface shows what the agents are doing on a live Board, and lights the cards where they need you. Every document is plain Markdown on your own server, every change is a git commit, and an official key list keeps every agent writing the same fields.
+
+JoeDocs began as one developer's memory for their agents. On the way to 1.0 it is becoming a workspace that a small team shares with its agents: changing a document's status with a reason (0.7.1), comments (0.7.2), writing and editing in the browser with writer and reader roles (0.7.3), and signing in with Google or GitHub (0.8). See the [Roadmap](#roadmap).
 
 ```text
 You:    Plan the rate-limit work from the idea we captured yesterday.
@@ -35,7 +37,9 @@ Coding agents write a lot of useful documents: plans, design notes, review findi
 - **in a local notes folder**, which the agent on your other machine cannot see;
 - **in a proprietary SaaS** such as Jira or Confluence, where agents and scripts can reach the content only through the vendor's authenticated API or an export, you cannot grep it, diff it or keep it under your own version control, and moving away means a migration.
 
-JoeDocs gives them one place instead. It is the documentation layer behind your agents: central, versioned, searchable, and readable by both people and models. Everything is plain Markdown files and a git history on a server you run, so you can open, search or back up your documents with ordinary tools, with or without JoeDocs.
+And once several agents work at once, on several machines, you need to see what each one is doing and know when one is waiting for you, without reading every transcript.
+
+JoeDocs gives them one place, and gives you one view of it. It is the shared workspace behind your agents: central, versioned, searchable, readable by both people and models, with a Board that shows where each piece of work stands. Everything is plain Markdown files and a git history on a server you run, so you can open, search or back up your documents with ordinary tools, with or without JoeDocs.
 
 ## How it works
 
@@ -56,19 +60,49 @@ flowchart LR
 
 One server holds the documents. Each agent connects with its own API key, scoped to the projects it may read or write. Every change lands in three places at once: the Markdown file you can read, a git commit you can roll back to, and the index that makes search fast.
 
+## The delivery workflow
+
+[`docs/skills`](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) has ready-made Claude Code skills that use JoeDocs as their document store, and together make a delivery workflow:
+
+```mermaid
+flowchart LR
+    I["joedocs-idea-architect<br/>ideas: JD-12"] -- "you accept it" --> P
+    R["joedocs-code-review<br/>reviews: JD-40"] -- "open findings" --> P
+    L["joedocs-issue-log<br/>issues: JD-21"] -- "open issues" --> P
+    P["joedocs-planner<br/>plans: JD-31"] -- "you approve it" --> B
+    B["joedocs-builder<br/>feature/jd-31-..."] -- "steps committed" --> R
+```
+
+- **joedocs-idea-architect** pressure-tests a raw idea and records it for you to accept, park or reject; **joedocs-idea-critic** gives it an independent critique through one lens.
+- **joedocs-planner** turns an accepted idea, an open review, an open issue or a request into a traceable, step-by-step delivery plan; a plan for a version picks up the issues targeted at it.
+- **joedocs-builder** executes an approved plan one reviewed, committed step at a time, logging evidence in the plan.
+- **joedocs-code-review** reviews the result against the plan and records findings that feed the next plan.
+- **joedocs-issue-log** files bugs and incidents with their severity and the versions they were found in and are to be fixed in, keeps their investigation notes, and closes them when a release fixes them.
+- **joedocs-research-coordinator** (beta) runs a deep-research workflow in one document, with a scout, a writer and a critic, and a checkpoint for you at each stage.
+
+You approve each idea and plan and sign off each build, and the Board shows you which agent is waiting for you.
+
 ## Features
 
-- **Plain Markdown you own.** One folder per project and type, and one per document (`my-app/plans/Rate limiting/Rate limiting.md`), with front matter for status, tags and your own keys. No database lock-in: the files are the content.
+### For your agents
+
 - **Stable IDs.** Every document gets a short ID such as `JD-42`. It survives renames and moves, and is cheap for agents to quote.
-- **Full history.** One git commit per change, authored by the API key that made it. Agents can read any earlier revision, diff two of them, or restore one.
 - **Safe concurrent editing.** Updates carry the revision they were based on, so an agent on one machine never silently overwrites an agent on another. Small changes use exact search-and-replace edits instead of resending the whole document.
 - **Search.** Full-text search with phrases, exclusions, prefixes and `OR`, ranked with titles first, plus filters on any front matter key (`{"tags": {"contains": "security"}, "status": "approved"}`), in one project or across all of them.
-- **Scoped API keys.** Each key gets `read` or `write` access to specific projects. Tokens are shown once and stored hashed, and can be rotated or revoked at once.
-- **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
-- **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. Administrators extend it per server or project with a TOML key file, and rename a key across a project in one commit. Keys starting with `x_` are always yours.
 - **Multi-file documents.** Every document is a folder of files under one ID, such as a roadmap and its backlog items, each with its own front matter, searched and filtered on its own, and changed by different agents without conflicts between files.
+- **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. Administrators extend it per server or project with a TOML key file, and rename a key across a project in one commit. Keys starting with `x_` are always yours.
+- **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and each document's page has a map of the documents it is linked with. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
+
+### For you
+
 - **Admin web interface.** Optional pages under `/admin/` for the server's administrators: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams), follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
+- **Full history.** One git commit per change, authored by the API key that made it. Agents can read any earlier revision, diff two of them, or restore one.
+- **Plain Markdown you own.** One folder per project and type, and one per document (`my-app/plans/Rate limiting/Rate limiting.md`), with front matter for status, tags and your own keys. No database lock-in: the files are the content.
+
+### For running it
+
+- **Scoped API keys.** Each key gets `read` or `write` access to specific projects. Tokens are shown once and stored hashed, and can be rotated or revoked at once.
 - **User accounts with two-factor sign-in.** Administrators sign in to the web interface and the admin command line with a password and a TOTP code; the authenticator is set up at the first sign-in, and passwords are hashed with Argon2id.
 - **Easy to run.** One binary with SQLite built in. It runs as a systemd service on Linux, under `brew services` on macOS, or in Docker. Reach it from anywhere over Tailscale or behind your own TLS proxy.
 
@@ -196,28 +230,9 @@ joedocs user create alice   # prints a one-time password for alice's first sign-
 
 Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. Document content is read-only in the browser; the changes it offers are the admin commands'.
 
-## Skills for agents
-
-[`docs/skills`](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) has ready-made Claude Code skills that use JoeDocs as their document store, and together make a delivery workflow:
-
-```mermaid
-flowchart LR
-    I["joedocs-idea-architect<br/>ideas: JD-12"] -- "you accept it" --> P
-    R["joedocs-code-review<br/>reviews: JD-40"] -- "open findings" --> P
-    L["joedocs-issue-log<br/>issues: JD-21"] -- "open issues" --> P
-    P["joedocs-planner<br/>plans: JD-31"] -- "you approve it" --> B
-    B["joedocs-builder<br/>feature/jd-31-..."] -- "steps committed" --> R
-```
-
-- **joedocs-idea-architect** pressure-tests a raw idea and records it for you to accept, park or reject; **joedocs-idea-critic** gives it an independent critique through one lens.
-- **joedocs-planner** turns an accepted idea, an open review, an open issue or a request into a traceable, step-by-step delivery plan; a plan for a version picks up the issues targeted at it.
-- **joedocs-builder** executes an approved plan one reviewed, committed step at a time, logging evidence in the plan.
-- **joedocs-code-review** reviews the result against the plan and records findings that feed the next plan.
-- **joedocs-issue-log** files bugs and incidents with their severity and the versions they were found in and are to be fixed in, keeps their investigation notes, and closes them when a release fixes them.
-
 ## Roadmap
 
-The releases planned on the way to 1.0 (0.6.0, the document page, stars and the end of `INDEX.md`; 0.6.1, the Overview's first panels; 0.6.2, project instructions; 0.6.3, project sets and full filters on Search and Archive; 0.6.4, a page for each API key, key renames and server-filled variables; 0.6.5, menu icons, a full-width option, a two-row top bar on phones and reactivating API keys; 0.6.6, themes for the web interface; 0.6.7, menu page icons, a side menu that folds to its icons, and the writing key's ID with an option to show a renamed key's current name; 0.6.8, search suggestions as you type in the top bar, `title:` and `body:` in searches, and the phone menu in view; 0.6.9, a map of each document's links on its page, browser tests of the page scripts and post-quantum key exchange for the command line; and 0.7.0, official front matter keys checked on every write, key files per server and project, every document multi-file, and project fields for agents, have shipped):
+Of the releases planned on the way to 1.0, eleven have shipped, from 0.6.0 to 0.7.0. The latest three brought official front matter keys, every document multi-file and project fields for agents (0.7.0), a map of each document's links and post-quantum key exchange for the command line (0.6.9), and search suggestions as you type (0.6.8). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
 - **0.7.1, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.
 - **0.7.2, comments and links:** comments on documents by users and agents, never edited, with a Comments tab and replies; quick links to documents, revisions and comments, such as `((JD-88r2))`, in rendered text; and links from other documents' text on the link map.

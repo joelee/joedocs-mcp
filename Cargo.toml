@@ -5,12 +5,12 @@ edition = "2024"
 # MSRV: application profile (see AGENTS.md). Bump together with
 # rust-toolchain.toml.
 rust-version = "1.99"
-description = "A central MCP server for multi-project documentation: Markdown with front matter, git history and full-text search"
+description = "A self-hosted MCP server where coding agents keep their plans, ideas, issues and reviews: Markdown, git history, search and a live web Board"
 license = "Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/joelee/joedocs-mcp"
 homepage = "https://github.com/joelee/joedocs-mcp"
-keywords = ["mcp", "documentation", "markdown", "obsidian", "server"]
+keywords = ["mcp", "documentation", "markdown", "agents", "server"]
 categories = ["command-line-utilities", "development-tools"]
 # Only what is needed to build the binary and read about it.
 include = [

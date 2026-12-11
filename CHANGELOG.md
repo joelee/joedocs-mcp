@@ -29,6 +29,7 @@ Official front matter keys checked on every write, every document multi-file, an
 - `backup --restore` of a backup from before 0.7.0 no longer counts its single-file documents, or its front matter the key list reports, as problems: it says `serve` converts the documents, counts the front matter in a note, and exits `0`.
 - The agent skills write only official key names (`related_plans` in the code review skill, `architect_model` in the idea architect; the research scout no longer writes `rq` on notes), send no `multifile`, and keep their single-file passages only as notes for older plans and ideas.
 - The scratch server's sample data includes a project key file and project fields.
+- The README and the crate description say what JoeDocs has become: a shared workspace for you and your coding agents, with the delivery workflow and the Board up front and where it is going on the way to 1.0. They no longer mention Obsidian, and nor does the deployment guide; the crate's keyword `obsidian` is now `agents`.
 
 ### Fixed
 

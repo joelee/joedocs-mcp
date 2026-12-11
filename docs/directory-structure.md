@@ -116,7 +116,7 @@
 │   │   ├── assets.rs       Static files and the generated themes.css under content-hashed paths
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
-│   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML, and the links it resolved (tests in markdown_tests.rs)
+│   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   ├── themes/         Themes (0.6.6): mod.rs (the catalogue: the built-in, bundled and themes-directory themes, the keys' checks, themes.css), palette.rs (the palette reader), colour.rs (contrast, mixing, OKLCH), generate.rs (the tokens from a palette and the pair list), palettes/ (the bundled palettes and their licences)

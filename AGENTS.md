@@ -1,6 +1,6 @@
 # AGENTS.md — joedocs
 
-JoeDocs: a central MCP server for multi-project documentation, stored as an Obsidian vault with git history and a SQLite index.
+JoeDocs: a self-hosted MCP server where coding agents keep their plans, ideas, issues and reviews, stored as a vault of Markdown files with git history and a SQLite index, with a web interface for people.
 
 This Rust project targets Linux and macOS and was generated from the team's cargo-generate Rust template. Keep it small, explicit, and deterministic. `CLAUDE.md` imports this file (`@AGENTS.md`), so keep instructions here; point other tools that use their own filename at this file too.
 
