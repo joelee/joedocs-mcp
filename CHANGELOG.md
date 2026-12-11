@@ -4,6 +4,37 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-11
+
+Official front matter keys checked on every write, every document multi-file, and project fields for agents. The database moves to version 13. This release has breaking changes for agents and for what is stored: read the [upgrade note](docs/upgrading.md#069-to-070) first, and reload every agent after upgrading.
+
+### Added
+
+- **A front matter key list** (JD-124): the custom keys a document of each type, and each file of a multi-file document, may carry, with what each means, its kind of value, the values it allows, its old names and whether it is required. The built-in list comes from a survey of the keys in use (JD-123), with official names where several were in use (`related_plans`, `target_version`, `signed_off_by`, `architect_model`, `rqs`, `agents` and others). Key files extend or limit it: `.joedocs.toml` at the vault root for the server and in a project's folder for the project, TOML with `[keys]`, `[types.<type>.keys]` and `[types.<type>.files."<pattern>".keys]`, the nearer file winning key by key and field by field; a server file that a project's file would no longer merge with is refused, the check made under the write lock, so a server and a project save at the same moment cannot leave a project's file out. Keys starting with `x_` are agents' and users' own; no key file can list one.
+- **`list_front_matter_keys`**, an MCP tool (`project`, `type`, `file`): the merged key list for a type or one of its files, each key's layer, the keys the server writes and validates, the mode and the `x_` rule.
+- **Key file commands:** `joedocs front-matter show`, `get`, `put` and `default`; admin API routes `GET /admin/v1/front-matter/keys`, `GET` and `PUT /admin/v1/front-matter` and `/admin/v1/projects/{name}/front-matter`; a **Front matter keys** page in the web interface (`/admin/front-matter`) with the server key file, how the lists add up and the built-in list, and each project's key file on its page with **Edit front matter keys**. Only an administrator writes key files, each write checked first and one history commit; MCP cannot.
+- **Key rename:** `joedocs front-matter rename -p PROJECT OLD NEW`, `POST /admin/v1/projects/{name}/front-matter/rename` and **Rename a front matter key** on a project's page rename a key in every live document and file of a project in one commit (a `front_matter` revision each, the trailer `JoeDocs-Key-Renamed`), all or nothing. A single value moving to a list key becomes a one-item list (`related_plan: JD-31` to `related_plans: [JD-31]`).
+- **`joedocs check` reports front matter that breaks the key list** (keys not allowed, old names, values not allowed, required keys missing), by document and file, and single-file documents left from before 0.7.0.
+- **Project fields** (JD-124): `git_origin` (an `https` or `ssh` URL, or `git@host:path`, with no credentials, query or fragment), `agent_profile` (one line on the agent to use) and `owner` (a user), set by an administrator with `joedocs project set`, `POST /admin/v1/projects/{name}/fields` or **Edit project fields** on the project's page, and returned to agents by `get_project`. The first two live in the `[project]` table of the project's key file, the owner in the database (migration 13).
+- **`joedocs document convert --all`** backs the store up, then converts every single-file document to multi-file in one commit (trailers `JoeDocs-Converted` and `JoeDocs-Converted-Path`). A document it cannot convert is listed with the reason, also when none can be (then with no backup).
+- `documents.front_matter_keys` (`reject`, `warn` or `off`; default `reject`): what a write does with a key the list does not allow.
+- The agent skills say they need JoeDocs 0.7.0, point agents at `list_front_matter_keys`, and a test checks every key their front matter examples write against the built-in list.
+
+### Changed
+
+- **Front matter keys are checked on every write** (breaking): a key the list does not allow, an old name of a listed key, or a value the list does not allow is refused with `invalid_argument` (`field: "front_matter"`, `key`, and `use` naming the key to write instead of an old name); a required key must be given when a document or file is created and cannot be removed. Only the keys a write sets or removes are checked. With `documents.front_matter_keys = "warn"` such writes go through and their results list the problems in `warnings`.
+- **Every document is multi-file** (breaking): every new document is a folder, and `new_document`'s `multifile` is deprecated, accepted and ignored until 1.0. On its first start, `serve` backs the store up to `<state_dir>/backups/before-0.7.0-convert-<UTC time>.tgz` and converts every single-file document in one commit; a document changed by hand, or one for which no folder name is free, is left for `joedocs check` to report, and `serve` still starts. An archived single-file document comes back multi-file when restored (or, when it cannot be converted, comes back single-file with a warning, from the command line and on the web interface's document page).
+- **New history trailers** (`JoeDocs-Key-Renamed`, `JoeDocs-Converted`, `JoeDocs-Converted-Path`): 0.6.9 and earlier refuse to `reindex` a history that has them.
+- `get_project` also returns `git_origin`, `agent_profile` and `owner` when set.
+- `backup --restore` of a backup from before 0.7.0 no longer counts its single-file documents, or its front matter the key list reports, as problems: it says `serve` converts the documents, counts the front matter in a note, and exits `0`.
+- The agent skills write only official key names (`related_plans` in the code review skill, `architect_model` in the idea architect; the research scout no longer writes `rq` on notes), send no `multifile`, and keep their single-file passages only as notes for older plans and ideas.
+- The scratch server's sample data includes a project key file and project fields.
+- The README and the crate description say what JoeDocs has become: a shared workspace for you and your coding agents, with the delivery workflow and the Board up front and where it is going on the way to 1.0. They no longer mention Obsidian, and nor does the deployment guide; the crate's keyword `obsidian` is now `agents`.
+
+### Fixed
+
+- A commit of more paths than fit on one command line (such as converting thousands of documents) is staged in parts instead of failing.
+
 ## [0.6.9] - 2026-12-10
 
 The last 0.6 release: a map of each document's links on its page, automated Chrome and Firefox tests of the page scripts, post-quantum key exchange for the command line's HTTPS, and loose ends in search suggestions and filters.
@@ -706,7 +737,9 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.6.8...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/joelee/joedocs-mcp/compare/v0.6.9...v0.7.0
+[0.6.9]: https://github.com/joelee/joedocs-mcp/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/joelee/joedocs-mcp/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/joelee/joedocs-mcp/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/joelee/joedocs-mcp/compare/v0.6.5...v0.6.6

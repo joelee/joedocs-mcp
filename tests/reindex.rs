@@ -82,7 +82,9 @@ fn populate(store: &mut Store) -> TestResult<()> {
     }
     store.update(&actor(), update("JD-1", "Plan v2\n", 1))?;
     store.rename(&actor(), "JD-1", "Plan renamed", Some(2))?;
-    let set: Fields = [("owner".to_owned(), json!("joel"))].into_iter().collect();
+    let set: Fields = [("x_owner".to_owned(), json!("joel"))]
+        .into_iter()
+        .collect();
     store.change_front_matter(&actor(), "JD-2", &set, &[], None)?;
     store.archive(&actor(), "JD-3", "superseded by IN-1")?;
     Ok(())
@@ -489,7 +491,7 @@ fn renames_that_rewrote_links_are_replayed() {
     let report = store.reindex().unwrap();
     assert!(report.drifted.is_empty(), "{report:?}");
     assert_eq!(snapshot(dir.path()).unwrap(), before);
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     let history = store.history(&folder, 1, 10).unwrap();
     let actions: Vec<&str> = history
         .revisions
@@ -514,4 +516,224 @@ fn an_index_from_an_older_build_needs_a_rebuild() {
     let report = store.reindex().unwrap();
     assert_eq!(report, joedocs::store::Reindexed::default());
     assert!(!store.needs_reindex().unwrap());
+}
+
+/// A note with front matter `front_matter`, single-file or multi-file.
+fn create_with(
+    store: &mut Store,
+    title: &str,
+    front_matter: serde_json::Value,
+    multifile: bool,
+) -> TestResult<String> {
+    Ok(store
+        .create(
+            &actor(),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("notes".into()),
+                title: title.into(),
+                content: format!("{title}\n"),
+                front_matter: serde_json::from_value(front_matter)?,
+                multifile,
+                ..NewDocument::default()
+            },
+        )?
+        .id)
+}
+
+/// JD-124 D-06: a key rename is one commit with a `JoeDocs-Key-Renamed`
+/// trailer per document; `reindex` gives each its `front_matter`
+/// revision again, with the multi-file document's files.
+#[test]
+fn key_renames_are_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let single = create_with(&mut store, "Single", json!({"x_old": "a"}), false).unwrap();
+    let folder = create_with(&mut store, "Folder", json!({"x_old": "b"}), true).unwrap();
+    store
+        .create_file(
+            &actor(),
+            &NewFile {
+                document_id: folder.clone(),
+                file: "items/one".into(),
+                content: "One\n".into(),
+                front_matter: serde_json::from_value(json!({"x_old": "c"})).unwrap(),
+                ..NewFile::default()
+            },
+        )
+        .unwrap();
+    add_file(&mut store, &folder, "items/two", "Two\n").unwrap();
+    let only_file = create(&mut store, "Only file", "Main\n", true).unwrap();
+    store
+        .create_file(
+            &actor(),
+            &NewFile {
+                document_id: only_file.clone(),
+                file: "notes/a".into(),
+                content: "A\n".into(),
+                front_matter: serde_json::from_value(json!({"x_old": "d"})).unwrap(),
+                ..NewFile::default()
+            },
+        )
+        .unwrap();
+    let renamed = store
+        .rename_front_matter_key(&actor(), "joedocs", "x_old", "x_new")
+        .unwrap();
+    assert_eq!(renamed.documents.len(), 3);
+    // Later changes replay on top.
+    store
+        .update(&actor(), update(&single, "Later\n", 2))
+        .unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    assert!(
+        before
+            .iter()
+            .any(|l| l.starts_with("revisions") && l.contains("Rename front matter key x_old")),
+        "{before:?}"
+    );
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+}
+
+/// A `JoeDocs-Key-Renamed` trailer that does not fit the history is
+/// refused by `reindex`, naming the commit.
+#[test]
+fn bad_key_renamed_trailers_are_refused() {
+    for (message, words) in [
+        (
+            "x\n\nJoeDocs-Key-Renamed: JD-1 two\n",
+            "JoeDocs-Key-Renamed JD-1 two is not a document ID and a revision",
+        ),
+        (
+            "x\n\nJoeDocs-Key-Renamed: JD-1 9\n",
+            "JD-1 revision 9 found",
+        ),
+        (
+            "x\n\nJoeDocs-Key-Renamed: JD-2 3\n",
+            "the commit changes no file of JD-2",
+        ),
+        (
+            "x\n\nJoeDocs-Key-Renamed: JD-3 3\n",
+            "JD-3 is not a live document",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open(dir.path()).unwrap();
+        populate(&mut store).unwrap();
+        let other = paths(dir.path()).home.join("joedocs/plans/Stray.md");
+        fs::write(&other, "stray\n").unwrap();
+        git(dir.path())
+            .commit(&Commit {
+                paths: vec!["joedocs/plans/Stray.md".into()],
+                author: "admin".into(),
+                at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+                message: message.into(),
+            })
+            .unwrap();
+        let error = store.reindex().unwrap_err().to_string();
+        assert!(error.contains(words), "{message}: {error}");
+    }
+}
+
+/// JD-124 D-06: the 0.7.0 conversion is one commit with a
+/// `JoeDocs-Converted` trailer (and its `JoeDocs-Converted-Path`) per
+/// document; `reindex` gives each its `convert` revision again, and later
+/// changes replay on top.
+#[test]
+fn the_conversion_to_multi_file_is_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let single = create(&mut store, "Single", "One\n", false).unwrap();
+    // A folder named like a single-file document: it converts to
+    // `Clash (ID)`.
+    create(&mut store, "Clash", "Folder\n", true).unwrap();
+    let clash = create(&mut store, "Clash", "File\n", false).unwrap();
+    let converted = store.convert_all(&actor()).unwrap();
+    let paths: Vec<&str> = converted
+        .documents
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "joedocs/plans/Plan renamed/Plan renamed.md".to_owned(),
+            "joedocs/plans/Idea/Idea.md".to_owned(),
+            "joedocs/notes/Single/Single.md".to_owned(),
+            format!("joedocs/notes/Clash ({clash})/Clash ({clash}).md"),
+            "infra/plans/Cache/Cache.md".to_owned(),
+        ]
+    );
+    store
+        .update(&actor(), update(&single, "Later\n", 2))
+        .unwrap();
+    add_file(&mut store, &single, "notes/a", "A\n").unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    assert!(
+        before
+            .iter()
+            .any(|l| l.starts_with("revisions") && l.contains("to multi-file")),
+        "{before:?}"
+    );
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+}
+
+/// A `JoeDocs-Converted` trailer that does not fit the history is refused
+/// by `reindex`, naming the commit.
+#[test]
+fn bad_converted_trailers_are_refused() {
+    for (message, words) in [
+        (
+            "x\n\nJoeDocs-Converted: JD-1 two\n",
+            "JoeDocs-Converted JD-1 two is not a document ID and a revision",
+        ),
+        (
+            "x\n\nJoeDocs-Converted-Path: joedocs/plans/Stray.md\n",
+            "JoeDocs-Converted-Path without a JoeDocs-Converted before it",
+        ),
+        (
+            "x\n\nJoeDocs-Converted: JD-1 9\nJoeDocs-Converted-Path: a/b/c/c.md\n",
+            "JD-1 revision 9 found",
+        ),
+        (
+            "x\n\nJoeDocs-Converted: JD-1 4\n",
+            "no JoeDocs-Converted-Path for JD-1",
+        ),
+        (
+            "x\n\nJoeDocs-Converted: JD-1 4\nJoeDocs-Converted-Path: joedocs/plans/Stray.md\n",
+            "a folder's main file, for JD-1",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open(dir.path()).unwrap();
+        populate(&mut store).unwrap();
+        let other = paths(dir.path()).home.join("joedocs/plans/Stray.md");
+        fs::write(&other, "stray\n").unwrap();
+        git(dir.path())
+            .commit(&Commit {
+                paths: vec!["joedocs/plans/Stray.md".into()],
+                author: "admin".into(),
+                at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+                message: message.into(),
+            })
+            .unwrap();
+        let error = store.reindex().unwrap_err().to_string();
+        assert!(error.contains(words), "{message}: {error}");
+    }
+}
+
+/// The problems `check` finds besides the single-file documents this
+/// test's store has, as a store from before 0.7.0 does: the upgrade
+/// converts them (JD-124 REQ-12), and `check` names any left.
+fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
+    report.problems() - report.single_file.len()
 }

@@ -16,7 +16,8 @@ use secrecy::ExposeSecret as _;
 use tempfile::TempDir;
 
 /// Fills a store: project `joedocs`, JD-1 at revision 2, JD-2 archived,
-/// JD-3 a multi-file `notes` document with the file `notes/a b&c`, and an
+/// JD-3 a multi-file `notes` document with the file `notes/a b&c` (which
+/// has `x_owner`), and an
 /// API key `laptop`.
 fn seed(store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
     use joedocs::store::{Actor, NewDocument, NewFile};
@@ -52,6 +53,9 @@ fn seed(store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
             document_id: "JD-3".into(),
             file: "notes/a b&c".into(),
             content: "one\n".into(),
+            front_matter: [("x_owner".to_owned(), serde_json::json!("jo"))]
+                .into_iter()
+                .collect(),
             ..NewFile::default()
         },
     )?;
@@ -628,8 +632,130 @@ fn parity_steps() -> Vec<Vec<&'static str>> {
         vec!["list", "-p", "joedocs", "-j", "--sort", "title"],
         vec!["search", "first", "-d", "JD-1"],
     ];
-    steps.extend(empty_value_steps());
+    steps.extend(front_matter_steps().into_iter().chain(empty_value_steps()));
     steps
+}
+
+/// The `front-matter` steps (JD-124): `keys.toml` and `bad.toml` sit in
+/// both working directories.
+fn front_matter_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["front-matter", "get"],
+        vec![
+            "front-matter",
+            "put",
+            "keys.toml",
+            "--expected-revision",
+            "0",
+        ],
+        vec![
+            "front-matter",
+            "put",
+            "keys.toml",
+            "--expected-revision",
+            "0",
+        ],
+        vec![
+            "front-matter",
+            "put",
+            "bad.toml",
+            "--expected-revision",
+            "1",
+        ],
+        vec![
+            "front-matter",
+            "put",
+            "missing.toml",
+            "--expected-revision",
+            "1",
+        ],
+        vec!["front-matter", "get"],
+        vec![
+            "front-matter",
+            "put",
+            "keys.toml",
+            "-p",
+            "joedocs",
+            "--expected-revision",
+            "0",
+            "--summary",
+            "Team key",
+        ],
+        vec!["front-matter", "get", "-p", "joedocs"],
+        vec!["front-matter", "get", "-p", "nope"],
+        vec!["front-matter", "show", "-t", "plans", "-p", "joedocs"],
+        vec![
+            "front-matter",
+            "show",
+            "-t",
+            "plans",
+            "--file",
+            "builder/log",
+        ],
+        vec![
+            "front-matter",
+            "show",
+            "-t",
+            "plans",
+            "--file",
+            "elsewhere/x",
+        ],
+        vec!["front-matter", "show", "-t", "nope"],
+        vec!["front-matter", "default"],
+        vec![
+            "front-matter",
+            "rename",
+            "x_owner",
+            "x_lead",
+            "-p",
+            "joedocs",
+        ],
+        vec![
+            "front-matter",
+            "rename",
+            "x_owner",
+            "x_lead",
+            "-p",
+            "joedocs",
+        ],
+        vec![
+            "front-matter",
+            "rename",
+            "x_lead",
+            "colour",
+            "-p",
+            "joedocs",
+        ],
+        vec![
+            "front-matter",
+            "rename",
+            "status",
+            "x_status",
+            "-p",
+            "joedocs",
+        ],
+        vec!["front-matter", "rename", "x_lead", "x_who", "-p", "nope"],
+    ]
+}
+
+/// `project set` steps (JD-124 REQ-10), on the project `other`.
+fn project_set_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec![
+            "project",
+            "set",
+            "other",
+            "--git-origin",
+            "git@github.com:a/b.git",
+            "--agent-profile",
+            "Rust",
+        ],
+        vec!["project", "set", "other", "--clear-agent-profile"],
+        vec!["project", "set", "other", "--clear-owner"],
+        vec!["project", "set", "other", "--owner", "nobody"],
+        vec!["project", "set", "other", "--git-origin", "https://u:t@h/a"],
+        vec!["project", "set", "nope", "--clear-owner"],
+    ]
 }
 
 /// Steps that pass an option as `""`: an empty value is a value, which
@@ -666,13 +792,36 @@ fn remote_commands_print_what_local_commands_print() {
         let _ = std::fs::remove_file(server.root.path().join(name));
     }
     std::fs::write(server.root.path().join("vault/stray.md"), "x").unwrap();
+    let keys = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    for dir in [server.root.path(), local.dir.path()] {
+        std::fs::write(dir.join("keys.toml"), keys).unwrap();
+        std::fs::write(dir.join("bad.toml"), "version = 2\n").unwrap();
+    }
     std::fs::write(local.dir.path().join("vault/stray.md"), "x").unwrap();
-    let steps = parity_steps();
+    let steps = [parity_steps(), project_set_steps()].concat();
+    let mut renamed = None;
     for step in &steps {
         let local_run = outcome(local.cmd(), step).unwrap();
         let remote_run = outcome(server.cmd(), step).unwrap();
         assert_eq!(remote_run, local_run, "joedocs {}", step.join(" "));
+        if step.starts_with(&["front-matter", "rename", "x_owner"]) && renamed.is_none() {
+            renamed = Some(local_run);
+        } else if step.get(4) == Some(&"git@github.com:a/b.git") {
+            assert_eq!(local_run.0, Some(0), "{}", local_run.1);
+            assert!(
+                local_run
+                    .1
+                    .contains("Changed git_origin, agent_profile of project other")
+            );
+        }
     }
+    let (code, output) = renamed.map(|run| (run.0, run.1)).unwrap();
+    assert_eq!(code, Some(0), "{output}");
+    assert!(
+        output.contains("Renamed x_owner to x_lead in 1 document of project joedocs:")
+            && output.contains("JD-3 revision 3"),
+        "{output}"
+    );
     assert_eq!(
         outcome(local.cmd(), &["check"]).unwrap().0,
         Some(1),
@@ -742,7 +891,13 @@ fn a_remote_key_works_and_each_call_is_audited() {
         .unwrap()
         .to_owned();
     server.cmd().args(["project", "list"]).assert().success();
-    server.cmd().arg("check").assert().success();
+    // The seed's single-file JD-1 is from before 0.7.0: check names it.
+    server
+        .cmd()
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("  JD-1 joedocs/home/Plan.md\n"));
     assert_eq!(audited(), before + 3);
 
     let store = Store::open(

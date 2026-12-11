@@ -275,7 +275,7 @@ impl Store {
 }
 
 /// The user `name`, refusing an unknown or removed one.
-fn live_user(conn: &rusqlite::Connection, name: &str) -> Result<UserRow, Error> {
+pub(super) fn live_user(conn: &rusqlite::Connection, name: &str) -> Result<UserRow, Error> {
     let row = db::find_user_by_name(conn, name)?.ok_or_else(|| Error::UserNotFound(name.into()))?;
     if row.removed_at.is_some() {
         return Err(Error::invalid(

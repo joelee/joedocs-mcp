@@ -75,6 +75,13 @@ pub enum Command {
     /// Report drift between the vault, the history and the index (changes
     /// nothing; exits 1 if it finds problems).
     Check,
+    /// Read and write the front matter key lists (`.joedocs.toml`): the
+    /// server's, and each project's.
+    FrontMatter {
+        /// What to do.
+        #[command(subcommand)]
+        command: FrontMatterCommand,
+    },
     /// Register and list projects.
     Project {
         /// What to do.
@@ -422,6 +429,9 @@ impl Command {
                 command: ArchiveCommand::Restore { .. },
             } => "archive restore",
             Self::Document {
+                command: DocumentCommand::Convert { all: true, .. },
+            } => "document convert --all",
+            Self::Document {
                 command: DocumentCommand::Convert { .. },
             } => "document convert",
             Self::Document {
@@ -431,6 +441,7 @@ impl Command {
                 command: DocumentCommand::RestoreFile { .. },
             } => "document restore-file",
             Self::Check => "check",
+            Self::FrontMatter { command } => command.name(),
             Self::Project {
                 command: ProjectCommand::Add { .. },
             } => "project add",
@@ -440,6 +451,9 @@ impl Command {
             Self::Project {
                 command: ProjectCommand::Title { .. },
             } => "project title",
+            Self::Project {
+                command: ProjectCommand::Set { .. },
+            } => "project set",
             Self::Key {
                 command: KeyCommand::Create { .. },
             } => "key create",
@@ -491,14 +505,91 @@ impl Command {
     }
 }
 
+/// `front-matter` subcommands (JD-124).
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum FrontMatterCommand {
+    /// Print the keys allowed on a document type (or one of its files),
+    /// with the layer each comes from: built-in, server or project.
+    Show {
+        /// The document type, e.g. plans.
+        #[arg(short = 't', long = "type", value_name = "TYPE")]
+        doc_type: String,
+        /// The project, whose key file applies too.
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// A sub-file path of a multi-file document, e.g. builder/log.
+        #[arg(long, value_name = "PATH")]
+        file: Option<String>,
+    },
+    /// Print a key file exactly as stored: the server's, or a project's
+    /// with --project (nothing before it is first written).
+    Get {
+        /// The project whose key file to print.
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+    },
+    /// Write a key file from FILE, after checking it: the server's, or a
+    /// project's with --project. One history commit.
+    Put {
+        /// The new key file (TOML).
+        file: PathBuf,
+        /// The project whose key file to write.
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// The revision last read: the server key file's, or the
+        /// project's (0 before it exists). `show` prints both.
+        #[arg(long, value_name = "N")]
+        expected_revision: u64,
+        /// One line for the history.
+        #[arg(long)]
+        summary: Option<String>,
+    },
+    /// Rename a front matter key in every live document and file of a
+    /// project that has it, in one history commit. Refused, changing
+    /// nothing, when NEW is not allowed where OLD is used, or a file has
+    /// both.
+    Rename {
+        /// The key to rename: an old name, or a custom key.
+        old: String,
+        /// The key to use instead.
+        new: String,
+        /// The project whose documents to change.
+        #[arg(short = 'p', long)]
+        project: String,
+    },
+    /// Print the built-in key list this binary carries.
+    Default,
+}
+
+impl FrontMatterCommand {
+    /// The command's name, for logs.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Show { .. } => "front-matter show",
+            Self::Get { .. } => "front-matter get",
+            Self::Put { .. } => "front-matter put",
+            Self::Rename { .. } => "front-matter rename",
+            Self::Default => "front-matter default",
+        }
+    }
+}
+
 /// `document` subcommands.
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum DocumentCommand {
     /// Make a single-file document multi-file: its file moves into a
-    /// folder of the same name, keeping its ID, history and content.
+    /// folder of the same name, keeping its ID, history and content. With
+    /// `--all`, back the store up, then convert every single-file document
+    /// in one commit, as `serve` does when it starts (on the server only).
     Convert {
         /// Document ID, e.g. JD-42.
-        document_id: String,
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        document_id: Option<String>,
+        /// Every single-file document, after a backup in the state
+        /// directory's `backups` folder.
+        #[arg(long)]
+        all: bool,
     },
     /// Move a file of a multi-file document to another multi-file
     /// document, in one commit that raises both revisions.
@@ -550,6 +641,61 @@ pub enum ProjectCommand {
         /// The new title.
         title: String,
     },
+    /// Set or clear a project's fields, which `get_project` shows agents.
+    Set {
+        /// Project name.
+        name: String,
+        /// Where the project's code lives: `https://host/path`,
+        /// `ssh://host/path` or `git@host:path`, with no password or token.
+        #[arg(long, value_name = "URL", conflicts_with = "clear_git_origin")]
+        git_origin: Option<String>,
+        /// One line on the agent to use for the project.
+        #[arg(long, value_name = "TEXT", conflicts_with = "clear_agent_profile")]
+        agent_profile: Option<String>,
+        /// The user who owns the project.
+        #[arg(long, value_name = "USER", conflicts_with = "clear_owner")]
+        owner: Option<String>,
+        /// Remove the project's `git_origin`.
+        #[arg(long)]
+        clear_git_origin: bool,
+        /// Remove the project's `agent_profile`.
+        #[arg(long)]
+        clear_agent_profile: bool,
+        /// Remove the project's owner.
+        #[arg(long)]
+        clear_owner: bool,
+    },
+}
+
+impl ProjectCommand {
+    /// `project set`'s change, for any other command nothing.
+    #[must_use]
+    pub fn fields_change(&self) -> crate::store::ProjectFieldsChange<'_> {
+        use crate::store::FieldChange;
+        fn change(value: Option<&String>, clear: bool) -> FieldChange<'_> {
+            match (value, clear) {
+                (Some(value), _) => FieldChange::Set(value),
+                (None, true) => FieldChange::Clear,
+                (None, false) => FieldChange::Keep,
+            }
+        }
+        match self {
+            Self::Set {
+                git_origin,
+                agent_profile,
+                owner,
+                clear_git_origin,
+                clear_agent_profile,
+                clear_owner,
+                ..
+            } => crate::store::ProjectFieldsChange {
+                git_origin: change(git_origin.as_ref(), *clear_git_origin),
+                agent_profile: change(agent_profile.as_ref(), *clear_agent_profile),
+                owner: change(owner.as_ref(), *clear_owner),
+            },
+            _ => crate::store::ProjectFieldsChange::default(),
+        }
+    }
 }
 
 /// `systemd` subcommands.

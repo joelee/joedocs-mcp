@@ -13,7 +13,10 @@ use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
-use crate::store::{AgentsNotice, ProjectFile, ProjectFiles, STARRED, Store};
+use crate::store::{
+    AgentsNotice, FieldChange, KeyScope, ProjectFields, ProjectFieldsChange, ProjectFile,
+    ProjectFiles, STARRED, Store,
+};
 
 /// One project in the table.
 pub(crate) struct ProjectLine {
@@ -233,7 +236,51 @@ struct ProjectPage<'a> {
     message: Option<String>,
     error: Option<String>,
     title_value: String,
-    open: bool,
+    /// The text the key file dialog holds: what was sent, after a
+    /// refusal, else the file.
+    keys_value: String,
+    /// The revision the key file dialog sends: after a refusal, the one
+    /// the text sent was based on (JD-124 AMD01-REQ-07), else the
+    /// project's.
+    keys_revision: u64,
+    /// The old and new keys the rename dialog holds, after a refusal.
+    rename_old: String,
+    rename_new: String,
+    /// The project fields now (JD-124 REQ-10).
+    fields: ProjectFields,
+    /// The values the fields dialog holds: what was sent, after a
+    /// refusal, else the fields now.
+    fields_value: ProjectFields,
+    /// The users who can own the project: live ones, by name.
+    owners: Vec<String>,
+    /// Which dialog opens with the page, after a refusal.
+    open: Option<Dialog>,
+}
+
+/// A Project page dialog that the server can send open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    Title,
+    Keys,
+    Rename,
+    Fields,
+}
+
+/// What a form leaves on the Project page: its outcome, and after a
+/// refusal the values sent and the dialog to open again.
+#[derive(Default)]
+struct Outcome {
+    message: Option<String>,
+    error: Option<String>,
+    title_value: Option<String>,
+    keys_value: Option<String>,
+    /// The revision the key file text sent was based on, after a refusal.
+    keys_revision: Option<u64>,
+    /// The keys the rename dialog holds, after a refusal.
+    rename: Option<(String, String)>,
+    /// The values the fields dialog holds, after a refusal.
+    fields: Option<ProjectFields>,
+    open: Option<Dialog>,
 }
 
 /// `GET /admin/projects/{name}`, with the outcome of the last action when
@@ -253,36 +300,39 @@ pub(crate) fn project(
             "Changed the title of project {} to: {}",
             files.project.name, files.project.title
         ))
+    } else if let Some(revision) = request.query("keys") {
+        revision.parse::<u64>().is_ok().then(|| {
+            format!(
+                "Wrote the key file of project {}: project revision {revision}",
+                files.project.name
+            )
+        })
+    } else if request.query("fields").is_some() {
+        Some(format!(
+            "Changed the project fields of {}.",
+            files.project.name
+        ))
+    } else if let Some(count) = request.query("renamed") {
+        renamed_message(count, request.query("old"), request.query("new"))
     } else {
         request
             .query("reviewed")
             .map(|_| "Marked AGENTS.md reviewed.".to_owned())
     };
-    project_page(
-        store,
-        state,
-        session,
-        StatusCode::OK,
-        &files,
+    let outcome = Outcome {
         message,
-        None,
-        None,
-    )
+        ..Outcome::default()
+    };
+    project_page(store, state, session, StatusCode::OK, &files, outcome)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the page, its status and the outcome of a form, as the Projects page has"
-)]
 fn project_page(
     store: &Store,
     state: &WebState,
     session: &Session,
     status: StatusCode,
     files: &ProjectFiles,
-    message: Option<String>,
-    error: Option<String>,
-    title_value: Option<String>,
+    outcome: Outcome,
 ) -> Result<Response, WebError> {
     let name = &files.project.name;
     let stored = |e: crate::store::Error| WebError::from_store(&e);
@@ -319,6 +369,14 @@ fn project_page(
         .map(|user| store.count_marked_in(&user.id, STARRED, name))
         .transpose()
         .map_err(stored)?;
+    let fields = store.project_fields(name).map_err(stored)?;
+    let owners = store
+        .users()
+        .map_err(stored)?
+        .into_iter()
+        .filter(|user| user.row.removed_at.is_none())
+        .map(|user| user.row.name)
+        .collect();
     let mut needs_pele = false;
     let panels = [
         (ProjectFile::About, "about", files.about.as_deref()),
@@ -338,7 +396,7 @@ fn project_page(
         }
     })
     .collect();
-    let open = error.is_some();
+    let (rename_old, rename_new) = outcome.rename.unwrap_or_default();
     let page = ProjectPage {
         title: &files.project.title,
         assets: assets::urls(&session.look),
@@ -351,10 +409,22 @@ fn project_page(
         notice,
         panels,
         needs_pele,
-        message,
-        error,
-        title_value: title_value.unwrap_or_else(|| files.project.title.clone()),
-        open,
+        message: outcome.message,
+        error: outcome.error,
+        title_value: outcome
+            .title_value
+            .unwrap_or_else(|| files.project.title.clone()),
+        keys_value: outcome
+            .keys_value
+            .or_else(|| files.keys.clone())
+            .unwrap_or_default(),
+        keys_revision: outcome.keys_revision.unwrap_or(files.revision),
+        rename_old,
+        rename_new,
+        fields_value: outcome.fields.unwrap_or_else(|| fields.clone()),
+        fields,
+        owners,
+        open: outcome.open,
     };
     let response = render(status, &page);
     Ok(if needs_pele {
@@ -386,16 +456,184 @@ pub(crate) fn title(
             let files = store
                 .project_files(name, None)
                 .map_err(|e| WebError::from_store(&e))?;
-            let shown = project_page(
-                store,
-                state,
-                session,
-                refused.status,
-                &files,
-                None,
-                Some(refused.message.clone()),
-                Some(wanted),
-            )?;
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                title_value: Some(wanted),
+                open: Some(Dialog::Title),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+    }
+}
+
+/// `POST /admin/projects/{name}/fields`: `git_origin`, `agent_profile` and
+/// `owner` (a user's name), as `joedocs project set` (JD-124 REQ-10). An
+/// empty field clears it. A refusal shows the page with the dialog open
+/// and the values kept, except a refused `git_origin`, which may hold a
+/// token.
+pub(crate) fn fields(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let form = |key: &str| request.form(key).unwrap_or("").trim().to_owned();
+    let (git_origin, agent_profile, owner) =
+        (form("git_origin"), form("agent_profile"), form("owner"));
+    let set = store
+        .set_project_fields(
+            &super::actor(session),
+            name,
+            &ProjectFieldsChange {
+                git_origin: FieldChange::from_form(&git_origin),
+                agent_profile: FieldChange::from_form(&agent_profile),
+                owner: FieldChange::from_form(&owner),
+            },
+        )
+        .map_err(|e| WebError::from_store(&e));
+    match set {
+        Ok(_) => Ok(redirect(&format!("/admin/projects/{name}?fields=1"))),
+        Err(refused)
+            if refused.status == StatusCode::NOT_FOUND && store.project_fields(name).is_err() =>
+        {
+            Err(refused)
+        }
+        Err(refused) => {
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let kept_origin = if crate::document::keys::check_git_origin(&git_origin).is_ok() {
+                Some(git_origin)
+            } else {
+                store
+                    .project_fields(name)
+                    .map_err(|e| WebError::from_store(&e))?
+                    .git_origin
+            };
+            let nonempty = |value: String| (!value.is_empty()).then_some(value);
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                fields: Some(ProjectFields {
+                    git_origin: kept_origin,
+                    agent_profile: nonempty(agent_profile),
+                    owner: nonempty(owner),
+                }),
+                open: Some(Dialog::Fields),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+    }
+}
+
+/// `POST /admin/projects/{name}/front-matter`: `content`,
+/// `expected_revision` (the project revision the page showed) and an
+/// optional `summary`, as `joedocs front-matter put --project` (JD-124
+/// D-09).
+pub(crate) fn front_matter(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
+    let written = super::front_matter::expected_revision(request).and_then(|expected| {
+        store
+            .write_key_file(
+                &super::actor(session),
+                KeyScope::Project(name),
+                &content,
+                expected,
+                super::front_matter::summary(request),
+            )
+            .map_err(|e| WebError::from_store(&e))
+    });
+    match written {
+        Ok(written) => Ok(redirect(&format!(
+            "/admin/projects/{name}?keys={}",
+            written.revision
+        ))),
+        Err(refused) if refused.status == StatusCode::NOT_FOUND => Err(refused),
+        Err(refused) => {
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                keys_value: Some(content),
+                keys_revision: super::front_matter::expected_revision(request).ok(),
+                open: Some(Dialog::Keys),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+    }
+}
+
+/// The message after a key rename, from the redirect's query: only a
+/// count and key names (letters, digits, `_` and `-`) are shown, so a
+/// crafted link cannot put other text on the page.
+fn renamed_message(count: &str, old: Option<&str>, new: Option<&str>) -> Option<String> {
+    let count = count.parse::<u64>().ok()?;
+    let (old, new) = (key_name(old?)?, key_name(new?)?);
+    let noun = if count == 1 { "document" } else { "documents" };
+    Some(format!("Renamed {old} to {new} in {count} {noun}."))
+}
+
+/// `key` when it is a plain key name: letters, digits, `_` and `-`.
+fn key_name(key: &str) -> Option<&str> {
+    let plain = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    plain.then_some(key)
+}
+
+/// `POST /admin/projects/{name}/front-matter/rename`: `old` and `new`, as
+/// `joedocs front-matter rename` (JD-124 REQ-08). A refusal shows the
+/// page with the dialog open and the keys kept.
+pub(crate) fn rename_key(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let old = request.form("old").unwrap_or("").trim().to_owned();
+    let new = request.form("new").unwrap_or("").trim().to_owned();
+    let renamed = store
+        .rename_front_matter_key(&super::actor(session), name, &old, &new)
+        .map_err(|e| WebError::from_store(&e));
+    match renamed {
+        Ok(renamed) => {
+            let count = renamed.documents.len().to_string();
+            Ok(redirect(&link(
+                &format!("/admin/projects/{name}"),
+                &[
+                    ("renamed", Some(&count)),
+                    ("old", Some(&old)),
+                    ("new", Some(&new)),
+                ],
+            )))
+        }
+        Err(refused) if refused.status == StatusCode::NOT_FOUND => Err(refused),
+        Err(refused) => {
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                rename: Some((old, new)),
+                open: Some(Dialog::Rename),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
             Err(refused.with_page(shown))
         }
     }
@@ -497,7 +735,7 @@ struct DiffPage<'a> {
     lines: Vec<DiffLine>,
 }
 
-/// `GET /admin/projects/{name}/diff?file=AGENTS|ABOUT&from=N[&to=M][&context=C]`.
+/// `GET /admin/projects/{name}/diff?file=AGENTS|ABOUT|KEYS&from=N[&to=M][&context=C]`.
 pub(crate) fn diff(
     store: &Store,
     request: &WebRequest,
@@ -508,8 +746,8 @@ pub(crate) fn diff(
         |message: String| WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
     let file = request
         .query("file")
-        .and_then(ProjectFile::from_param)
-        .ok_or_else(|| invalid("`file` must be AGENTS or ABOUT".to_owned()))?;
+        .and_then(ProjectFile::from_any_param)
+        .ok_or_else(|| invalid("`file` must be AGENTS, ABOUT or KEYS".to_owned()))?;
     if request.query("from").is_none_or(str::is_empty) {
         return Err(invalid(
             "`from` is required: the older revision to compare".to_owned(),

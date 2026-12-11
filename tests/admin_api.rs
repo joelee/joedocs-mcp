@@ -11,7 +11,7 @@ use joedocs::history::GitCli;
 use joedocs::mcp::{AdminOptions, ServerOptions, Shared, serve};
 use joedocs::store::{Paths, Settings, Store};
 use secrecy::ExposeSecret as _;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpSocket};
@@ -67,6 +67,15 @@ async fn start(admin: bool) -> TestResult<Server> {
 }
 
 async fn start_with(admin: bool, config: Config) -> TestResult<Server> {
+    start_seeded(admin, config, |_| Ok(())).await
+}
+
+/// [`start_with`], with `seed` run on the store before the server starts.
+async fn start_seeded(
+    admin: bool,
+    config: Config,
+    seed: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<Server> {
     let dir = TempDir::new()?;
     let paths = Paths {
         home: dir.path().join("vault"),
@@ -81,6 +90,7 @@ async fn start_with(admin: bool, config: Config) -> TestResult<Server> {
         Box::new(git),
         Arc::clone(&clock) as Arc<dyn joedocs::clock::Clock>,
     )?;
+    seed(&mut store)?;
     let created = store.create_admin_token("laptop", &joedocs::auth::OsRandom)?;
     let secret =
         joedocs::totp::base32_decode(created.totp_secret.expose_secret()).ok_or("bad base32")?;
@@ -1244,6 +1254,290 @@ async fn empty_query_values_are_values_not_omissions() -> TestResult<()> {
         all.json["total"].as_u64().unwrap_or(0) > 0,
         "{:?}",
         all.json
+    );
+    server.stop().await
+}
+
+/// JD-124 REQ-03: the key files through the admin API, as the CLI prints
+/// them; a stale revision is a conflict, a bad file is refused; each call
+/// is audited.
+#[tokio::test]
+async fn the_front_matter_routes_read_and_write_key_files() -> TestResult<()> {
+    let server = start(true).await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let added = server
+        .send(
+            "POST",
+            "/admin/v1/projects",
+            &auth,
+            r#"{"name":"p","key":"P"}"#,
+        )
+        .await?;
+    assert_eq!(added.status, 200, "{:?}", added.json);
+    let empty = server
+        .send("GET", "/admin/v1/front-matter", &auth, "")
+        .await?;
+    assert_eq!(empty.status, 200, "{:?}", empty.json);
+    assert_eq!(empty.json["output"], "");
+    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    let body = json!({"content": file, "expected_revision": 0, "summary": "Add team"}).to_string();
+    let put = server
+        .send("PUT", "/admin/v1/front-matter", &auth, &body)
+        .await?;
+    assert_eq!(put.status, 200, "{:?}", put.json);
+    assert_eq!(
+        put.json["output"],
+        "Wrote the server key file: revision 1\n"
+    );
+    let stale = server
+        .send("PUT", "/admin/v1/front-matter", &auth, &body)
+        .await?;
+    assert_eq!(stale.status, 409, "{:?}", stale.json);
+    let bad =
+        json!({"content": "version = 1\n[keys.x_mine]\n", "expected_revision": 1}).to_string();
+    let refused = server
+        .send("PUT", "/admin/v1/front-matter", &auth, &bad)
+        .await?;
+    assert_eq!(refused.status, 400, "{:?}", refused.json);
+    let got = server
+        .send("GET", "/admin/v1/front-matter", &auth, "")
+        .await?;
+    assert_eq!(got.json["output"], file);
+
+    project_key_file_routes(&server, &auth).await?;
+    let audit = server.audit()?;
+    let puts: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool == "admin:front_matter.put")
+        .map(|(_, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(
+        puts,
+        [
+            "ok",
+            "conflict",
+            "invalid_argument",
+            "ok",
+            "invalid_argument",
+            "invalid_argument"
+        ]
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|(tool, _)| tool == "admin:front_matter.show")
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|(tool, _)| tool == "admin:front_matter.get")
+    );
+    server.stop().await
+}
+
+/// The project key file through the admin API, `show`, and refusals.
+async fn project_key_file_routes(server: &Server, auth: &str) -> TestResult<()> {
+    let project =
+        json!({"content": "version = 1\n[keys.team]\nrequired = true\n", "expected_revision": 0})
+            .to_string();
+    let put = server
+        .send("PUT", "/admin/v1/projects/p/front-matter", auth, &project)
+        .await?;
+    assert_eq!(put.status, 200, "{:?}", put.json);
+    assert_eq!(
+        put.json["output"],
+        "Wrote the key file of project p: project revision 1\n"
+    );
+    let shown = server
+        .send(
+            "GET",
+            "/admin/v1/front-matter/keys?type=plans&project=p",
+            auth,
+            "",
+        )
+        .await?;
+    let output = shown.json["output"].as_str().unwrap_or_default();
+    assert!(
+        output.contains("Keys for plans documents in project p"),
+        "{output}"
+    );
+    assert!(
+        output.contains("Project key file: project revision 1"),
+        "{output}"
+    );
+    let team = output
+        .lines()
+        .find(|l| l.starts_with("team "))
+        .unwrap_or_default();
+    assert!(team.contains("project") && team.contains("yes"), "{team}");
+    for (method, path, body, status) in [
+        ("GET", "/admin/v1/front-matter/keys", "", 400),
+        ("GET", "/admin/v1/front-matter/keys?type=nope", "", 400),
+        ("GET", "/admin/v1/projects/nowhere/front-matter", "", 404),
+        ("PUT", "/admin/v1/front-matter", r#"{"content":"x"}"#, 400),
+        (
+            "PUT",
+            "/admin/v1/front-matter",
+            r#"{"expected_revision":1}"#,
+            400,
+        ),
+    ] {
+        let refused = server.send(method, path, auth, body).await?;
+        assert_eq!(
+            refused.status, status,
+            "{method} {path}: {:?}",
+            refused.json
+        );
+    }
+    Ok(())
+}
+
+/// JD-124 REQ-08: `POST /admin/v1/projects/{name}/front-matter/rename`
+/// renames a key in the project's documents, as the signed-in
+/// administrator; a refusal is `invalid_argument` and changes nothing.
+#[tokio::test]
+async fn the_rename_route_renames_a_key_across_a_project() -> TestResult<()> {
+    let server = start_seeded(true, Config::default(), |store| {
+        store.add_project("p", "P", None)?;
+        for title in ["One", "Two"] {
+            store.create(
+                &joedocs::store::Actor::new("laptop", "test"),
+                joedocs::store::NewDocument {
+                    project: "p".into(),
+                    doc_type: Some("plans".into()),
+                    title: title.into(),
+                    content: "Body\n".into(),
+                    front_matter: serde_json::from_value(json!({"x_plans": ["P-9"]}))?,
+                    ..joedocs::store::NewDocument::default()
+                },
+            )?;
+        }
+        Ok(())
+    })
+    .await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let path = "/admin/v1/projects/p/front-matter/rename";
+    let refused = server
+        .send("POST", path, &auth, r#"{"old":"x_plans","new":"colour"}"#)
+        .await?;
+    assert_eq!(refused.status, 400, "{:?}", refused.json);
+    assert_eq!(refused.json["error"]["code"], "invalid_argument");
+    let renamed = server
+        .send(
+            "POST",
+            path,
+            &auth,
+            r#"{"old":"x_plans","new":"related_plans"}"#,
+        )
+        .await?;
+    assert_eq!(renamed.status, 200, "{:?}", renamed.json);
+    assert_eq!(
+        renamed.json["output"],
+        "Renamed x_plans to related_plans in 2 documents of project p:\n  P-1 revision 2\n  P-2 revision 2\n"
+    );
+    let missing = server
+        .send("POST", path, &auth, r#"{"old":"x_plans"}"#)
+        .await?;
+    assert_eq!(missing.status, 400, "{:?}", missing.json);
+    let audit = server.audit()?;
+    let outcomes: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool == "admin:front_matter.rename")
+        .map(|(_, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(outcomes, ["invalid_argument", "ok", "invalid_argument"]);
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%an%n%B"])
+        .current_dir(server.dir.path().join("vault"))
+        .env("GIT_DIR", server.dir.path().join("state/history.git"))
+        .output()?;
+    let log = String::from_utf8(log.stdout)?;
+    assert!(log.starts_with("laptop\nRename front matter key"), "{log}");
+    server.stop().await
+}
+
+/// JD-124 REQ-10: `POST /admin/v1/projects/{name}/fields` sets and clears
+/// a project's fields, refuses a URL with a token, an unknown user and an
+/// unknown field, and audits each call as `admin:projects.fields`.
+#[tokio::test]
+async fn the_fields_route_sets_and_clears_project_fields() -> TestResult<()> {
+    let server = start_seeded(true, Config::default(), |store| {
+        store.add_project("p", "P", None)?;
+        store.create_user("alice", "$argon2id$one-time", &joedocs::auth::OsRandom)?;
+        Ok(())
+    })
+    .await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let set = server
+        .send(
+            "POST",
+            "/admin/v1/projects/p/fields",
+            &auth,
+            r#"{"git_origin":"https://github.com/a/b","owner":"alice"}"#,
+        )
+        .await?;
+    assert_eq!(set.status, 200, "{:?}", set.json);
+    assert_eq!(
+        set.json["output"],
+        "Changed git_origin, owner of project p (project revision 1):\n  git_origin     https://github.com/a/b\n  agent_profile  (unset)\n  owner          alice\n"
+    );
+    let cleared = server
+        .send(
+            "POST",
+            "/admin/v1/projects/p/fields",
+            &auth,
+            r#"{"owner":null}"#,
+        )
+        .await?;
+    assert_eq!(cleared.status, 200, "{:?}", cleared.json);
+    assert!(
+        cleared.json["output"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Changed owner of project p:\n"),
+        "{:?}",
+        cleared.json
+    );
+    for (path, body, status) in [
+        (
+            "/admin/v1/projects/p/fields",
+            r#"{"git_origin":"https://me:ghp_x@github.com/a/b"}"#,
+            400,
+        ),
+        ("/admin/v1/projects/p/fields", r#"{"owner":"nobody"}"#, 404),
+        ("/admin/v1/projects/p/fields", r#"{"colour":"red"}"#, 400),
+        ("/admin/v1/projects/p/fields", r#"{"owner":1}"#, 400),
+        ("/admin/v1/projects/p/fields", "{}", 400),
+        (
+            "/admin/v1/projects/nowhere/fields",
+            r#"{"owner":null}"#,
+            404,
+        ),
+    ] {
+        let refused = server.send("POST", path, &auth, body).await?;
+        assert_eq!(refused.status, status, "{path} {body}: {:?}", refused.json);
+    }
+    let audit = server.audit()?;
+    let outcomes: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool == "admin:projects.fields")
+        .map(|(_, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            "ok",
+            "ok",
+            "invalid_argument",
+            "not_found",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "not_found"
+        ]
     );
     server.stop().await
 }

@@ -104,6 +104,9 @@ struct DocumentPage<'a> {
     archive_href: Option<String>,
     /// What the last action did, when the URL says.
     notice: Option<String>,
+    /// The notice's class: `ok`, or `warn` for an action that needs
+    /// following up (JD-124 AMD02-REQ-04).
+    notice_kind: &'static str,
     /// What the Actions menu offers.
     menu: Menu,
     /// The stream of the document's revisions, on its latest revision
@@ -350,6 +353,7 @@ pub(crate) fn view(
             .is_none()
             .then(|| format!("/admin/documents/{}/stream", document.id)),
         notice: notice(request, document, file),
+        notice_kind: notice_kind(request),
         menu: Menu {
             archive: pinned.is_none() && file.is_none(),
             offer: match (pinned, document.multifile, file) {
@@ -664,6 +668,11 @@ fn notice(
         "unarchived" => Some(format!(
             "Restored {id} from the archive; it is now at revision {revision}."
         )),
+        // The restore could not convert it (JD-124 AMD02-REQ-04); the
+        // store's warning text is not carried, only this fixed code.
+        "unarchived-single" => Some(format!(
+            "Restored {id} from the archive at revision {revision}, as a single-file document: it could not be converted to multi-file."
+        )),
         "converted" => Some(format!(
             "Converted {id} to a multi-file document at revision {revision}."
         )),
@@ -681,6 +690,16 @@ fn notice(
             ))
         }
         _ => None,
+    }
+}
+
+/// The class of [`notice`]'s line: `warn` for a restore left single-file,
+/// else `ok`.
+fn notice_kind(request: &WebRequest) -> &'static str {
+    if request.query("done") == Some("unarchived-single") {
+        "warn"
+    } else {
+        "ok"
     }
 }
 

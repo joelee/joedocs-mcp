@@ -18,7 +18,8 @@ allowed-tools: >-
   Bash(git diff:*), Bash(git show:*), Bash(git merge-base:*),
   Bash(git switch -c:*), Bash(git add --:*), Bash(git commit:*),
   Bash(date -u:*), Bash(sha256sum:*), Bash(shasum:*),
-  mcp__joedocs__list_projects, mcp__joedocs__get_project, mcp__joedocs__list_documents,
+  mcp__joedocs__list_projects, mcp__joedocs__get_project,
+  mcp__joedocs__list_front_matter_keys, mcp__joedocs__list_documents,
   mcp__joedocs__search_documents, mcp__joedocs__get_document,
   mcp__joedocs__get_document_history, mcp__joedocs__diff_document,
   mcp__joedocs__list_document_files, mcp__joedocs__edit_document,
@@ -59,7 +60,7 @@ test and build commands still go through your normal permission settings.
 | --- | --- | --- |
 | The plan and its approval | The plan's main file (JoeDocs, type `plans`) | Never, apart from the builder keys and `attention` (`change_document_front_matter`) |
 | Amendments and their approvals | `amendments/NN-<slug>` files of the plan | Never |
-| The work log | `builder/steps.md` and `builder/log.md` of the plan (a single-file plan: between its work log markers) | `edit_document` (and `append_to_document`) with `file` |
+| The work log | `builder/steps.md` and `builder/log.md` of the plan (an older plan: between its work log markers) | `edit_document` (and `append_to_document`) with `file` |
 | The implementation and its tests | The repository, on the feature branch | Edit, then `git add -- <paths>` and `git commit` |
 | Step commits | The repository | One commit per step |
 
@@ -85,16 +86,18 @@ repository changes wait in the index until the user says continue.
 In this skill, **the work log** means those two builder files. You write only
 them and the main file's builder keys and `attention`.
 
-A **single-file plan** (written before plans were multi-file: no other files,
-and `<!-- BUILDER_WORK_LOG_START -->` and `<!-- BUILDER_WORK_LOG_END -->` in
-the body) keeps the rules it was written under: its work log is the text
+An **older plan** (written before plans had builder files: no file but its
+main file, and `<!-- BUILDER_WORK_LOG_START -->` and
+`<!-- BUILDER_WORK_LOG_END -->` in its body; the upgrade to JoeDocs 0.7.0
+made it a folder, as every document is, without adding files) keeps the rules
+it was written under: its work log is the text
 between the markers, the approval check covers the whole file, it has no
 amendments, and its `implementation_status` uses only `not-started`,
 `in-progress`, `blocked`, `completed` and `abandoned` (a staged step waits as
 `in-progress`, with `attention`). Where this skill names a builder file, use
 the matching heading between the markers.
 
-`implementation_status` values, for a multi-file plan:
+`implementation_status` values, for a plan with builder files:
 
 | Value | Meaning | Set by |
 | --- | --- | --- |
@@ -120,7 +123,7 @@ and tells the user the same in chat. On the user's answer, go back to
   (`implementation_status`, `builder_model`, `execution_branch`,
   `current_step`, `execution_started_at`, `execution_updated_at`,
   `execution_completed_at`), its `attention` key (see The attention key), and
-  the work log (`builder/steps.md` and `builder/log.md`; for a single-file
+  the work log (`builder/steps.md` and `builder/log.md`; for an older
   plan, the text between `<!-- BUILDER_WORK_LOG_START -->` and
   `<!-- BUILDER_WORK_LOG_END -->`). Never change the main file's body or an
   amendment file: the objective, scope, requirements, steps, acceptance
@@ -199,6 +202,24 @@ about the project. They are not documents.
   change to `AGENTS.md` is shown to the project's users until one of them
   marks it reviewed.
 
+## Front matter keys
+
+This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+every write sets against a key list: the built-in list, extended or limited
+by the server's and the project's key files.
+
+- The keys this skill names are on the built-in list. Before writing a key
+  it does not name, read `list_front_matter_keys` (with `project`, `type`,
+  and `file` for a file other than the main file): it gives each key's
+  meaning, kind of value and allowed values.
+- Keys starting with `x_` are your own and are never checked. Use one only
+  when no listed key fits.
+- A write with a key or a value the list does not allow is refused, and
+  nothing is written: `invalid_argument`, with `field: "front_matter"` and
+  the `key`. When the key is an old name, `use` names the official key:
+  write it under that name. Otherwise read `list_front_matter_keys`, and
+  use a listed key that fits, an `x_` key, or none.
+
 ## Invocation
 
 ```text
@@ -246,10 +267,10 @@ in full, and check:
 `blocking_decisions: 0`; the requirement, step and acceptance criteria counts
 match the body; every step exists once and the dependencies form a complete,
 acyclic order; no step has a placeholder, `Unresolved command` or open
-decision; the work log is in place: for a multi-file plan, `builder/steps.md`
-lists every step once and `builder/log.md` has its four headings; for a
-single-file plan, the work log markers each occur exactly once, in order,
-with the step status table present.
+decision; the work log is in place: for a plan with builder files,
+`builder/steps.md` lists every step once and `builder/log.md` has its four
+headings; for an older plan, the work log markers each occur exactly once, in
+order, with the step status table present.
 
 **An amendment** you are to build gets the same checks on its own file:
 `status: approved`, `build_ready: true`, `blocking_decisions: 0`, its counts
@@ -259,8 +280,8 @@ The plan's own build must be finished: `implementation_status` is
 `completed` or `in-review`, and no other amendment's section in
 `builder/steps.md` has a step that is not `completed`.
 
-**Approval revision.** For a **multi-file plan**, file by file, because the
-builder files and amendments change after the plan's approval:
+**Approval revision.** For a **plan with builder files**, file by file,
+because the builder files and amendments change after the plan's approval:
 
 Files are named as `list_document_files` lists them, without `.md`: the main
 file is the plan's title (`Delivery plan - <outcome>`), the others
@@ -290,7 +311,7 @@ delivery plan`), so match a summary by how it ends.
 A list key such as `reviews` shows in a diff as its key line and one `- `
 line per item; those item lines belong to the key.
 
-For a **single-file plan**, as before: `get_document_history` and the
+For an **older plan**, as before: `get_document_history` and the
 revision whose summary ends with `: Approve delivery plan`, the same `status` checks,
 then `diff_document(from: N)` against the latest revision, where every
 changed line is inside the work log markers, a builder front matter key, the
@@ -341,7 +362,7 @@ commit, stash or otherwise clean it. Never clean it yourself.
 dirty only because you staged one verified step. Require all of:
 
 - the current branch equals the plan's `execution_branch`;
-- `implementation_status: waiting-for-user` (a single-file plan:
+- `implementation_status: waiting-for-user` (an older plan:
   `in-progress`), and `current_step` names exactly one step whose work log
   row is `in-progress`;
 - the work log records that the step passed verification and awaits review,
@@ -473,7 +494,7 @@ the red, green and refactor evidence; add the commands run and their results to
 Verification results; add an `Awaiting user review` event with the staged
 paths, the digest and the proposed commit subject. Set `execution_updated_at`,
 and (unless continuous) `implementation_status: waiting-for-user` with
-`attention: "<step> ready for review"` (a single-file plan keeps
+`attention: "<step> ready for review"` (an older plan keeps
 `in-progress` and sets only `attention`). Do not tick acceptance criteria:
 review owns that.
 
@@ -557,9 +578,10 @@ one. Never clear it by writing `false` or an empty string: remove the key.
 ## Work log edits
 
 `edit_document` replaces text that must occur exactly once in the body of
-the file you name. For a multi-file plan, every work log edit passes `file`:
-`"builder/steps.md"` for step rows, `"builder/log.md"` for the rest. A write
-to one file conflicts only when that file changed after `expected_revision`.
+the file you name. For a plan with builder files, every work log edit passes
+`file`: `"builder/steps.md"` for step rows, `"builder/log.md"` for the rest. A
+write to one file conflicts only when that file changed after
+`expected_revision`.
 To keep edits reliable:
 
 - **Change a row** by replacing the whole row, e.g. `old: "| STEP-02 |
@@ -569,7 +591,7 @@ To keep edits reliable:
   `old: "\n\n## Deviations and blockers"`, `new:
   "\n| 2026-11-06T10:15:00Z | STEP-02 | Awaiting user review | ... | continue |\n\n## Deviations and blockers"`.
   For the Verification results table, anchor on `"\n\n## Completion summary"`.
-  For a single-file plan the headings are `###`, and the last table anchors on
+  For an older plan the headings are `###`, and the last table anchors on
   `"\n<!-- BUILDER_WORK_LOG_END -->"` or the next heading inside the log.
 - **Add an amendment's section** to `builder/steps.md` with
   `append_to_document` and `file`, as in Feature branch.

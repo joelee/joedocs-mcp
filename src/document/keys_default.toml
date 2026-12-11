@@ -1,0 +1,250 @@
+# The built-in front matter key list (JD-124, from JD-123).
+#
+# A server's `.joedocs.toml` and a project's `.joedocs.toml` extend or limit
+# it, in the same format. Keys JoeDocs writes or validates itself (id, title,
+# status, tags, aliases and the rest) are not listed; keys starting with
+# `x_` are agents' and users' own and need no listing.
+
+version = 1
+
+# Keys for every file of every type.
+[keys]
+related = { description = "Related documents of mixed types, and repository paths", value = "list", aliases = ["related_documents"] }
+related_plans = { description = "Plans the document relates to", value = "ids", aliases = ["related_plan", "resolved_by_plan"] }
+related_ideas = { description = "Ideas the document relates to", value = "ids" }
+related_issues = { description = "Issues the document relates to", value = "ids" }
+related_reviews = { description = "Reviews the document relates to", value = "ids" }
+repository = { description = "The code repository, as owner/repo" }
+target_version = { description = "The release meant to ship or fix it, such as 0.7.0", aliases = ["target_release", "target"] }
+superseded_by = { description = "The document that replaced this one (read by the link map)", value = "id" }
+sources = { description = "External sources, as URLs", value = "list" }
+confidence = { description = "How sure the author is", values = ["high", "medium", "low"] }
+web_research_used = { description = "Whether web research informed it", value = "boolean" }
+approved_by = { description = "Who approved it" }
+approved_at = { description = "When it was approved, a UTC time", aliases = ["accepted_on"] }
+pr_reference = { description = "A pull request, as owner/repo#123" }
+
+[types.home]
+
+[types.plans.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
+plan_kind = { description = "Initial or superseding plan", values = ["initial", "superseding"] }
+request_kind = { description = "What the plan was asked from", values = ["idea", "review", "idea-and-review", "issue", "mixed", "direct", "unplanned-query"] }
+baseline_branch = { description = "The branch the plan was written against" }
+baseline_commit = { description = "The commit the plan was written against" }
+baseline_clean = { description = "Whether the working tree was clean at the baseline", value = "boolean" }
+source_ideas = { description = "Ideas the plan comes from", value = "ids" }
+source_reviews = { description = "Reviews the plan comes from", value = "ids" }
+source_issues = { description = "Issues the plan comes from", value = "ids" }
+source_backlog = { description = "The backlog document whose items feed the plan", value = "id", aliases = ["related_backlog"] }
+previous_plan = { description = "The plan this one supersedes (read by the link map)", value = "id" }
+requirements_count = { description = "Requirements in the body", value = "number" }
+steps_count = { description = "Steps in the body", value = "number" }
+acceptance_criteria_count = { description = "Acceptance criteria in the body", value = "number" }
+blocking_decisions = { description = "Open decisions that block building", value = "number" }
+build_ready = { description = "Whether the plan can be built", value = "boolean" }
+planner_model = { description = "The model that wrote the plan" }
+reviews = { description = "Reviews of the build the user named", value = "ids" }
+signed_off_by = { description = "Who signed the plan off", aliases = ["closed_by"] }
+signed_off_via = { description = "How the sign-off was given" }
+implementation_status = { description = "Build progress (read by the Board)", values = ["not-started", "in-progress", "blocked", "waiting-for-user", "completed", "in-review", "fixing", "abandoned"] }
+builder_model = { description = "The model that built the plan" }
+execution_branch = { description = "The branch the plan is built on" }
+current_step = { description = "The step being built (read by the Board)" }
+execution_started_at = { description = "When the build started, a UTC time" }
+execution_updated_at = { description = "When the build last changed, a UTC time" }
+execution_completed_at = { description = "When the build finished, a UTC time" }
+released_in = { description = "The release that shipped the plan" }
+
+[types.plans.files."builder/*".keys]
+role = { description = "The file's role", values = ["builder"] }
+
+[types.plans.files."amendments/*".keys]
+status = { description = "The amendment's status" }
+amendment = { description = "The amendment's number" }
+source_reviews = { description = "Reviews the amendment answers", value = "ids" }
+review_rounds = { description = "The review rounds the amendment answers", value = "list" }
+source_issues = { description = "Issues the amendment answers", value = "ids" }
+baseline_commit = { description = "The commit the amendment was written against" }
+baseline_clean = { description = "Whether the working tree was clean at the baseline", value = "boolean" }
+requirements_count = { description = "Requirements in the amendment", value = "number" }
+steps_count = { description = "Steps in the amendment", value = "number" }
+acceptance_criteria_count = { description = "Acceptance criteria in the amendment", value = "number" }
+blocking_decisions = { description = "Open decisions that block building", value = "number" }
+build_ready = { description = "Whether the amendment can be built", value = "boolean" }
+planner_model = { description = "The model that wrote the amendment" }
+
+[types.ideas.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
+revision_kind = { description = "What this revision was", values = ["initial", "feedback", "challenge", "final", "decision"] }
+idea_kind = { description = "What the idea is" }
+maturity = { description = "How far along the idea is" }
+recommendation = { description = "The architect's recommendation", values = ["proceed-to-experiment", "revise", "park", "reject", "incomplete"] }
+fact_check_status = { description = "How far its claims were checked" }
+architect_model = { description = "The model that wrote the revision", aliases = ["model"] }
+actionable_risks = { description = "Critical, major, medium and low findings", value = "number" }
+risks_critical = { description = "Critical findings", value = "number" }
+risks_major = { description = "Major findings", value = "number" }
+risks_medium = { description = "Medium findings", value = "number" }
+risks_low = { description = "Low findings", value = "number" }
+risks_info = { description = "Info findings", value = "number" }
+open_questions_blocking = { description = "Open questions that block planning", value = "number" }
+open_questions_non_blocking = { description = "Open questions that do not block planning", value = "number" }
+decision = { description = "A decision recorded without its own status", values = ["parked"] }
+decided_by = { description = "Who parked or rejected it" }
+decided_at = { description = "When it was parked or rejected, a UTC time" }
+baseline_commit = { description = "The commit the idea was written against" }
+source_brief = { description = "The brief the idea came from" }
+
+[types.ideas.files."critique/*".keys]
+skill = { description = "The skill that wrote the file" }
+skill_model = { description = "The model the skill ran as" }
+origin = { description = "Dispatched for a challenge round, or independent", values = ["coordinated", "independent"] }
+lens = { description = "The critic's lens", values = ["evidence", "operator", "sceptic"] }
+idea_revision = { description = "The idea revision critiqued", value = "number" }
+round = { description = "The critique round", value = "number" }
+verdict = { description = "The critic's verdict" }
+risks_critical = { description = "Critical findings", value = "number" }
+risks_major = { description = "Major findings", value = "number" }
+risks_medium = { description = "Medium findings", value = "number" }
+risks_low = { description = "Low findings", value = "number" }
+risks_info = { description = "Info findings", value = "number" }
+complete = { description = "Whether the critique is complete", value = "boolean" }
+
+[types.issues.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
+kind = { description = "What went wrong", required = true, values = ["bug", "incident", "regression"] }
+severity = { description = "How bad it is", required = true, values = ["critical", "major", "medium", "low"] }
+repository = { description = "The code repository, as owner/repo", required = true }
+found_in = { description = "The version or commit it was seen in", required = true }
+reported_by = { description = "user, or agent:<name>", required = true }
+component = { description = "The part of the system" }
+environment = { description = "Where it was seen" }
+fixed_in = { description = "The version or commit that fixed it" }
+resolution = { description = "How it was closed", values = ["fixed", "wont-fix", "duplicate", "cannot-reproduce"] }
+duplicate_of = { description = "The issue it duplicates", value = "id" }
+ci_run = { description = "A CI run showing the failure or the fix" }
+
+[types.reviews.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
+review_kind = { description = "First review or re-review", values = ["initial", "re-review"] }
+review_round = { description = "The review round", value = "number" }
+previous_review = { description = "The review this one follows (read by the link map)", value = "id" }
+verdict = { description = "The review's verdict", values = ["approve", "approve-with-comments", "request-changes", "incomplete"] }
+review_complete = { description = "Whether coverage was complete", value = "boolean" }
+review_mode = { description = "What kind of target was reviewed", values = ["pull-request", "branch", "commit", "range", "working-tree", "repository"] }
+scope = { description = "The reviewed range" }
+branch = { description = "The reviewed branch" }
+base_ref = { description = "The base branch" }
+base_commit = { description = "The base commit" }
+head_ref = { description = "The head branch" }
+head_commit = { description = "The head commit" }
+commit = { description = "The reviewed commit" }
+related_amendment = { description = "The plan amendment reviewed against" }
+files_changed = { description = "Files the change touches", value = "number" }
+files_reviewed = { description = "Files whose diff and context were read", value = "number" }
+diff_additions = { description = "Lines added", value = "number" }
+diff_deletions = { description = "Lines deleted", value = "number" }
+issues_critical = { description = "Critical findings", value = "number" }
+issues_major = { description = "Major findings", value = "number" }
+issues_medium = { description = "Medium findings", value = "number" }
+issues_low = { description = "Low findings", value = "number" }
+issues_info = { description = "Info findings", value = "number" }
+blocking_issues = { description = "Critical and major findings", value = "number" }
+actionable_issues = { description = "Critical, major, medium and low findings", value = "number" }
+categories = { description = "Themes with findings", value = "list" }
+reviewer_model = { description = "The model that reviewed" }
+triggered_by = { description = "user, or agent:<name>" }
+signed_off_by = { description = "Who closed the review", aliases = ["closed_by"] }
+
+[types.research.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
+workflow_version = { description = "The research workflow version" }
+research_phase = { description = "The research phase", values = ["intake", "scoping", "planning", "gathering", "synthesis", "drafting", "critique", "final", "closed"] }
+research_state = { description = "Whether the research is moving", values = ["working", "waiting-for-user", "blocked", "closed"] }
+next_checkpoint = { description = "The next checkpoint, CP1 to CP7, or none" }
+checkpoint_profile = { description = "How often the user is asked", values = ["strict", "standard", "light"] }
+coordinator_model = { description = "The model of the session that last held the lease" }
+coordinator_lease_by = { description = "Who holds the lease" }
+coordinator_lease_at = { description = "When the lease was taken, a UTC time" }
+
+[types.research.files."sources/*".keys]
+skill = { description = "The skill that wrote the file" }
+skill_model = { description = "The model the skill ran as" }
+task = { description = "The task, T-NNN" }
+source = { description = "The source's name" }
+url = { description = "The source's address, or a JoeDocs ID" }
+title = { description = "The source's title" }
+author = { description = "The source's author or publisher" }
+published = { description = "When the source was published, or unknown" }
+accessed = { description = "When the source was read" }
+source_type = { description = "What kind of source it is" }
+tier = { description = "How credible the source is", values = ["primary", "secondary", "weak"] }
+rqs = { description = "The research questions it answers", value = "list", aliases = ["rq"] }
+complete = { description = "Whether the file is complete", value = "boolean" }
+
+[types.research.files."notes/*".keys]
+skill = { description = "The skill that wrote the file" }
+skill_model = { description = "The model the skill ran as" }
+task = { description = "The task, T-NNN" }
+tasks_complete = { description = "The tasks whose notes are in", value = "list" }
+complete = { description = "Whether the file is complete", value = "boolean" }
+
+[types.research.files."critiques/*".keys]
+skill = { description = "The skill that wrote the file" }
+skill_model = { description = "The model the skill ran as" }
+origin = { description = "Dispatched by the coordinator, or independent", values = ["coordinated", "independent"] }
+task = { description = "The task, T-NNN" }
+lens = { description = "The critic's lens" }
+reviewer = { description = "Which critic wrote it" }
+report_revision = { description = "The report revision critiqued", value = "number" }
+round = { description = "The critique round", value = "number" }
+verdict = { description = "The critic's verdict", values = ["accept", "accept-with-changes", "revise"] }
+issues_critical = { description = "Critical findings", value = "number" }
+issues_major = { description = "Major findings", value = "number" }
+issues_medium = { description = "Medium findings", value = "number" }
+issues_low = { description = "Low findings", value = "number" }
+issues_info = { description = "Info findings", value = "number" }
+complete = { description = "Whether the critique is complete", value = "boolean" }
+
+[types.research.files."responses/*".keys]
+skill = { description = "The skill that wrote the file" }
+skill_model = { description = "The model the skill ran as" }
+task = { description = "The task, T-NNN" }
+critiques = { description = "The critique files this response answers", value = "list" }
+report_revision_before = { description = "The report revision before the response", value = "number" }
+report_revision_after = { description = "The report revision after the response", value = "number" }
+complete = { description = "Whether the file is complete", value = "boolean" }
+
+[types.research.files."*".keys]
+status = { description = "The file's status; approvals are the coordinator's" }
+skill = { description = "The skill that wrote the file" }
+skill_model = { description = "The model the skill ran as" }
+task = { description = "The task, T-NNN" }
+brief_revision = { description = "The brief revision it follows", value = "number" }
+plan_revision = { description = "The plan revision it follows", value = "number" }
+coverage_revision = { description = "The coverage revision it follows", value = "number" }
+draft = { description = "The draft number", value = "number" }
+synthesis_revision = { description = "The synthesis revision it follows", value = "number" }
+round_revised = { description = "The critique round this revision answers", value = "number" }
+as_of = { description = "When the file was current, a UTC time" }
+complete = { description = "Whether the file is complete", value = "boolean" }
+
+[types.specs.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
+
+[types.notes.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
+agents = { description = "The agents the note concerns", value = "list", aliases = ["agent"] }
+as_of_version = { description = "The release the note describes" }
+as_of_commit = { description = "The commit the note describes" }
+state = { description = "Where the note's item stands, such as planned or in-progress" }
+kind = { description = "What kind of item the note is, such as feature or chore" }
+
+[types.notes.files."*".keys]
+state = { description = "Where the item stands, such as planned or in-progress" }
+kind = { description = "What kind of item it is, such as feature or chore" }
+
+[types.notes.files."*/*".keys]
+state = { description = "Where the item stands, such as planned or in-progress" }
+kind = { description = "What kind of item it is, such as feature or chore" }

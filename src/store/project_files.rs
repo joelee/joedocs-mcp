@@ -20,11 +20,11 @@ use crate::db::{self, ProjectRow};
 use crate::history::{Change, Commit, History, Logged};
 
 /// The trailer holding a project-file commit's project revision.
-const REVISION: &str = "JoeDocs-Revision";
+pub(super) const REVISION: &str = "JoeDocs-Revision";
 /// The trailer naming the client that wrote it.
-const CLIENT: &str = "JoeDocs-Client";
+pub(super) const CLIENT: &str = "JoeDocs-Client";
 /// A document commit's trailer; a project-file commit never has one.
-const DOCUMENT: &str = "JoeDocs-Document";
+pub(super) const DOCUMENT: &str = "JoeDocs-Document";
 
 /// One of a project's own files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -33,11 +33,18 @@ pub enum ProjectFile {
     Agents,
     /// `ABOUT.md`: about the project.
     About,
+    /// `.joedocs.toml`: the project's front matter key list (JD-124). Only
+    /// an administrator writes it, through [`Store::write_key_file`].
+    Keys,
 }
 
 impl ProjectFile {
-    /// Both files.
-    pub const ALL: [Self; 2] = [Self::Agents, Self::About];
+    /// Every project file.
+    pub const ALL: [Self; 3] = [Self::Agents, Self::About, Self::Keys];
+
+    /// The files tools name with [`ProjectFile::from_param`]: not the key
+    /// file, which MCP never writes.
+    pub const TEXT: [Self; 2] = [Self::Agents, Self::About];
 
     /// The file's name in the project folder.
     #[must_use]
@@ -45,21 +52,30 @@ impl ProjectFile {
         match self {
             Self::Agents => "AGENTS.md",
             Self::About => "ABOUT.md",
+            Self::Keys => crate::document::keys::FILE_NAME,
         }
     }
 
-    /// The name tools and pages use for it: `AGENTS` or `ABOUT`.
+    /// The name tools and pages use for it: `AGENTS`, `ABOUT` or `KEYS`.
     #[must_use]
     pub fn param(self) -> &'static str {
         match self {
             Self::Agents => "AGENTS",
             Self::About => "ABOUT",
+            Self::Keys => "KEYS",
         }
     }
 
     /// The file named `AGENTS` or `ABOUT`.
     #[must_use]
     pub fn from_param(name: &str) -> Option<Self> {
+        Self::TEXT.into_iter().find(|file| file.param() == name)
+    }
+
+    /// Any project file by its name, the key file's `KEYS` included: for
+    /// an administrator's pages, which read every file.
+    #[must_use]
+    pub fn from_any_param(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|file| file.param() == name)
     }
 
@@ -108,6 +124,8 @@ pub struct ProjectFiles {
     pub agents: Option<String>,
     /// `ABOUT.md` at `revision`, absent before it was written.
     pub about: Option<String>,
+    /// `.joedocs.toml` at `revision`, absent before it was written.
+    pub keys: Option<String>,
 }
 
 /// A write to one of a project's files.
@@ -248,6 +266,7 @@ impl Store {
             change: upto.last().cloned(),
             agents: content(ProjectFile::Agents)?,
             about: content(ProjectFile::About)?,
+            keys: content(ProjectFile::Keys)?,
             project,
         })
     }
@@ -280,12 +299,17 @@ impl Store {
                 limit: self.settings.max_document_bytes,
             });
         }
+        // The key file's merge check runs under the write lock, so a server
+        // key file saved meanwhile is checked too (JD-124 AMD02-REQ-01).
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        if request.file == ProjectFile::Keys {
+            self.check_key_file(Some(&project.name), request.content)?;
+        }
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let file = request.file;
         let path = file.vault_path(&project.name);
         let full = self.paths.home.join(&path);
-        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let log = self.project_log()?;
         let revisions = log.get(&project.name).map_or(&[][..], Vec::as_slice);
         let current = revisions.len() as u64;
@@ -528,7 +552,7 @@ impl Store {
         Ok(problems)
     }
 
-    fn named_project(&self, name: &str) -> Result<ProjectRow, Error> {
+    pub(super) fn named_project(&self, name: &str) -> Result<ProjectRow, Error> {
         db::find_project(&self.conn, name)?
             .filter(|project| project.name == name)
             .ok_or_else(|| Error::ProjectNotFound(name.to_owned()))

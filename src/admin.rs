@@ -11,7 +11,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::Error;
 use crate::auth::{Grant, RandomSource};
 use crate::cli::{
-    AdminTokenCommand, ArchiveCommand, DocumentCommand, KeyCommand, ProjectCommand, UserCommand,
+    AdminTokenCommand, ArchiveCommand, DocumentCommand, FrontMatterCommand, KeyCommand,
+    ProjectCommand, UserCommand,
 };
 use crate::db::{AdminTokenRow, KeyRow};
 use crate::store::{self, Actor, CheckReport, InitOutcome, Paths, Reindexed, Store};
@@ -138,6 +139,9 @@ pub fn archive(
                 "Restored {} at revision {}: {}",
                 restored.id, restored.revision, restored.path
             )?;
+            for warning in &restored.warnings {
+                writeln!(out, "Warning: {warning}")?;
+            }
         }
     }
     Ok(())
@@ -715,6 +719,116 @@ pub fn write_document(
     Ok(())
 }
 
+/// `joedocs document convert --all`: the upgrade conversion, by hand.
+fn convert_all(store: &mut Store, out: &mut dyn Write) -> Result<(), Error> {
+    let (backup, converted) = match convert_all_after_backup(store)? {
+        ConvertAll::Nothing => {
+            writeln!(out, "No single-file documents to convert.")?;
+            return Ok(());
+        }
+        ConvertAll::Blocked(skipped) => {
+            writeln!(
+                out,
+                "No single-file documents could be converted. Left as single-file documents (see `joedocs check`):"
+            )?;
+            for entry in &skipped {
+                writeln!(out, "  {entry}")?;
+            }
+            return Ok(());
+        }
+        ConvertAll::Converted { backup, converted } => (backup, converted),
+    };
+    writeln!(out, "Backed up the store to {}", backup.display())?;
+    let count = converted.documents.len();
+    let noun = if count == 1 { "document" } else { "documents" };
+    writeln!(
+        out,
+        "Converted {count} single-file {noun} to multi-file in one commit:"
+    )?;
+    for document in &converted.documents {
+        writeln!(
+            out,
+            "  {} revision {} {}",
+            document.document_id, document.revision, document.path
+        )?;
+    }
+    if !converted.skipped.is_empty() {
+        writeln!(out, "Left as single-file documents (see `joedocs check`):")?;
+        for skipped in &converted.skipped {
+            writeln!(out, "  {skipped}")?;
+        }
+    }
+    Ok(())
+}
+
+/// What [`convert_all_after_backup`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvertAll {
+    /// No live single-file document: nothing written.
+    Nothing,
+    /// Live single-file documents, none of which can be converted, each
+    /// with why (as [`store::ConvertedAll::skipped`]): nothing written, no
+    /// backup (JD-124 AMD02-REQ-03).
+    Blocked(Vec<String>),
+    /// The store was backed up to `backup`, then converted.
+    Converted {
+        /// The backup written first.
+        backup: std::path::PathBuf,
+        /// What the conversion did.
+        converted: store::ConvertedAll,
+    },
+}
+
+/// When a live single-file document can be converted (JD-124 D-05): backs
+/// the store up to `<state_dir>/backups/before-0.7.0-convert-<UTC
+/// time>.tgz` (`0600`, the `joedocs backup` format), then converts every
+/// one in one commit. When none can be, no backup is written, and the
+/// ones left are returned.
+///
+/// # Errors
+///
+/// Returns [`Error::ConvertBackup`] when the backup cannot be written
+/// (nothing is converted), and store errors.
+pub fn convert_all_after_backup(store: &mut Store) -> Result<ConvertAll, Error> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let preview = store.conversion_preview()?;
+    if preview.convertible == 0 {
+        return Ok(if preview.skipped.is_empty() {
+            ConvertAll::Nothing
+        } else {
+            ConvertAll::Blocked(preview.skipped)
+        });
+    }
+    let dir = store.paths().state_dir.join("backups");
+    let stamp: String = store
+        .now()
+        .chars()
+        .filter(|c| *c != '-' && *c != ':')
+        .collect();
+    let path = dir.join(format!("before-0.7.0-convert-{stamp}.tgz"));
+    let failed = |source| Error::ConvertBackup {
+        path: path.clone(),
+        source,
+    };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|source| {
+            failed(crate::backup::Error::Io {
+                action: "create",
+                path: dir.clone(),
+                source,
+            })
+        })?;
+    crate::backup::create(store, &path).map_err(failed)?;
+    let converted = store.convert_all(&Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT))?;
+    Ok(ConvertAll::Converted {
+        backup: path,
+        converted,
+    })
+}
+
 /// Runs a `joedocs document` command and writes its report.
 ///
 /// # Errors
@@ -727,8 +841,9 @@ pub fn document(
 ) -> Result<(), Error> {
     let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
     match command {
-        DocumentCommand::Convert { document_id } => {
-            let converted = store.convert(&actor, document_id)?;
+        DocumentCommand::Convert { all: true, .. } => convert_all(store, out)?,
+        DocumentCommand::Convert { document_id, .. } => {
+            let converted = store.convert(&actor, document_id.as_deref().unwrap_or_default())?;
             writeln!(
                 out,
                 "Converted {} to a multi-file document at revision {}: {}",
@@ -847,7 +962,55 @@ pub fn check(
     theme_problems: &[String],
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    let report = store.check()?;
+    check_report(store, &store.check()?, config_warnings, theme_problems, out)
+}
+
+/// [`check`] after `joedocs backup --restore`: single-file documents are
+/// not problems there, since a backup from before 0.7.0 has them and
+/// `serve` converts them when it starts (JD-124 D-05), and neither is front
+/// matter the key list reports, which such a backup almost always has
+/// (AMD01-REQ-04); each is counted in a note instead, and `check` still
+/// lists them.
+///
+/// # Errors
+///
+/// As [`check`].
+pub fn check_restored(
+    store: &Store,
+    config_warnings: &[String],
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let mut report = store.check()?;
+    let single = std::mem::take(&mut report.single_file).len();
+    if single > 0 {
+        let noun = if single == 1 { "document" } else { "documents" };
+        writeln!(
+            out,
+            "The backup has {single} single-file {noun} from before 0.7.0: `serve` backs the store up, then converts them to multi-file, when it starts."
+        )?;
+    }
+    let keys = std::mem::take(&mut report.key_problems).len();
+    if keys > 0 {
+        let (noun, them) = if keys == 1 {
+            ("problem", "it")
+        } else {
+            ("problems", "them")
+        };
+        writeln!(
+            out,
+            "The backup has {keys} front matter {noun} the key list of 0.7.0 reports: run `joedocs check` to list {them}, and `joedocs front-matter rename` to fix old names."
+        )?;
+    }
+    check_report(store, &report, config_warnings, &[], out)
+}
+
+fn check_report(
+    store: &Store,
+    report: &CheckReport,
+    config_warnings: &[String],
+    theme_problems: &[String],
+    out: &mut dyn Write,
+) -> Result<(), Error> {
     if !theme_problems.is_empty() {
         writeln!(out, "Theme problems (the server does not start):")?;
         for problem in theme_problems {
@@ -862,7 +1025,7 @@ pub fn check(
     }
     let problems = report.problems() + config_warnings.len() + theme_problems.len();
     if report.problems() > 0 || problems == 0 {
-        report_check(&report, store.paths(), out)?;
+        report_check(report, store.paths(), out)?;
     }
     match problems {
         0 => Ok(()),
@@ -910,7 +1073,7 @@ pub(crate) fn report_check(
     if !report.project_files.is_empty() {
         writeln!(
             out,
-            "Project files (AGENTS.md, ABOUT.md) that are missing, differ from the history or were not written through JoeDocs (writes to them are refused):"
+            "Project files (AGENTS.md, ABOUT.md, .joedocs.toml) that are missing, differ from the history or were not written through JoeDocs (writes to them are refused):"
         )?;
         for problem in &report.project_files {
             writeln!(out, "  {problem}")?;
@@ -925,6 +1088,7 @@ pub(crate) fn report_check(
             paths.home.display()
         )?;
     }
+    report_key_checks(report, paths, out)?;
     if !report.unknown_history.is_empty() {
         writeln!(
             out,
@@ -936,6 +1100,291 @@ pub(crate) fn report_check(
     }
     if report.problems() == 0 {
         writeln!(out, "No problems found.")?;
+    }
+    Ok(())
+}
+
+/// The key list part of [`report_check`] (JD-124 REQ-07).
+fn report_key_checks(
+    report: &CheckReport,
+    paths: &Paths,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    if !report.key_problems.is_empty() {
+        writeln!(
+            out,
+            "Front matter that breaks the key list (rename a key with `joedocs front-matter rename`, or add it to a key file):"
+        )?;
+        for problem in &report.key_problems {
+            writeln!(out, "  {problem}")?;
+        }
+    }
+    if !report.key_files.is_empty() {
+        writeln!(
+            out,
+            "Key files that are missing, differ from the history, were not written through JoeDocs or are left out of the key list:"
+        )?;
+        for problem in &report.key_files {
+            writeln!(out, "  {problem}")?;
+        }
+        writeln!(
+            out,
+            "  To discard a change, restore the committed file:\n    \
+             git --git-dir '{}' --work-tree '{}' restore --source=HEAD -- '<path>'\n  \
+             and move a file that was never committed out of the vault. \
+             To keep it, or to fix a file left out, write it with `joedocs front-matter put`.",
+            paths.git_dir().display(),
+            paths.home.display()
+        )?;
+    }
+    if !report.single_file.is_empty() {
+        writeln!(
+            out,
+            "Single-file documents (every document is multi-file since 0.7.0; run `joedocs document convert --all`, after renaming any whose folder name is taken):"
+        )?;
+        for document in &report.single_file {
+            writeln!(out, "  {document}")?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs a `front-matter` subcommand on this machine's store (JD-124),
+/// writing as the administrator. `put` reads its file here.
+///
+/// # Errors
+///
+/// Returns store errors, [`Error::Read`] when `put`'s file cannot be read,
+/// and [`Error::Output`].
+pub fn front_matter(
+    store: &mut Store,
+    command: &FrontMatterCommand,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    match command {
+        FrontMatterCommand::Show {
+            doc_type,
+            project,
+            file,
+        } => front_matter_show(store, project.as_deref(), doc_type, file.as_deref(), out),
+        FrontMatterCommand::Get { project } => front_matter_get(store, project.as_deref(), out),
+        FrontMatterCommand::Put {
+            file,
+            project,
+            expected_revision,
+            summary,
+        } => {
+            let content = read_input(file)?;
+            let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+            let write = KeyFilePut {
+                project: project.as_deref(),
+                content: &content,
+                expected_revision: *expected_revision,
+                summary: summary.as_deref(),
+            };
+            front_matter_put(store, &actor, &write, out)
+        }
+        FrontMatterCommand::Rename { old, new, project } => {
+            let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+            front_matter_rename(store, &actor, (project, old, new), out)
+        }
+        FrontMatterCommand::Default => front_matter_default(out),
+    }
+}
+
+/// The text of the file the user named.
+///
+/// # Errors
+///
+/// Returns [`Error::Read`].
+pub fn read_input(path: &Path) -> Result<String, Error> {
+    std::fs::read_to_string(path).map_err(|source| Error::Read {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// `joedocs front-matter default`: the built-in key list.
+///
+/// # Errors
+///
+/// Returns [`Error::Output`].
+pub fn front_matter_default(out: &mut dyn Write) -> Result<(), Error> {
+    out.write_all(crate::document::keys::BUILT_IN.as_bytes())?;
+    Ok(())
+}
+
+/// `joedocs front-matter show`: the keys allowed on a type, or one of its
+/// files, with each key's layer.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_show(
+    store: &Store,
+    project: Option<&str>,
+    doc_type: &str,
+    file: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let view = store.key_list_view(project, doc_type, file)?;
+    let mut place = format!("{} documents", view.doc_type);
+    if let Some(file) = &view.file {
+        place = format!("file {file} of {place}");
+    }
+    match &view.project {
+        Some(name) => writeln!(out, "Keys for {place} in project {name}")?,
+        None => writeln!(out, "Keys for {place} (built-in and server lists)")?,
+    }
+    match &view.pattern {
+        Some(pattern) => writeln!(out, "File pattern: {pattern}")?,
+        None if view.file.is_some() => writeln!(
+            out,
+            "File pattern: none matches; the keys for every file apply"
+        )?,
+        None => {}
+    }
+    writeln!(out, "Mode: {}", view.mode.name())?;
+    writeln!(out, "Server key file: revision {}", view.server_revision)?;
+    if let Some((revision, exists)) = view.project_file {
+        let state = if exists { "" } else { ", no key file" };
+        writeln!(out, "Project key file: project revision {revision}{state}")?;
+    }
+    writeln!(out)?;
+    let rows: Vec<Vec<String>> = view
+        .rules
+        .keys
+        .into_iter()
+        .map(|(name, rule)| {
+            vec![
+                name,
+                rule.layer.name().to_owned(),
+                rule.value.map_or("-", |v| v.name()).to_owned(),
+                if rule.required { "yes" } else { "no" }.to_owned(),
+                if rule.aliases.is_empty() {
+                    "-".to_owned()
+                } else {
+                    rule.aliases.join(", ")
+                },
+                rule.description,
+            ]
+        })
+        .collect();
+    write_table(
+        out,
+        &[
+            "KEY",
+            "LAYER",
+            "VALUE",
+            "REQUIRED",
+            "OLD NAMES",
+            "DESCRIPTION",
+        ],
+        &rows,
+    )?;
+    writeln!(out)?;
+    writeln!(out, "Set by the server: {}", view.reserved.join(", "))?;
+    writeln!(out, "Checked by the server: {}", view.validated.join(", "))?;
+    writeln!(
+        out,
+        "Your own keys start with \"{}\"; any other key is refused.",
+        crate::document::keys::CUSTOM_PREFIX
+    )?;
+    Ok(())
+}
+
+/// `joedocs front-matter get`: a key file exactly as stored.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_get(
+    store: &Store,
+    project: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let scope = project.map_or(store::KeyScope::Server, store::KeyScope::Project);
+    if let (_, Some(text)) = store.key_file(scope)? {
+        out.write_all(text.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// A key file to write: [`front_matter_put`]'s arguments.
+#[derive(Debug, Clone, Copy)]
+pub struct KeyFilePut<'a> {
+    /// The project, or `None` for the server's file.
+    pub project: Option<&'a str>,
+    /// The new file.
+    pub content: &'a str,
+    /// The revision last read.
+    pub expected_revision: u64,
+    /// One line for the history.
+    pub summary: Option<&'a str>,
+}
+
+/// `joedocs front-matter put`: writes a key file as `actor`.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_put(
+    store: &mut Store,
+    actor: &Actor,
+    write: &KeyFilePut<'_>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let scope = write
+        .project
+        .map_or(store::KeyScope::Server, store::KeyScope::Project);
+    let written = store.write_key_file(
+        actor,
+        scope,
+        write.content,
+        write.expected_revision,
+        write.summary,
+    )?;
+    match write.project {
+        Some(name) => writeln!(
+            out,
+            "Wrote the key file of project {name}: project revision {}",
+            written.revision
+        )?,
+        None => writeln!(
+            out,
+            "Wrote the server key file: revision {}",
+            written.revision
+        )?,
+    }
+    Ok(())
+}
+
+/// `front-matter rename`: renames the key `old` to `new` in every live
+/// document and file of `project` that has it, as `actor`, and prints the
+/// documents changed with their new revisions.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn front_matter_rename(
+    store: &mut Store,
+    actor: &Actor,
+    (project, old, new): (&str, &str, &str),
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let renamed = store.rename_front_matter_key(actor, project, old, new)?;
+    let count = renamed.documents.len();
+    let noun = if count == 1 { "document" } else { "documents" };
+    writeln!(
+        out,
+        "Renamed {old} to {new} in {count} {noun} of project {project}:"
+    )?;
+    for document in &renamed.documents {
+        writeln!(
+            out,
+            "  {} revision {}",
+            document.document_id, document.revision
+        )?;
     }
     Ok(())
 }
@@ -982,6 +1431,45 @@ pub fn project(
                 project.name, project.title
             )?;
         }
+        ProjectCommand::Set { name, .. } => {
+            let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+            project_set(store, &actor, name, &command.fields_change(), out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Sets and clears `name`'s fields (JD-124 REQ-10), as `project set`, and
+/// prints what changed and the fields now.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn project_set(
+    store: &mut Store,
+    actor: &Actor,
+    name: &str,
+    change: &store::ProjectFieldsChange<'_>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let set = store.set_project_fields(actor, name, change)?;
+    let revision = set
+        .revision
+        .map(|r| format!(" (project revision {r})"))
+        .unwrap_or_default();
+    writeln!(
+        out,
+        "Changed {} of project {name}{revision}:",
+        set.changed.join(", ")
+    )?;
+    let unset = || "(unset)".to_owned();
+    let rows = [
+        ("git_origin", set.fields.git_origin),
+        ("agent_profile", set.fields.agent_profile),
+        ("owner", set.fields.owner),
+    ];
+    for (field, value) in rows {
+        writeln!(out, "  {field:<14} {}", value.unwrap_or_else(unset))?;
     }
     Ok(())
 }

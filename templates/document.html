@@ -15,7 +15,7 @@
     <span class="hint">updated {{ fetched.revision.at }} by {{ revision_author }} ({{ fetched.revision.client }})</span>
   </p>
   {% if facts.current %}<p class="hint" data-facts="current">The title and status shown are the document's current ones: a file of a multi-file document does not record them.</p>{% endif %}
-  {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
+  {% if let Some(message) = notice %}<p class="notice {{ notice_kind }}" role="status">{{ message }}{% if notice_kind == "warn" %} <code>joedocs check</code> lists it; rename it, then run <code>joedocs document convert --all</code>.{% endif %}</p>{% endif %}
   <div class="pop-menu" id="doc-actions" popover role="menu" aria-label="Document actions" data-menu>
     <a role="menuitem" href="{{ print_href }}" target="_blank" rel="noopener">Print</a>
     <a role="menuitem" href="{{ download_href }}" download>Download (.md)</a>

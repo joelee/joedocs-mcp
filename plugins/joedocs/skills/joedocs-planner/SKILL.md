@@ -17,7 +17,8 @@ allowed-tools: >-
   Bash(git status:*), Bash(git rev-parse:*), Bash(git branch --show-current),
   Bash(git remote get-url:*), Bash(git ls-files:*), Bash(git log:*),
   Bash(git diff:*), Bash(git show:*),
-  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project, mcp__plugin_joedocs_joedocs__list_documents,
+  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project,
+  mcp__plugin_joedocs_joedocs__list_front_matter_keys, mcp__plugin_joedocs_joedocs__list_documents,
   mcp__plugin_joedocs_joedocs__search_documents, mcp__plugin_joedocs_joedocs__get_document,
   mcp__plugin_joedocs_joedocs__get_document_history, mcp__plugin_joedocs_joedocs__diff_document,
   mcp__plugin_joedocs_joedocs__list_document_files,
@@ -137,6 +138,24 @@ about the project. They are not documents.
   when the user asks, with `update_project` and `expected_revision`; every
   change to `AGENTS.md` is shown to the project's users until one of them
   marks it reviewed.
+
+## Front matter keys
+
+This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+every write sets against a key list: the built-in list, extended or limited
+by the server's and the project's key files.
+
+- The keys this skill names are on the built-in list. Before writing a key
+  it does not name, read `list_front_matter_keys` (with `project`, `type`,
+  and `file` for a file other than the main file): it gives each key's
+  meaning, kind of value and allowed values.
+- Keys starting with `x_` are your own and are never checked. Use one only
+  when no listed key fits.
+- A write with a key or a value the list does not allow is refused, and
+  nothing is written: `invalid_argument`, with `field: "front_matter"` and
+  the `key`. When the key is an old name, `use` names the official key:
+  write it under that name. Otherwise read `list_front_matter_keys`, and
+  use a listed key that fits, an `x_` key, or none.
 
 ## Request types
 
@@ -378,7 +397,6 @@ A plan is a multi-file document:
 
 1. Call `new_document` with:
    - `project`: the resolved project; `type: "plans"`; `status: "draft"`;
-     `multifile: true`;
    - `title`: `Delivery plan - <Outcome in at most eight words>`. The title
      is the file name in the vault and the Obsidian link target, so keep it
      short and avoid `* " \ / < > : | ? # ^ [ ]`. If the title is taken, add
@@ -631,9 +649,9 @@ in Obsidian and stays exact for agents.
 
 When the user asks for changes to a plan whose status is `draft` or `review`:
 
-1. `get_document` and note the revision. If `builder/log.md` (or, for a
-   single-file plan, its work log) shows any execution entry, stop: the
-   builder has started.
+1. `get_document` and note the revision. If `builder/log.md` (or, for an
+   older plan, its work log between markers) shows any execution entry,
+   stop: the builder has started.
 2. Change only what the user asked for, plus newly verified facts. Prefer
    `edit_document` for local changes; use `update_document` for a large
    rewrite. Recount and update the count keys with
@@ -740,14 +758,14 @@ An amendment adds work to an approved plan after its build: fixes for review
 findings, or additions the user wants before a release. It is a file of the
 plan, approved on its own, so the plan's approval stays intact.
 
-**When.** Only for a multi-file plan whose status is `approved` and whose
-`implementation_status` is `completed` or `in-review`: never while the
+**When.** Only for a plan with builder files whose status is `approved` and
+whose `implementation_status` is `completed` or `in-review`: never while the
 builder is running (`in-progress`, `blocked`, `waiting-for-user`, `fixing`),
-and never for a single-file plan. One amendment is drafted or built at a
-time. An amendment only adds: it never changes, removes or reinterprets the
-plan's requirements, steps or acceptance criteria, nor an earlier
-amendment's. A change to the plan's objective or scope is a superseding plan,
-not an amendment; say so and stop.
+and never for an older plan (with work log markers). One amendment is drafted
+or built at a time. An amendment only adds: it never changes, removes or
+reinterprets the plan's requirements, steps or acceptance criteria, nor an
+earlier amendment's. A change to the plan's objective or scope is a
+superseding plan, not an amendment; say so and stop.
 
 **Numbering.** `NN` is the next free two-digit number (`01`, `02`, ...), from
 `list_document_files`. The file is `amendments/NN-<slug>`, the slug the title
@@ -941,16 +959,17 @@ one. Never clear it by writing `false` or an empty string: remove the key.
   user approves or rejects the amendment, when you record reviews, and at
   sign-off.
 
-## Single-file plans
+## Older plans with work log markers
 
-Plans written before plans were multi-file are one file, with the builder's
-work log between `<!-- BUILDER_WORK_LOG_START -->` and
-`<!-- BUILDER_WORK_LOG_END -->` in the body. Recognise one by those markers
-and by `list_document_files` returning no other files. Handle it as before:
-the builder writes its work log, the approval check is on the whole file, and
-it cannot have amendments: a fix after its build needs a new plan. Approving,
-recording reviews and closing work as above, without the amendment steps.
-New plans are always multi-file.
+Plans written before plans had builder files keep the builder's work log
+between `<!-- BUILDER_WORK_LOG_START -->` and `<!-- BUILDER_WORK_LOG_END -->`
+in the main file's body. Recognise one by those markers and by
+`list_document_files` showing no file but the main file (the upgrade to
+JoeDocs 0.7.0 made it a folder without adding any). Handle it as before: the
+builder writes its work log, the approval check is on the whole main file,
+and it cannot have amendments: a fix after its build needs a new plan.
+Approving, recording reviews and closing work as above, without the amendment
+steps. New plans always have builder files.
 
 ## Responses
 

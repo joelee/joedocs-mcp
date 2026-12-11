@@ -91,14 +91,16 @@
 │   │   ├── links.rs        A document's front matter links: values shaped like IDs in its files, and other documents' values naming it (JD-122)
 │   │   ├── search.rs       Search index upkeep (doc_fts and the title index doc_titles) and the search query
 │   │   ├── suggest.rs      The top bar's suggestion queries: by ID, by title (doc_titles), by text, the title word list (JD-112)
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
 │   │   ├── title.rs        Title rules and file stems
 │   │   ├── file.rs         FilePath: paths of files inside a multi-file document
 │   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options
-│   │   └── front_matter.rs Key classes, parse, render, change rules (documents and their files)
+│   │   ├── front_matter.rs Key classes, parse, render, change rules (documents and their files)
+│   │   ├── keys.rs         The front matter key list: key files, merging the layers, checking a change, the project fields' rules (JD-124)
+│   │   └── keys_default.toml The built-in key list, compiled into the binary
 │   ├── history/mod.rs      History trait and GitCli (commit, show, log, diff)
 │   ├── mcp/
 │   │   ├── mod.rs          Router, ServerOptions, serve, run, shutdown signal
@@ -114,11 +116,11 @@
 │   │   ├── assets.rs       Static files and the generated themes.css under content-hashed paths
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
-│   │   ├── markdown.rs     Obsidian-style Markdown to safe HTML, and the links it resolved (tests in markdown_tests.rs)
+│   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   ├── themes/         Themes (0.6.6): mod.rs (the catalogue: the built-in, bundled and themes-directory themes, the keys' checks, themes.css), palette.rs (the palette reader), colour.rs (contrast, mixing, OKLCH), generate.rs (the tokens from a palette and the pair list), palettes/ (the bundled palettes and their licences)
-│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs and `AGENTS.md` notice), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
+│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
 │   │   ├── query.rs        Query grammar and FTS5 expressions (the full search's and the suggestion steps')
@@ -146,7 +148,11 @@
 │       ├── summary.rs      Counts and state for joedocs status
 │       ├── check.rs        Drift report for joedocs check
 │       ├── index_file.rs   INDEX.md, no longer maintained: retires the files left in a vault
-│       ├── project_files.rs A project's own AGENTS.md and ABOUT.md: their revisions from the history, writes and checks (JD-89)
+│       ├── project_files.rs A project's own AGENTS.md, ABOUT.md and .joedocs.toml: their revisions from the history, writes and checks (JD-89)
+│       ├── key_files.rs    The server's and projects' key files: writes, revisions, and each project's merged key list (JD-124)
+│       ├── key_rename.rs   Renaming a front matter key across a project in one commit (JD-124)
+│       ├── project_fields.rs A project's fields: git_origin and agent_profile in its key file, owner in the database (JD-124)
+│       ├── convert_all.rs  Converting every single-file document to multi-file in one commit (JD-124)
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
 │       ├── linked.rs       Store::document_links: a document's links as edges, and the graph of the documents they name (JD-122)
 │       ├── search.rs       Store::search
@@ -156,6 +162,7 @@
 │       ├── journal.rs      Undoable vault file writes
 │       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)
+│       ├── key_files_tests.rs, key_check_tests.rs, project_fields_tests.rs, convert_all_tests.rs Store tests of the key files, the key checks, the project fields and the conversion (modules of tests.rs)
 │       ├── suggest_tests.rs Store tests of the suggestions (a module of tests.rs)
 │       ├── linked_tests.rs Store tests of a document's links and their graph (a module of tests.rs)
 │       └── sign_in_tests.rs Store tests of user sign-in (a module of tests.rs)
@@ -171,10 +178,12 @@
     ├── cli.rs              End-to-end tests of the binary
     ├── config_example.rs   config.example.toml matches the schema
     ├── history.rs          History, diff, restore, move, edit, append, archive, check
+    ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames
     ├── relink.rs           A rename that rewrites the links to it: forms, scope, all or nothing
     ├── search.rs           Search over a fixture vault
+    ├── skills.rs           The agent skills in docs/skills match the built-in key list and need 0.7.0
     ├── store.rs            A document's lifecycle across files, git and index
     ├── users.rs            joedocs user ... on the server, through the binary
     ├── user_api.rs         The admin API's user routes: sign-in, setup, lock, devices, users, deprecation

@@ -62,7 +62,12 @@
 //! | `GET /admin/projects/{name}/history` | `admin:projects.history` |
 //! | `GET /admin/projects/{name}/diff` | `admin:projects.diff` |
 //! | `POST /admin/projects/{name}/title` | `admin:projects.title` |
+//! | `POST /admin/projects/{name}/fields` | `admin:projects.fields` |
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
+//! | `POST /admin/projects/{name}/front-matter` | `admin:projects.front_matter` |
+//! | `POST /admin/projects/{name}/front-matter/rename` | `admin:front_matter.rename` |
+//! | `GET /admin/front-matter` | `admin:front_matter.get` |
+//! | `POST /admin/front-matter` | `admin:front_matter.put` |
 //! | `GET /admin/keys` | `admin:keys.list` |
 //! | `POST /admin/keys` | `admin:keys.create` |
 //! | `GET /admin/keys/{name}` | `admin:keys.get` (a past name redirects to the current one) |
@@ -309,8 +314,20 @@ pub(crate) enum Route {
     ProjectHistory(String),
     ProjectDiff(String),
     ProjectTitle(String),
+    ProjectFields(String),
     /// `POST /admin/projects/{name}/agents-reviewed`: a signed-in user only.
     AgentsReviewed(String),
+    /// `POST /admin/projects/{name}/front-matter`: the project key file
+    /// (JD-124 D-09).
+    ProjectFrontMatter(String),
+    /// `POST /admin/projects/{name}/front-matter/rename`: renames a key
+    /// in the project's documents (JD-124 REQ-08).
+    ProjectKeyRename(String),
+    /// `GET /admin/front-matter`: the server key file and the built-in
+    /// list (JD-124 D-09).
+    FrontMatter,
+    /// `POST /admin/front-matter`: writes the server key file.
+    FrontMatterWrite,
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -414,6 +431,8 @@ impl Route {
             ("/admin/search/suggest", _) if get => Self::SearchSuggest,
             ("/admin/projects", _) if get => Self::ProjectsList,
             ("/admin/projects", _) if post => Self::ProjectsAdd,
+            ("/admin/front-matter", _) if get => Self::FrontMatter,
+            ("/admin/front-matter", _) if post => Self::FrontMatterWrite,
             (_, ["projects", name, rest @ ..]) if !name.is_empty() => {
                 Self::project(get, post, name, rest)
             }
@@ -461,7 +480,8 @@ impl Route {
     }
 
     /// A project's page and its sub-pages (JD-89):
-    /// `/admin/projects/{name}[/history|/diff|/title|/agents-reviewed]`.
+    /// `/admin/projects/{name}[/history|/diff|/title|/agents-reviewed]`,
+    /// and its key file and key rename (JD-124).
     fn project(get: bool, post: bool, name: &str, rest: &[&str]) -> Self {
         let name = percent_decode(name);
         match (rest, get, post) {
@@ -469,7 +489,10 @@ impl Route {
             (["history"], true, _) => Self::ProjectHistory(name),
             (["diff"], true, _) => Self::ProjectDiff(name),
             (["title"], _, true) => Self::ProjectTitle(name),
+            (["fields"], _, true) => Self::ProjectFields(name),
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
+            (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
+            (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
             _ => Self::Unknown,
         }
     }
@@ -528,7 +551,12 @@ impl Route {
             Self::ProjectHistory(_) => "admin:projects.history",
             Self::ProjectDiff(_) => "admin:projects.diff",
             Self::ProjectTitle(_) => "admin:projects.title",
+            Self::ProjectFields(_) => "admin:projects.fields",
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
+            Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
+            Self::ProjectKeyRename(_) => "admin:front_matter.rename",
+            Self::FrontMatter => "admin:front_matter.get",
+            Self::FrontMatterWrite => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",

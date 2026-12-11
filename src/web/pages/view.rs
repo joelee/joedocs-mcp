@@ -221,6 +221,7 @@ mod tests {
             title: name.into(),
             created_at: "t".into(),
             documents: 0,
+            owner_id: None,
         }
     }
 

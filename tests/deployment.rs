@@ -145,8 +145,9 @@ async fn the_key_can_write_its_project() {
     let t = target().unwrap();
     let client = t.client().await.unwrap();
     let tools = client.list_all_tools().await.unwrap();
-    // 21 from 0.6.2, with get_project and update_project (JD-89).
-    assert_eq!(tools.len(), 21);
+    // 21 from 0.6.2, with get_project and update_project (JD-89); 22
+    // from 0.7.0, with list_front_matter_keys (JD-124).
+    assert_eq!(tools.len(), 22);
     let projects = ok(&client, "list_projects", json!({})).await.unwrap();
     let project = projects["projects"]
         .as_array()
@@ -185,7 +186,7 @@ async fn edit_diff_and_search(
     let found = ok(
         client,
         "search_documents",
-        json!({"project": project, "query": format!("\"{title}\""), "filters": {"owner": "itest"}}),
+        json!({"project": project, "query": format!("\"{title}\""), "filters": {"x_owner": "itest"}}),
     )
     .await?;
     assert_eq!(found["items"][0]["id"], id, "{found}");
@@ -247,7 +248,7 @@ async fn a_document_lifecycle_works() {
     let changed = ok(
         &client,
         "change_document_front_matter",
-        json!({"document_id": id, "set": {"status": "done", "owner": "itest"}}),
+        json!({"document_id": id, "set": {"status": "done", "x_owner": "itest"}}),
     )
     .await
     .unwrap();

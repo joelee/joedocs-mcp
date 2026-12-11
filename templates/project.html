@@ -11,11 +11,14 @@
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
     <button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
+    <button type="button" role="menuitem" commandfor="project-fields" command="show-modal">Edit project fields</button>
+    <button type="button" role="menuitem" commandfor="project-keys" command="show-modal">Edit front matter keys</button>
+    <button type="button" role="menuitem" commandfor="project-rename-key" command="show-modal">Rename a front matter key</button>
   </div>
 </div>
 
 {% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
-{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+{% if open != Some(Dialog::Keys) && open != Some(Dialog::Rename) && open != Some(Dialog::Fields) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
 {% if let Some(notice) = notice %}{% include "agents_notice.html" %}{% endif %}
 
 <section class="cards" aria-label="Project">
@@ -25,7 +28,10 @@
       <dt>Name</dt><dd>{{ files.project.name }}</dd>
       <dt>Key</dt><dd><code>{{ files.project.key }}</code></dd>
       <dt>Created</dt><dd><time datetime="{{ files.project.created_at }}">{{ files.project.created_at }}</time></dd>
-      <dt>Revision</dt><dd>{{ files.revision }} <span class="hint">of AGENTS.md and ABOUT.md</span>{% if files.revision > 0 %} · <a href="/admin/projects/{{ files.project.name }}/history">History</a>{% endif %}</dd>
+      <dt>Revision</dt><dd>{{ files.revision }} <span class="hint">of AGENTS.md, ABOUT.md and .joedocs.toml</span>{% if files.revision > 0 %} · <a href="/admin/projects/{{ files.project.name }}/history">History</a>{% endif %}</dd>
+      <dt>Git origin</dt>{% if let Some(url) = fields.git_origin %}<dd><code>{{ url }}</code></dd>{% else %}<dd><span class="hint">not set</span></dd>{% endif %}
+      <dt>Agent profile</dt>{% if let Some(text) = fields.agent_profile %}<dd>{{ text }}</dd>{% else %}<dd><span class="hint">not set</span></dd>{% endif %}
+      <dt>Owner</dt>{% if let Some(owner) = fields.owner %}<dd>{{ owner }}</dd>{% else %}<dd><span class="hint">not set</span></dd>{% endif %}
     </dl>
   </article>
   <article class="card" aria-labelledby="documents-heading">
@@ -62,7 +68,17 @@
 </section>
 {% endfor %}
 
-<dialog id="project-title" aria-labelledby="project-title-heading"{% if open %} open{% endif %}>
+<section class="project-file" aria-labelledby="keys-file-heading">
+  <h2 id="keys-file-heading">Front matter keys <code>.joedocs.toml</code></h2>
+  {% if let Some(text) = files.keys %}
+  <article class="doc-body"><pre class="source"><code>{{ text }}</code></pre></article>
+  {% else %}
+  <p class="empty">No project key file: the built-in and server lists apply. Add keys for this project with Edit front matter keys in the Actions menu.</p>
+  {% endif %}
+  <p><a href="/admin/front-matter">Server key file and built-in list</a></p>
+</section>
+
+<dialog id="project-title" aria-labelledby="project-title-heading"{% if open == Some(Dialog::Title) %} open{% endif %}>
   <form method="post" action="/admin/projects/{{ files.project.name }}/title" class="stack">
     <h2 id="project-title-heading">Change the title</h2>
     <p class="hint">The name ({{ files.project.name }}) and key ({{ files.project.key }}) never change.</p>
@@ -72,6 +88,63 @@
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="project-title" command="close">Cancel</button>
       <button type="submit">Change title</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="project-fields" aria-labelledby="project-fields-heading"{% if open == Some(Dialog::Fields) %} open{% endif %}>
+  <form method="post" action="/admin/projects/{{ files.project.name }}/fields" class="stack">
+    <h2 id="project-fields-heading">Edit project fields</h2>
+    {% if open == Some(Dialog::Fields) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+    <p class="hint">Agents read these with <code>get_project</code>. Leave a field empty to clear it. The git origin and agent profile are kept in the project's <code>.joedocs.toml</code>, with history.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="pf-git-origin">Git origin <span class="hint">(https://host/path, ssh://host/path or git@host:path, with no password or token)</span></label>
+    <input id="pf-git-origin" name="git_origin" value="{{ fields_value.git_origin.as_deref().unwrap_or_default() }}" autocomplete="off" spellcheck="false">
+    <label for="pf-agent-profile">Agent profile <span class="hint">(one line)</span></label>
+    <input id="pf-agent-profile" name="agent_profile" value="{{ fields_value.agent_profile.as_deref().unwrap_or_default() }}" maxlength="500" autocomplete="off">
+    <label for="pf-owner">Owner</label>
+    <select id="pf-owner" name="owner">
+      <option value="">No owner</option>
+      {% for user in owners %}<option value="{{ user }}"{% if fields_value.owner.as_deref() == Some(user.as_str()) %} selected{% endif %}>{{ user }}</option>{% endfor %}
+    </select>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="project-fields" command="close">Cancel</button>
+      <button type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="project-keys" class="wide" aria-labelledby="project-keys-heading"{% if open == Some(Dialog::Keys) %} open{% endif %}>
+  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter" class="stack">
+    <h2 id="project-keys-heading">Edit front matter keys</h2>
+    {% if open == Some(Dialog::Keys) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+    <p class="hint">This project's <code>.joedocs.toml</code>: TOML, starting <code>version = 1</code>. It adds to the server and built-in lists, key by key. The server checks the file before it writes it.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <input type="hidden" name="expected_revision" value="{{ keys_revision }}">
+    <label for="pk-content">Key file</label>
+    <textarea id="pk-content" name="content" class="key-file" rows="16" spellcheck="false" autocomplete="off">{{ keys_value }}</textarea>
+    <label for="pk-summary">Summary <span class="hint">(optional)</span></label>
+    <input id="pk-summary" name="summary" autocomplete="off">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="project-keys" command="close">Cancel</button>
+      <button type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="project-rename-key" aria-labelledby="project-rename-key-heading"{% if open == Some(Dialog::Rename) %} open{% endif %}>
+  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter/rename" class="stack">
+    <h2 id="project-rename-key-heading">Rename a front matter key</h2>
+    {% if open == Some(Dialog::Rename) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+    <p class="hint">Every live document and file of this project that has the old key gets the new one, in one revision each. The new key must be allowed where the old one is used, or start with <code>x_</code>.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="rk-old">Old key</label>
+    <input id="rk-old" name="old" value="{{ rename_old }}" required autocomplete="off" spellcheck="false">
+    <label for="rk-new">New key</label>
+    <input id="rk-new" name="new" value="{{ rename_new }}" required autocomplete="off" spellcheck="false">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="project-rename-key" command="close">Cancel</button>
+      <button type="submit">Rename</button>
     </div>
   </form>
 </dialog>

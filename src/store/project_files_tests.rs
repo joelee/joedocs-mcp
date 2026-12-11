@@ -205,7 +205,7 @@ fn the_index_head_moves_so_document_writes_go_on() {
         )
         .unwrap();
     assert_eq!(updated.revision, 2);
-    assert_eq!(fx.store.check().unwrap().problems(), 0);
+    assert_eq!(super::legacy_problems(&fx.store.check().unwrap()), 0);
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn reindex_skips_project_file_commits_and_keeps_the_files() {
     let files = fx.store.project_files("joedocs", None).unwrap();
     assert_eq!(files.revision, 2);
     assert_eq!(files.agents.as_deref(), Some("Rules\n"));
-    assert_eq!(fx.store.check().unwrap().problems(), 0);
+    assert_eq!(super::legacy_problems(&fx.store.check().unwrap()), 0);
 }
 
 #[test]

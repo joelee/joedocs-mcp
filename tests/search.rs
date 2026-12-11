@@ -61,7 +61,7 @@ fn vault() -> TestResult<Vault> {
             "Rate limiting plan",
             "We retry with exponential backoff when the rate limit is hit.\n\
              Redis is not involved.\n",
-            json!({"tags": ["security", "api"], "owner": "joel", "priority": 2}),
+            json!({"tags": ["security", "api"], "x_owner": "joel", "x_priority": 2}),
         ),
         (
             "joedocs",
@@ -69,7 +69,7 @@ fn vault() -> TestResult<Vault> {
             "draft",
             "Search grammar",
             "Bare words, quoted phrases and prefix matching. Needs a review.\n",
-            json!({"tags": ["search"], "priority": 5}),
+            json!({"tags": ["search"], "x_priority": 5}),
         ),
         (
             "joedocs",
@@ -253,11 +253,11 @@ fn filters_match_front_matter_keys() {
         ["IN-1", "JD-1"]
     );
     assert_eq!(
-        filter(&vault, BOTH, &json!({"priority": {"gte": 3}})).unwrap(),
+        filter(&vault, BOTH, &json!({"x_priority": {"gte": 3}})).unwrap(),
         ["JD-2"]
     );
     assert_eq!(
-        filter(&vault, BOTH, &json!({"priority": {"lt": 10, "gt": 1}})).unwrap(),
+        filter(&vault, BOTH, &json!({"x_priority": {"lt": 10, "gt": 1}})).unwrap(),
         ["JD-2", "JD-1"]
     );
     assert_eq!(
@@ -265,7 +265,7 @@ fn filters_match_front_matter_keys() {
         ["JD-3"]
     );
     assert_eq!(
-        filter(&vault, BOTH, &json!({"owner": "JOEL"})).unwrap(),
+        filter(&vault, BOTH, &json!({"x_owner": "JOEL"})).unwrap(),
         ["JD-1"]
     );
     assert_eq!(

@@ -88,6 +88,14 @@ pub enum Error {
         /// Cause.
         source: io::Error,
     },
+    /// Reading the file the user named (`front-matter put`) failed.
+    #[error("cannot read {}: {source}", path.display())]
+    Read {
+        /// The path as given.
+        path: std::path::PathBuf,
+        /// Cause.
+        source: io::Error,
+    },
     /// A store operation failed.
     #[error(transparent)]
     Store(#[from] store::Error),
@@ -111,6 +119,19 @@ pub enum Error {
     /// server does not start.
     #[error(transparent)]
     Themes(#[from] web::themes::Problems),
+    /// The backup before converting single-file documents to multi-file
+    /// (JD-124 D-05) could not be written, so nothing was converted.
+    #[error(
+        "cannot back the store up before converting single-file documents to multi-file, \
+         so nothing was converted: {}: {source}",
+        path.display()
+    )]
+    ConvertBackup {
+        /// The backup file.
+        path: std::path::PathBuf,
+        /// Cause.
+        source: backup::Error,
+    },
     /// The MCP server could not start or failed while running.
     #[error("cannot serve on {addr}: {source}")]
     Serve {
@@ -134,8 +155,10 @@ impl Error {
             Self::Archived(_) => EXIT_DATA,
             Self::Output(_)
             | Self::Write { .. }
+            | Self::Read { .. }
             | Self::Systemd(systemd::Error::Output(_))
-            | Self::Backup(backup::Error::Io { .. }) => EXIT_IO,
+            | Self::Backup(backup::Error::Io { .. })
+            | Self::ConvertBackup { .. } => EXIT_IO,
             Self::Store(_) | Self::Backup(_) => EXIT_SOFTWARE,
             Self::Serve { .. } | Self::Systemd(_) => EXIT_UNAVAILABLE,
             Self::Problems(_) => EXIT_PROBLEMS,
@@ -259,6 +282,12 @@ pub fn execute(
         Command::Project { command } => {
             admin::project(&mut open_store(loaded, ctx)?, command, out)?;
         }
+        Command::FrontMatter {
+            command: cli::FrontMatterCommand::Default,
+        } => admin::front_matter_default(out)?,
+        Command::FrontMatter { command } => {
+            admin::front_matter(&mut open_store(loaded, ctx)?, command, out)?;
+        }
         Command::Key { command } => {
             admin::key(&mut open_store(loaded, ctx)?, command, ctx.random, out)?;
         }
@@ -354,6 +383,7 @@ fn serve(loaded: &Loaded, ctx: &Context<'_>, out: &mut dyn Write) -> Result<(), 
     tracing::info!("starting JoeDocs {}", env!("CARGO_PKG_VERSION"));
     let mut store = open_store(loaded, ctx)?;
     catch_up(&mut store)?;
+    upgrade_to_multi_file(&mut store)?;
     store.retire_index_files();
     mcp::run(
         store,
@@ -400,7 +430,11 @@ fn remote(
         });
     }
     let local_only = match &cli.command {
-        Command::Config { .. } => return None,
+        // The binary's own list: no server needed.
+        Command::Config { .. }
+        | Command::FrontMatter {
+            command: cli::FrontMatterCommand::Default,
+        } => return None,
         Command::Init => Some("init"),
         Command::Serve => Some("serve"),
         Command::Systemd { .. } => Some("systemd"),
@@ -410,6 +444,9 @@ fn remote(
         } => Some("user remove"),
         Command::Agents => Some("agents"),
         Command::Backup { restore: true, .. } => Some("backup --restore"),
+        Command::Document {
+            command: DocumentCommand::Convert { all: true, .. },
+        } => Some("document convert --all"),
         _ => None,
     };
     if let Some(name) = local_only {
@@ -671,10 +708,13 @@ fn remote_document(
 ) -> Result<(), Error> {
     use reqwest::Method;
     match command {
-        DocumentCommand::Convert { document_id } => remote_text(
+        DocumentCommand::Convert { document_id, .. } => remote_text(
             remote,
             &Method::POST,
-            &format!("documents/{document_id}/convert"),
+            &format!(
+                "documents/{}/convert",
+                document_id.as_deref().unwrap_or_default()
+            ),
             None,
             out,
         ),
@@ -796,6 +836,29 @@ fn remote_key(
     }
 }
 
+/// The admin API body of a project fields change: a field set to its
+/// value, a cleared field to `null`, a kept field left out.
+fn project_fields_body(change: &store::ProjectFieldsChange<'_>) -> serde_json::Value {
+    use store::FieldChange;
+    let mut body = serde_json::Map::new();
+    for (key, field) in [
+        ("git_origin", change.git_origin),
+        ("agent_profile", change.agent_profile),
+        ("owner", change.owner),
+    ] {
+        match field {
+            FieldChange::Keep => {}
+            FieldChange::Set(value) => {
+                body.insert(key.to_owned(), value.into());
+            }
+            FieldChange::Clear => {
+                body.insert(key.to_owned(), serde_json::Value::Null);
+            }
+        }
+    }
+    body.into()
+}
+
 /// The admin commands that run remotely and print what they print locally.
 fn remote_admin(
     remote: &client::Remote<'_>,
@@ -813,6 +876,16 @@ fn remote_admin(
         } => {
             let body = json!({"name": name, "key": key, "title": title});
             remote_text(remote, &Method::POST, "projects", Some(&body), out)
+        }
+        Command::Project {
+            command: command @ ProjectCommand::Set { name, .. },
+        } => {
+            let path = format!("projects/{}/fields", percent_encode(name));
+            let body = project_fields_body(&command.fields_change());
+            remote_text(remote, &Method::POST, &path, Some(&body), out).map_err(|e| match e {
+                Error::Client(error) => newer_route(error, remote.server(), "project set").into(),
+                other => other,
+            })
         }
         Command::Key { command } => remote_key(remote, command, out),
         Command::Archive {
@@ -837,6 +910,7 @@ fn remote_admin(
             out,
         ),
         Command::Document { command } => remote_document(remote, command, out),
+        Command::FrontMatter { command } => remote_front_matter(remote, command, out),
         Command::Check => remote_text(remote, &Method::GET, "check", None, out),
         Command::Reindex => remote_text(remote, &Method::POST, "reindex", None, out),
         command @ Command::Get { .. } => match GetRequest::of(command) {
@@ -858,6 +932,73 @@ fn remote_admin(
         // Handled by `run_remote`, or refused by `remote` before it.
         _ => Ok(()),
     }
+}
+
+/// `joedocs front-matter` through the admin API (`default` runs here).
+fn remote_front_matter(
+    remote: &client::Remote<'_>,
+    command: &cli::FrontMatterCommand,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    use cli::FrontMatterCommand as C;
+    use reqwest::Method;
+    let file_path = |project: Option<&str>| match project {
+        Some(name) => format!("projects/{}/front-matter", percent_encode(name)),
+        None => "front-matter".to_owned(),
+    };
+    let result = match command {
+        C::Show {
+            doc_type,
+            project,
+            file,
+        } => {
+            let path = with_query(
+                "front-matter/keys",
+                &[
+                    ("type", Some(doc_type)),
+                    ("project", project.as_deref()),
+                    ("file", file.as_deref()),
+                ],
+            );
+            remote_text(remote, &Method::GET, &path, None, out)
+        }
+        C::Get { project } => remote_text(
+            remote,
+            &Method::GET,
+            &file_path(project.as_deref()),
+            None,
+            out,
+        ),
+        C::Put {
+            file,
+            project,
+            expected_revision,
+            summary,
+        } => {
+            let body = serde_json::json!({
+                "content": admin::read_input(file)?,
+                "expected_revision": expected_revision,
+                "summary": summary,
+            });
+            remote_text(
+                remote,
+                &Method::PUT,
+                &file_path(project.as_deref()),
+                Some(&body),
+                out,
+            )
+        }
+        C::Rename { old, new, project } => {
+            let body = serde_json::json!({"old": old, "new": new});
+            let path = format!("{}/rename", file_path(Some(project)));
+            remote_text(remote, &Method::POST, &path, Some(&body), out)
+        }
+        C::Default => admin::front_matter_default(out),
+    };
+    result.map_err(|e| match e {
+        Error::Client(error) => newer_route(error, remote.server(), command.name()).into(),
+        other => other,
+    })
 }
 
 /// `path?name=value&...` with each value percent-encoded; `None` values are
@@ -1191,7 +1332,7 @@ pub fn restore(
     )?;
     let manifest = extracted.commit();
     admin::report_restore(&manifest, &paths, &configured, out)?;
-    admin::check(&store, &config::warning_lines(loaded.config()), &[], out)
+    admin::check_restored(&store, &config::warning_lines(loaded.config()), out)
 }
 
 /// What stops the themes loading, one line each; none when they load.
@@ -1224,6 +1365,36 @@ pub fn catch_up(store: &mut Store) -> Result<(), Error> {
     for (id, path) in &report.drifted {
         tracing::warn!(%id, %path, "the vault file differs from the history; writes to it are refused");
     }
+    Ok(())
+}
+
+/// The upgrade to 0.7.0 (JD-124 D-05): when a live single-file document
+/// can be converted, backs the store up, then converts them all. A backup
+/// that cannot be written stops `serve`, with nothing converted. When none
+/// can be, it logs a warning for each one left, and writes nothing.
+///
+/// # Errors
+///
+/// Returns [`Error::ConvertBackup`] when the backup cannot be written, and
+/// store errors.
+pub fn upgrade_to_multi_file(store: &mut Store) -> Result<(), Error> {
+    let (backup, converted) = match admin::convert_all_after_backup(store)? {
+        admin::ConvertAll::Nothing => return Ok(()),
+        admin::ConvertAll::Blocked(skipped) => {
+            // Nothing converts, so nothing logged these (JD-124
+            // AMD02-REQ-03); `joedocs check` lists them too.
+            for entry in &skipped {
+                tracing::warn!(left = %entry, "not converted to multi-file");
+            }
+            return Ok(());
+        }
+        admin::ConvertAll::Converted { backup, converted } => (backup, converted),
+    };
+    tracing::info!(
+        backup = %backup.display(),
+        documents = converted.documents.len(),
+        "backed up the store, then converted its single-file documents to multi-file"
+    );
     Ok(())
 }
 

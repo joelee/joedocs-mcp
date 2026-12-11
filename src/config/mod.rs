@@ -54,6 +54,32 @@ pub struct LogConfig {
     pub level: LogLevel,
 }
 
+/// What the server does with a front matter key the key list does not allow
+/// (JD-124): `documents.front_matter_keys`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FrontMatterKeys {
+    /// Refuse the write.
+    #[default]
+    Reject,
+    /// Accept the write and return the problems as warnings.
+    Warn,
+    /// Check nothing.
+    Off,
+}
+
+impl FrontMatterKeys {
+    /// The name in the configuration: `reject`, `warn` or `off`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Reject => "reject",
+            Self::Warn => "warn",
+            Self::Off => "off",
+        }
+    }
+}
+
 /// Log verbosity.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -222,6 +248,9 @@ pub struct DocumentsConfig {
     /// closed. An empty list, or a name not in `statuses`, is a warning,
     /// not an error (see [`DocumentsConfig::closed_statuses`]).
     pub closed_statuses: Vec<String>,
+    /// What to do with a front matter key the key list does not allow:
+    /// refuse the write, warn, or check nothing.
+    pub front_matter_keys: FrontMatterKeys,
 }
 
 /// `config.warnings()` as `key: message` lines, for reports.
@@ -273,6 +302,7 @@ impl Default for DocumentsConfig {
             index_file_set: false,
             max_files: 500,
             closed_statuses: owned(&DEFAULT_CLOSED_STATUSES),
+            front_matter_keys: FrontMatterKeys::Reject,
         }
     }
 }

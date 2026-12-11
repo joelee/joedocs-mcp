@@ -12,7 +12,8 @@ description: >-
 argument-hint: "[a research request | resume JD-n | what research is waiting for me? | your answer at a checkpoint]"
 allowed-tools: >-
   Skill, WebSearch, Bash(date -u:*), Bash(hostname),
-  mcp__joedocs__list_projects, mcp__joedocs__get_project, mcp__joedocs__list_documents,
+  mcp__joedocs__list_projects, mcp__joedocs__get_project,
+  mcp__joedocs__list_front_matter_keys, mcp__joedocs__list_documents,
   mcp__joedocs__search_documents, mcp__joedocs__get_document,
   mcp__joedocs__list_document_files, mcp__joedocs__get_document_history,
   mcp__joedocs__diff_document, mcp__joedocs__new_document,
@@ -136,6 +137,24 @@ about the project. They are not documents.
   change to `AGENTS.md` is shown to the project's users until one of them
   marks it reviewed.
 
+## Front matter keys
+
+This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+every write sets against a key list: the built-in list, extended or limited
+by the server's and the project's key files.
+
+- The keys this skill names are on the built-in list. Before writing a key
+  it does not name, read `list_front_matter_keys` (with `project`, `type`,
+  and `file` for a file other than the main file): it gives each key's
+  meaning, kind of value and allowed values.
+- Keys starting with `x_` are your own and are never checked. Use one only
+  when no listed key fits.
+- A write with a key or a value the list does not allow is refused, and
+  nothing is written: `invalid_argument`, with `field: "front_matter"` and
+  the `key`. When the key is an old name, `use` names the official key:
+  write it under that name. Otherwise read `list_front_matter_keys`, and
+  use a listed key that fits, an `x_` key, or none.
+
 ## Invocation
 
 | The user says | You |
@@ -193,13 +212,13 @@ the research runs, `done` at CP7, `parked` or `rejected` on the user's word.
    request's key terms, in that project; mention any that may already answer
    it, and ask whether to continue one or start anew.
 3. **Create the document.** `new_document` with `type: "research"`,
-   `status: "draft"`, `multifile: true`, the title, the main file's body (the
-   template below, with the request word for word), the front matter above
+   `status: "draft"`, the title, the main file's body (the template below,
+   with the request word for word), the front matter above
    (`research_phase: intake`, `next_checkpoint: CP1`, your lease and
-   `coordinator_model`), and
-   `summary: "Start research: <topic>"`. Then one `write_document_files`
-   creating `coordinator/state`, `coordinator/tasks` and `coordinator/log`
-   from the templates, `summary: "Add the coordinator files"`.
+   `coordinator_model`), and `summary: "Start research: <topic>"`. Then one
+   `write_document_files` creating `coordinator/state`, `coordinator/tasks`
+   and `coordinator/log` from the templates,
+   `summary: "Add the coordinator files"`.
 4. **The brief** (CP1 below).
 
 ## The lease

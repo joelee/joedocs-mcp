@@ -13,7 +13,9 @@ use std::fs;
 use indexmap::IndexMap;
 
 use super::admin_files::{TARGET_DOCUMENT, TARGET_FILE, TARGET_REVISION};
+use super::convert_all::{CONVERTED_PATH_TRAILER, CONVERTED_TRAILER};
 use super::documents::{Action, FILE_FROM_TRAILER, FILE_TRAILER, sha256};
+use super::key_rename::KEY_RENAMED_TRAILER;
 use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, relink_summary};
 use super::{Error, Store, index_file, lock};
 use crate::clock::format_timestamp;
@@ -34,7 +36,7 @@ const TRAILER_PREFIX: &str = "JoeDocs-";
 
 /// The `JoeDocs-` trailers this version reads. No release has written
 /// another, so any other one comes from a newer release (JD-84 REQ-02).
-const KNOWN_TRAILERS: [&str; 11] = [
+const KNOWN_TRAILERS: [&str; 14] = [
     DOCUMENT,
     REVISION,
     ACTION,
@@ -46,6 +48,9 @@ const KNOWN_TRAILERS: [&str; 11] = [
     TARGET_REVISION,
     RELINKED_TRAILER,
     RELINKED_FILE_TRAILER,
+    KEY_RENAMED_TRAILER,
+    CONVERTED_TRAILER,
+    CONVERTED_PATH_TRAILER,
 ];
 
 /// Why `commit` was written by a newer release, if it was: a `JoeDocs-`
@@ -193,6 +198,12 @@ impl Store {
             }
             if commit.trailer(DOCUMENT).is_some() {
                 replay(&mut replays, &commit, &mut created)?;
+            } else if commit.trailer(KEY_RENAMED_TRAILER).is_some() {
+                replay_key_renamed(&mut replays, &commit)?;
+            } else if commit.trailer(CONVERTED_TRAILER).is_some()
+                || commit.trailer(CONVERTED_PATH_TRAILER).is_some()
+            {
+                replay_converted(&mut replays, &commit)?;
             } else {
                 report.skipped_commits += 1;
             }
@@ -329,6 +340,109 @@ fn replay(
         summary: commit.subject.clone(),
         created_at: at,
     });
+    Ok(())
+}
+
+/// Replays the conversion of every single-file document (JD-124 D-06):
+/// each [`CONVERTED_TRAILER`] and the [`CONVERTED_PATH_TRAILER`] after it
+/// name a live single-file document, its `convert` revision and its new
+/// main file. The commit deletes each old file and adds each new one, and
+/// changes nothing else.
+fn replay_converted(replays: &mut IndexMap<String, Replay>, commit: &Logged) -> Result<(), Error> {
+    let fail = |message: String| bad(&commit.id, message);
+    let mut named: Vec<(String, u64, Option<String>)> = Vec::new();
+    for (key, value) in &commit.trailers {
+        if key == CONVERTED_TRAILER {
+            let parsed = value.split_once(' ').and_then(|(id, revision)| {
+                let id: DocumentId = id.parse().ok()?;
+                Some((id.to_string(), revision.parse().ok()?))
+            });
+            let (id, revision) = parsed.ok_or_else(|| {
+                fail(format!(
+                    "{CONVERTED_TRAILER} {value} is not a document ID and a revision"
+                ))
+            })?;
+            named.push((id, revision, None));
+        } else if key == CONVERTED_PATH_TRAILER {
+            match named.last_mut() {
+                Some((_, _, path @ None)) => *path = Some(value.clone()),
+                _ => {
+                    return Err(fail(format!(
+                        "{CONVERTED_PATH_TRAILER} without a {CONVERTED_TRAILER} before it"
+                    )));
+                }
+            }
+        }
+    }
+    let at = format_timestamp(commit.at);
+    let client = commit.trailer(CLIENT).unwrap_or("unknown").to_owned();
+    let changed = |kind: Change, path: &str| {
+        commit
+            .changes
+            .iter()
+            .any(|(change, p)| *change == kind && p == path)
+    };
+    let mut claimed = HashSet::new();
+    for (id, revision, path) in named {
+        let path = path.ok_or_else(|| fail(format!("no {CONVERTED_PATH_TRAILER} for {id}")))?;
+        check_next(replays, commit, &id, revision)?;
+        let doc = replays.entry(id.clone()).or_default();
+        let old = doc
+            .revisions
+            .last()
+            .filter(|_| doc.archived.is_none() && !doc.multifile)
+            .map(|r| r.path.clone())
+            .ok_or_else(|| fail(format!("{id} is not a live single-file document")))?;
+        if !is_main_path(&path) || !changed(Change::Added, &path) {
+            return Err(fail(format!(
+                "the commit does not add {path}, a folder's main file, for {id}"
+            )));
+        }
+        if !changed(Change::Deleted, &old) {
+            return Err(fail(format!("the commit does not remove {old} for {id}")));
+        }
+        claimed.insert(old);
+        claimed.insert(path.clone());
+        doc.multifile = true;
+        doc.changes
+            .extend(super::files::backfill_main(&doc.revisions));
+        let stem = path
+            .rsplit_once('/')
+            .map_or(path.as_str(), |(_, name)| name)
+            .strip_suffix(".md")
+            .unwrap_or_default()
+            .to_owned();
+        doc.changes.push(RevisionFileRow {
+            document_id: id.clone(),
+            revision,
+            path: stem,
+            main: true,
+            change: FileChange::Added,
+            from_path: None,
+        });
+        doc.main_revision = revision;
+        doc.content = Some((commit.id.clone(), path.clone()));
+        doc.revisions.push(RevisionRow {
+            document_id: id,
+            revision,
+            commit_id: commit.id.clone(),
+            path,
+            action: Action::Convert.name().to_owned(),
+            author: commit.author.clone(),
+            client: client.clone(),
+            summary: commit.subject.clone(),
+            created_at: at.clone(),
+        });
+    }
+    if let Some((_, path)) = commit
+        .changes
+        .iter()
+        .find(|(_, path)| !claimed.contains(path))
+    {
+        return Err(fail(format!(
+            "the commit changes {path}, which no {CONVERTED_TRAILER} document has"
+        )));
+    }
     Ok(())
 }
 
@@ -506,6 +620,103 @@ fn replay_relinked(
     renamed: &str,
     relinked: &[RelinkedTrailer],
 ) -> Result<HashSet<String>, Error> {
+    let mut claimed = HashSet::new();
+    for (id, revision, files) in relinked {
+        if id == renamed {
+            return Err(bad(
+                &commit.id,
+                format!("{RELINKED_TRAILER} names {id}, the renamed document"),
+            ));
+        }
+        let touched = Touched {
+            id,
+            revision: *revision,
+            files: TouchedFiles::Named(files),
+            action: Action::Relink,
+            summary: relink_summary(renamed),
+        };
+        claimed.extend(replay_touched(replays, commit, &touched)?);
+    }
+    Ok(claimed)
+}
+
+/// Replays a key rename (JD-124 D-06): the `front_matter` revision of
+/// each document a `JoeDocs-Key-Renamed` trailer names, with the files the
+/// commit changed under its folder. Every changed path must belong to one
+/// of them.
+fn replay_key_renamed(
+    replays: &mut IndexMap<String, Replay>,
+    commit: &Logged,
+) -> Result<(), Error> {
+    let mut claimed = HashSet::new();
+    for (key, value) in &commit.trailers {
+        if key != KEY_RENAMED_TRAILER {
+            continue;
+        }
+        let parsed = value.split_once(' ').and_then(|(id, revision)| {
+            let id: DocumentId = id.parse().ok()?;
+            Some((id.to_string(), revision.parse().ok()?))
+        });
+        let (id, revision) = parsed.ok_or_else(|| {
+            bad(
+                &commit.id,
+                format!("{KEY_RENAMED_TRAILER} {value} is not a document ID and a revision"),
+            )
+        })?;
+        let touched = Touched {
+            id: &id,
+            revision,
+            files: TouchedFiles::FromChanges,
+            action: Action::FrontMatter,
+            summary: commit.subject.clone(),
+        };
+        claimed.extend(replay_touched(replays, commit, &touched)?);
+    }
+    if let Some((_, path)) = commit
+        .changes
+        .iter()
+        .find(|(_, path)| !claimed.contains(path))
+    {
+        return Err(bad(
+            &commit.id,
+            format!("the commit changes {path}, which no {KEY_RENAMED_TRAILER} document has"),
+        ));
+    }
+    Ok(())
+}
+
+/// How a many-document commit names one document's changed files.
+enum TouchedFiles<'a> {
+    /// By trailers (`JoeDocs-Relinked-File`), as paths in its folder.
+    Named(&'a [String]),
+    /// As the commit's modified paths under its folder.
+    FromChanges,
+}
+
+/// One document a many-document commit changed: a relink or a key rename.
+struct Touched<'a> {
+    id: &'a str,
+    revision: u64,
+    files: TouchedFiles<'a>,
+    action: Action,
+    summary: String,
+}
+
+/// Replays one document's revision in a many-document commit: each
+/// changed path must be one of its live files, and was modified. Returns
+/// the vault paths it claims.
+fn replay_touched(
+    replays: &mut IndexMap<String, Replay>,
+    commit: &Logged,
+    touched: &Touched<'_>,
+) -> Result<HashSet<String>, Error> {
+    let Touched {
+        id,
+        revision,
+        ref files,
+        action,
+        ref summary,
+    } = *touched;
     let fail = |message: String| bad(&commit.id, message);
     let at = format_timestamp(commit.at);
     let client = commit.trailer(CLIENT).unwrap_or("unknown").to_owned();
@@ -515,88 +726,132 @@ fn replay_relinked(
             .iter()
             .any(|(change, p)| *change == Change::Modified && p == path)
     };
+    let none_changed = || fail(format!("the commit changes no file of {id}"));
+    check_next(replays, commit, id, revision)?;
+    let doc = replays.entry(id.to_owned()).or_default();
+    let path = doc
+        .revisions
+        .last()
+        .filter(|_| doc.archived.is_none())
+        .map(|r| r.path.clone())
+        .ok_or_else(|| fail(format!("{id} is not a live document")))?;
     let mut claimed = HashSet::new();
-    for (id, revision, files) in relinked {
-        let revision = *revision;
-        if id == renamed {
-            return Err(fail(format!(
-                "{RELINKED_TRAILER} names {id}, the renamed document"
-            )));
-        }
-        check_next(replays, commit, id, revision)?;
-        let doc = replays.entry(id.clone()).or_default();
-        let path = doc
-            .revisions
-            .last()
-            .filter(|_| doc.archived.is_none())
-            .map(|r| r.path.clone())
-            .ok_or_else(|| fail(format!("{id} is not a live document")))?;
-        if doc.multifile {
-            if files.is_empty() {
-                return Err(fail(format!(
-                    "{id} is a multi-file document, but the commit names none of its files"
-                )));
-            }
-            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-            let folder_name = folder.rsplit_once('/').map_or(folder, |(_, name)| name);
-            for file in files {
-                let rel = file.strip_suffix(".md").ok_or_else(|| {
-                    fail(format!(
-                        "{RELINKED_FILE_TRAILER} {file} does not end in .md"
-                    ))
-                })?;
-                let vault = format!("{folder}/{file}");
-                if !modified(&vault) {
-                    return Err(fail(format!("the commit does not change {vault} for {id}")));
-                }
-                let main = rel == folder_name;
-                if main {
-                    doc.main_revision = revision;
-                    doc.content = Some((commit.id.clone(), vault.clone()));
-                } else {
-                    let replayed = doc
-                        .files
-                        .get_mut(&rel.to_lowercase())
-                        .ok_or_else(|| fail(format!("{id} has no file {rel}")))?;
-                    replayed.revision = revision;
-                    at.clone_into(&mut replayed.updated_at);
-                    commit.author.clone_into(&mut replayed.updated_by);
-                    client.clone_into(&mut replayed.client);
-                    replayed.content = (commit.id.clone(), vault.clone());
-                }
-                doc.changes.push(RevisionFileRow {
-                    document_id: id.clone(),
-                    revision,
-                    path: rel.to_owned(),
-                    main,
-                    change: FileChange::Modified,
-                    from_path: None,
-                });
-                claimed.insert(vault);
-            }
-        } else {
-            if !files.is_empty() {
+    if doc.multifile {
+        claimed = replay_folder(doc, commit, touched, &path)?;
+    } else {
+        match files {
+            TouchedFiles::Named(names) if !names.is_empty() => {
                 return Err(fail(format!(
                     "{id} is a single-file document, but the commit names files of it"
                 )));
             }
-            if !modified(&path) {
+            TouchedFiles::Named(_) if !modified(&path) => {
                 return Err(fail(format!("the commit does not change {path} for {id}")));
             }
-            doc.content = Some((commit.id.clone(), path.clone()));
-            claimed.insert(path.clone());
+            TouchedFiles::FromChanges if !modified(&path) => return Err(none_changed()),
+            _ => {}
         }
-        doc.revisions.push(RevisionRow {
-            document_id: id.clone(),
+        doc.content = Some((commit.id.clone(), path.clone()));
+        claimed.insert(path.clone());
+    }
+    doc.revisions.push(RevisionRow {
+        document_id: id.to_owned(),
+        revision,
+        commit_id: commit.id.clone(),
+        path,
+        action: action.name().to_owned(),
+        author: commit.author.clone(),
+        client,
+        summary: summary.clone(),
+        created_at: at,
+    });
+    Ok(claimed)
+}
+
+/// [`replay_touched`] for a multi-file document at `path` (its main
+/// file): the files it changed. Returns their vault paths.
+fn replay_folder(
+    doc: &mut Replay,
+    commit: &Logged,
+    touched: &Touched<'_>,
+    path: &str,
+) -> Result<HashSet<String>, Error> {
+    let Touched {
+        id,
+        revision,
+        ref files,
+        ..
+    } = *touched;
+    let fail = |message: String| bad(&commit.id, message);
+    let at = format_timestamp(commit.at);
+    let client = commit.trailer(CLIENT).unwrap_or("unknown").to_owned();
+    let modified = |path: &str| {
+        commit
+            .changes
+            .iter()
+            .any(|(change, p)| *change == Change::Modified && p == path)
+    };
+    let none_changed = || fail(format!("the commit changes no file of {id}"));
+    let mut claimed = HashSet::new();
+    let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let folder_name = folder.rsplit_once('/').map_or(folder, |(_, name)| name);
+    let names: Vec<String> = match files {
+        TouchedFiles::Named(names) => {
+            if names.is_empty() {
+                return Err(fail(format!(
+                    "{id} is a multi-file document, but the commit names none of its files"
+                )));
+            }
+            names.to_vec()
+        }
+        TouchedFiles::FromChanges => {
+            let prefix = format!("{folder}/");
+            let names: Vec<String> = commit
+                .changes
+                .iter()
+                .filter(|(change, _)| *change == Change::Modified)
+                .filter_map(|(_, p)| p.strip_prefix(&prefix).map(str::to_owned))
+                .collect();
+            if names.is_empty() {
+                return Err(none_changed());
+            }
+            names
+        }
+    };
+    for file in &names {
+        let rel = file.strip_suffix(".md").ok_or_else(|| {
+            fail(format!(
+                "{RELINKED_FILE_TRAILER} {file} does not end in .md"
+            ))
+        })?;
+        let vault = format!("{folder}/{file}");
+        if !modified(&vault) {
+            return Err(fail(format!("the commit does not change {vault} for {id}")));
+        }
+        let main = rel == folder_name;
+        if main {
+            doc.main_revision = revision;
+            doc.content = Some((commit.id.clone(), vault.clone()));
+        } else {
+            let replayed = doc
+                .files
+                .get_mut(&rel.to_lowercase())
+                .ok_or_else(|| fail(format!("{id} has no file {rel}")))?;
+            replayed.revision = revision;
+            at.clone_into(&mut replayed.updated_at);
+            commit.author.clone_into(&mut replayed.updated_by);
+            client.clone_into(&mut replayed.client);
+            replayed.content = (commit.id.clone(), vault.clone());
+        }
+        doc.changes.push(RevisionFileRow {
+            document_id: id.to_owned(),
             revision,
-            commit_id: commit.id.clone(),
-            path,
-            action: Action::Relink.name().to_owned(),
-            author: commit.author.clone(),
-            client: client.clone(),
-            summary: relink_summary(renamed),
-            created_at: at.clone(),
+            path: rel.to_owned(),
+            main,
+            change: FileChange::Modified,
+            from_path: None,
         });
+        claimed.insert(vault);
     }
     Ok(claimed)
 }

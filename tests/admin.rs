@@ -456,7 +456,7 @@ fn archived_documents_are_listed_and_restored_and_check_reports_drift() {
         .args(["archive", "restore", "jd-1"])
         .assert()
         .success()
-        .stdout("Restored JD-1 at revision 3: joedocs/home/Old plan.md\n");
+        .stdout("Restored JD-1 at revision 4: joedocs/home/Old plan/Old plan.md\n");
     cmd(root.path())
         .args(["archive", "restore", "JD-1"])
         .assert()
@@ -470,11 +470,11 @@ fn archived_documents_are_listed_and_restored_and_check_reports_drift() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&log.stdout),
-        "admin|Unarchive JD-1\n"
+        "admin|Convert JD-1: single file → folder\n"
     );
 
     std::fs::write(
-        vault(root.path()).join("joedocs/home/Old plan.md"),
+        vault(root.path()).join("joedocs/home/Old plan/Old plan.md"),
         "edited",
     )
     .unwrap();
@@ -485,7 +485,7 @@ fn archived_documents_are_listed_and_restored_and_check_reports_drift() {
         .code(1)
         .stdout(predicate::str::contains(
             "Vault files that are missing or differ from the history (writes to them are refused):\n  \
-             JD-1  joedocs/home/Old plan.md\n",
+             JD-1  joedocs/home/Old plan/Old plan.md\n",
         ))
         .stdout(predicate::str::contains("restore --source=HEAD -- '<path>'"))
         .stdout(predicate::str::contains(
@@ -674,7 +674,7 @@ fn archive_list_filters_by_type() {
 }
 
 /// `browse_store`, plus project `q` (key `Q`) with Q-1, a `plans` document
-/// about a zebra (front matter `kind: bug`, and an escape sequence in its
+/// about a zebra (front matter `x_kind: bug`, and an escape sequence in its
 /// body), and a zebra page `pages/zoo` in P-2.
 fn search_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     use joedocs::store::{Actor, NewDocument, NewFile};
@@ -692,7 +692,7 @@ fn search_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             title: "Zebra plan".into(),
             doc_type: Some("plans".into()),
             content: "a zebra \u{1b}[31m crossing\n".into(),
-            front_matter: [("kind".to_owned(), "bug".into())].into_iter().collect(),
+            front_matter: [("x_kind".to_owned(), "bug".into())].into_iter().collect(),
             ..NewDocument::default()
         },
     )?;
@@ -747,7 +747,7 @@ fn search_finds_documents_in_every_project() {
         .stdout(predicate::str::contains("Q-1"))
         .stdout(predicate::str::contains("pages/zoo").not());
     cmd(root.path())
-        .args(["search", "-F", "kind=bug"])
+        .args(["search", "-F", "x_kind=bug"])
         .assert()
         .success()
         .stdout(predicate::str::contains("Q-1"))
@@ -756,7 +756,7 @@ fn search_finds_documents_in_every_project() {
         .args([
             "search",
             "--filters",
-            r#"{"kind": {"in": ["bug", "chore"]}}"#,
+            r#"{"x_kind": {"in": ["bug", "chore"]}}"#,
             "-j",
         ])
         .assert()
@@ -1198,7 +1198,7 @@ fn check_reports_project_files_that_differ_from_the_history() {
         .assert()
         .code(1)
         .stdout(predicate::str::contains(
-            "Project files (AGENTS.md, ABOUT.md) that are missing, differ from the history or were not written through JoeDocs",
+            "Project files (AGENTS.md, ABOUT.md, .joedocs.toml) that are missing, differ from the history or were not written through JoeDocs",
         ))
         .stdout(predicate::str::contains(
             "  joedocs/ABOUT.md: not written through JoeDocs (not in the history)\n  joedocs/AGENTS.md: differs from the history\n",
@@ -2216,13 +2216,19 @@ fn restore_round_trips_a_backup_into_empty_directories() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Restored 1 document"))
+        .stdout(predicate::str::contains(
+            "The backup has 1 single-file document from before 0.7.0: `serve` backs the store up, \
+             then converts them to multi-file, when it starts.\n",
+        ))
         .stdout(predicate::str::contains("No problems found."))
         .stdout(predicate::str::contains("state_dir ="));
 
+    // Its single-file document is named until the upgrade converts it.
     cmd_at(root.path(), &home, &state)
         .arg("check")
         .assert()
-        .success();
+        .code(1)
+        .stdout(predicate::str::contains("  JD-1 joedocs/home/Plan.md\n"));
     {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -2265,6 +2271,16 @@ fn restore_round_trips_a_backup_into_empty_directories() {
         .unwrap()
         .expect("the key still authenticates");
     assert_eq!(key.name, "laptop");
+    drop(restored);
+    // The upgrade converts its single-file document, then check is clean.
+    cmd_at(root.path(), &home, &state)
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success();
+    cmd_at(root.path(), &home, &state)
+        .arg("check")
+        .assert()
+        .success();
 }
 
 #[test]
@@ -2663,4 +2679,387 @@ fn restore_refuses_an_archive_whose_gzip_checksum_or_length_is_wrong() {
             "damaged{index} left files behind"
         );
     }
+}
+
+/// JD-124 REQ-07: `check` reports front matter that breaks the key list
+/// and a hand-edited server key file, each counted as a problem.
+#[test]
+fn check_reports_key_problems_and_key_files() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    store
+        .create(
+            &joedocs::store::Actor::new("laptop", "test"),
+            joedocs::store::NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                title: "Plan".into(),
+                content: "Body\n".into(),
+                ..joedocs::store::NewDocument::default()
+            },
+        )
+        .unwrap();
+    drop(store);
+    let plan = vault(root.path()).join("joedocs/plans/Plan.md");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(
+        &plan,
+        text.replacen("type: plans\n", "type: plans\ncolour: red\n", 1),
+    )
+    .unwrap();
+    std::fs::write(vault(root.path()).join(".joedocs.toml"), "version = 1\n").unwrap();
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Front matter that breaks the key list (rename a key with `joedocs front-matter rename`, or add it to a key file):\n  JD-1: \"colour\" is not a front matter key for a plans document",
+        ))
+        .stdout(predicate::str::contains(
+            "Key files that are missing, differ from the history, were not written through JoeDocs or are left out of the key list:\n  .joedocs.toml: not written through JoeDocs (not in the history)\n",
+        ))
+        .stdout(predicate::str::contains("joedocs front-matter put"));
+}
+
+/// JD-124 REQ-10: `project set` sets and clears a project's fields; a
+/// field and its `--clear-` flag together are refused.
+#[test]
+fn project_set_sets_and_clears_project_fields() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    cmd(root.path())
+        .args([
+            "project",
+            "set",
+            "joedocs",
+            "--git-origin",
+            "git@github.com:joelee/joedocs-mcp.git",
+            "--agent-profile",
+            "Rust, test first",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            "Changed git_origin, agent_profile of project joedocs (project revision 1):\n  git_origin     git@github.com:joelee/joedocs-mcp.git\n  agent_profile  Rust, test first\n  owner          (unset)\n",
+        );
+    cmd(root.path())
+        .args(["project", "set", "joedocs", "--clear-agent-profile"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "Changed agent_profile of project joedocs (project revision 2):\n",
+        ));
+    cmd(root.path())
+        .args([
+            "project",
+            "set",
+            "joedocs",
+            "--owner",
+            "alice",
+            "--clear-owner",
+        ])
+        .assert()
+        .code(2);
+    cmd(root.path())
+        .args(["project", "set", "joedocs", "--owner", "nobody"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nobody"));
+    cmd(root.path())
+        .args(["project", "set", "joedocs", "--git-origin", "http://x/y"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("https or ssh"));
+    cmd(root.path()).arg("check").assert().success();
+}
+
+/// A store from before 0.7.0 whose single-file JD-1 has the 0.6.9 review
+/// skill's `related_plan: JD-9`, written with the key check off.
+fn legacy_key_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use joedocs::store::{Actor, NewDocument};
+    use std::sync::Arc;
+    cmd(root).arg("init").assert().success();
+    cmd(root)
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let paths = joedocs::store::Paths {
+        home: vault(root),
+        state_dir: root.join("state"),
+    };
+    let git = joedocs::history::GitCli::new(paths.git_dir(), &paths.home);
+    let mut config = joedocs::Config::default();
+    config.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off;
+    let mut store = joedocs::store::Store::open(
+        paths,
+        joedocs::store::Settings::from_config(&config),
+        Box::new(git),
+        Arc::new(joedocs::clock::FixedClock::at(1_793_000_000)),
+    )?;
+    let mut front_matter = joedocs::document::front_matter::Fields::new();
+    front_matter.insert("related_plan".into(), "JD-9".into());
+    store.create(
+        &Actor::new("admin", "test"),
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("reviews".into()),
+            title: "Old review".into(),
+            content: "Body\n".into(),
+            front_matter,
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn restoring_a_backup_with_old_keys_notes_them_and_succeeds() {
+    let root = TempDir::new().unwrap();
+    legacy_key_store(root.path()).unwrap();
+    let file = root.path().join("old.tgz");
+    cmd(root.path())
+        .args(["backup", file.to_str().unwrap()])
+        .assert()
+        .success();
+    let restore = |dir: &str, file: &Path| {
+        let mut command = cmd(root.path());
+        command
+            .args(["backup", "--restore", "--content-dir"])
+            .arg(root.path().join(dir).join("vault"))
+            .arg("--state-dir")
+            .arg(root.path().join(dir).join("state"))
+            .arg(file);
+        command.assert()
+    };
+    restore("a", &file)
+        .success()
+        .stdout(predicate::str::contains(
+            "The backup has 1 single-file document from before 0.7.0",
+        ))
+        .stdout(predicate::str::contains(
+            "The backup has 1 front matter problem the key list of 0.7.0 reports: \
+             run `joedocs check` to list it, and `joedocs front-matter rename` to fix old names.\n",
+        ))
+        .stdout(predicate::str::contains("No problems found."));
+    // `check` still lists the key.
+    let a = root.path().join("a");
+    cmd_at(root.path(), &a.join("vault"), &a.join("state"))
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("related_plan"));
+
+    // Any other problem still fails the restore: a file changed by hand.
+    std::fs::write(
+        vault(root.path()).join("joedocs/reviews/Old review.md"),
+        "By hand\n",
+    )
+    .unwrap();
+    let drifted = root.path().join("drifted.tgz");
+    cmd(root.path())
+        .args(["backup", drifted.to_str().unwrap()])
+        .assert()
+        .success();
+    restore("b", &drifted).code(1);
+}
+
+/// Adds two single-file documents, as a store from before 0.7.0 has.
+fn single_file_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use joedocs::store::{Actor, NewDocument};
+    let mut store = library_store(root)?;
+    store.add_project("joedocs", "JD", None)?;
+    for title in ["One", "Two"] {
+        store.create(
+            &Actor::new("admin", "test"),
+            NewDocument {
+                project: "joedocs".into(),
+                title: title.into(),
+                content: format!("{title}\n"),
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The backups in `state/backups`.
+fn backups(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root.join("state/backups"))
+        .map(|dir| dir.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
+/// JD-124 REQ-12, D-05: `document convert --all` backs the store up
+/// (0600, a backup that restores the store as it was), then converts every
+/// single-file document in one commit; a second run does nothing.
+#[test]
+fn document_convert_all_backs_up_then_converts_every_single_file_document() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    single_file_store(root.path()).unwrap();
+    let output = cmd(root.path())
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let backup = backups(root.path());
+    assert_eq!(backup.len(), 1, "{backup:?}");
+    let backup = &backup[0];
+    let name = backup.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("before-0.7.0-convert-")
+            && backup.extension() == Some(std::ffi::OsStr::new("tgz")),
+        "{name}"
+    );
+    let mode = std::fs::metadata(backup).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!(
+            "Backed up the store to {}\n\
+             Converted 2 single-file documents to multi-file in one commit:\n\
+             \x20 JD-1 revision 2 joedocs/home/One/One.md\n\
+             \x20 JD-2 revision 2 joedocs/home/Two/Two.md\n",
+            backup.display()
+        )
+    );
+    assert!(vault(root.path()).join("joedocs/home/One/One.md").exists());
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+
+    cmd(root.path())
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success()
+        .stdout("No single-file documents to convert.\n");
+    assert_eq!(backups(root.path()).len(), 1);
+
+    // The backup restores the store as it was before.
+    let restored = root.path().join("restored");
+    cmd(root.path())
+        .arg("backup")
+        .arg(backup)
+        .arg("--restore")
+        .arg("--state-dir")
+        .arg(restored.join("state"))
+        .arg("--content-dir")
+        .arg(restored.join("vault"))
+        .assert()
+        .success();
+    assert!(restored.join("vault/joedocs/home/One.md").exists());
+    assert!(!restored.join("vault/joedocs/home/One").exists());
+}
+
+/// A single-file "Plan" (JD-1) whose two folder names are taken by the
+/// multi-file documents "Plan" and "Plan (JD-1)".
+fn blocked_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use joedocs::store::{Actor, NewDocument};
+    let mut store = library_store(root)?;
+    store.add_project("joedocs", "JD", None)?;
+    let actor = Actor::new("admin", "test");
+    for (title, multifile) in [("Plan", false), ("Plan", true), ("Plan (JD-1)", true)] {
+        store.create(
+            &actor,
+            NewDocument {
+                project: "joedocs".into(),
+                title: title.into(),
+                content: "Body\n".into(),
+                multifile,
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// JD-124 AMD02-REQ-03: with only blocked single-file documents,
+/// `document convert --all` lists them, exits 0 and writes nothing, and
+/// the start-up conversion gets the same list and no backup.
+#[test]
+fn convert_all_lists_the_documents_it_cannot_convert() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    blocked_store(root.path()).unwrap();
+    cmd(root.path())
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success()
+        .stdout(
+            "No single-file documents could be converted. Left as single-file documents (see `joedocs check`):\n\
+             \x20 JD-1 joedocs/home/Plan.md (no free folder name: rename it, then convert again)\n",
+        );
+    assert_eq!(backups(root.path()), Vec::<PathBuf>::new());
+    assert!(vault(root.path()).join("joedocs/home/Plan.md").exists());
+    let mut store = library_store(root.path()).unwrap();
+    let outcome = joedocs::admin::convert_all_after_backup(&mut store).unwrap();
+    assert_eq!(
+        outcome,
+        joedocs::admin::ConvertAll::Blocked(vec![
+            "JD-1 joedocs/home/Plan.md (no free folder name: rename it, then convert again)"
+                .to_owned()
+        ])
+    );
+    assert_eq!(backups(root.path()), Vec::<PathBuf>::new());
+}
+
+/// `document convert` takes a document ID or `--all`, not both.
+#[test]
+fn document_convert_needs_an_id_or_all() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path())
+        .args(["document", "convert"])
+        .assert()
+        .code(2);
+    cmd(root.path())
+        .args(["document", "convert", "JD-1", "--all"])
+        .assert()
+        .code(2);
+}
+
+/// JD-124 D-05: when the backup cannot be written, `serve` stops with an
+/// error naming it and converts nothing; `check` names the single-file
+/// documents left.
+#[test]
+fn a_failing_backup_stops_serve_without_converting() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    single_file_store(root.path()).unwrap();
+    // A file where the backups directory should be.
+    std::fs::write(root.path().join("state/backups"), "in the way").unwrap();
+    cmd(root.path())
+        .env("JOEDOCS__SERVER__BIND", free_address().unwrap())
+        .arg("serve")
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("http://").not())
+        .stderr(predicate::str::contains(
+            "cannot back the store up before converting single-file documents to multi-file, \
+             so nothing was converted",
+        ))
+        .stderr(predicate::str::contains("state/backups"));
+    assert!(vault(root.path()).join("joedocs/home/One.md").exists());
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Single-file documents (every document is multi-file since 0.7.0; \
+             run `joedocs document convert --all`, after renaming any whose folder name is taken):\n  JD-1 joedocs/home/One.md\n  JD-2 joedocs/home/Two.md\n",
+        ));
 }

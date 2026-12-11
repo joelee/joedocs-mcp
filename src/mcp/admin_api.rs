@@ -153,9 +153,10 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         | E::UserNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         E::Archived(_) => (StatusCode::CONFLICT, "archived"),
         E::AlreadyExists(_) | E::KeyNameRetired(_) => (StatusCode::CONFLICT, "already_exists"),
-        E::Conflict { .. } | E::FileConflict { .. } | E::ProjectConflict { .. } => {
-            (StatusCode::CONFLICT, "conflict")
-        }
+        E::Conflict { .. }
+        | E::FileConflict { .. }
+        | E::ProjectConflict { .. }
+        | E::KeyFileConflict { .. } => (StatusCode::CONFLICT, "conflict"),
         other if other.is_user_error() => (StatusCode::BAD_REQUEST, "invalid_argument"),
         other => {
             tracing::error!(error = %other, "admin API store failure");
@@ -511,6 +512,11 @@ enum Route {
     ProjectsList,
     ProjectsAdd,
     ProjectsTitle(String),
+    ProjectsFields(String),
+    FrontMatterShow,
+    FrontMatterGet(Option<String>),
+    FrontMatterPut(Option<String>),
+    FrontMatterRename(String),
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -543,6 +549,7 @@ impl Route {
         let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
         let get = *method == M::GET;
         let post = *method == M::POST;
+        let put = *method == M::PUT;
         match parts.as_slice() {
             ["session"] if post => Self::Login,
             ["session"] if *method == M::DELETE => Self::Logout,
@@ -562,6 +569,19 @@ impl Route {
             ["projects"] if get => Self::ProjectsList,
             ["projects"] if post => Self::ProjectsAdd,
             ["projects", name, "title"] if post => Self::ProjectsTitle((*name).to_owned()),
+            ["projects", name, "fields"] if post => Self::ProjectsFields(percent_decode(name)),
+            ["front-matter", "keys"] if get => Self::FrontMatterShow,
+            ["front-matter"] if get => Self::FrontMatterGet(None),
+            ["front-matter"] if put => Self::FrontMatterPut(None),
+            ["projects", name, "front-matter"] if get => {
+                Self::FrontMatterGet(Some(percent_decode(name)))
+            }
+            ["projects", name, "front-matter"] if put => {
+                Self::FrontMatterPut(Some(percent_decode(name)))
+            }
+            ["projects", name, "front-matter", "rename"] if post => {
+                Self::FrontMatterRename(percent_decode(name))
+            }
             ["keys"] if get => Self::KeysList,
             ["keys"] if post => Self::KeysCreate,
             ["keys", name, "grants"] if post => Self::KeysGrant((*name).to_owned()),
@@ -617,6 +637,11 @@ impl Route {
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::ProjectsTitle(_) => "admin:projects.title",
+            Self::ProjectsFields(_) => "admin:projects.fields",
+            Self::FrontMatterShow => "admin:front_matter.show",
+            Self::FrontMatterGet(_) => "admin:front_matter.get",
+            Self::FrontMatterPut(_) => "admin:front_matter.put",
+            Self::FrontMatterRename(_) => "admin:front_matter.rename",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",
@@ -728,6 +753,11 @@ async fn route_call(
         Route::ProjectsList => projects_list(state, call).await,
         Route::ProjectsAdd => projects_add(state, call, body).await,
         Route::ProjectsTitle(name) => projects_title(state, call, name, body).await,
+        Route::ProjectsFields(name) => projects_fields(state, call, name, body).await,
+        Route::FrontMatterShow => front_matter_show(state, call, uri).await,
+        Route::FrontMatterGet(project) => front_matter_get(state, call, project).await,
+        Route::FrontMatterPut(project) => front_matter_put(state, call, project, body).await,
+        Route::FrontMatterRename(project) => front_matter_rename(state, call, project, body).await,
         Route::KeysList => keys_list(state, call).await,
         Route::KeysCreate => keys_create(state, call, body).await,
         Route::KeysGrant(name) => keys_grant(state, call, name, body).await,
@@ -1179,6 +1209,153 @@ async fn projects_title(state: Arc<ApiState>, call: Call, name: String, body: By
     .await
 }
 
+/// `POST /admin/v1/projects/{name}/fields` with `git_origin`,
+/// `agent_profile` and `owner`, each a string to set it or `null` to clear
+/// it, left out to keep it: as `joedocs project set` (JD-124 REQ-10).
+async fn projects_fields(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let fields = field_changes(&body)?;
+        let change = crate::store::ProjectFieldsChange {
+            git_origin: fields[0].as_change(),
+            agent_profile: fields[1].as_change(),
+            owner: fields[2].as_change(),
+        };
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| crate::admin::project_set(store, &actor, &name, &change, out))
+    })
+    .await
+}
+
+/// One field of a fields body, as sent.
+enum Sent {
+    Keep,
+    Set(String),
+    Clear,
+}
+
+impl Sent {
+    fn as_change(&self) -> crate::store::FieldChange<'_> {
+        match self {
+            Self::Keep => crate::store::FieldChange::Keep,
+            Self::Set(value) => crate::store::FieldChange::Set(value),
+            Self::Clear => crate::store::FieldChange::Clear,
+        }
+    }
+}
+
+/// The project fields of `body`, in order, refusing any other key and a
+/// value that is not a string or `null`.
+fn field_changes(body: &Value) -> Result<[Sent; 3], ApiError> {
+    const FIELDS: [&str; 3] = ["git_origin", "agent_profile", "owner"];
+    let bad = |message: String| ApiError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    let object = body
+        .as_object()
+        .ok_or_else(|| bad("the body must be a JSON object".to_owned()))?;
+    if let Some(unknown) = object.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+        return Err(bad(format!(
+            "`{unknown}` is not a project field (git_origin, agent_profile, owner)"
+        )));
+    }
+    let sent = |key: &str| match object.get(key) {
+        None => Ok(Sent::Keep),
+        Some(Value::Null) => Ok(Sent::Clear),
+        Some(Value::String(value)) => Ok(Sent::Set(value.clone())),
+        Some(_) => Err(bad(format!(
+            "`{key}` must be a string, or null to clear it"
+        ))),
+    };
+    Ok([sent(FIELDS[0])?, sent(FIELDS[1])?, sent(FIELDS[2])?])
+}
+
+/// `GET /admin/v1/front-matter/keys?type=T[&project=P][&file=F]`: as
+/// `joedocs front-matter show` (JD-124).
+async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
+    authorized(state, call, move |store, _, _| {
+        let doc_type = decoded(&uri, "type").ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "`type` (a document type) is required",
+            )
+        })?;
+        let project = decoded(&uri, "project");
+        let file = decoded(&uri, "file");
+        text(|out| {
+            crate::admin::front_matter_show(
+                store,
+                project.as_deref(),
+                &doc_type,
+                file.as_deref(),
+                out,
+            )
+        })
+    })
+    .await
+}
+
+/// `GET /admin/v1/front-matter` and `GET /admin/v1/projects/{name}/front-matter`:
+/// the key file as stored.
+async fn front_matter_get(state: Arc<ApiState>, call: Call, project: Option<String>) -> Response {
+    authorized(state, call, move |store, _, _| {
+        text(|out| crate::admin::front_matter_get(store, project.as_deref(), out))
+    })
+    .await
+}
+
+/// `PUT /admin/v1/front-matter` and `PUT /admin/v1/projects/{name}/front-matter`
+/// with `{"content": "...", "expected_revision": N, "summary": "..."}`.
+async fn front_matter_put(
+    state: Arc<ApiState>,
+    call: Call,
+    project: Option<String>,
+    body: Bytes,
+) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let content = field(&body, "content")?;
+        let expected_revision = body
+            .get("expected_revision")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_argument",
+                    "`expected_revision` (the revision last read) is required",
+                )
+            })?;
+        let summary = body.get("summary").and_then(Value::as_str);
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        let write = crate::admin::KeyFilePut {
+            project: project.as_deref(),
+            content: &content,
+            expected_revision,
+            summary,
+        };
+        text(|out| crate::admin::front_matter_put(store, &actor, &write, out))
+    })
+    .await
+}
+
+/// `POST /admin/v1/projects/{name}/front-matter/rename` with
+/// `{"old": "related_plan", "new": "related_plans"}`: as
+/// `joedocs front-matter rename` (JD-124 REQ-08).
+async fn front_matter_rename(
+    state: Arc<ApiState>,
+    call: Call,
+    project: String,
+    body: Bytes,
+) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let old = field(&body, "old")?;
+        let new = field(&body, "new")?;
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| crate::admin::front_matter_rename(store, &actor, (&project, &old, &new), out))
+    })
+    .await
+}
+
 async fn keys_grant(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
     authorized(state, call, move |store, _, _| {
         let command = crate::cli::KeyCommand::Grant {
@@ -1271,7 +1448,10 @@ async fn document_command(
     authorized(state, call, move |store, _, _| {
         let body = body_json(&body)?;
         let command = match which {
-            "convert" => crate::cli::DocumentCommand::Convert { document_id: id },
+            "convert" => crate::cli::DocumentCommand::Convert {
+                document_id: Some(id),
+                all: false,
+            },
             "move" => crate::cli::DocumentCommand::MoveFile {
                 document_id: id,
                 file: field(&body, "file")?,

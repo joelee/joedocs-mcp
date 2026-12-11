@@ -74,6 +74,8 @@ pub struct Changed {
     pub file: Option<String>,
     /// The complete front matter now in the file.
     pub front_matter: Fields,
+    /// Key list problems accepted in `warn` mode (JD-124 D-03).
+    pub warnings: Vec<String>,
 }
 
 /// The result of archiving a document.
@@ -394,7 +396,15 @@ impl Store {
     pub fn create(&mut self, actor: &Actor, request: NewDocument) -> Result<Changed, Error> {
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
-        let vars = WriteContext { actor, now: &now };
+        // The key rules are read under the write lock, so a key file
+        // another process commits first applies (JD-124 AMD01-REQ-06).
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        let guard = self.key_guard(&request.project)?;
+        let vars = WriteContext {
+            actor,
+            now: &now,
+            keys: guard.as_ref(),
+        };
         let (doc_type, status, title, mut extra) = self.check_new(&request, &vars)?;
         if let Some(key) = actor.key_id() {
             extra.insert("created_by_key".to_owned(), key.into());
@@ -408,7 +418,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let Some(project) =
             db::find_project(&tx, &request.project)?.filter(|p| p.name == request.project)
@@ -469,6 +478,7 @@ impl Store {
             path: row.path.clone(),
             file: None,
             front_matter: fields,
+            warnings: super::key_files::warnings_of(guard.as_ref()),
         };
         let touched = main_touch(&row, FileChange::Added);
         let commit = Change {
@@ -517,6 +527,9 @@ impl Store {
             &self.settings.statuses,
         )
         .map_err(|e| Error::invalid("front_matter", e.0))?;
+        if let Some(guard) = vars.keys {
+            guard.check(&doc_type, None, &Fields::new(), &extra, true)?;
+        }
         Ok((doc_type, status, title, extra))
     }
 
@@ -881,6 +894,20 @@ impl Store {
             .map(|(changed, _)| changed)
     }
 
+    /// The key list check for a revision of `id`. Restoring brings back
+    /// what the history holds, so it is not checked (JD-124 D-07).
+    fn revision_guard(
+        &self,
+        id: &str,
+        action: Action,
+    ) -> Result<Option<super::key_files::KeyGuard>, Error> {
+        if action == Action::Restore {
+            Ok(None)
+        } else {
+            self.key_guard_for(id)
+        }
+    }
+
     /// [`Store::revise`], rewriting the links to the document's old title
     /// in the same commit when `request.relink` (a rename).
     fn revise_with(
@@ -896,6 +923,9 @@ impl Store {
             ref summary,
             relink,
         } = *request;
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        // Under the write lock (JD-124 AMD01-REQ-06).
+        let guard = self.revision_guard(id, action)?;
         let id = parse_id(id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
@@ -906,7 +936,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if let Some(expected) = expected {
@@ -924,7 +953,7 @@ impl Store {
             extra: front_matter::extras(&parsed.fields),
             body: parsed.body.to_owned(),
         };
-        edit(&mut draft, settings, &WriteContext { actor, now: &now })?;
+        edit_checked(&mut draft, settings, (actor, &now, guard.as_ref()), edit)?;
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
         } else {
@@ -967,6 +996,7 @@ impl Store {
             path: row.path.clone(),
             file: None,
             front_matter: fields,
+            warnings: super::key_files::warnings_of(guard.as_ref()),
         };
         let touched = super::folders::main_moved(&row, &old_path);
         let mut changed_paths: Vec<&str> = vec![&old_path, &row.path];
@@ -1500,4 +1530,20 @@ pub(super) fn remove_empty_parent(file: &Path) {
         }
         dir = path.parent();
     }
+}
+
+/// Runs `edit` on `draft` as `actor` at `now`, then checks the keys it
+/// set or removed against the key list `keys` (JD-124 REQ-05).
+fn edit_checked(
+    draft: &mut Draft,
+    settings: &Settings,
+    (actor, now, keys): (&Actor, &str, Option<&super::key_files::KeyGuard>),
+    edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let before = draft.extra.clone();
+    edit(draft, settings, &WriteContext { actor, now, keys })?;
+    if let Some(guard) = keys {
+        guard.check(&draft.doc_type, None, &before, &draft.extra, false)?;
+    }
+    Ok(())
 }

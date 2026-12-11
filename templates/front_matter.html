@@ -1,0 +1,62 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="page-head page-head-actions">
+  <div>
+    <p class="crumbs"><a href="/admin/projects">Projects</a> / Front matter keys</p>
+    <h1>Front matter keys</h1>
+    <p class="lede">The keys documents may carry in their front matter. A key that is not listed is refused, unless it starts with <code>x_</code>.</p>
+  </div>
+  <button type="button" commandfor="server-keys" command="show-modal">Edit the server key file</button>
+</div>
+
+{% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
+{% if !open %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+
+<section class="cards" aria-label="Key lists">
+  <article class="card">
+    <h2>How the lists add up</h2>
+    <dl class="facts">
+      <dt>Built-in</dt><dd>The list this server carries, below.</dd>
+      <dt>Server</dt><dd><code>.joedocs.toml</code> at the vault root: revision {{ revision }}</dd>
+      <dt>Project</dt><dd>Each project's <code>.joedocs.toml</code>, on <a href="/admin/projects">the project's page</a></dd>
+      <dt>Mode</dt><dd><code>{{ mode }}</code> <span class="hint">(<code>documents.front_matter_keys</code>)</span></dd>
+    </dl>
+    <p class="hint">A nearer file wins, key by key and field by field.</p>
+  </article>
+</section>
+
+<section class="project-file" aria-labelledby="server-file-heading">
+  <h2 id="server-file-heading">Server key file</h2>
+  {% if let Some(text) = file %}
+  <article class="doc-body"><pre class="source"><code>{{ text }}</code></pre></article>
+  {% else %}
+  <p class="empty">No server key file yet: the built-in list applies, with each project's own file.</p>
+  {% endif %}
+</section>
+
+<section class="project-file" aria-labelledby="built-in-heading">
+  <h2 id="built-in-heading">Built-in key list</h2>
+  <details>
+    <summary>Show the built-in list</summary>
+    <article class="doc-body"><pre class="source"><code>{{ built_in }}</code></pre></article>
+  </details>
+</section>
+
+<dialog id="server-keys" class="wide" aria-labelledby="server-keys-heading"{% if open %} open{% endif %}>
+  <form method="post" action="/admin/front-matter" class="stack">
+    <h2 id="server-keys-heading">Edit the server key file</h2>
+    {% if open %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+    <p class="hint">TOML, starting <code>version = 1</code>. The server checks the file before it writes it.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <input type="hidden" name="expected_revision" value="{{ base_revision }}">
+    <label for="sk-content">Key file</label>
+    <textarea id="sk-content" name="content" class="key-file" rows="16" spellcheck="false" autocomplete="off">{{ value }}</textarea>
+    <label for="sk-summary">Summary <span class="hint">(optional)</span></label>
+    <input id="sk-summary" name="summary" autocomplete="off">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="server-keys" command="close">Cancel</button>
+      <button type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}

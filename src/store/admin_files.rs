@@ -147,6 +147,7 @@ pub(super) fn convert_locked(
         path: row.path.clone(),
         file: None,
         front_matter: fields,
+        warnings: Vec::new(),
     })
 }
 
@@ -385,6 +386,7 @@ impl Store {
             path: new_vault,
             file: Some(target.path),
             front_matter: fields,
+            warnings: Vec::new(),
         })
     }
 }

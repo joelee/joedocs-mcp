@@ -45,6 +45,11 @@ max_files = 500
 # a warning that `joedocs check` and `joedocs status` report; the server
 # still starts.
 closed_statuses = ["done", "rejected", "superseded"]
+# What to do with a front matter key the key list does not allow (see
+# `list_front_matter_keys`): "reject" the write, "warn" (accept it and
+# return the problems as warnings), or "off" (check nothing). Keys starting
+# with x_ are always allowed.
+front_matter_keys = "reject"
 
 [admin]
 # Serve the remote admin API under /admin/v1/ so `joedocs` on another

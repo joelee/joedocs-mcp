@@ -13,7 +13,8 @@ context: fork
 background: false
 allowed-tools: >-
   WebSearch, WebFetch,
-  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project, mcp__plugin_joedocs_joedocs__search_documents,
+  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project,
+  mcp__plugin_joedocs_joedocs__list_front_matter_keys, mcp__plugin_joedocs_joedocs__search_documents,
   mcp__plugin_joedocs_joedocs__get_document, mcp__plugin_joedocs_joedocs__list_document_files,
   mcp__plugin_joedocs_joedocs__get_document_history, mcp__plugin_joedocs_joedocs__new_document_file,
   mcp__plugin_joedocs_joedocs__edit_document, mcp__plugin_joedocs_joedocs__append_to_document,
@@ -106,6 +107,24 @@ about the project. They are not documents.
   when the user asks, with `update_project` and `expected_revision`; every
   change to `AGENTS.md` is shown to the project's users until one of them
   marks it reviewed.
+
+## Front matter keys
+
+This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+every write sets against a key list: the built-in list, extended or limited
+by the server's and the project's key files.
+
+- The keys this skill names are on the built-in list. Before writing a key
+  it does not name, read `list_front_matter_keys` (with `project`, `type`,
+  and `file` for a file other than the main file): it gives each key's
+  meaning, kind of value and allowed values.
+- Keys starting with `x_` are your own and are never checked. Use one only
+  when no listed key fits.
+- A write with a key or a value the list does not allow is refused, and
+  nothing is written: `invalid_argument`, with `field: "front_matter"` and
+  the `key`. When the key is an old name, `use` names the official key:
+  write it under that name. Otherwise read `list_front_matter_keys`, and
+  use a listed key that fits, an `x_` key, or none.
 
 ## The hand-off brief
 
@@ -219,7 +238,7 @@ writes its own section:
 
 1. If `notes/RQ-NN` does not exist, `new_document_file` with
    `file: "notes/RQ-NN"`, front matter
-   `{"skill": "joedocs-research-scout", "skill_model": "<model id>", "rq": "RQ-NN", "tasks_complete": []}`,
+   `{"skill": "joedocs-research-scout", "skill_model": "<model id>", "tasks_complete": []}`,
    and a heading `# Notes - RQ-NN - <question>`.
 2. `append_to_document` with `file: "notes/RQ-NN"` and this task's section:
 

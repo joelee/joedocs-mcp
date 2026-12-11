@@ -156,7 +156,7 @@ fn files_join_a_multi_file_document_under_its_id() {
     let main_bytes = fs::read(&main).unwrap();
 
     let mut item = new_file("backlog/item-1", "# Item 1\n", Some(1));
-    item.front_matter = fields(json!({"status": "planned", "priority": 2}));
+    item.front_matter = fields(json!({"x_status": "planned", "x_priority": 2}));
     let changed = store.create_file(&actor(), &item).unwrap();
     assert_eq!(
         (
@@ -170,7 +170,7 @@ fn files_join_a_multi_file_document_under_its_id() {
             Some("backlog/item-1")
         )
     );
-    assert_eq!(changed.front_matter["status"], json!("planned"));
+    assert_eq!(changed.front_matter["x_status"], json!("planned"));
     // Created against revision 1 again: a new file conflicts with nothing.
     let notes = store
         .create_file(&actor(), &new_file("notes.md", "notes\n", Some(1)))
@@ -187,11 +187,11 @@ fn files_join_a_multi_file_document_under_its_id() {
             .join("vault/joedocs/plans/Roadmap/backlog/item-1.md"),
     )
     .unwrap();
-    assert!(
-        text.starts_with("---\ndocument: JD-1\nrevision: 2\nupdated: "),
-        "{text}"
+    let (head, tail) = (
+        "---\ndocument: JD-1\nrevision: 2\nupdated: ",
+        "x_status: planned\n---\n# Item 1\n",
     );
-    assert!(text.ends_with("status: planned\n---\n# Item 1\n"), "{text}");
+    assert!(text.starts_with(head) && text.ends_with(tail), "{text}");
 
     let listed = store.list_files("JD-1", None).unwrap();
     let summary: Vec<(String, bool, u64)> = listed
@@ -393,7 +393,7 @@ fn a_folder_index_is_no_longer_written_and_a_left_one_is_retired() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&status.stdout), "");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn a_multi_file_document_named_index_gets_its_id_in_the_folder_name() {
         )
         .unwrap();
     assert_eq!(changed.path, "joedocs/notes/Index (JD-1)/Index (JD-1).md");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -424,7 +424,7 @@ fn reindex_rebuilds_files_identically_and_check_sees_their_drift() {
     let mut store = open(dir.path()).unwrap();
     roadmap(&mut store).unwrap();
     let mut item = new_file("backlog/item-1", "item\n", None);
-    item.front_matter = fields(json!({"status": "planned", "tags": ["x"]}));
+    item.front_matter = fields(json!({"x_status": "planned", "tags": ["x"]}));
     store.create_file(&actor(), &item).unwrap();
     store
         .create_file(&actor(), &new_file("notes", "notes\n", None))
@@ -448,7 +448,7 @@ fn reindex_rebuilds_files_identically_and_check_sees_their_drift() {
     store
         .create_file(&actor(), &new_file("later", "later\n", None))
         .unwrap();
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 
     // A lost database comes back the same from the history alone.
@@ -490,7 +490,7 @@ fn reindex_rebuilds_files_identically_and_check_sees_their_drift() {
 fn roadmap_with_files(store: &mut Store) -> TestResult<()> {
     roadmap(store)?;
     let mut item = new_file("backlog/item-1", "# Item 1\n", None);
-    item.front_matter = fields(json!({"status": "planned"}));
+    item.front_matter = fields(json!({"x_status": "planned"}));
     store.create_file(&actor(), &item)?;
     store.create_file(&actor(), &new_file("notes", "notes\n", None))?;
     Ok(())
@@ -509,7 +509,7 @@ fn each_edit_tool_changes_one_file_in_one_commit() {
     let notes_before = read(dir.path(), "joedocs/plans/Roadmap/notes.md");
     let item = "joedocs/plans/Roadmap/backlog/item-1.md";
 
-    let set = fields(json!({"status": "doing"}));
+    let set = fields(json!({"x_status": "doing"}));
     let changed = store
         .update_file(
             &actor(),
@@ -525,7 +525,7 @@ fn each_edit_tool_changes_one_file_in_one_commit() {
         (changed.revision, changed.file.as_deref()),
         (4, Some("backlog/item-1"))
     );
-    assert_eq!(changed.front_matter["status"], json!("doing"));
+    assert_eq!(changed.front_matter["x_status"], json!("doing"));
     assert_eq!(changed.front_matter["revision"], json!(4));
     let edits = [joedocs::store::Replacement {
         old: "v2".into(),
@@ -537,14 +537,14 @@ fn each_edit_tool_changes_one_file_in_one_commit() {
     store
         .append_file(&actor(), "JD-1", "backlog/item-1", "more\n", None, None)
         .unwrap();
-    let set = fields(json!({"owner": "joel"}));
+    let set = fields(json!({"x_owner": "joel"}));
     store
         .change_file_front_matter(
             &actor(),
             "JD-1",
             "backlog/item-1",
             &set,
-            &["status".into()],
+            &["x_status".into()],
             None,
         )
         .unwrap();
@@ -554,7 +554,7 @@ fn each_edit_tool_changes_one_file_in_one_commit() {
         "{text}"
     );
     assert!(
-        text.ends_with("owner: joel\n---\n# Item 1 v3\n\nmore\n"),
+        text.ends_with("x_owner: joel\n---\n# Item 1 v3\n\nmore\n"),
         "{text}"
     );
     assert!(!text.contains("status:"), "{text}");
@@ -604,7 +604,7 @@ fn file_changes_that_change_nothing_or_miss_the_file_are_refused() {
     let mut store = open(dir.path()).unwrap();
     roadmap_with_files(&mut store).unwrap();
     let before = snapshot(dir.path()).unwrap();
-    let same = fields(json!({"status": "planned"}));
+    let same = fields(json!({"x_status": "planned"}));
     let no_op = [joedocs::store::Replacement {
         old: "Item".into(),
         new: "Item".into(),
@@ -817,8 +817,16 @@ fn several_files_are_written_in_one_revision_or_not_at_all() {
             &joedocs::store::WriteFiles {
                 document_id: "JD-1".into(),
                 files: vec![
-                    write("backlog/item-1", "# Item 1 v2\n", json!({"status": "done"})),
-                    write("backlog/item-2", "# Item 2\n", json!({"status": "planned"})),
+                    write(
+                        "backlog/item-1",
+                        "# Item 1 v2\n",
+                        json!({"x_status": "done"}),
+                    ),
+                    write(
+                        "backlog/item-2",
+                        "# Item 2\n",
+                        json!({"x_status": "planned"}),
+                    ),
                     // Identical: not counted as a change.
                     write("notes", "notes\n", json!({})),
                 ],
@@ -974,7 +982,11 @@ fn writing_files_converts_a_single_file_document_first() {
             &actor(),
             &request(
                 vec![
-                    write("backlog/item-1", "# Item 1\n", json!({"status": "planned"})),
+                    write(
+                        "backlog/item-1",
+                        "# Item 1\n",
+                        json!({"x_status": "planned"}),
+                    ),
                     write("notes", "n\n", json!({})),
                 ],
                 Some(1),
@@ -989,7 +1001,7 @@ fn writing_files_converts_a_single_file_document_first() {
     );
     assert!(store.get("JD-2", None).unwrap().document.multifile);
     assert!(read(dir.path(), "joedocs/plans/Plan/notes.md").contains("revision: 3"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1060,7 +1072,7 @@ fn renaming_and_moving_a_multi_file_document_moves_its_folder() {
     // Files at an older revision are still found under their old folder.
     let old = store.get_file("JD-1", "backlog/item-1", Some(3)).unwrap();
     assert!(old.markdown.contains("# Item 1"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 
     let moved = store
         .move_document(&actor(), "JD-1", "specs", Some(4))
@@ -1071,7 +1083,7 @@ fn renaming_and_moving_a_multi_file_document_moves_its_folder() {
     // A case-only rename of the folder.
     store.rename(&actor(), "JD-1", "Road Map", Some(5)).unwrap();
     assert!(read(dir.path(), "joedocs/specs/Road Map/notes.md").contains("notes"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1083,7 +1095,7 @@ fn archiving_a_multi_file_document_removes_and_restores_its_folder() {
     let archived = store.archive(&actor(), "JD-1", "done").unwrap();
     assert_eq!(archived.revision, 4);
     assert!(!dir.path().join("vault/joedocs/plans/Roadmap").exists());
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 
     let back = store.unarchive(&actor(), "JD-1").unwrap();
@@ -1105,11 +1117,11 @@ fn archiving_a_multi_file_document_removes_and_restores_its_folder() {
     );
     let item = read(dir.path(), "joedocs/plans/Roadmap/backlog/item-1.md");
     assert!(
-        item.contains("revision: 5") && item.contains("status: planned"),
+        item.contains("revision: 5") && item.contains("x_status: planned"),
         "{item}"
     );
     assert!(item.ends_with("# Item 1\n"), "{item}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1200,7 +1212,7 @@ fn restoring_a_folder_brings_back_its_files_as_they_were() {
     assert!(notes.ends_with("---\nnotes\n"), "{notes}");
     assert!(notes.contains("revision: 9"), "{notes}");
     assert!(
-        read(dir.path(), "joedocs/plans/Roadmap/backlog/item-1.md").contains("status: planned")
+        read(dir.path(), "joedocs/plans/Roadmap/backlog/item-1.md").contains("x_status: planned")
     );
     assert!(
         !dir.path()
@@ -1219,7 +1231,7 @@ fn restoring_a_folder_brings_back_its_files_as_they_were() {
         .restore_version(&actor(), "JD-1", 2, Some(8), None)
         .unwrap_err();
     assert!(matches!(stale, Error::Conflict { .. }), "{stale}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1466,7 +1478,7 @@ fn search_finds_sub_files_with_their_own_front_matter() {
             .contains("«Item»")
     );
     assert_eq!(
-        search(&store, "", json!({"status": "planned"}), None),
+        search(&store, "", json!({"x_status": "planned"}), None),
         [hit("JD-1", Some("backlog/item-1"))]
     );
     let mut drafts = search(&store, "", json!({"status": "draft"}), None);
@@ -1487,13 +1499,13 @@ fn search_finds_sub_files_with_their_own_front_matter() {
 
     let before = (
         search(&store, "notes", json!({}), None),
-        search(&store, "", json!({"status": "planned"}), None),
+        search(&store, "", json!({"x_status": "planned"}), None),
     );
     store.reindex().unwrap();
     assert_eq!(
         (
             search(&store, "notes", json!({}), None),
-            search(&store, "", json!({"status": "planned"}), None)
+            search(&store, "", json!({"x_status": "planned"}), None)
         ),
         before
     );
@@ -1502,7 +1514,7 @@ fn search_finds_sub_files_with_their_own_front_matter() {
         .archive_file(&actor(), "JD-1", "backlog/item-1", None, None)
         .unwrap();
     assert_eq!(search(&store, "item", json!({}), None), []);
-    assert_eq!(search(&store, "", json!({"status": "planned"}), None), []);
+    assert_eq!(search(&store, "", json!({"x_status": "planned"}), None), []);
     store.archive(&actor(), "JD-1", "done").unwrap();
     assert_eq!(search(&store, "notes", json!({}), None), []);
 }
@@ -1563,7 +1575,7 @@ fn a_single_file_document_converts_to_a_folder_keeping_its_history() {
         again.to_string().contains("already a multi-file document"),
         "{again}"
     );
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1647,7 +1659,7 @@ fn adding_a_file_converts_a_single_file_document_first() {
         .find(|c| c.trailer("JoeDocs-Action") == Some("convert"))
         .unwrap();
     assert_eq!(convert.subject, "Convert JD-2: single file → folder");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1716,7 +1728,7 @@ fn a_file_moves_to_another_document_in_one_commit() {
         text.starts_with("---\ndocument: JD-3\nrevision: 3\n"),
         "{text}"
     );
-    assert!(text.contains("status: planned"), "{text}");
+    assert!(text.contains("x_status: planned"), "{text}");
     assert!(
         !dir.path()
             .join("vault/joedocs/plans/Roadmap/backlog")
@@ -1749,7 +1761,7 @@ fn a_file_moves_to_another_document_in_one_commit() {
         .move_file(&actor(), "JD-1", "notes", "JD-3", None)
         .unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1784,7 +1796,7 @@ fn one_file_is_restored_as_it_was_even_after_archiving_or_renaming() {
         .unwrap();
     assert_eq!(back.revision, 7);
     assert!(
-        read(dir.path(), "joedocs/plans/Roadmap/backlog/item-1.md").contains("status: planned")
+        read(dir.path(), "joedocs/plans/Roadmap/backlog/item-1.md").contains("x_status: planned")
     );
 
     store
@@ -1817,7 +1829,7 @@ fn one_file_is_restored_as_it_was_even_after_archiving_or_renaming() {
         .restore_file(&actor(), "JD-1", "never", 3)
         .unwrap_err();
     assert!(matches!(never, Error::FileNotFound { .. }), "{never}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1840,7 +1852,7 @@ fn renaming_onto_a_files_name_takes_the_id_folder_and_keeps_every_file() {
     let upper = store.rename(&actor(), "JD-1", "NOTES", None).unwrap();
     assert_eq!(upper.path, "joedocs/plans/NOTES (JD-1)/NOTES (JD-1).md");
     assert!(read(dir.path(), "joedocs/plans/NOTES (JD-1)/notes.md").ends_with("---\nnotes\n"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -2402,4 +2414,11 @@ fn search_hits_carry_the_file_count() {
             "{hit:?}"
         );
     }
+}
+
+/// The problems `check` finds besides the single-file documents this
+/// test's store has, as a store from before 0.7.0 does: the upgrade
+/// converts them (JD-124 REQ-12), and `check` names any left.
+fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
+    report.problems() - report.single_file.len()
 }

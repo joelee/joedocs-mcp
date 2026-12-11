@@ -83,6 +83,15 @@ impl From<store::Error> for ToolError {
         let message = error.to_string();
         match error {
             E::Invalid { field, .. } => Self::new("invalid_argument", message).with("field", field),
+            E::FrontMatterKey { key, use_key, .. } => {
+                let error = Self::new("invalid_argument", message)
+                    .with("field", "front_matter")
+                    .with("key", key);
+                match use_key {
+                    Some(official) => error.with("use", official),
+                    None => error,
+                }
+            }
             E::NotFound(id) => Self::new("not_found", message).with("document_id", id),
             E::FileNotFound { id, file, .. } => Self::new("not_found", message)
                 .with("document_id", id)
@@ -114,6 +123,14 @@ impl From<store::Error> for ToolError {
             } => Self::new("conflict", message)
                 .with("project", project)
                 .with("current_revision", current),
+            E::KeyFileConflict { path, current, .. } => Self::new("conflict", message)
+                .with("path", path)
+                .with("current_revision", current),
+            E::KeyFileIntegrity { path } => Self::new(
+                "integrity",
+                format!("{message}; an administrator must resolve it (joedocs check)"),
+            )
+            .with("path", path),
             E::ProjectIntegrity { project, path } => Self::new(
                 "integrity",
                 format!("{message}; an administrator must resolve it (joedocs check)"),

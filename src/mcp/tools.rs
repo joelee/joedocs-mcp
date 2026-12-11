@@ -21,9 +21,9 @@ use super::{Caller, Shared, ToolError};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
 use crate::store::{
-    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, NewDocument, NewFile, ProjectFile,
-    ProjectWrite, Replacement, RevisionInfo, SearchHit, SearchRequest, Sort, Store, Update,
-    WriteFiles,
+    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, NewDocument, NewFile, ProjectFields,
+    ProjectFile, ProjectWrite, Replacement, RevisionInfo, SearchHit, SearchRequest, Sort, Store,
+    Update, WriteFiles,
 };
 
 /// A tool's result. Tool signatures spell this out, because rmcp's macro
@@ -53,13 +53,14 @@ file exists). list_projects shows each project's revision, 0 when it has neither
 since the revision you last read. restore_document_version brings back an earlier revision as \
 a new one.
 - Front matter: id, title, project, type, revision, created*, updated*, client are set by the \
-server; status, tags and aliases are validated; other keys are yours. Values are strings, \
+server; status, tags and aliases are validated. Other keys must be on the key list \
+(list_front_matter_keys shows it for a type) or start with x_ (your own keys). Values are strings, \
 numbers, booleans or lists of those. In the strings you write, ${api_key_name}, ${client} and \
 ${now} are filled by the server (the key's name, the client and the write's time); write $${ \
 for a literal ${. Any other ${ is refused.
-- A multi-file document (new_document with multifile: true) is a folder: its main file plus \
-files such as backlog/item-1 that new_document_file adds, each with its own front matter; \
-adding files to a single-file document makes it multi-file first. list_document_files lists them; get_document with file reads one. Pass file to \
+- Every document is multi-file (new_document's multifile is deprecated and ignored): a folder, \
+its main file plus files such as backlog/item-1 that new_document_file adds, each with its own \
+front matter. list_document_files lists them; get_document with file reads one. Pass file to \
 update_document, edit_document, append_to_document, change_document_front_matter or \
 rename_document (with new_file) to change one file; write_document_files writes several in one \
 revision. rename_document with rewrite_links: true also rewrites the wiki links to the old \
@@ -394,6 +395,21 @@ pub struct GetProjectParams {
     pub version: Option<u64>,
 }
 
+/// Arguments of `list_front_matter_keys`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListKeysParams {
+    /// Project name, from `list_projects`.
+    pub project: String,
+    /// Document type, e.g. plans.
+    #[serde(rename = "type")]
+    pub doc_type: String,
+    /// A sub-file of a multi-file document, e.g. builder/log; omit for the
+    /// main file.
+    #[serde(default)]
+    pub file: Option<String>,
+}
+
 /// Arguments of `update_project`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -479,10 +495,13 @@ pub struct NewDocumentParams {
     /// One-line description of the change, for the history.
     #[serde(default)]
     pub summary: Option<String>,
-    /// Create a multi-file document: a folder holding the main file
-    /// <title>/<title>.md, to which new_document_file adds files.
+    /// Deprecated and ignored since `JoeDocs` 0.7.0: every new document
+    /// is multi-file, a folder holding the main file <title>/<title>.md, to
+    /// which `new_document_file` adds files. Leave it out; it is removed at
+    /// 1.0.
     #[serde(default)]
-    pub multifile: bool,
+    #[expect(dead_code, reason = "accepted and ignored until 1.0 (JD-124 D-04)")]
+    pub multifile: Option<bool>,
 }
 
 /// Arguments of `update_document`.
@@ -642,6 +661,60 @@ pub struct ProjectOut {
     pub revision: u64,
 }
 
+/// One key of `list_front_matter_keys`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct KeyOut {
+    /// The key's name.
+    pub name: String,
+    /// What it means.
+    pub description: String,
+    /// Whether a new document (or matching file) must have it; it cannot
+    /// be removed.
+    pub required: bool,
+    /// The kind of value: string, number, boolean, list, id or ids.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// The only values allowed; absent for any.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<serde_json::Value>,
+    /// Old names, refused with this key's name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
+    /// Where its settings came from: built-in, server or project.
+    pub layer: String,
+}
+
+/// Result of `list_front_matter_keys`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct KeyListOut {
+    /// Project name.
+    pub project: String,
+    /// Document type.
+    #[serde(rename = "type")]
+    pub doc_type: String,
+    /// The sub-file asked about; absent for the main file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The sub-file pattern whose keys apply; absent for the main file or
+    /// a file no pattern matches (the keys for every file still apply).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    /// The type's sub-file patterns, in the order they are tried.
+    pub patterns: Vec<String>,
+    /// The keys you may write.
+    pub keys: Vec<KeyOut>,
+    /// Keys the server writes itself; you cannot set them.
+    pub reserved: Vec<String>,
+    /// Keys the server checks against its own rules (status, tags, aliases).
+    pub validated: Vec<String>,
+    /// What the server does with a key off the list: reject, warn or off.
+    pub mode: String,
+    /// The prefix of your own keys, which are always allowed.
+    pub custom_prefix: String,
+    /// The rule for keys off the list, in words.
+    pub custom_rule: String,
+}
+
 /// Result of `get_project`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ProjectDetailsOut {
@@ -671,6 +744,18 @@ pub struct ProjectDetailsOut {
     /// exist then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about_md: Option<String>,
+    /// Where the project's code lives (an https or ssh URL), set by an
+    /// administrator. Absent when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_origin: Option<String>,
+    /// One line on the agent to use for the project, set by an
+    /// administrator. Absent when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_profile: Option<String>,
+    /// The name of the user who owns the project, now (an earlier
+    /// `version` does not change it). Absent when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// Result of `update_project`.
@@ -950,6 +1035,10 @@ pub struct ChangedOut {
     /// The complete front matter now in the document (or file).
     #[schemars(with = "serde_json::Map<String, serde_json::Value>")]
     pub front_matter: Fields,
+    /// Front matter key list problems accepted because the server runs
+    /// with `documents.front_matter_keys = "warn"`; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Result of `rename_document`.
@@ -980,6 +1069,7 @@ impl From<Changed> for ChangedOut {
             path: changed.path,
             file: changed.file,
             front_matter: changed.front_matter,
+            warnings: changed.warnings,
         }
     }
 }
@@ -1004,6 +1094,10 @@ pub struct WrittenFilesOut {
     pub revision: u64,
     /// The files that changed, in the order given.
     pub files: Vec<WrittenFileOut>,
+    /// Front matter key list problems accepted because the server runs
+    /// with `documents.front_matter_keys = "warn"`; absent when none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl AuditId for WrittenFilesOut {
@@ -1065,6 +1159,45 @@ fn identify(ctx: &RequestContext<RoleServer>) -> Result<(Caller, Actor), ToolErr
         .unwrap_or_default();
     let actor = Actor::new(caller.name.clone(), &client).with_key(caller.key_id.clone());
     Ok((caller, actor))
+}
+
+/// The `list_front_matter_keys` result for `params`, whose project the
+/// caller may read.
+fn key_list_out(store: &Store, params: &ListKeysParams) -> Result<KeyListOut, ToolError> {
+    let view = store.key_list_view(
+        Some(&params.project),
+        &params.doc_type,
+        params.file.as_deref(),
+    )?;
+    let prefix = crate::document::keys::CUSTOM_PREFIX;
+    Ok(KeyListOut {
+        project: params.project.clone(),
+        doc_type: view.doc_type,
+        file: view.file,
+        pattern: view.pattern,
+        patterns: view.patterns,
+        keys: view
+            .rules
+            .keys
+            .into_iter()
+            .map(|(name, rule)| KeyOut {
+                name,
+                description: rule.description,
+                required: rule.required,
+                value: rule.value.map(|v| v.name().to_owned()),
+                values: rule.values,
+                aliases: rule.aliases,
+                layer: rule.layer.name().to_owned(),
+            })
+            .collect(),
+        reserved: view.reserved.into_iter().map(str::to_owned).collect(),
+        validated: view.validated.into_iter().map(str::to_owned).collect(),
+        mode: view.mode.name().to_owned(),
+        custom_prefix: prefix.to_owned(),
+        custom_rule: format!(
+            "A key not listed here is refused unless it starts with \"{prefix}\" (your own keys); an old name is refused with the key to use."
+        ),
+    })
 }
 
 fn require_project(caller: &Caller, project: &str, needed: Permission) -> Result<(), ToolError> {
@@ -1227,7 +1360,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Read a project's details and its own files: AGENTS.md (instructions for agents working on the project, to follow) and ABOUT.md (about the project, background). A file that does not exist is left out. Pass version to read an earlier project revision.",
+        description = "Read a project's details and its own files: AGENTS.md (instructions for agents working on the project, to follow) and ABOUT.md (about the project, background), and the fields an administrator sets: git_origin (where its code lives), agent_profile and owner. A file or field that does not exist is left out. Pass version to read an earlier project revision.",
         annotations(read_only_hint = true)
     )]
     async fn get_project(
@@ -1242,6 +1375,8 @@ impl JoeDocsServer {
                 .map(|p| p.to_string())
                 .unwrap_or_default();
             let files = store.project_files(&params.project, params.version)?;
+            let fields = ProjectFields::from_key_file(files.keys.as_deref());
+            let owner = store.owner_name(files.project.owner_id.as_deref())?;
             let (updated, updated_by) = files
                 .change
                 .map(|change| (change.at, change.author))
@@ -1257,7 +1392,26 @@ impl JoeDocsServer {
                 updated_by,
                 agents_md: files.agents,
                 about_md: files.about,
+                git_origin: fields.git_origin,
+                agent_profile: fields.agent_profile,
+                owner,
             })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "List the front matter keys you may write on a document type in a project (or on one of its files, with file): each key's meaning, kind of value, allowed values, old names and the layer it comes from (built-in, server or project), the keys JoeDocs keeps for itself, and the rule for your own keys, which start with x_. A key off the list is refused unless the server is set to warn.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_front_matter_keys(
+        &self,
+        Parameters(params): Parameters<ListKeysParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<KeyListOut>, CallToolResult> {
+        self.read(&ctx, move |store, caller| {
+            require_project(caller, &params.project, Permission::Read)?;
+            key_list_out(store, &params)
         })
         .await
     }
@@ -1479,7 +1633,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Create a document at revision 1. Give the Markdown body in content; the server writes the front matter. Returns the new document ID.",
+        description = "Create a document at revision 1: a multi-file document, a folder whose main file holds the body, to which new_document_file adds files. Give the Markdown body in content; the server writes the front matter. Returns the new document ID.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1503,7 +1657,8 @@ impl JoeDocsServer {
                     content: params.content,
                     front_matter: params.front_matter.unwrap_or_default(),
                     summary: params.summary,
-                    multifile: params.multifile,
+                    // Every new document is multi-file (JD-124 D-04).
+                    multifile: true,
                 },
             )?;
             Ok(changed.into())
@@ -1512,7 +1667,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Add a file to a multi-file document (one made with new_document multifile: true), e.g. backlog/item-1, with its own front matter. Raises the document's revision by one. On a single-file document it first converts it to multi-file (revision `convert`, then the file's: two revisions), once every check has passed; give expected_revision (the document revision you last read) to be refused if the document moved past it. Returns the new revision.",
+        description = "Add a file to a document, e.g. backlog/item-1, with its own front matter. Raises the document's revision by one. On a single-file document it first converts it to multi-file (revision `convert`, then the file's: two revisions), once every check has passed; give expected_revision (the document revision you last read) to be refused if the document moved past it. Returns the new revision.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1597,6 +1752,7 @@ impl JoeDocsServer {
                             created: f.created,
                         })
                         .collect(),
+                    warnings: written.warnings,
                 })
             },
         )

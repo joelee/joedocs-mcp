@@ -265,6 +265,7 @@ fn new_file_text(
     revision: u64,
     vars: &WriteContext<'_>,
     request: &NewFile,
+    path: &str,
     max_document_bytes: u64,
 ) -> Result<String, Error> {
     let mut extra = Fields::new();
@@ -274,6 +275,9 @@ fn new_file_text(
         &[],
     )
     .map_err(|e| Error::invalid("front_matter", e.0))?;
+    if let Some(guard) = vars.keys {
+        guard.check(&row.doc_type, Some(path), &Fields::new(), &extra, true)?;
+    }
     let header = FileHeader {
         document: row.id.clone(),
         revision,
@@ -348,6 +352,9 @@ impl Store {
     /// of the document; [`Error::Integrity`] when a file of the document was
     /// changed by hand; and the errors of [`Store::create`].
     pub fn create_file(&mut self, actor: &Actor, request: &NewFile) -> Result<Changed, Error> {
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        // Under the write lock (JD-124 AMD01-REQ-06).
+        let guard = self.key_guard_for(&request.document_id)?;
         let id = parse_id(&request.document_id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
@@ -358,19 +365,24 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
+        let vars = WriteContext {
+            actor,
+            now: &now,
+            keys: guard.as_ref(),
+        };
         let mut tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if !row.multifile {
             // Every check first, against the row it would have once
             // converted; then the convert revision, then the file's.
             let future = converted_row(&tx, &paths.home, &row)?;
-            check_new_path(&tx, &paths.home, settings.max_files, &future, request)?;
+            let path = check_new_path(&tx, &paths.home, settings.max_files, &future, request)?;
             new_file_text(
                 &future,
                 future.revision + 2,
-                &WriteContext { actor, now: &now },
+                &vars,
                 request,
+                &path.as_str(),
                 settings.max_document_bytes,
             )?;
             drop(tx);
@@ -388,8 +400,9 @@ impl Store {
         let text = new_file_text(
             &row,
             row.revision,
-            &WriteContext { actor, now: &now },
+            &vars,
             request,
+            &path.as_str(),
             settings.max_document_bytes,
         )?;
         db::save_document(&tx, &row)?;
@@ -436,6 +449,7 @@ impl Store {
             path: vault,
             file: Some(path.as_str()),
             front_matter: parsed.fields,
+            warnings: super::key_files::warnings_of(guard.as_ref()),
         })
     }
 

@@ -24,6 +24,7 @@ mod archive;
 mod audit;
 mod backup;
 mod check;
+mod convert_all;
 mod documents;
 mod editing;
 mod file_changes;
@@ -31,10 +32,13 @@ mod files;
 mod folders;
 mod index_file;
 mod journal;
+mod key_files;
+mod key_rename;
 mod linked;
 mod links;
 mod marks;
 mod principal;
+mod project_fields;
 mod project_files;
 mod registry;
 mod reindex;
@@ -63,6 +67,7 @@ pub use archive::ArchivedInfo;
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use check::CheckReport;
+pub use convert_all::{ConversionPreview, ConvertedAll, ConvertedDocument};
 pub use documents::{
     Archived, Changed, DocumentInfo, Fetched, ListAcross, ListRequest, Listing, MAX_LIST_LIMIT,
     NewDocument, RevisionInfo, Update,
@@ -71,12 +76,15 @@ pub use editing::{MAX_EDITS, Replacement};
 pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
+pub use key_files::{KeyFileWritten, KeyListView, KeyScope};
+pub use key_rename::{KeyRenamed, KeyRenamedDocument};
 pub use linked::{
     Arrow, Direction, Edge, LinkGraph, LinkKind, Node, Side, Style, Succession, TextLink, Way,
     is_document_id, succession,
 };
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
 pub use principal::Admin;
+pub use project_fields::{FieldChange, ProjectFields, ProjectFieldsChange, ProjectFieldsSet};
 pub use project_files::{
     AgentsNotice, ProjectDiff, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite,
     ProjectWritten,
@@ -186,6 +194,35 @@ pub enum Error {
         expected: u64,
         /// Current project revision.
         current: u64,
+    },
+    /// A write set a front matter key the key list does not allow, or a
+    /// value it does not allow (JD-124 D-11).
+    #[error("{message}")]
+    FrontMatterKey {
+        /// The key at fault.
+        key: String,
+        /// The official key to use, when `key` is an old name.
+        use_key: Option<String>,
+        /// What is wrong, naming every problem found.
+        message: String,
+    },
+    /// A key file write named an older revision than the current one.
+    #[error(
+        "{path} is at revision {current}, not {expected}; read it again and reapply the change"
+    )]
+    KeyFileConflict {
+        /// Vault-relative path.
+        path: String,
+        /// Revision the caller expected.
+        expected: u64,
+        /// Current revision.
+        current: u64,
+    },
+    /// The server key file on disk is not the one the store last committed.
+    #[error("{path} was changed, added or removed outside JoeDocs, so it will not be overwritten")]
+    KeyFileIntegrity {
+        /// Vault-relative path.
+        path: String,
     },
     /// A project's file on disk is not the one the store last committed.
     #[error(
@@ -314,6 +351,8 @@ impl Error {
                 | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
                 | Self::ProjectConflict { .. }
+                | Self::KeyFileConflict { .. }
+                | Self::FrontMatterKey { .. }
                 | Self::TooLarge { .. }
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
@@ -394,6 +433,8 @@ pub struct Settings {
     pub max_document_bytes: u64,
     /// Most live sub-files a multi-file document may hold.
     pub max_files: u64,
+    /// What a write does with a key the key list does not allow.
+    pub front_matter_keys: crate::config::FrontMatterKeys,
 }
 
 impl Settings {
@@ -407,6 +448,7 @@ impl Settings {
             default_status: config.documents.default_status.clone(),
             max_document_bytes: config.server.max_document_bytes,
             max_files: u64::from(config.documents.max_files),
+            front_matter_keys: config.documents.front_matter_keys,
         }
     }
 }
@@ -495,6 +537,7 @@ pub struct Store {
     unknown_names: std::sync::Mutex<throttle::UnknownNames>,
     /// The project-file revisions, read from the history (JD-89).
     project_log: std::sync::Mutex<project_files::ProjectLog>,
+    key_lists: key_files::KeyListCache,
 }
 
 impl std::fmt::Debug for Store {
@@ -648,6 +691,7 @@ impl Store {
             clock,
             unknown_names: std::sync::Mutex::new(unknown_names),
             project_log: std::sync::Mutex::default(),
+            key_lists: key_files::KeyListCache::default(),
         })
     }
 

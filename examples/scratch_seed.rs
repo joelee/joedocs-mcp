@@ -116,7 +116,7 @@ async fn create(
             "status": status,
             "title": title,
             "content": content,
-            "front_matter": front_matter,
+            "front_matter": with_issue_keys(doc_type, front_matter),
             "summary": "Sample data",
         }),
     )
@@ -127,6 +127,29 @@ async fn create(
         .to_owned();
     let revision = made["revision"].as_u64().unwrap_or(1);
     Ok((id, revision))
+}
+
+/// The keys version 0.7.0 requires on an issue, filled in where a sample
+/// issue gives none, so it passes the key list.
+fn with_issue_keys(doc_type: &str, mut front_matter: Value) -> Value {
+    if doc_type != "issues" {
+        return front_matter;
+    }
+    if !front_matter.is_object() {
+        front_matter = json!({});
+    }
+    if let Some(map) = front_matter.as_object_mut() {
+        for (key, value) in [
+            ("kind", "bug"),
+            ("severity", "low"),
+            ("repository", "example/sample"),
+            ("found_in", "0.7.0"),
+            ("reported_by", "user"),
+        ] {
+            map.entry(key).or_insert_with(|| json!(value));
+        }
+    }
+    front_matter
 }
 
 /// Replaces `old` with `new` in a document and returns the new revision.
@@ -203,7 +226,8 @@ async fn showcase(client: &Client) -> Result<()> {
         ("specs", "approved"),
         "Architecture overview",
         overview,
-        json!({"tags": ["architecture"], "owner": "dev"}),
+        // `team` is the demo project's own key, from its key file.
+        json!({"tags": ["architecture"], "team": "platform", "x_owner": "dev"}),
     )
     .await?;
     say("showcase document")?;
@@ -296,7 +320,6 @@ async fn backlog(client: &Client) -> Result<()> {
             "status": "draft",
             "title": "Product backlog",
             "content": "# Product backlog\n\nOne file per item, each with its own `state`.\n",
-            "multifile": true,
             "summary": "Sample data",
         }),
     )
@@ -341,7 +364,6 @@ async fn research(client: &Client) -> Result<()> {
             "status": "draft",
             "title": "Research - Sample layout",
             "content": "# Research - Sample layout\n\nA sample research document: its files sit in folders, as the research workflow writes them.\n",
-            "multifile": true,
             "summary": "Sample data",
         }),
     )
@@ -451,8 +473,14 @@ async fn project_files(client: &Client) -> Result<()> {
             "Ask for a plan for larger changes",
         ),
     ];
-    for (expected, (file, content, summary)) in writes.into_iter().enumerate() {
-        call(
+    // The project's key file and fields were written first (JD-124), so
+    // start from its revision now.
+    let project = call(client, "get_project", json!({"project": "demo"})).await?;
+    let mut expected = project["revision"]
+        .as_u64()
+        .ok_or("get_project returned no revision")?;
+    for (file, content, summary) in writes {
+        let written = call(
             client,
             "update_project",
             json!({
@@ -464,6 +492,9 @@ async fn project_files(client: &Client) -> Result<()> {
             }),
         )
         .await?;
+        expected = written["revision"]
+            .as_u64()
+            .ok_or("update_project returned no revision")?;
     }
     say("demo's AGENTS.md and ABOUT.md")?;
     Ok(())
@@ -587,7 +618,6 @@ async fn links(client: &Client) -> Result<()> {
                 "source_issues": [issue],
                 "related": [hub, outside, "docs/link-map.md"],
             },
-            "multifile": true,
             "summary": "Sample data",
         }),
     )
@@ -599,7 +629,7 @@ async fn links(client: &Client) -> Result<()> {
     // The predecessor names the plan as its successor, and the idea names
     // it back: linked both ways.
     set(client, &older, json!({"superseded_by": plan})).await?;
-    set(client, &idea, json!({"related_plan": plan})).await?;
+    set(client, &idea, json!({"related_plans": [plan]})).await?;
     plan_neighbours(client, &plan, &issue).await?;
     hub_links(client, &hub).await?;
     say("link map documents")?;
@@ -613,7 +643,7 @@ async fn plan_neighbours(client: &Client, plan: &str, issue: &str) -> Result<()>
         "demo",
         ("reviews", "done"),
         "Review - Link map build",
-        json!({"related_plan": plan}),
+        json!({"related_plans": [plan]}),
     )
     .await?;
     add_file(
@@ -643,7 +673,7 @@ async fn plan_neighbours(client: &Client, plan: &str, issue: &str) -> Result<()>
         "demo",
         ("issues", "draft"),
         "Map labels clip",
-        json!({"related_plan": plan}),
+        json!({"related_plans": [plan]}),
     )
     .await?;
     Ok(())

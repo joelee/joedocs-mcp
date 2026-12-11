@@ -27,6 +27,7 @@ These only read:
 - `joedocs check`: drift between the vault, the history and the index (exits `1` when it finds problems, and says how to fix each).
 - `joedocs config show` and `joedocs config paths`.
 - `joedocs project list`, `joedocs key list`, `joedocs archive list`.
+- `joedocs front-matter show -t TYPE [-p PROJECT]`, `front-matter get [-p PROJECT]` and `front-matter default`: the front matter keys allowed, the key files and the built-in list.
 - `joedocs get DOCUMENT_ID`: print a document.
 - `joedocs list -p PROJECT` and `joedocs search [QUERY]`: list a project's documents, or find documents by text and front matter.
 - `joedocs history DOCUMENT_ID` and `joedocs diff DOCUMENT_ID --from N`: a document's revisions and what changed between two of them.
@@ -40,7 +41,9 @@ These change the store or what clients can do. Explain what you intend and why, 
 
 - `joedocs reindex` (rebuilds the index from the history; safe, but takes the write lock).
 - `joedocs archive restore DOCUMENT_ID`.
-- `joedocs document convert`, `document move-file` and `document restore-file` (multi-file documents).
+- `joedocs document convert` (`--all` backs the store up first), `document move-file` and `document restore-file` (multi-file documents).
+- `joedocs front-matter put` (a key file: changes which front matter keys every agent's writes may set) and `front-matter rename` (renames a key in every document of a project, in one commit).
+- `joedocs project set` (a project's fields, which agents read with `get_project`).
 - `joedocs project add`, `joedocs key create`, `key grant`, `key ungrant`, `key rotate` and `key revoke`. A rotated or revoked key stops working at once, on every machine that uses it, and an ungranted project is out of reach on the key's next request.
 - `joedocs backup --restore`, which needs empty target directories and a stopped service.
 - `joedocs user create`, `disable`, `enable`, `unlock`, `reset-password`, `reset-totp` and `remove` (`create` and the resets print a one-time password for a person; never keep it), and turning the remote admin API on or off or `admin.token_login` off.
@@ -52,7 +55,7 @@ These change the store or what clients can do. Explain what you intend and why, 
 
 - Print, log, copy or store an API token. `key create` and `key rotate` show a token once; hand it to the operator and do not keep it.
 - Edit, move or delete anything in the state directory by hand: not `joedocs.db`, not `history.git`, not the lock file.
-- Edit, add or delete files in the vault directly. Documents change through the MCP tools, so every change becomes a revision. A hand edit is reported by `joedocs check` as drift. The same holds for a project's own `AGENTS.md` and `ABOUT.md`: they change through `update_project` only, and a hand edit stops the next write to them with `integrity`.
+- Edit, add or delete files in the vault directly. Documents change through the MCP tools, so every change becomes a revision. A hand edit is reported by `joedocs check` as drift. The same holds for a project's own `AGENTS.md` and `ABOUT.md`: they change through `update_project` only, and a hand edit stops the next write to them with `integrity`. Key files (`.joedocs.toml` at the vault root and in each project's folder) change through `joedocs front-matter put` only.
 - Run `joedocs init` over an existing vault, or delete the vault or state directory.
 - Turn off checks to make an error go away. Report it instead.
 

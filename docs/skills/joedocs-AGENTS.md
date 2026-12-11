@@ -2,7 +2,7 @@
 
 This project keeps its working documents (ideas, plans, reviews, issues, research, specs and notes) in JoeDocs, a documentation server that agents reach over MCP. These instructions say which JoeDocs project belongs to this repository, what goes in JoeDocs rather than in the repository, which skill handles which request, and how to use the JoeDocs tools safely.
 
-They assume that the JoeDocs MCP server is connected under the name `joedocs` (tools `mcp__joedocs__*`), and that the JoeDocs skills are installed: `joedocs-idea-architect`, `joedocs-planner`, `joedocs-builder`, `joedocs-code-review` and `joedocs-issue-log`. Where this repository's own `AGENTS.md` or `CLAUDE.md` says something different, follow that instead.
+They assume that the JoeDocs MCP server (0.7.0 or later) is connected under the name `joedocs` (tools `mcp__joedocs__*`), and that the JoeDocs skills are installed: `joedocs-idea-architect`, `joedocs-planner`, `joedocs-builder`, `joedocs-code-review` and `joedocs-issue-log`. Where this repository's own `AGENTS.md` or `CLAUDE.md` says something different, follow that instead.
 
 ## 1. The JoeDocs project
 
@@ -90,10 +90,10 @@ Outside the skills, for example to save research, take notes or answer a questio
 - **Search before you write.** Use `search_documents` (by words, and by front matter in `filters`), then read the hits with `get_document`. Update an existing document rather than creating a near-duplicate. To search every project the key can read, use `project: "*"`.
 - **Read before you change.** Every change passes `expected_revision`, the revision you last read. On `conflict`, read the document again, check what changed with `diff_document`, merge, and try again. Never overwrite someone else's change.
 - **Change as little as possible.** Use `edit_document` (exact replacements) or `append_to_document` for small changes, `change_document_front_matter` for keys, and `update_document` only to rewrite a whole body. A call that would change nothing is refused with `invalid_argument`. That means the document already says it: treat the change as done, and do not retry with a dummy change.
-- **Front matter.** The server writes `id`, `title`, `project`, `type`, `revision`, `created*`, `updated*` and `client`, so never send them. Values are strings, numbers, booleans or lists of those. `null` and nested objects are refused, so leave out a key that does not apply. Send versions as strings (`"0.4.1"`).
+- **Front matter.** The server writes `id`, `title`, `project`, `type`, `revision`, `created*`, `updated*` and `client`, so never send them. Every other key must be on the key list (JoeDocs 0.7.0 and later): `list_front_matter_keys` shows the keys for a type, with their meanings and allowed values. Keys starting with `x_` are your own and are never checked. A refused old name comes back with the official key to use (`use`): write it under that name. Values are strings, numbers, booleans or lists of those. `null` and nested objects are refused, so leave out a key that does not apply. Send versions as strings (`"0.4.1"`).
 - **Titles** become file names and wiki-link targets. Keep them short, and avoid `* " \ / < > : | ? # ^ [ ]`.
 - **Citations.** Cite a document by its ID, and a revision as `MA-12 r3`. Cite an item inside a document with its ID, as `MA-31 STEP-02`. Link documents with Obsidian wiki links to their titles: `[[Delivery plan - Rate limiting]] (MA-31)`.
-- **Multi-file documents** (such as a backlog with one file per item): list their files with `list_document_files`, and pass `file` to read or change one. `write_document_files` writes several in one revision.
+- **Files of a document.** Every document is a folder (JoeDocs 0.7.0 and later): its main file, plus files such as `backlog/item-1` for a backlog with one file per item. List them with `list_document_files`, and pass `file` to read or change one. `write_document_files` writes several in one revision.
 - **Leave documents where they are.** Do not archive, move, rename or restore a document unless the user asks.
 
 ## 5. Safety

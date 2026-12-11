@@ -7,6 +7,7 @@ mod board;
 mod document;
 mod documents;
 mod filters;
+mod front_matter;
 mod history;
 mod keys;
 pub(crate) mod login;
@@ -304,7 +305,14 @@ pub(crate) fn page(
         Route::ProjectHistory(name) => projects::history(store, session, name),
         Route::ProjectDiff(name) => projects::diff(store, request, session, name),
         Route::ProjectTitle(name) => projects::title(store, state, request, session, name),
+        Route::ProjectFields(name) => projects::fields(store, state, request, session, name),
         Route::AgentsReviewed(name) => projects::reviewed(store, request, session, name),
+        Route::ProjectFrontMatter(name) => {
+            projects::front_matter(store, state, request, session, name)
+        }
+        Route::ProjectKeyRename(name) => projects::rename_key(store, state, request, session, name),
+        Route::FrontMatter => front_matter::page(store, request, session),
+        Route::FrontMatterWrite => front_matter::write(store, request, session),
         Route::KeysList => keys::list(store, request, session),
         Route::KeysCreate => keys::create(store, request, session),
         Route::KeysGrant(name) => keys::grant(store, request, session, name),

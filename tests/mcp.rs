@@ -13,7 +13,7 @@ use joedocs::auth::CountingRandom;
 use joedocs::clock::FixedClock;
 use joedocs::history::GitCli;
 use joedocs::mcp::{ServerOptions, Shared, serve};
-use joedocs::store::{Actor, NewDocument, Paths, Settings, Store};
+use joedocs::store::{Actor, KeyScope, NewDocument, Paths, Settings, Store};
 use secrecy::ExposeSecret as _;
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -51,6 +51,11 @@ fn store(root: &Path) -> Result<Store, joedocs::store::Error> {
 /// a `laptop` key with `joedocs:write` and a `viewer` key with
 /// `joedocs:read`.
 async fn start() -> TestResult<Server> {
+    start_with(|_| Ok(())).await
+}
+
+/// [`start`], with `setup` run on the store before the server starts.
+async fn start_with(setup: impl FnOnce(&mut Store) -> TestResult<()>) -> TestResult<Server> {
     let dir = TempDir::new()?;
     let root = dir.path().to_owned();
     let mut store = store(&root)?;
@@ -67,6 +72,7 @@ async fn start() -> TestResult<Server> {
     )?;
     let writer = store.create_key("laptop", &["joedocs:write".parse()?], &CountingRandom(0))?;
     let reader = store.create_key("viewer", &["joedocs:read".parse()?], &CountingRandom(100))?;
+    setup(&mut store)?;
 
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
@@ -140,6 +146,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_project",
             "list_document_files",
             "list_documents",
+            "list_front_matter_keys",
             "list_projects",
             "move_document",
             "new_document",
@@ -166,6 +173,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_project",
             "list_document_files",
             "list_documents",
+            "list_front_matter_keys",
             "list_projects",
             "search_documents",
         ]
@@ -186,23 +194,23 @@ async fn rename_change_list_and_archive(client: &Client) -> TestResult<()> {
         json!({"document_id": "JD-1", "title": "MCP rollout"}),
     )
     .await?;
-    assert_eq!(renamed["path"], "joedocs/plans/MCP rollout.md");
+    assert_eq!(renamed["path"], "joedocs/plans/MCP rollout/MCP rollout.md");
     assert_eq!(renamed["front_matter"]["aliases"], json!(["MCP plan"]));
 
     let changed = ok(
         client,
         "change_document_front_matter",
-        json!({"document_id": "JD-1", "set": {"due": "2026-12-01"}, "remove": ["owner"],
+        json!({"document_id": "JD-1", "set": {"x_due": "2026-12-01"}, "remove": ["x_owner"],
                "expected_revision": 3}),
     )
     .await?;
     assert_eq!(changed["revision"], 4);
-    assert!(changed["front_matter"].get("owner").is_none());
+    assert!(changed["front_matter"].get("x_owner").is_none());
 
     let found = ok(
         client,
         "search_documents",
-        json!({"project": "*", "query": "plan", "filters": {"due": {"gte": "2026-11-01"}}}),
+        json!({"project": "*", "query": "plan", "filters": {"x_due": {"gte": "2026-11-01"}}}),
     )
     .await?;
     assert_eq!(found["total"], 1, "{found}");
@@ -273,14 +281,14 @@ async fn every_tool_round_trips() {
             "type": "plans",
             "title": "MCP plan",
             "content": "# Plan\n",
-            "front_matter": {"tags": ["mcp"], "owner": "joel"},
+            "front_matter": {"tags": ["mcp"], "x_owner": "joel"},
             "summary": "first draft"
         }),
     )
     .await
     .unwrap();
     assert_eq!(created["document_id"], "JD-1");
-    assert_eq!(created["path"], "joedocs/plans/MCP plan.md");
+    assert_eq!(created["path"], "joedocs/plans/MCP plan/MCP plan.md");
     assert_eq!(created["front_matter"]["client"], "test-client");
     assert_eq!(created["front_matter"]["created_by"], "laptop");
     // The key's ID, the public part of its `jd_<id>_<secret>` token
@@ -365,7 +373,7 @@ async fn multi_file_documents_round_trip() {
         &client,
         "new_document_file",
         json!({"document_id": "JD-1", "file": "backlog/item-1", "content": "# Item\n",
-               "front_matter": {"status": "planned"}, "expected_revision": 1}),
+               "front_matter": {"x_status": "planned"}, "expected_revision": 1}),
     )
     .await
     .unwrap();
@@ -373,7 +381,7 @@ async fn multi_file_documents_round_trip() {
     assert_eq!(added["file"], "backlog/item-1");
     assert_eq!(added["path"], "joedocs/plans/Roadmap/backlog/item-1.md");
     assert_eq!(added["front_matter"]["document"], "JD-1");
-    assert_eq!(added["front_matter"]["status"], "planned");
+    assert_eq!(added["front_matter"]["x_status"], "planned");
 
     let refused = error(
         &viewer,
@@ -397,10 +405,6 @@ async fn multi_file_documents_round_trip() {
 
     multi_file_reads(&viewer).await.unwrap();
 
-    single_file_reads(&client, &viewer).await.unwrap();
-
-    single_file_conversion(&client, &viewer).await.unwrap();
-
     client.cancel().await.unwrap();
     viewer.cancel().await.unwrap();
     let audit = audit_log(&server.root).unwrap();
@@ -411,8 +415,6 @@ async fn multi_file_documents_round_trip() {
             "new_document_file JD-1 ok",
             "new_document_file JD-1 permission_denied",
             "new_document_file JD-1 invalid_argument",
-            "new_document JD-2 ok",
-            "new_document_file JD-2 ok",
         ]
     );
     server.stop().await.unwrap();
@@ -433,7 +435,7 @@ async fn file_changes_round_trip() {
         &client,
         "write_document_files",
         json!({"document_id": "JD-1", "expected_revision": 1, "files": [
-            {"file": "a", "content": "a\n", "front_matter": {"status": "planned"}},
+            {"file": "a", "content": "a\n", "front_matter": {"x_status": "planned"}},
             {"file": "b/c", "content": "c\n"}
         ]}),
     )
@@ -462,7 +464,7 @@ async fn file_changes_round_trip() {
         ),
         (
             "change_document_front_matter",
-            json!({"file": "a", "set": {"status": "done"}}),
+            json!({"file": "a", "set": {"x_status": "done"}}),
         ),
         ("rename_document", json!({"file": "b/c", "new_file": "d"})),
         (
@@ -739,17 +741,38 @@ async fn file_refusals(client: &Client) -> TestResult<()> {
     Ok(())
 }
 
-/// Adding a file to the single-file JD-2 converts it first: two revisions.
+/// A single-file document written before 0.7.0 (JD-124 REQ-11: the tools
+/// no longer make them) still reads, says so, and converts when a file is
+/// added to it.
+#[tokio::test]
+async fn single_file_documents_from_before_0_7_still_work() {
+    let server = start_with(|store| {
+        store.create(
+            &Actor::new("admin", "test"),
+            NewDocument {
+                project: "joedocs".into(),
+                title: "Plain".into(),
+                content: "x\n".into(),
+                ..NewDocument::default()
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    let viewer = server.client(&server.reader).await.unwrap();
+    single_file_reads(&viewer).await.unwrap();
+    single_file_conversion(&client, &viewer).await.unwrap();
+    client.cancel().await.unwrap();
+    viewer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 /// A single-file document says so: `multifile` is always present, `false`,
 /// in every document object; `files` stays left out (JD-88 REQ-08).
-async fn single_file_reads(client: &Client, viewer: &Client) -> TestResult<()> {
-    let single = ok(
-        client,
-        "new_document",
-        json!({"project": "joedocs", "title": "Plain", "content": "x\n"}),
-    )
-    .await?;
-    let id = &single["document_id"];
+async fn single_file_reads(viewer: &Client) -> TestResult<()> {
+    let id = &json!("JD-1");
     let plain = ok(viewer, "get_document", json!({"document_id": id})).await?;
     assert_eq!(plain["document"].get("multifile"), Some(&json!(false)));
     assert_eq!(plain["document"].get("files"), None);
@@ -780,11 +803,12 @@ async fn single_file_reads(client: &Client, viewer: &Client) -> TestResult<()> {
     Ok(())
 }
 
+/// Adding a file to the single-file JD-1 converts it first: two revisions.
 async fn single_file_conversion(client: &Client, viewer: &Client) -> TestResult<()> {
     let converted = ok(
         client,
         "new_document_file",
-        json!({"document_id": "JD-2", "file": "notes", "content": "n\n",
+        json!({"document_id": "JD-1", "file": "notes", "content": "n\n",
                "expected_revision": 1}),
     )
     .await?;
@@ -793,7 +817,7 @@ async fn single_file_conversion(client: &Client, viewer: &Client) -> TestResult<
     let history = ok(
         viewer,
         "get_document_history",
-        json!({"document_id": "JD-2"}),
+        json!({"document_id": "JD-1"}),
     )
     .await?;
     let actions: Vec<&str> = history["revisions"]
@@ -1029,7 +1053,7 @@ async fn history_and_editing_tools_round_trip() {
     )
     .await
     .unwrap();
-    assert_eq!(moved["path"], "joedocs/issues/Issue.md");
+    assert_eq!(moved["path"], "joedocs/issues/Issue/Issue.md");
 
     check_history_and_diff(&reader).await.unwrap();
 
@@ -1111,17 +1135,17 @@ async fn single_file_variables(client: &Client) -> TestResult<()> {
         client,
         "new_document",
         json!({"project": "joedocs", "title": "Signed", "content": "Body ${now} stays.\n",
-               "front_matter": {"by": "${api_key_name}", "at": "${now}", "via": "${client}",
-                                "list": ["${api_key_name}", "x", 2], "lit": "$${now}"}}),
+               "front_matter": {"x_by": "${api_key_name}", "x_at": "${now}", "x_via": "${client}",
+                                "x_list": ["${api_key_name}", "x", 2], "x_lit": "$${now}"}}),
     )
     .await?;
     let fm = &created["front_matter"];
-    assert_eq!(fm["by"], "laptop", "{created}");
-    assert_eq!(fm["by"], fm["created_by"]);
-    assert_eq!(fm["at"], fm["updated"]);
-    assert_eq!(fm["via"], fm["client"]);
-    assert_eq!(fm["list"], json!(["laptop", "x", 2]));
-    assert_eq!(fm["lit"], "${now}");
+    assert_eq!(fm["x_by"], "laptop", "{created}");
+    assert_eq!(fm["x_by"], fm["created_by"]);
+    assert_eq!(fm["x_at"], fm["updated"]);
+    assert_eq!(fm["x_via"], fm["client"]);
+    assert_eq!(fm["x_list"], json!(["laptop", "x", 2]));
+    assert_eq!(fm["x_lit"], "${now}");
     let stored = markdown(client, "JD-1", None).await?;
     assert!(stored.contains("Body ${now} stays."), "{stored}");
     assert!(stored.contains("by: laptop"), "{stored}");
@@ -1130,10 +1154,10 @@ async fn single_file_variables(client: &Client) -> TestResult<()> {
         client,
         "update_document",
         json!({"document_id": "JD-1", "content": "New ${client}.\n", "expected_revision": 1,
-               "front_matter": {"editor": "${api_key_name}"}}),
+               "front_matter": {"x_editor": "${api_key_name}"}}),
     )
     .await?;
-    assert_eq!(updated["front_matter"]["editor"], "laptop", "{updated}");
+    assert_eq!(updated["front_matter"]["x_editor"], "laptop", "{updated}");
     assert!(
         markdown(client, "JD-1", None)
             .await?
@@ -1142,11 +1166,11 @@ async fn single_file_variables(client: &Client) -> TestResult<()> {
     let changed = ok(
         client,
         "change_document_front_matter",
-        json!({"document_id": "JD-1", "set": {"seen": "${now}"}}),
+        json!({"document_id": "JD-1", "set": {"x_seen": "${now}"}}),
     )
     .await?;
     assert_eq!(
-        changed["front_matter"]["seen"],
+        changed["front_matter"]["x_seen"],
         changed["front_matter"]["updated"]
     );
 
@@ -1197,16 +1221,16 @@ async fn multi_file_variables(client: &Client) -> TestResult<()> {
         client,
         "new_document_file",
         json!({"document_id": "JD-2", "file": "a", "content": "a ${now}\n",
-               "front_matter": {"by": "${api_key_name}"}}),
+               "front_matter": {"x_by": "${api_key_name}"}}),
     )
     .await?;
-    assert_eq!(added["front_matter"]["by"], "laptop", "{added}");
+    assert_eq!(added["front_matter"]["x_by"], "laptop", "{added}");
     ok(
         client,
         "write_document_files",
         json!({"document_id": "JD-2", "files": [
-            {"file": "b", "content": "b\n", "front_matter": {"made_by_key": "${api_key_name}"}},
-            {"file": "a", "content": "a again\n", "front_matter": {"tool": "${client}"}},
+            {"file": "b", "content": "b\n", "front_matter": {"x_made_by_key": "${api_key_name}"}},
+            {"file": "a", "content": "a again\n", "front_matter": {"x_tool": "${client}"}},
         ]}),
     )
     .await?;
@@ -1221,21 +1245,21 @@ async fn multi_file_variables(client: &Client) -> TestResult<()> {
         client,
         "update_document",
         json!({"document_id": "JD-2", "file": "a", "content": "a3\n", "expected_revision": 3,
-               "front_matter": {"at": "${now}"}}),
+               "front_matter": {"x_at": "${now}"}}),
     )
     .await?;
     assert_eq!(
-        file_update["front_matter"]["at"], file_update["front_matter"]["updated"],
+        file_update["front_matter"]["x_at"], file_update["front_matter"]["updated"],
         "{file_update}"
     );
     let file_change = ok(
         client,
         "change_document_front_matter",
-        json!({"document_id": "JD-2", "file": "b", "set": {"who": "${api_key_name}"}}),
+        json!({"document_id": "JD-2", "file": "b", "set": {"x_who": "${api_key_name}"}}),
     )
     .await?;
     assert_eq!(
-        file_change["front_matter"]["who"], "laptop",
+        file_change["front_matter"]["x_who"], "laptop",
         "{file_change}"
     );
     let refused = error(
@@ -1257,7 +1281,7 @@ async fn changes_that_change_nothing_are_refused() {
         &client,
         "new_document",
         json!({"project": "joedocs", "title": "Note", "content": "Same.\n",
-               "front_matter": {"owner": "joel"}}),
+               "front_matter": {"x_owner": "joel"}}),
     )
     .await
     .unwrap();
@@ -1271,12 +1295,12 @@ async fn changes_that_change_nothing_are_refused() {
         (
             "update_document",
             json!({"document_id": "JD-1", "content": "Same.\n", "expected_revision": 1,
-                   "front_matter": {"owner": "joel"}}),
+                   "front_matter": {"x_owner": "joel"}}),
             "content",
         ),
         (
             "change_document_front_matter",
-            json!({"document_id": "JD-1", "set": {"owner": "joel"}}),
+            json!({"document_id": "JD-1", "set": {"x_owner": "joel"}}),
             "front_matter",
         ),
     ];
@@ -1474,6 +1498,12 @@ async fn project_refusals(writer: &Client, reader: &Client, root: &Path) -> Test
             "invalid_argument",
             Some("file"),
         ),
+        // The key file is the administrator's only (JD-124).
+        (
+            project_write("KEYS", "version = 1\n", 2),
+            "invalid_argument",
+            Some("file"),
+        ),
         (
             project_write("AGENTS", "", 2),
             "invalid_argument",
@@ -1551,6 +1581,7 @@ async fn project_files_round_trip() {
             "update_project - ok",
             "update_project - conflict",
             "update_project - ok",
+            "update_project - invalid_argument",
             "update_project - invalid_argument",
             "update_project - invalid_argument",
             "update_project - invalid_argument",
@@ -1737,6 +1768,32 @@ async fn an_ungranted_project_is_refused_on_the_next_call() -> TestResult<()> {
     server.stop().await
 }
 
+/// Adds the single-file document "Old" to project `joedocs` of the store
+/// under `root`, as a store from before 0.7.0 has.
+fn single_file_document(root: &Path) -> TestResult<()> {
+    let paths = Paths {
+        home: root.join("vault"),
+        state_dir: root.join("state"),
+    };
+    let git = GitCli::new(paths.git_dir(), &paths.home);
+    let mut store = Store::open(
+        paths,
+        Settings::from_config(&Config::default()),
+        Box::new(git),
+        Arc::new(FixedClock::at(1_793_000_000)),
+    )?;
+    store.create(
+        &Actor::new("admin", "test"),
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Old".into(),
+            content: "x\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
 #[test]
 fn the_serve_command_runs_until_sigterm() {
     use std::io::{BufRead as _, BufReader};
@@ -1771,6 +1828,9 @@ fn the_serve_command_runs_until_sigterm() {
     let index = dir.path().join("vault/joedocs/INDEX.md");
     std::fs::create_dir_all(index.parent().unwrap()).unwrap();
     std::fs::write(&index, "old table\n").unwrap();
+    // A single-file document from before 0.7.0: serve backs the store up,
+    // then converts it, before listening (JD-124 REQ-12).
+    single_file_document(dir.path()).unwrap();
 
     let mut serve = Command::new(binary);
     env(&mut serve);
@@ -1794,6 +1854,16 @@ fn the_serve_command_runs_until_sigterm() {
             .unwrap()
             .starts_with("# INDEX.md is no longer maintained"),
         "serve retired INDEX.md before listening"
+    );
+    assert!(dir.path().join("vault/joedocs/home/Old/Old.md").exists());
+    assert!(!dir.path().join("vault/joedocs/home/Old.md").exists());
+    let backups: Vec<_> = std::fs::read_dir(dir.path().join("state/backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        backups.len() == 1 && backups[0].starts_with("before-0.7.0-convert-"),
+        "{backups:?}"
     );
     let addr: std::net::SocketAddr = line
         .trim()
@@ -2094,5 +2164,272 @@ async fn list_documents_takes_several_projects_or_every_readable_one() {
         .unwrap();
     assert_eq!((ids(&empty).len(), empty["total"].clone()), (0, json!(0)));
     nobody.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-124 D-11: a key the list does not allow is refused with the field,
+/// the key, and the key to use when it is an old name; `x_` keys pass.
+#[tokio::test]
+async fn front_matter_keys_off_the_list_are_refused_with_details() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    let new = |front_matter: Value| {
+        json!({"project": "joedocs", "type": "reviews", "title": "Review - keys",
+               "content": "x\n", "front_matter": front_matter})
+    };
+    let refused = error(
+        &writer,
+        "new_document",
+        new(json!({"related_plan": ["JD-1"]})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert_eq!(refused["field"], "front_matter");
+    assert_eq!(refused["key"], "related_plan");
+    assert_eq!(refused["use"], "related_plans");
+    let unknown = error(&writer, "new_document", new(json!({"colour": "red"})))
+        .await
+        .unwrap();
+    assert_eq!(unknown["key"], "colour");
+    assert!(unknown.get("use").is_none(), "{unknown}");
+    assert!(
+        unknown["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("list_front_matter_keys"),
+        "{unknown}"
+    );
+    let made = ok(
+        &writer,
+        "new_document",
+        new(json!({"x_colour": "red", "verdict": "approve"})),
+    )
+    .await
+    .unwrap();
+    assert!(made.get("warnings").is_none(), "{made}");
+    writer.cancel().await.unwrap();
+}
+
+/// The key named `name` in a `list_front_matter_keys` result.
+fn listed_key<'a>(listed: &'a Value, name: &str) -> &'a Value {
+    listed["keys"]
+        .as_array()
+        .and_then(|keys| keys.iter().find(|k| k["name"] == name))
+        .unwrap_or(&Value::Null)
+}
+
+/// JD-124 REQ-06: the merged list for a project, type and file, each key
+/// with its layer, the keys the server keeps for itself, the mode and the
+/// `x_` rule.
+#[tokio::test]
+async fn list_front_matter_keys_shows_the_merged_list_with_layers() {
+    let server = start_with(|store| {
+        let admin = Actor::new("admin", "test");
+        let server_file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+        store.write_key_file(&admin, KeyScope::Server, server_file, 0, None)?;
+        let project_file = "version = 1\n[types.plans.keys.sprint]\ndescription = \"The sprint\"\nvalue = \"number\"\n[keys.team]\nrequired = true\n";
+        store.write_key_file(&admin, KeyScope::Project("joedocs"), project_file, 0, None)?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let reader = server.client(&server.reader).await.unwrap();
+
+    let listed = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "plans"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed["mode"], "reject", "{listed}");
+    assert_eq!(listed["custom_prefix"], "x_");
+    assert!(
+        listed["custom_rule"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("x_")
+    );
+    let steps = listed_key(&listed, "steps_count");
+    assert_eq!(steps["layer"], "built-in", "{listed}");
+    assert_eq!(steps["value"], "number");
+    let plans = listed_key(&listed, "related_plans");
+    assert_eq!(
+        plans["aliases"],
+        json!(["related_plan", "resolved_by_plan"])
+    );
+    let team = listed_key(&listed, "team");
+    assert_eq!(team["layer"], "project", "{listed}");
+    assert_eq!(team["required"], true);
+    assert_eq!(team["description"], "The owning team");
+    assert_eq!(listed_key(&listed, "sprint")["layer"], "project");
+    for reserved in ["id", "revision", "updated_by_key"] {
+        assert!(
+            listed["reserved"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(reserved)),
+            "{listed}"
+        );
+    }
+    assert_eq!(listed["validated"], json!(["status", "tags", "aliases"]));
+    assert!(
+        listed["patterns"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("builder/*"))
+    );
+
+    // A sub-file: the first matching pattern, and the file's own keys.
+    let log = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "plans", "file": "builder/log"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(log["file"], "builder/log");
+    assert_eq!(log["pattern"], "builder/*", "{log}");
+    assert_eq!(listed_key(&log, "role")["layer"], "built-in");
+    assert_eq!(listed_key(&log, "steps_count"), &Value::Null);
+    assert_eq!(log["validated"], json!(["tags", "aliases"]));
+    assert!(
+        log["reserved"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("document"))
+    );
+    reader.cancel().await.unwrap();
+}
+
+/// The server layer alone where the project has no key file; refusals.
+#[tokio::test]
+async fn list_front_matter_keys_needs_read_and_a_known_type() {
+    let server = start().await.unwrap();
+    let reader = server.client(&server.reader).await.unwrap();
+    let listed = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "issues"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        listed_key(&listed, "severity")["required"],
+        true,
+        "{listed}"
+    );
+    assert!(listed.get("pattern").is_none(), "{listed}");
+    let hidden = error(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "secret", "type": "plans"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hidden["code"], "not_found", "{hidden}");
+    let unknown = error(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "recipes"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unknown["code"], "invalid_argument", "{unknown}");
+    assert_eq!(unknown["field"], "type");
+    let unmatched = ok(
+        &reader,
+        "list_front_matter_keys",
+        json!({"project": "joedocs", "type": "plans", "file": "elsewhere/x"}),
+    )
+    .await
+    .unwrap();
+    assert!(unmatched.get("pattern").is_none(), "{unmatched}");
+    assert_eq!(listed_key(&unmatched, "related")["layer"], "built-in");
+    reader.cancel().await.unwrap();
+}
+
+/// JD-124 REQ-10: `get_project` shows the project fields, read-only; an
+/// earlier `version` shows the key file fields of that revision.
+#[tokio::test]
+async fn get_project_shows_the_project_fields() {
+    use joedocs::store::{FieldChange, ProjectFieldsChange};
+    let server = start_with(|store| {
+        store.create_user("alice", "$argon2id$one-time", &joedocs::auth::OsRandom)?;
+        let admin = Actor::new("admin", "test");
+        store.set_project_fields(
+            &admin,
+            "joedocs",
+            &ProjectFieldsChange {
+                git_origin: FieldChange::Set("git@github.com:joelee/joedocs-mcp.git"),
+                agent_profile: FieldChange::Keep,
+                owner: FieldChange::Set("alice"),
+            },
+        )?;
+        store.set_project_fields(
+            &admin,
+            "joedocs",
+            &ProjectFieldsChange {
+                agent_profile: FieldChange::Set("Rust, test first"),
+                ..ProjectFieldsChange::default()
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let reader = server.client(&server.reader).await.unwrap();
+    let latest = ok(&reader, "get_project", json!({"project": "joedocs"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        latest["git_origin"],
+        "git@github.com:joelee/joedocs-mcp.git"
+    );
+    assert_eq!(latest["agent_profile"], "Rust, test first");
+    assert_eq!(latest["owner"], "alice");
+    assert_eq!(latest["revision"], 2);
+    let first = ok(
+        &reader,
+        "get_project",
+        json!({"project": "joedocs", "version": 1}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["git_origin"], "git@github.com:joelee/joedocs-mcp.git");
+    assert_eq!(first.get("agent_profile"), None);
+    reader.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-124 REQ-11, D-04: every new document is multi-file; `multifile` is
+/// accepted, deprecated and ignored, whichever value is sent.
+#[tokio::test]
+async fn new_documents_are_multi_file_whatever_multifile_says() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    for (title, multifile) in [
+        ("Plain", None),
+        ("Asked single", Some(false)),
+        ("Asked multi", Some(true)),
+    ] {
+        let mut args =
+            json!({"project": "joedocs", "type": "plans", "title": title, "content": "Body\n"});
+        if let Some(multifile) = multifile {
+            args["multifile"] = json!(multifile);
+        }
+        let created = ok(&writer, "new_document", args).await.unwrap();
+        assert_eq!(
+            created["path"],
+            format!("joedocs/plans/{title}/{title}.md"),
+            "{created}"
+        );
+    }
+    let tools = writer.list_all_tools().await.unwrap();
+    let new_document = tools.iter().find(|t| t.name == "new_document").unwrap();
+    let schema = serde_json::to_string(&new_document.input_schema).unwrap();
+    assert!(schema.contains("Deprecated"), "{schema}");
+    writer.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
