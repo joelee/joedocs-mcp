@@ -26,6 +26,11 @@ struct FrontMatterPage<'a> {
     /// The text the dialog holds: what was sent, after a refusal, else the
     /// file.
     value: String,
+    /// The revision the dialog's form sends: after a refusal, the one the
+    /// text sent was based on (when it was a number), so saving it again
+    /// after a conflict is refused again (JD-124 AMD01-REQ-07); else the
+    /// file's.
+    base_revision: u64,
     /// Whether the dialog opens with the page, after a refusal.
     open: bool,
 }
@@ -74,7 +79,7 @@ pub(crate) fn write(
                 refused.status,
                 None,
                 Some(refused.message.clone()),
-                Some(content),
+                Some((content, expected_revision(request).ok())),
             )?;
             Err(refused.with_page(shown))
         }
@@ -87,7 +92,7 @@ fn show(
     status: StatusCode,
     message: Option<String>,
     error: Option<String>,
-    sent: Option<String>,
+    sent: Option<(String, Option<u64>)>,
 ) -> Result<Response, WebError> {
     let (revision, file) = store
         .key_file(KeyScope::Server)
@@ -98,7 +103,14 @@ fn show(
         chrome: Chrome::new(session, Section::Projects, ""),
         revision,
         open: sent.is_some(),
-        value: sent.or_else(|| file.clone()).unwrap_or_default(),
+        base_revision: sent
+            .as_ref()
+            .and_then(|(_, base)| *base)
+            .unwrap_or(revision),
+        value: sent
+            .map(|(text, _)| text)
+            .or_else(|| file.clone())
+            .unwrap_or_default(),
         file,
         built_in: crate::document::keys::BUILT_IN,
         mode: store.settings().front_matter_keys.name(),

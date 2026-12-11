@@ -239,6 +239,10 @@ struct ProjectPage<'a> {
     /// The text the key file dialog holds: what was sent, after a
     /// refusal, else the file.
     keys_value: String,
+    /// The revision the key file dialog sends: after a refusal, the one
+    /// the text sent was based on (JD-124 AMD01-REQ-07), else the
+    /// project's.
+    keys_revision: u64,
     /// The old and new keys the rename dialog holds, after a refusal.
     rename_old: String,
     rename_new: String,
@@ -270,6 +274,8 @@ struct Outcome {
     error: Option<String>,
     title_value: Option<String>,
     keys_value: Option<String>,
+    /// The revision the key file text sent was based on, after a refusal.
+    keys_revision: Option<u64>,
     /// The keys the rename dialog holds, after a refusal.
     rename: Option<(String, String)>,
     /// The values the fields dialog holds, after a refusal.
@@ -390,6 +396,7 @@ fn project_page(
         }
     })
     .collect();
+    let (rename_old, rename_new) = outcome.rename.unwrap_or_default();
     let page = ProjectPage {
         title: &files.project.title,
         assets: assets::urls(&session.look),
@@ -411,12 +418,9 @@ fn project_page(
             .keys_value
             .or_else(|| files.keys.clone())
             .unwrap_or_default(),
-        rename_old: outcome
-            .rename
-            .as_ref()
-            .map(|r| r.0.clone())
-            .unwrap_or_default(),
-        rename_new: outcome.rename.map(|r| r.1).unwrap_or_default(),
+        keys_revision: outcome.keys_revision.unwrap_or(files.revision),
+        rename_old,
+        rename_new,
         fields_value: outcome.fields.unwrap_or_else(|| fields.clone()),
         fields,
         owners,
@@ -562,6 +566,7 @@ pub(crate) fn front_matter(
             let outcome = Outcome {
                 error: Some(refused.message.clone()),
                 keys_value: Some(content),
+                keys_revision: super::front_matter::expected_revision(request).ok(),
                 open: Some(Dialog::Keys),
                 ..Outcome::default()
             };

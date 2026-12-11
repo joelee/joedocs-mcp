@@ -120,7 +120,7 @@
     {% if open == Some(Dialog::Keys) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
     <p class="hint">This project's <code>.joedocs.toml</code>: TOML, starting <code>version = 1</code>. It adds to the server and built-in lists, key by key. The server checks the file before it writes it.</p>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-    <input type="hidden" name="expected_revision" value="{{ files.revision }}">
+    <input type="hidden" name="expected_revision" value="{{ keys_revision }}">
     <label for="pk-content">Key file</label>
     <textarea id="pk-content" name="content" class="key-file" rows="16" spellcheck="false" autocomplete="off">{{ keys_value }}</textarea>
     <label for="pk-summary">Summary <span class="hint">(optional)</span></label>

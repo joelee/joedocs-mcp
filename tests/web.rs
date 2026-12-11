@@ -14052,6 +14052,98 @@ async fn the_front_matter_page_writes_the_server_key_file() -> TestResult<()> {
     server.stop().await
 }
 
+/// JD-124 AMD01-REQ-07: after a conflict, the server key file dialog keeps
+/// the text sent and the revision it was based on, so saving it again is
+/// refused again instead of overwriting the other administrator's file.
+#[tokio::test]
+async fn a_conflicting_server_key_file_save_keeps_its_base_revision() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let theirs = "version = 1\n[keys.team]\ndescription = \"Theirs\"\n";
+    let mine = "version = 1\n[keys.owner]\ndescription = \"Mine\"\n";
+    let path = "/admin/front-matter";
+    let first = server
+        .post_form(
+            path,
+            &cookie,
+            Some(&csrf),
+            &[("content", theirs), ("expected_revision", "0")],
+        )
+        .await?;
+    assert_eq!(first.status, 303, "{}", first.body);
+    for _ in 0..2 {
+        let refused = server
+            .post_form(
+                path,
+                &cookie,
+                Some(&csrf),
+                &[("content", mine), ("expected_revision", "0")],
+            )
+            .await?;
+        assert_eq!(refused.status, 409, "{}", refused.body);
+        let dialog = segment(&refused.body, "<dialog id=\"server-keys\"", "</dialog>");
+        assert!(dialog.contains("Mine"), "{dialog}");
+        assert!(
+            dialog.contains("name=\"expected_revision\" value=\"0\""),
+            "{dialog}"
+        );
+    }
+    let page = server.get("/admin/front-matter", Some(&cookie)).await?;
+    assert!(page.body.contains("Theirs"), "{}", page.body);
+    let dialog = segment(&page.body, "<dialog id=\"server-keys\"", "</dialog>");
+    assert!(
+        dialog.contains("name=\"expected_revision\" value=\"1\""),
+        "{dialog}"
+    );
+    server.stop().await
+}
+
+/// JD-124 AMD01-REQ-07, on the Project page's key file dialog.
+#[tokio::test]
+async fn a_conflicting_project_key_file_save_keeps_its_base_revision() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let theirs = "version = 1\n[keys.team]\ndescription = \"Theirs\"\n";
+    let mine = "version = 1\n[keys.owner]\ndescription = \"Mine\"\n";
+    let path = "/admin/projects/joedocs/front-matter";
+    let first = server
+        .post_form(
+            path,
+            &cookie,
+            Some(&csrf),
+            &[("content", theirs), ("expected_revision", "1")],
+        )
+        .await?;
+    assert_eq!(first.status, 303, "{}", first.body);
+    for _ in 0..2 {
+        let refused = server
+            .post_form(
+                path,
+                &cookie,
+                Some(&csrf),
+                &[("content", mine), ("expected_revision", "1")],
+            )
+            .await?;
+        assert_eq!(refused.status, 409, "{}", refused.body);
+        let dialog = segment(&refused.body, "<dialog id=\"project-keys\"", "</dialog>");
+        assert!(dialog.contains("Mine"), "{dialog}");
+        assert!(
+            dialog.contains("name=\"expected_revision\" value=\"1\""),
+            "{dialog}"
+        );
+    }
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    let dialog = segment(&page.body, "<dialog id=\"project-keys\"", "</dialog>");
+    assert!(dialog.contains("Theirs"), "{dialog}");
+    assert!(
+        dialog.contains("name=\"expected_revision\" value=\"2\""),
+        "{dialog}"
+    );
+    server.stop().await
+}
+
 /// [`project_fixture`] with two plans carrying the custom key `x_plans`.
 fn rename_fixture(store: &mut Store) -> TestResult<()> {
     use joedocs::store::{Actor, NewDocument};

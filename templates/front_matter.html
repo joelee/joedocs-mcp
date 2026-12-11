@@ -48,7 +48,7 @@
     {% if open %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
     <p class="hint">TOML, starting <code>version = 1</code>. The server checks the file before it writes it.</p>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-    <input type="hidden" name="expected_revision" value="{{ revision }}">
+    <input type="hidden" name="expected_revision" value="{{ base_revision }}">
     <label for="sk-content">Key file</label>
     <textarea id="sk-content" name="content" class="key-file" rows="16" spellcheck="false" autocomplete="off">{{ value }}</textarea>
     <label for="sk-summary">Summary <span class="hint">(optional)</span></label>
