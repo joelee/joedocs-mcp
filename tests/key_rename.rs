@@ -265,6 +265,83 @@ fn an_old_name_written_before_enforcement_moves_to_the_official_key() {
 }
 
 #[test]
+fn a_single_value_moves_to_a_list_key_as_a_one_item_list() {
+    // The 0.6.9 review skill wrote one plan ID, `related_plan: JD-31`
+    // (JD-124 AMD01-REQ-03).
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    let review = create(
+        &mut store,
+        "joedocs",
+        "Review",
+        json!({"related_plan": "JD-31", "x_sources": "https://example.com/a", "x_repo": "o/r", "x_list": ["a"]}),
+        false,
+    )
+    .unwrap();
+    drop(store);
+    let mut store = open_in(dir.path(), FrontMatterKeys::Reject).unwrap();
+    let commits = git(dir.path()).log().unwrap().len();
+    for (old, new) in [
+        ("related_plan", "related_plans"),
+        ("x_sources", "sources"),
+        ("x_repo", "repository"),
+        ("x_list", "x_items"),
+    ] {
+        store
+            .rename_front_matter_key(&actor(), "joedocs", old, new)
+            .unwrap();
+    }
+    assert_eq!(git(dir.path()).log().unwrap().len(), commits + 4);
+    let commit = last_commit(dir.path()).unwrap();
+    assert_eq!(trailers(&commit, "JoeDocs-Key-Renamed").len(), 1);
+    let main = store.get(&review, None).unwrap().markdown;
+    assert!(main.contains("related_plans:\n- JD-31\n"), "{main}");
+    assert!(
+        main.contains("sources:\n- https://example.com/a\n"),
+        "{main}"
+    );
+    // A string key keeps a string; a list stays the list it was.
+    assert!(main.contains("repository: o/r\n"), "{main}");
+    assert!(main.contains("x_items:\n- a\n"), "{main}");
+}
+
+#[test]
+fn a_single_value_that_is_not_an_id_still_refuses_the_rename() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    let good = create(
+        &mut store,
+        "joedocs",
+        "Good",
+        json!({"related_plan": "JD-31"}),
+        false,
+    )
+    .unwrap();
+    let bad = create(
+        &mut store,
+        "joedocs",
+        "Bad",
+        json!({"related_plan": "the big plan"}),
+        false,
+    )
+    .unwrap();
+    drop(store);
+    let mut store = open_in(dir.path(), FrontMatterKeys::Reject).unwrap();
+    let ids = [good.as_str(), bad.as_str()];
+    let before = state(dir.path(), &store, &ids).unwrap();
+    let (field, message) = invalid(store.rename_front_matter_key(
+        &actor(),
+        "joedocs",
+        "related_plan",
+        "related_plans",
+    ))
+    .unwrap();
+    assert_eq!(field, "new");
+    assert!(message.contains(&bad), "{message}");
+    assert_eq!(state(dir.path(), &store, &ids).unwrap(), before);
+}
+
+#[test]
 fn refusals_change_nothing() {
     let dir = TempDir::new().unwrap();
     let mut store = open_in(dir.path(), FrontMatterKeys::Reject).unwrap();

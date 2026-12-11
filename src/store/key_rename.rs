@@ -18,7 +18,7 @@ use crate::db::{self, RevisionFileRow, RevisionRow};
 use crate::document::front_matter::{
     self, FILE_SERVER_OWNED, Fields, KEY_IDS, SERVER_OWNED, VALIDATED,
 };
-use crate::document::keys::{self, KeyList};
+use crate::document::keys::{self, KeyList, ValueKind};
 use crate::history::Commit;
 
 /// The trailer naming each document a key rename changed, with its new
@@ -84,16 +84,29 @@ fn check_name(field: &'static str, name: &str) -> Result<(), Error> {
 }
 
 /// The renamed front matter of one file, after checking it: refused when
-/// the file has both keys, or the new key is not allowed there.
+/// the file has both keys, or the new key is not allowed there. A single
+/// value moving to a list key (`ids` or `list`) becomes a one-item list,
+/// as the 0.6.9 review skill's `related_plan: JD-31` needs (JD-124
+/// AMD01-REQ-03); it is then checked like any other value.
 fn checked(
     list: &KeyList,
     (id, doc_type, file): (&str, &str, Option<&str>),
     before: &Fields,
     (old, new): (&str, &str),
 ) -> Result<Option<Fields>, Error> {
-    let Some(after) = renamed(before, old, new) else {
+    let Some(mut after) = renamed(before, old, new) else {
         return Ok(None);
     };
+    let rules = list.rules_for(doc_type, file);
+    let to_list = rules
+        .get(new)
+        .is_some_and(|rule| matches!(rule.value, Some(ValueKind::Ids | ValueKind::List)));
+    if to_list
+        && let Some(value) = after.get_mut(new)
+        && !value.is_array()
+    {
+        *value = serde_json::Value::Array(vec![value.take()]);
+    }
     let place = match file {
         None => id.to_owned(),
         Some(path) => format!("file {path} of {id}"),
@@ -104,7 +117,6 @@ fn checked(
             format!("{place} has both \"{old}\" and \"{new}\"; remove one first"),
         ));
     }
-    let rules = list.rules_for(doc_type, file);
     let problems = keys::check_change(
         &rules,
         &keys::place(doc_type, file),
