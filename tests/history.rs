@@ -374,8 +374,9 @@ fn archived_documents_are_listed_and_restored() {
         .unwrap();
     let admin = Actor::new("admin", "joedocs-cli");
     let restored = fx.store.unarchive(&admin, "JD-1").unwrap();
-    assert_eq!(restored.revision, 3);
-    assert_eq!(restored.path, "joedocs/ideas/Plan (JD-1).md");
+    // Restored at revision 3, then converted to multi-file (JD-124 REQ-12).
+    assert_eq!(restored.revision, 4);
+    assert_eq!(restored.path, "joedocs/ideas/Plan/Plan.md");
     assert_eq!(restored.front_matter["updated_by"], "admin");
     assert_eq!(restored.front_matter["x_owner"], "joel");
     assert_eq!(body(&fx, "JD-1").unwrap(), "# Plan\n\nStep one.\n");
@@ -383,7 +384,7 @@ fn archived_documents_are_listed_and_restored() {
     // The archive revision has no content to read or diff.
     assert_eq!(invalid(fx.store.get("JD-1", Some(2))).0, "version");
     assert_eq!(invalid(fx.store.diff("JD-1", 2, None, 3)).0, "from");
-    assert_eq!(fx.store.diff("JD-1", 1, None, 0).unwrap().to, 3);
+    assert_eq!(fx.store.diff("JD-1", 1, None, 0).unwrap().to, 4);
     assert!(matches!(
         fx.store.unarchive(&admin, "JD-9"),
         Err(Error::NotFound(_))
@@ -431,7 +432,7 @@ fn every_phase_4_action_replays_identically() {
 fn check_reports_drift_and_unknown_files() {
     let fx = fixture().unwrap();
     let report = fx.store.check().unwrap();
-    assert_eq!(report.problems(), 0, "{report:?}");
+    assert_eq!(legacy_problems(&report), 0, "{report:?}");
 
     let home = paths(fx.dir.path()).home;
     fs::write(home.join("joedocs/ideas/Plan.md"), "edited").unwrap();
@@ -447,7 +448,7 @@ fn check_reports_drift_and_unknown_files() {
         [("JD-1".to_owned(), "joedocs/ideas/Plan.md".to_owned())]
     );
     assert_eq!(report.unknown_files, ["joedocs/notes/Loose.md", "stray.md"]);
-    assert_eq!(report.problems(), 3);
+    assert_eq!(legacy_problems(&report), 3);
 
     let conn = joedocs::db::open(&paths(fx.dir.path()).db()).unwrap();
     conn.execute("DELETE FROM meta WHERE key = 'index_format'", [])
@@ -512,4 +513,11 @@ fn archived_documents_of_several_projects_and_types_are_listed() {
     ));
     // `archived` keeps its meaning.
     assert_eq!(fx.store.archived(None, None).unwrap().len(), 4);
+}
+
+/// The problems `check` finds besides the single-file documents this
+/// test's store has, as a store from before 0.7.0 does: the upgrade
+/// converts them (JD-124 REQ-12), and `check` names any left.
+fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
+    report.problems() - report.single_file.len()
 }

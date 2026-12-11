@@ -1324,6 +1324,14 @@ const PLAN_BODY: &str = "# Rollout\n\n> [!warning] Mind the gap\n> Check [[Secon
 
 /// A vault with a plan (two revisions), a second document, a multi-file
 /// document and an archived one.
+/// [`fixture`] after the 0.7.0 conversion, so `check` finds no
+/// single-file documents (JD-124 REQ-12).
+fn converted_fixture(store: &mut Store) -> TestResult<()> {
+    fixture(store)?;
+    store.convert_all(&joedocs::store::Actor::new("admin", "test"))?;
+    Ok(())
+}
+
 fn fixture(store: &mut Store) -> TestResult<()> {
     use joedocs::store::{Actor, NewDocument, NewFile, Update};
     let actor = Actor::new("laptop-key", "claude-code");
@@ -2003,7 +2011,9 @@ fn append_a_diagram_and_back_up(root: &std::path::Path) -> TestResult<()> {
     }
     assert!(names.iter().any(|n| n.contains("history")), "{names:?}");
     assert!(!names.iter().any(|n| n.contains("cache")), "{names:?}");
-    assert_eq!(other.check()?.problems(), 0);
+    let report = other.check()?;
+    // Its single-file documents are from before 0.7.0 (JD-124 REQ-12).
+    assert_eq!(report.problems(), report.single_file.len(), "{report:?}");
     Ok(())
 }
 
@@ -4070,7 +4080,7 @@ async fn the_archive_lists_and_restores_documents() -> TestResult<()> {
     assert_eq!(view.status, 200, "{}", view.body);
     assert!(
         view.body
-            .contains("Restored JD-4 from the archive; it is now at revision 3."),
+            .contains("Restored JD-4 from the archive; it is now at revision 4."),
         "{}",
         view.body
     );
@@ -4511,7 +4521,11 @@ async fn restore_file_brings_back_a_file_as_at_a_revision() -> TestResult<()> {
 async fn check_reads_the_themes_directory_again_as_the_admin_api_does() -> TestResult<()> {
     let themes = TempDir::new()?;
     let dir = themes.path().to_path_buf();
-    let server = start_full(|config| config.admin.web_themes_dir = dir, fixture).await?;
+    let server = start_full(
+        |config| config.admin.web_themes_dir = dir,
+        converted_fixture,
+    )
+    .await?;
     let cookie = server.login().await?;
     let csrf = server.csrf(&cookie).await?;
     let clean = server
@@ -4547,7 +4561,7 @@ async fn check_reads_the_themes_directory_again_as_the_admin_api_does() -> TestR
 async fn check_reports_the_configuration_warnings() -> TestResult<()> {
     let server = start_full(
         |config| config.documents.closed_statuses = Vec::new(),
-        fixture,
+        converted_fixture,
     )
     .await?;
     let cookie = server.login().await?;
@@ -4572,7 +4586,7 @@ async fn check_reports_the_configuration_warnings() -> TestResult<()> {
 
 #[tokio::test]
 async fn check_reports_problems_with_the_advice_joedocs_check_prints() -> TestResult<()> {
-    let server = start_full(|_| {}, fixture).await?;
+    let server = start_full(|_| {}, converted_fixture).await?;
     let cookie = server.login().await?;
     let csrf = server.csrf(&cookie).await?;
     let page = server.get("/admin/maintenance", Some(&cookie)).await?;
@@ -4595,7 +4609,7 @@ async fn check_reports_problems_with_the_advice_joedocs_check_prints() -> TestRe
     let plan = server
         .dir
         .path()
-        .join("vault/joedocs/plans/Rollout plan.md");
+        .join("vault/joedocs/plans/Rollout plan/Rollout plan.md");
     let mut text = std::fs::read_to_string(&plan)?;
     text.push_str("\nEdited by hand.\n");
     std::fs::write(&plan, text)?;
@@ -4606,7 +4620,7 @@ async fn check_reports_problems_with_the_advice_joedocs_check_prints() -> TestRe
     for expected in [
         "1 problem",
         "Vault files that are missing or differ from the history",
-        "JD-1  joedocs/plans/Rollout plan.md",
+        "JD-1  joedocs/plans/Rollout plan/Rollout plan.md",
         "restore --source=HEAD",
     ] {
         assert!(

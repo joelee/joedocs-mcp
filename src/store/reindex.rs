@@ -13,6 +13,7 @@ use std::fs;
 use indexmap::IndexMap;
 
 use super::admin_files::{TARGET_DOCUMENT, TARGET_FILE, TARGET_REVISION};
+use super::convert_all::{CONVERTED_PATH_TRAILER, CONVERTED_TRAILER};
 use super::documents::{Action, FILE_FROM_TRAILER, FILE_TRAILER, sha256};
 use super::key_rename::KEY_RENAMED_TRAILER;
 use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, relink_summary};
@@ -35,7 +36,7 @@ const TRAILER_PREFIX: &str = "JoeDocs-";
 
 /// The `JoeDocs-` trailers this version reads. No release has written
 /// another, so any other one comes from a newer release (JD-84 REQ-02).
-const KNOWN_TRAILERS: [&str; 12] = [
+const KNOWN_TRAILERS: [&str; 14] = [
     DOCUMENT,
     REVISION,
     ACTION,
@@ -48,6 +49,8 @@ const KNOWN_TRAILERS: [&str; 12] = [
     RELINKED_TRAILER,
     RELINKED_FILE_TRAILER,
     KEY_RENAMED_TRAILER,
+    CONVERTED_TRAILER,
+    CONVERTED_PATH_TRAILER,
 ];
 
 /// Why `commit` was written by a newer release, if it was: a `JoeDocs-`
@@ -197,6 +200,10 @@ impl Store {
                 replay(&mut replays, &commit, &mut created)?;
             } else if commit.trailer(KEY_RENAMED_TRAILER).is_some() {
                 replay_key_renamed(&mut replays, &commit)?;
+            } else if commit.trailer(CONVERTED_TRAILER).is_some()
+                || commit.trailer(CONVERTED_PATH_TRAILER).is_some()
+            {
+                replay_converted(&mut replays, &commit)?;
             } else {
                 report.skipped_commits += 1;
             }
@@ -333,6 +340,109 @@ fn replay(
         summary: commit.subject.clone(),
         created_at: at,
     });
+    Ok(())
+}
+
+/// Replays the conversion of every single-file document (JD-124 D-06):
+/// each [`CONVERTED_TRAILER`] and the [`CONVERTED_PATH_TRAILER`] after it
+/// name a live single-file document, its `convert` revision and its new
+/// main file. The commit deletes each old file and adds each new one, and
+/// changes nothing else.
+fn replay_converted(replays: &mut IndexMap<String, Replay>, commit: &Logged) -> Result<(), Error> {
+    let fail = |message: String| bad(&commit.id, message);
+    let mut named: Vec<(String, u64, Option<String>)> = Vec::new();
+    for (key, value) in &commit.trailers {
+        if key == CONVERTED_TRAILER {
+            let parsed = value.split_once(' ').and_then(|(id, revision)| {
+                let id: DocumentId = id.parse().ok()?;
+                Some((id.to_string(), revision.parse().ok()?))
+            });
+            let (id, revision) = parsed.ok_or_else(|| {
+                fail(format!(
+                    "{CONVERTED_TRAILER} {value} is not a document ID and a revision"
+                ))
+            })?;
+            named.push((id, revision, None));
+        } else if key == CONVERTED_PATH_TRAILER {
+            match named.last_mut() {
+                Some((_, _, path @ None)) => *path = Some(value.clone()),
+                _ => {
+                    return Err(fail(format!(
+                        "{CONVERTED_PATH_TRAILER} without a {CONVERTED_TRAILER} before it"
+                    )));
+                }
+            }
+        }
+    }
+    let at = format_timestamp(commit.at);
+    let client = commit.trailer(CLIENT).unwrap_or("unknown").to_owned();
+    let changed = |kind: Change, path: &str| {
+        commit
+            .changes
+            .iter()
+            .any(|(change, p)| *change == kind && p == path)
+    };
+    let mut claimed = HashSet::new();
+    for (id, revision, path) in named {
+        let path = path.ok_or_else(|| fail(format!("no {CONVERTED_PATH_TRAILER} for {id}")))?;
+        check_next(replays, commit, &id, revision)?;
+        let doc = replays.entry(id.clone()).or_default();
+        let old = doc
+            .revisions
+            .last()
+            .filter(|_| doc.archived.is_none() && !doc.multifile)
+            .map(|r| r.path.clone())
+            .ok_or_else(|| fail(format!("{id} is not a live single-file document")))?;
+        if !is_main_path(&path) || !changed(Change::Added, &path) {
+            return Err(fail(format!(
+                "the commit does not add {path}, a folder's main file, for {id}"
+            )));
+        }
+        if !changed(Change::Deleted, &old) {
+            return Err(fail(format!("the commit does not remove {old} for {id}")));
+        }
+        claimed.insert(old);
+        claimed.insert(path.clone());
+        doc.multifile = true;
+        doc.changes
+            .extend(super::files::backfill_main(&doc.revisions));
+        let stem = path
+            .rsplit_once('/')
+            .map_or(path.as_str(), |(_, name)| name)
+            .strip_suffix(".md")
+            .unwrap_or_default()
+            .to_owned();
+        doc.changes.push(RevisionFileRow {
+            document_id: id.clone(),
+            revision,
+            path: stem,
+            main: true,
+            change: FileChange::Added,
+            from_path: None,
+        });
+        doc.main_revision = revision;
+        doc.content = Some((commit.id.clone(), path.clone()));
+        doc.revisions.push(RevisionRow {
+            document_id: id,
+            revision,
+            commit_id: commit.id.clone(),
+            path,
+            action: Action::Convert.name().to_owned(),
+            author: commit.author.clone(),
+            client: client.clone(),
+            summary: commit.subject.clone(),
+            created_at: at.clone(),
+        });
+    }
+    if let Some((_, path)) = commit
+        .changes
+        .iter()
+        .find(|(_, path)| !claimed.contains(path))
+    {
+        return Err(fail(format!(
+            "the commit changes {path}, which no {CONVERTED_TRAILER} document has"
+        )));
+    }
     Ok(())
 }
 

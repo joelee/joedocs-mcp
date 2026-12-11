@@ -176,7 +176,7 @@ fn every_link_form_is_rewritten_in_one_commit() {
     assert_eq!((latest.revision, latest.action.as_str()), (2, "relink"));
     assert_eq!(latest.summary, format!("Rewrite links to renamed {plan}"));
     assert_eq!(latest.commit, commit.id);
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn only_live_documents_of_the_project_that_resolve_to_it_are_rewritten() {
     );
     let commit = last_commit(dir.path()).unwrap();
     assert_eq!(trailers(&commit, "JoeDocs-Relinked"), [format!("{live} 2")]);
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -276,7 +276,7 @@ fn files_of_a_multi_file_document_are_rewritten_and_named() {
             format!("{folder} items/one.md")
         ]
     );
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -356,7 +356,7 @@ fn an_oversize_rewrite_is_refused_and_changes_nothing() {
         state(dir.path(), &store, &[&plan, &small, &big]).unwrap(),
         before
     );
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -396,5 +396,12 @@ fn a_title_without_words_is_found_without_the_search_index() {
         body(&store, &notes).unwrap(),
         "[[Plus]] and [[Plus|plus]]\n"
     );
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+}
+
+/// The problems `check` finds besides the single-file documents this
+/// test's store has, as a store from before 0.7.0 does: the upgrade
+/// converts them (JD-124 REQ-12), and `check` names any left.
+fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
+    report.problems() - report.single_file.len()
 }

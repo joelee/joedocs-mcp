@@ -456,7 +456,7 @@ fn archived_documents_are_listed_and_restored_and_check_reports_drift() {
         .args(["archive", "restore", "jd-1"])
         .assert()
         .success()
-        .stdout("Restored JD-1 at revision 3: joedocs/home/Old plan.md\n");
+        .stdout("Restored JD-1 at revision 4: joedocs/home/Old plan/Old plan.md\n");
     cmd(root.path())
         .args(["archive", "restore", "JD-1"])
         .assert()
@@ -470,11 +470,11 @@ fn archived_documents_are_listed_and_restored_and_check_reports_drift() {
         .unwrap();
     assert_eq!(
         String::from_utf8_lossy(&log.stdout),
-        "admin|Unarchive JD-1\n"
+        "admin|Convert JD-1: single file → folder\n"
     );
 
     std::fs::write(
-        vault(root.path()).join("joedocs/home/Old plan.md"),
+        vault(root.path()).join("joedocs/home/Old plan/Old plan.md"),
         "edited",
     )
     .unwrap();
@@ -485,7 +485,7 @@ fn archived_documents_are_listed_and_restored_and_check_reports_drift() {
         .code(1)
         .stdout(predicate::str::contains(
             "Vault files that are missing or differ from the history (writes to them are refused):\n  \
-             JD-1  joedocs/home/Old plan.md\n",
+             JD-1  joedocs/home/Old plan/Old plan.md\n",
         ))
         .stdout(predicate::str::contains("restore --source=HEAD -- '<path>'"))
         .stdout(predicate::str::contains(
@@ -2216,13 +2216,19 @@ fn restore_round_trips_a_backup_into_empty_directories() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Restored 1 document"))
+        .stdout(predicate::str::contains(
+            "The backup has 1 single-file document from before 0.7.0: `serve` backs the store up, \
+             then converts them to multi-file, when it starts.\n",
+        ))
         .stdout(predicate::str::contains("No problems found."))
         .stdout(predicate::str::contains("state_dir ="));
 
+    // Its single-file document is named until the upgrade converts it.
     cmd_at(root.path(), &home, &state)
         .arg("check")
         .assert()
-        .success();
+        .code(1)
+        .stdout(predicate::str::contains("  JD-1 joedocs/home/Plan.md\n"));
     {
         use std::os::unix::fs::PermissionsExt as _;
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -2265,6 +2271,16 @@ fn restore_round_trips_a_backup_into_empty_directories() {
         .unwrap()
         .expect("the key still authenticates");
     assert_eq!(key.name, "laptop");
+    drop(restored);
+    // The upgrade converts its single-file document, then check is clean.
+    cmd_at(root.path(), &home, &state)
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success();
+    cmd_at(root.path(), &home, &state)
+        .arg("check")
+        .assert()
+        .success();
 }
 
 #[test]
@@ -2764,4 +2780,144 @@ fn project_set_sets_and_clears_project_fields() {
         .failure()
         .stderr(predicate::str::contains("https or ssh"));
     cmd(root.path()).arg("check").assert().success();
+}
+
+/// Adds two single-file documents, as a store from before 0.7.0 has.
+fn single_file_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use joedocs::store::{Actor, NewDocument};
+    let mut store = library_store(root)?;
+    store.add_project("joedocs", "JD", None)?;
+    for title in ["One", "Two"] {
+        store.create(
+            &Actor::new("admin", "test"),
+            NewDocument {
+                project: "joedocs".into(),
+                title: title.into(),
+                content: format!("{title}\n"),
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The backups in `state/backups`.
+fn backups(root: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(root.join("state/backups"))
+        .map(|dir| dir.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
+/// JD-124 REQ-12, D-05: `document convert --all` backs the store up
+/// (0600, a backup that restores the store as it was), then converts every
+/// single-file document in one commit; a second run does nothing.
+#[test]
+fn document_convert_all_backs_up_then_converts_every_single_file_document() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    single_file_store(root.path()).unwrap();
+    let output = cmd(root.path())
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let backup = backups(root.path());
+    assert_eq!(backup.len(), 1, "{backup:?}");
+    let backup = &backup[0];
+    let name = backup.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        name.starts_with("before-0.7.0-convert-")
+            && backup.extension() == Some(std::ffi::OsStr::new("tgz")),
+        "{name}"
+    );
+    let mode = std::fs::metadata(backup).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(
+        String::from_utf8(output).unwrap(),
+        format!(
+            "Backed up the store to {}\n\
+             Converted 2 single-file documents to multi-file in one commit:\n\
+             \x20 JD-1 revision 2 joedocs/home/One/One.md\n\
+             \x20 JD-2 revision 2 joedocs/home/Two/Two.md\n",
+            backup.display()
+        )
+    );
+    assert!(vault(root.path()).join("joedocs/home/One/One.md").exists());
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+
+    cmd(root.path())
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success()
+        .stdout("No single-file documents to convert.\n");
+    assert_eq!(backups(root.path()).len(), 1);
+
+    // The backup restores the store as it was before.
+    let restored = root.path().join("restored");
+    cmd(root.path())
+        .arg("backup")
+        .arg(backup)
+        .arg("--restore")
+        .arg("--state-dir")
+        .arg(restored.join("state"))
+        .arg("--content-dir")
+        .arg(restored.join("vault"))
+        .assert()
+        .success();
+    assert!(restored.join("vault/joedocs/home/One.md").exists());
+    assert!(!restored.join("vault/joedocs/home/One").exists());
+}
+
+/// `document convert` takes a document ID or `--all`, not both.
+#[test]
+fn document_convert_needs_an_id_or_all() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path())
+        .args(["document", "convert"])
+        .assert()
+        .code(2);
+    cmd(root.path())
+        .args(["document", "convert", "JD-1", "--all"])
+        .assert()
+        .code(2);
+}
+
+/// JD-124 D-05: when the backup cannot be written, `serve` stops with an
+/// error naming it and converts nothing; `check` names the single-file
+/// documents left.
+#[test]
+fn a_failing_backup_stops_serve_without_converting() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    single_file_store(root.path()).unwrap();
+    // A file where the backups directory should be.
+    std::fs::write(root.path().join("state/backups"), "in the way").unwrap();
+    cmd(root.path())
+        .env("JOEDOCS__SERVER__BIND", free_address().unwrap())
+        .arg("serve")
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("http://").not())
+        .stderr(predicate::str::contains(
+            "cannot back the store up before converting single-file documents to multi-file, \
+             so nothing was converted",
+        ))
+        .stderr(predicate::str::contains("state/backups"));
+    assert!(vault(root.path()).join("joedocs/home/One.md").exists());
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Single-file documents (every document is multi-file since 0.7.0; \
+             run `joedocs document convert --all`):\n  JD-1 joedocs/home/One.md\n  JD-2 joedocs/home/Two.md\n",
+        ));
 }

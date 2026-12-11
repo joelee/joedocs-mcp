@@ -35,6 +35,10 @@ pub struct CheckReport {
     /// Problems with the server key file (as with project files) and
     /// committed key files the key list leaves out, as `<path>: <why>`.
     pub key_files: Vec<String>,
+    /// Live single-file documents, as `<ID> <path>`: since 0.7.0 every
+    /// document is multi-file, and the upgrade converts the rest (JD-124
+    /// REQ-12), so one left had its file changed by hand.
+    pub single_file: Vec<String>,
 }
 
 impl CheckReport {
@@ -48,6 +52,7 @@ impl CheckReport {
             + self.project_files.len()
             + self.key_problems.len()
             + self.key_files.len()
+            + self.single_file.len()
     }
 }
 
@@ -67,7 +72,11 @@ impl Store {
             .filter_map(|commit| newer_history(commit).map(|why| format!("{}: {why}", commit.id)))
             .collect();
         let mut known = HashSet::new();
+        let mut single_file = Vec::new();
         for row in db::live_documents(&self.conn)? {
+            if !row.multifile {
+                single_file.push(format!("{} {}", row.id, row.path));
+            }
             if row.multifile {
                 // Never unknown, like a project's INDEX.md: one left from
                 // before 0.6.0 stays (JD-84 REQ-03).
@@ -100,6 +109,7 @@ impl Store {
             project_files: self.project_file_problems()?,
             key_problems: self.document_key_problems()?,
             key_files: self.key_file_problems()?,
+            single_file,
         })
     }
 }

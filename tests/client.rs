@@ -891,7 +891,13 @@ fn a_remote_key_works_and_each_call_is_audited() {
         .unwrap()
         .to_owned();
     server.cmd().args(["project", "list"]).assert().success();
-    server.cmd().arg("check").assert().success();
+    // The seed's single-file JD-1 is from before 0.7.0: check names it.
+    server
+        .cmd()
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("  JD-1 joedocs/home/Plan.md\n"));
     assert_eq!(audited(), before + 3);
 
     let store = Store::open(

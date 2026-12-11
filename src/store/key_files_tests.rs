@@ -215,7 +215,7 @@ fn reindex_skips_key_file_commits_and_keeps_the_files() {
         checked.key_problems,
         ["JD-1: \"team\" is required for a plans document"]
     );
-    assert_eq!(checked.problems(), 1, "{checked:?}");
+    assert_eq!(super::legacy_problems(&checked), 1, "{checked:?}");
 }
 
 #[test]

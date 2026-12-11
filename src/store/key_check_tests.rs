@@ -460,7 +460,7 @@ fn a_clean_store_reports_no_key_problems() {
     let report = fx.store.check().unwrap();
     assert_eq!(report.key_problems, Vec::<String>::new());
     assert_eq!(report.key_files, Vec::<String>::new());
-    assert_eq!(report.problems(), 0);
+    assert_eq!(super::legacy_problems(&report), 0);
 }
 
 #[test]
@@ -504,7 +504,7 @@ fn hand_edited_documents_report_unknown_and_missing_keys() {
         ]
     );
     // The hand edits are drift too; each key problem counts.
-    assert_eq!(report.problems(), report.drifted.len() + 3);
+    assert_eq!(super::legacy_problems(&report), report.drifted.len() + 3);
 }
 
 #[test]

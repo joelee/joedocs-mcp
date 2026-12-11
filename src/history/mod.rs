@@ -261,14 +261,14 @@ impl GitCli {
             .iter()
             .map(String::as_str)
             .partition(|path| exists_exactly(&self.work_tree, path));
-        if !gone.is_empty() {
+        for part in in_parts(&gone) {
             let mut rm = vec!["rm", "--cached", "--quiet", "--ignore-unmatch", "--"];
-            rm.extend(&gone);
+            rm.extend(part);
             self.checked(&rm, None)?;
         }
-        if !present.is_empty() {
+        for part in in_parts(&present) {
             let mut add = vec!["add", "--"];
-            add.extend(&present);
+            add.extend(part);
             self.checked(&add, None)?;
         }
 
@@ -387,10 +387,13 @@ impl History for GitCli {
 
     fn commit(&self, commit: &Commit) -> Result<String, HistoryError> {
         if let Err(error) = self.stage_and_commit(commit) {
-            let mut reset = vec!["reset", "--quiet", "--"];
-            reset.extend(commit.paths.iter().map(String::as_str));
-            if let Err(reset_error) = self.checked(&reset, None) {
-                tracing::warn!(%reset_error, "cannot unstage after a failed commit");
+            let paths: Vec<&str> = commit.paths.iter().map(String::as_str).collect();
+            for part in in_parts(&paths) {
+                let mut reset = vec!["reset", "--quiet", "--"];
+                reset.extend(part);
+                if let Err(reset_error) = self.checked(&reset, None) {
+                    tracing::warn!(%reset_error, "cannot unstage after a failed commit");
+                }
             }
             return Err(error);
         }
@@ -552,6 +555,32 @@ fn parse_log(text: &str) -> Result<Vec<Logged>, HistoryError> {
     Ok(commits)
 }
 
+/// The most bytes of paths given to one `git` command: well within every
+/// supported system's argument limit (macOS allows 1 MiB in all), so a
+/// commit of many paths (the 0.7.0 conversion's) is staged in parts.
+const PATH_BYTES_PER_COMMAND: usize = 128 * 1024;
+
+/// `paths` in runs that each fit [`PATH_BYTES_PER_COMMAND`] (a longer
+/// path is a run of its own).
+fn in_parts<'a>(paths: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let mut parts: Vec<Vec<&'a str>> = Vec::new();
+    let mut bytes = 0;
+    for path in paths {
+        let size = path.len() + 1;
+        match parts.last_mut() {
+            Some(part) if bytes + size <= PATH_BYTES_PER_COMMAND => {
+                part.push(path);
+                bytes += size;
+            }
+            _ => {
+                parts.push(vec![path]);
+                bytes = size;
+            }
+        }
+    }
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -590,6 +619,45 @@ mod tests {
     fn git_out(repo: &Repo, args: &[&str]) -> String {
         let output = repo.git.checked(args, None).unwrap();
         String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// One commit of more paths than fit on one command line (JD-124
+    /// STEP-09: the 0.7.0 conversion commits every document at once):
+    /// they are staged in parts.
+    #[test]
+    fn a_commit_of_more_paths_than_fit_on_a_command_line_is_one_commit() {
+        let repo = repo();
+        fs::create_dir_all(repo.home.join("p/plans")).unwrap();
+        let stem = "x".repeat(220);
+        let paths: Vec<String> = (0..10_000)
+            .map(|i| format!("p/plans/{stem} {i:05}.md"))
+            .collect();
+        assert!(paths.iter().map(String::len).sum::<usize>() > 2 * 1024 * 1024);
+        for path in &paths {
+            fs::write(repo.home.join(path), "x").unwrap();
+        }
+        let all = |message: &str| Commit {
+            paths: paths.clone(),
+            author: "admin".into(),
+            at: jiff::Timestamp::from_second(1_793_000_000).unwrap(),
+            message: message.into(),
+        };
+        repo.git.commit(&all("Add them all\n")).unwrap();
+        let added = repo.git.log().unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].changes.len(), 10_000);
+        for path in &paths {
+            fs::remove_file(repo.home.join(path)).unwrap();
+        }
+        repo.git.commit(&all("Remove them all\n")).unwrap();
+        let removed = repo.git.log().unwrap();
+        assert_eq!(removed.len(), 2);
+        assert!(
+            removed[1]
+                .changes
+                .iter()
+                .all(|(change, _)| *change == Change::Deleted)
+        );
     }
 
     #[test]

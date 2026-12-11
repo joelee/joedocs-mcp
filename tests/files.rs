@@ -393,7 +393,7 @@ fn a_folder_index_is_no_longer_written_and_a_left_one_is_retired() {
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&status.stdout), "");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn a_multi_file_document_named_index_gets_its_id_in_the_folder_name() {
         )
         .unwrap();
     assert_eq!(changed.path, "joedocs/notes/Index (JD-1)/Index (JD-1).md");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 #[test]
@@ -448,7 +448,7 @@ fn reindex_rebuilds_files_identically_and_check_sees_their_drift() {
     store
         .create_file(&actor(), &new_file("later", "later\n", None))
         .unwrap();
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 
     // A lost database comes back the same from the history alone.
@@ -1001,7 +1001,7 @@ fn writing_files_converts_a_single_file_document_first() {
     );
     assert!(store.get("JD-2", None).unwrap().document.multifile);
     assert!(read(dir.path(), "joedocs/plans/Plan/notes.md").contains("revision: 3"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1072,7 +1072,7 @@ fn renaming_and_moving_a_multi_file_document_moves_its_folder() {
     // Files at an older revision are still found under their old folder.
     let old = store.get_file("JD-1", "backlog/item-1", Some(3)).unwrap();
     assert!(old.markdown.contains("# Item 1"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 
     let moved = store
         .move_document(&actor(), "JD-1", "specs", Some(4))
@@ -1083,7 +1083,7 @@ fn renaming_and_moving_a_multi_file_document_moves_its_folder() {
     // A case-only rename of the folder.
     store.rename(&actor(), "JD-1", "Road Map", Some(5)).unwrap();
     assert!(read(dir.path(), "joedocs/specs/Road Map/notes.md").contains("notes"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1095,7 +1095,7 @@ fn archiving_a_multi_file_document_removes_and_restores_its_folder() {
     let archived = store.archive(&actor(), "JD-1", "done").unwrap();
     assert_eq!(archived.revision, 4);
     assert!(!dir.path().join("vault/joedocs/plans/Roadmap").exists());
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 
     let back = store.unarchive(&actor(), "JD-1").unwrap();
@@ -1121,7 +1121,7 @@ fn archiving_a_multi_file_document_removes_and_restores_its_folder() {
         "{item}"
     );
     assert!(item.ends_with("# Item 1\n"), "{item}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1231,7 +1231,7 @@ fn restoring_a_folder_brings_back_its_files_as_they_were() {
         .restore_version(&actor(), "JD-1", 2, Some(8), None)
         .unwrap_err();
     assert!(matches!(stale, Error::Conflict { .. }), "{stale}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1575,7 +1575,7 @@ fn a_single_file_document_converts_to_a_folder_keeping_its_history() {
         again.to_string().contains("already a multi-file document"),
         "{again}"
     );
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1659,7 +1659,7 @@ fn adding_a_file_converts_a_single_file_document_first() {
         .find(|c| c.trailer("JoeDocs-Action") == Some("convert"))
         .unwrap();
     assert_eq!(convert.subject, "Convert JD-2: single file → folder");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1761,7 +1761,7 @@ fn a_file_moves_to_another_document_in_one_commit() {
         .move_file(&actor(), "JD-1", "notes", "JD-3", None)
         .unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1829,7 +1829,7 @@ fn one_file_is_restored_as_it_was_even_after_archiving_or_renaming() {
         .restore_file(&actor(), "JD-1", "never", 3)
         .unwrap_err();
     assert!(matches!(never, Error::FileNotFound { .. }), "{never}");
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -1852,7 +1852,7 @@ fn renaming_onto_a_files_name_takes_the_id_folder_and_keeps_every_file() {
     let upper = store.rename(&actor(), "JD-1", "NOTES", None).unwrap();
     assert_eq!(upper.path, "joedocs/plans/NOTES (JD-1)/NOTES (JD-1).md");
     assert!(read(dir.path(), "joedocs/plans/NOTES (JD-1)/notes.md").ends_with("---\nnotes\n"));
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
@@ -2414,4 +2414,11 @@ fn search_hits_carry_the_file_count() {
             "{hit:?}"
         );
     }
+}
+
+/// The problems `check` finds besides the single-file documents this
+/// test's store has, as a store from before 0.7.0 does: the upgrade
+/// converts them (JD-124 REQ-12), and `check` names any left.
+fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
+    report.problems() - report.single_file.len()
 }

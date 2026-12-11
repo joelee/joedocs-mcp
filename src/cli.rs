@@ -429,6 +429,9 @@ impl Command {
                 command: ArchiveCommand::Restore { .. },
             } => "archive restore",
             Self::Document {
+                command: DocumentCommand::Convert { all: true, .. },
+            } => "document convert --all",
+            Self::Document {
                 command: DocumentCommand::Convert { .. },
             } => "document convert",
             Self::Document {
@@ -576,10 +579,17 @@ impl FrontMatterCommand {
 #[derive(Debug, Subcommand, PartialEq, Eq)]
 pub enum DocumentCommand {
     /// Make a single-file document multi-file: its file moves into a
-    /// folder of the same name, keeping its ID, history and content.
+    /// folder of the same name, keeping its ID, history and content. With
+    /// `--all`, back the store up, then convert every single-file document
+    /// in one commit, as `serve` does when it starts (on the server only).
     Convert {
         /// Document ID, e.g. JD-42.
-        document_id: String,
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        document_id: Option<String>,
+        /// Every single-file document, after a backup in the state
+        /// directory's `backups` folder.
+        #[arg(long)]
+        all: bool,
     },
     /// Move a file of a multi-file document to another multi-file
     /// document, in one commit that raises both revisions.

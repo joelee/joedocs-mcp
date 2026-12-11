@@ -1448,7 +1448,10 @@ async fn document_command(
     authorized(state, call, move |store, _, _| {
         let body = body_json(&body)?;
         let command = match which {
-            "convert" => crate::cli::DocumentCommand::Convert { document_id: id },
+            "convert" => crate::cli::DocumentCommand::Convert {
+                document_id: Some(id),
+                all: false,
+            },
             "move" => crate::cli::DocumentCommand::MoveFile {
                 document_id: id,
                 file: field(&body, "file")?,

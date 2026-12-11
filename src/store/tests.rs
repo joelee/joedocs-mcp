@@ -27,6 +27,9 @@ mod key_check;
 #[path = "project_fields_tests.rs"]
 mod project_fields;
 
+#[path = "convert_all_tests.rs"]
+mod convert_all;
+
 #[path = "settings_tests.rs"]
 mod settings;
 
@@ -1620,7 +1623,7 @@ fn check_never_reports_index_files_as_stale() {
     fx.store.create(&actor(), new_doc("Plan")).unwrap();
     fs::write(fx.paths.home.join("joedocs/INDEX.md"), "edited by hand\n").unwrap();
     let report = fx.store.check().unwrap();
-    assert_eq!(report.problems(), 0, "{report:?}");
+    assert_eq!(legacy_problems(&report), 0, "{report:?}");
     assert_eq!(
         fx.store.summary().unwrap().stale_index_files,
         Vec::<String>::new()
@@ -2776,4 +2779,11 @@ fn a_keys_audit_lists_its_own_calls_and_the_admin_actions_on_it() {
         .collect();
     assert_eq!(tools, ["admin:keys.rotate", "new_document"]);
     assert_eq!(fx.store.key_audit(&created.key.id, 1).unwrap().len(), 1);
+}
+
+/// The problems `check` finds besides the single-file documents this
+/// test's store has, as a store from before 0.7.0 does: the upgrade
+/// converts them (JD-124 REQ-12), and `check` names any left.
+pub(super) fn legacy_problems(report: &CheckReport) -> usize {
+    report.problems() - report.single_file.len()
 }

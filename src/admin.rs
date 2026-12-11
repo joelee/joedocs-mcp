@@ -716,6 +716,82 @@ pub fn write_document(
     Ok(())
 }
 
+/// `joedocs document convert --all`: the upgrade conversion, by hand.
+fn convert_all(store: &mut Store, out: &mut dyn Write) -> Result<(), Error> {
+    let Some((backup, converted)) = convert_all_after_backup(store)? else {
+        writeln!(out, "No single-file documents to convert.")?;
+        return Ok(());
+    };
+    writeln!(out, "Backed up the store to {}", backup.display())?;
+    let count = converted.documents.len();
+    let noun = if count == 1 { "document" } else { "documents" };
+    writeln!(
+        out,
+        "Converted {count} single-file {noun} to multi-file in one commit:"
+    )?;
+    for document in &converted.documents {
+        writeln!(
+            out,
+            "  {} revision {} {}",
+            document.document_id, document.revision, document.path
+        )?;
+    }
+    if !converted.skipped.is_empty() {
+        writeln!(
+            out,
+            "Left as they are, because their files were changed by hand (see `joedocs check`):"
+        )?;
+        for skipped in &converted.skipped {
+            writeln!(out, "  {skipped}")?;
+        }
+    }
+    Ok(())
+}
+
+/// When a live single-file document can be converted (JD-124 D-05): backs
+/// the store up to `<state_dir>/backups/before-0.7.0-convert-<UTC
+/// time>.tgz` (`0600`, the `joedocs backup` format), then converts every
+/// one in one commit. `None` when there is nothing to convert: then no
+/// backup is written.
+///
+/// # Errors
+///
+/// Returns [`Error::ConvertBackup`] when the backup cannot be written
+/// (nothing is converted), and store errors.
+pub fn convert_all_after_backup(
+    store: &mut Store,
+) -> Result<Option<(std::path::PathBuf, store::ConvertedAll)>, Error> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    if !store.has_documents_to_convert()? {
+        return Ok(None);
+    }
+    let dir = store.paths().state_dir.join("backups");
+    let stamp: String = store
+        .now()
+        .chars()
+        .filter(|c| *c != '-' && *c != ':')
+        .collect();
+    let path = dir.join(format!("before-0.7.0-convert-{stamp}.tgz"));
+    let failed = |source| Error::ConvertBackup {
+        path: path.clone(),
+        source,
+    };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|source| {
+            failed(crate::backup::Error::Io {
+                action: "create",
+                path: dir.clone(),
+                source,
+            })
+        })?;
+    crate::backup::create(store, &path).map_err(failed)?;
+    let converted = store.convert_all(&Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT))?;
+    Ok(Some((path, converted)))
+}
+
 /// Runs a `joedocs document` command and writes its report.
 ///
 /// # Errors
@@ -728,8 +804,9 @@ pub fn document(
 ) -> Result<(), Error> {
     let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
     match command {
-        DocumentCommand::Convert { document_id } => {
-            let converted = store.convert(&actor, document_id)?;
+        DocumentCommand::Convert { all: true, .. } => convert_all(store, out)?,
+        DocumentCommand::Convert { document_id, .. } => {
+            let converted = store.convert(&actor, document_id.as_deref().unwrap_or_default())?;
             writeln!(
                 out,
                 "Converted {} to a multi-file document at revision {}: {}",
@@ -848,7 +925,41 @@ pub fn check(
     theme_problems: &[String],
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    let report = store.check()?;
+    check_report(store, &store.check()?, config_warnings, theme_problems, out)
+}
+
+/// [`check`] after `joedocs backup --restore`: single-file documents are
+/// not problems there, since a backup from before 0.7.0 has them and
+/// `serve` converts them when it starts (JD-124 D-05); they are counted
+/// in a note instead.
+///
+/// # Errors
+///
+/// As [`check`].
+pub fn check_restored(
+    store: &Store,
+    config_warnings: &[String],
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let mut report = store.check()?;
+    let single = std::mem::take(&mut report.single_file).len();
+    if single > 0 {
+        let noun = if single == 1 { "document" } else { "documents" };
+        writeln!(
+            out,
+            "The backup has {single} single-file {noun} from before 0.7.0: `serve` backs the store up, then converts them to multi-file, when it starts."
+        )?;
+    }
+    check_report(store, &report, config_warnings, &[], out)
+}
+
+fn check_report(
+    store: &Store,
+    report: &CheckReport,
+    config_warnings: &[String],
+    theme_problems: &[String],
+    out: &mut dyn Write,
+) -> Result<(), Error> {
     if !theme_problems.is_empty() {
         writeln!(out, "Theme problems (the server does not start):")?;
         for problem in theme_problems {
@@ -863,7 +974,7 @@ pub fn check(
     }
     let problems = report.problems() + config_warnings.len() + theme_problems.len();
     if report.problems() > 0 || problems == 0 {
-        report_check(&report, store.paths(), out)?;
+        report_check(report, store.paths(), out)?;
     }
     match problems {
         0 => Ok(()),
@@ -974,6 +1085,15 @@ fn report_key_checks(
             paths.git_dir().display(),
             paths.home.display()
         )?;
+    }
+    if !report.single_file.is_empty() {
+        writeln!(
+            out,
+            "Single-file documents (every document is multi-file since 0.7.0; run `joedocs document convert --all`):"
+        )?;
+        for document in &report.single_file {
+            writeln!(out, "  {document}")?;
+        }
     }
     Ok(())
 }

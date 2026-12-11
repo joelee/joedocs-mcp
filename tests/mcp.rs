@@ -194,7 +194,7 @@ async fn rename_change_list_and_archive(client: &Client) -> TestResult<()> {
         json!({"document_id": "JD-1", "title": "MCP rollout"}),
     )
     .await?;
-    assert_eq!(renamed["path"], "joedocs/plans/MCP rollout.md");
+    assert_eq!(renamed["path"], "joedocs/plans/MCP rollout/MCP rollout.md");
     assert_eq!(renamed["front_matter"]["aliases"], json!(["MCP plan"]));
 
     let changed = ok(
@@ -288,7 +288,7 @@ async fn every_tool_round_trips() {
     .await
     .unwrap();
     assert_eq!(created["document_id"], "JD-1");
-    assert_eq!(created["path"], "joedocs/plans/MCP plan.md");
+    assert_eq!(created["path"], "joedocs/plans/MCP plan/MCP plan.md");
     assert_eq!(created["front_matter"]["client"], "test-client");
     assert_eq!(created["front_matter"]["created_by"], "laptop");
     // The key's ID, the public part of its `jd_<id>_<secret>` token
@@ -405,10 +405,6 @@ async fn multi_file_documents_round_trip() {
 
     multi_file_reads(&viewer).await.unwrap();
 
-    single_file_reads(&client, &viewer).await.unwrap();
-
-    single_file_conversion(&client, &viewer).await.unwrap();
-
     client.cancel().await.unwrap();
     viewer.cancel().await.unwrap();
     let audit = audit_log(&server.root).unwrap();
@@ -419,8 +415,6 @@ async fn multi_file_documents_round_trip() {
             "new_document_file JD-1 ok",
             "new_document_file JD-1 permission_denied",
             "new_document_file JD-1 invalid_argument",
-            "new_document JD-2 ok",
-            "new_document_file JD-2 ok",
         ]
     );
     server.stop().await.unwrap();
@@ -747,17 +741,38 @@ async fn file_refusals(client: &Client) -> TestResult<()> {
     Ok(())
 }
 
-/// Adding a file to the single-file JD-2 converts it first: two revisions.
+/// A single-file document written before 0.7.0 (JD-124 REQ-11: the tools
+/// no longer make them) still reads, says so, and converts when a file is
+/// added to it.
+#[tokio::test]
+async fn single_file_documents_from_before_0_7_still_work() {
+    let server = start_with(|store| {
+        store.create(
+            &Actor::new("admin", "test"),
+            NewDocument {
+                project: "joedocs".into(),
+                title: "Plain".into(),
+                content: "x\n".into(),
+                ..NewDocument::default()
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    let viewer = server.client(&server.reader).await.unwrap();
+    single_file_reads(&viewer).await.unwrap();
+    single_file_conversion(&client, &viewer).await.unwrap();
+    client.cancel().await.unwrap();
+    viewer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 /// A single-file document says so: `multifile` is always present, `false`,
 /// in every document object; `files` stays left out (JD-88 REQ-08).
-async fn single_file_reads(client: &Client, viewer: &Client) -> TestResult<()> {
-    let single = ok(
-        client,
-        "new_document",
-        json!({"project": "joedocs", "title": "Plain", "content": "x\n"}),
-    )
-    .await?;
-    let id = &single["document_id"];
+async fn single_file_reads(viewer: &Client) -> TestResult<()> {
+    let id = &json!("JD-1");
     let plain = ok(viewer, "get_document", json!({"document_id": id})).await?;
     assert_eq!(plain["document"].get("multifile"), Some(&json!(false)));
     assert_eq!(plain["document"].get("files"), None);
@@ -788,11 +803,12 @@ async fn single_file_reads(client: &Client, viewer: &Client) -> TestResult<()> {
     Ok(())
 }
 
+/// Adding a file to the single-file JD-1 converts it first: two revisions.
 async fn single_file_conversion(client: &Client, viewer: &Client) -> TestResult<()> {
     let converted = ok(
         client,
         "new_document_file",
-        json!({"document_id": "JD-2", "file": "notes", "content": "n\n",
+        json!({"document_id": "JD-1", "file": "notes", "content": "n\n",
                "expected_revision": 1}),
     )
     .await?;
@@ -801,7 +817,7 @@ async fn single_file_conversion(client: &Client, viewer: &Client) -> TestResult<
     let history = ok(
         viewer,
         "get_document_history",
-        json!({"document_id": "JD-2"}),
+        json!({"document_id": "JD-1"}),
     )
     .await?;
     let actions: Vec<&str> = history["revisions"]
@@ -1037,7 +1053,7 @@ async fn history_and_editing_tools_round_trip() {
     )
     .await
     .unwrap();
-    assert_eq!(moved["path"], "joedocs/issues/Issue.md");
+    assert_eq!(moved["path"], "joedocs/issues/Issue/Issue.md");
 
     check_history_and_diff(&reader).await.unwrap();
 
@@ -1752,6 +1768,32 @@ async fn an_ungranted_project_is_refused_on_the_next_call() -> TestResult<()> {
     server.stop().await
 }
 
+/// Adds the single-file document "Old" to project `joedocs` of the store
+/// under `root`, as a store from before 0.7.0 has.
+fn single_file_document(root: &Path) -> TestResult<()> {
+    let paths = Paths {
+        home: root.join("vault"),
+        state_dir: root.join("state"),
+    };
+    let git = GitCli::new(paths.git_dir(), &paths.home);
+    let mut store = Store::open(
+        paths,
+        Settings::from_config(&Config::default()),
+        Box::new(git),
+        Arc::new(FixedClock::at(1_793_000_000)),
+    )?;
+    store.create(
+        &Actor::new("admin", "test"),
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Old".into(),
+            content: "x\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
 #[test]
 fn the_serve_command_runs_until_sigterm() {
     use std::io::{BufRead as _, BufReader};
@@ -1786,6 +1828,9 @@ fn the_serve_command_runs_until_sigterm() {
     let index = dir.path().join("vault/joedocs/INDEX.md");
     std::fs::create_dir_all(index.parent().unwrap()).unwrap();
     std::fs::write(&index, "old table\n").unwrap();
+    // A single-file document from before 0.7.0: serve backs the store up,
+    // then converts it, before listening (JD-124 REQ-12).
+    single_file_document(dir.path()).unwrap();
 
     let mut serve = Command::new(binary);
     env(&mut serve);
@@ -1809,6 +1854,16 @@ fn the_serve_command_runs_until_sigterm() {
             .unwrap()
             .starts_with("# INDEX.md is no longer maintained"),
         "serve retired INDEX.md before listening"
+    );
+    assert!(dir.path().join("vault/joedocs/home/Old/Old.md").exists());
+    assert!(!dir.path().join("vault/joedocs/home/Old.md").exists());
+    let backups: Vec<_> = std::fs::read_dir(dir.path().join("state/backups"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        backups.len() == 1 && backups[0].starts_with("before-0.7.0-convert-"),
+        "{backups:?}"
     );
     let addr: std::net::SocketAddr = line
         .trim()
@@ -2345,5 +2400,36 @@ async fn get_project_shows_the_project_fields() {
     assert_eq!(first["git_origin"], "git@github.com:joelee/joedocs-mcp.git");
     assert_eq!(first.get("agent_profile"), None);
     reader.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-124 REQ-11, D-04: every new document is multi-file; `multifile` is
+/// accepted, deprecated and ignored, whichever value is sent.
+#[tokio::test]
+async fn new_documents_are_multi_file_whatever_multifile_says() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    for (title, multifile) in [
+        ("Plain", None),
+        ("Asked single", Some(false)),
+        ("Asked multi", Some(true)),
+    ] {
+        let mut args =
+            json!({"project": "joedocs", "type": "plans", "title": title, "content": "Body\n"});
+        if let Some(multifile) = multifile {
+            args["multifile"] = json!(multifile);
+        }
+        let created = ok(&writer, "new_document", args).await.unwrap();
+        assert_eq!(
+            created["path"],
+            format!("joedocs/plans/{title}/{title}.md"),
+            "{created}"
+        );
+    }
+    let tools = writer.list_all_tools().await.unwrap();
+    let new_document = tools.iter().find(|t| t.name == "new_document").unwrap();
+    let schema = serde_json::to_string(&new_document.input_schema).unwrap();
+    assert!(schema.contains("Deprecated"), "{schema}");
+    writer.cancel().await.unwrap();
     server.stop().await.unwrap();
 }

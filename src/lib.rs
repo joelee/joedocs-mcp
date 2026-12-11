@@ -119,6 +119,19 @@ pub enum Error {
     /// server does not start.
     #[error(transparent)]
     Themes(#[from] web::themes::Problems),
+    /// The backup before converting single-file documents to multi-file
+    /// (JD-124 D-05) could not be written, so nothing was converted.
+    #[error(
+        "cannot back the store up before converting single-file documents to multi-file, \
+         so nothing was converted: {}: {source}",
+        path.display()
+    )]
+    ConvertBackup {
+        /// The backup file.
+        path: std::path::PathBuf,
+        /// Cause.
+        source: backup::Error,
+    },
     /// The MCP server could not start or failed while running.
     #[error("cannot serve on {addr}: {source}")]
     Serve {
@@ -144,7 +157,8 @@ impl Error {
             | Self::Write { .. }
             | Self::Read { .. }
             | Self::Systemd(systemd::Error::Output(_))
-            | Self::Backup(backup::Error::Io { .. }) => EXIT_IO,
+            | Self::Backup(backup::Error::Io { .. })
+            | Self::ConvertBackup { .. } => EXIT_IO,
             Self::Store(_) | Self::Backup(_) => EXIT_SOFTWARE,
             Self::Serve { .. } | Self::Systemd(_) => EXIT_UNAVAILABLE,
             Self::Problems(_) => EXIT_PROBLEMS,
@@ -369,6 +383,7 @@ fn serve(loaded: &Loaded, ctx: &Context<'_>, out: &mut dyn Write) -> Result<(), 
     tracing::info!("starting JoeDocs {}", env!("CARGO_PKG_VERSION"));
     let mut store = open_store(loaded, ctx)?;
     catch_up(&mut store)?;
+    upgrade_to_multi_file(&mut store)?;
     store.retire_index_files();
     mcp::run(
         store,
@@ -429,6 +444,9 @@ fn remote(
         } => Some("user remove"),
         Command::Agents => Some("agents"),
         Command::Backup { restore: true, .. } => Some("backup --restore"),
+        Command::Document {
+            command: DocumentCommand::Convert { all: true, .. },
+        } => Some("document convert --all"),
         _ => None,
     };
     if let Some(name) = local_only {
@@ -690,10 +708,13 @@ fn remote_document(
 ) -> Result<(), Error> {
     use reqwest::Method;
     match command {
-        DocumentCommand::Convert { document_id } => remote_text(
+        DocumentCommand::Convert { document_id, .. } => remote_text(
             remote,
             &Method::POST,
-            &format!("documents/{document_id}/convert"),
+            &format!(
+                "documents/{}/convert",
+                document_id.as_deref().unwrap_or_default()
+            ),
             None,
             out,
         ),
@@ -1311,7 +1332,7 @@ pub fn restore(
     )?;
     let manifest = extracted.commit();
     admin::report_restore(&manifest, &paths, &configured, out)?;
-    admin::check(&store, &config::warning_lines(loaded.config()), &[], out)
+    admin::check_restored(&store, &config::warning_lines(loaded.config()), out)
 }
 
 /// What stops the themes loading, one line each; none when they load.
@@ -1344,6 +1365,26 @@ pub fn catch_up(store: &mut Store) -> Result<(), Error> {
     for (id, path) in &report.drifted {
         tracing::warn!(%id, %path, "the vault file differs from the history; writes to it are refused");
     }
+    Ok(())
+}
+
+/// The upgrade to 0.7.0 (JD-124 D-05): when a live single-file document
+/// can be converted, backs the store up, then converts them all. A backup
+/// that cannot be written stops `serve`, with nothing converted.
+///
+/// # Errors
+///
+/// Returns [`Error::ConvertBackup`] when the backup cannot be written, and
+/// store errors.
+pub fn upgrade_to_multi_file(store: &mut Store) -> Result<(), Error> {
+    let Some((backup, converted)) = admin::convert_all_after_backup(store)? else {
+        return Ok(());
+    };
+    tracing::info!(
+        backup = %backup.display(),
+        documents = converted.documents.len(),
+        "backed up the store, then converted its single-file documents to multi-file"
+    );
     Ok(())
 }
 

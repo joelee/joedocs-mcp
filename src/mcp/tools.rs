@@ -58,9 +58,9 @@ server; status, tags and aliases are validated. Other keys must be on the key li
 numbers, booleans or lists of those. In the strings you write, ${api_key_name}, ${client} and \
 ${now} are filled by the server (the key's name, the client and the write's time); write $${ \
 for a literal ${. Any other ${ is refused.
-- A multi-file document (new_document with multifile: true) is a folder: its main file plus \
-files such as backlog/item-1 that new_document_file adds, each with its own front matter; \
-adding files to a single-file document makes it multi-file first. list_document_files lists them; get_document with file reads one. Pass file to \
+- Every document is multi-file (new_document's multifile is deprecated and ignored): a folder, \
+its main file plus files such as backlog/item-1 that new_document_file adds, each with its own \
+front matter. list_document_files lists them; get_document with file reads one. Pass file to \
 update_document, edit_document, append_to_document, change_document_front_matter or \
 rename_document (with new_file) to change one file; write_document_files writes several in one \
 revision. rename_document with rewrite_links: true also rewrites the wiki links to the old \
@@ -495,10 +495,13 @@ pub struct NewDocumentParams {
     /// One-line description of the change, for the history.
     #[serde(default)]
     pub summary: Option<String>,
-    /// Create a multi-file document: a folder holding the main file
-    /// <title>/<title>.md, to which new_document_file adds files.
+    /// Deprecated and ignored since `JoeDocs` 0.7.0: every new document
+    /// is multi-file, a folder holding the main file <title>/<title>.md, to
+    /// which `new_document_file` adds files. Leave it out; it is removed at
+    /// 1.0.
     #[serde(default)]
-    pub multifile: bool,
+    #[expect(dead_code, reason = "accepted and ignored until 1.0 (JD-124 D-04)")]
+    pub multifile: Option<bool>,
 }
 
 /// Arguments of `update_document`.
@@ -1630,7 +1633,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Create a document at revision 1. Give the Markdown body in content; the server writes the front matter. Returns the new document ID.",
+        description = "Create a document at revision 1: a multi-file document, a folder whose main file holds the body, to which new_document_file adds files. Give the Markdown body in content; the server writes the front matter. Returns the new document ID.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -1654,7 +1657,8 @@ impl JoeDocsServer {
                     content: params.content,
                     front_matter: params.front_matter.unwrap_or_default(),
                     summary: params.summary,
-                    multifile: params.multifile,
+                    // Every new document is multi-file (JD-124 D-04).
+                    multifile: true,
                 },
             )?;
             Ok(changed.into())
@@ -1663,7 +1667,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Add a file to a multi-file document (one made with new_document multifile: true), e.g. backlog/item-1, with its own front matter. Raises the document's revision by one. On a single-file document it first converts it to multi-file (revision `convert`, then the file's: two revisions), once every check has passed; give expected_revision (the document revision you last read) to be refused if the document moved past it. Returns the new revision.",
+        description = "Add a file to a document, e.g. backlog/item-1, with its own front matter. Raises the document's revision by one. On a single-file document it first converts it to multi-file (revision `convert`, then the file's: two revisions), once every check has passed; give expected_revision (the document revision you last read) to be refused if the document moved past it. Returns the new revision.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

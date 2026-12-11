@@ -491,7 +491,7 @@ fn renames_that_rewrote_links_are_replayed() {
     let report = store.reindex().unwrap();
     assert!(report.drifted.is_empty(), "{report:?}");
     assert_eq!(snapshot(dir.path()).unwrap(), before);
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
     let history = store.history(&folder, 1, 10).unwrap();
     let actions: Vec<&str> = history
         .revisions
@@ -596,7 +596,7 @@ fn key_renames_are_replayed() {
     let report = store.reindex().unwrap();
     assert!(report.drifted.is_empty(), "{report:?}");
     assert_eq!(snapshot(dir.path()).unwrap(), before);
-    assert_eq!(store.check().unwrap().problems(), 0);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
 /// A `JoeDocs-Key-Renamed` trailer that does not fit the history is
@@ -637,4 +637,103 @@ fn bad_key_renamed_trailers_are_refused() {
         let error = store.reindex().unwrap_err().to_string();
         assert!(error.contains(words), "{message}: {error}");
     }
+}
+
+/// JD-124 D-06: the 0.7.0 conversion is one commit with a
+/// `JoeDocs-Converted` trailer (and its `JoeDocs-Converted-Path`) per
+/// document; `reindex` gives each its `convert` revision again, and later
+/// changes replay on top.
+#[test]
+fn the_conversion_to_multi_file_is_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let single = create(&mut store, "Single", "One\n", false).unwrap();
+    // A folder named like a single-file document: it converts to
+    // `Clash (ID)`.
+    create(&mut store, "Clash", "Folder\n", true).unwrap();
+    let clash = create(&mut store, "Clash", "File\n", false).unwrap();
+    let converted = store.convert_all(&actor()).unwrap();
+    let paths: Vec<&str> = converted
+        .documents
+        .iter()
+        .map(|d| d.path.as_str())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "joedocs/plans/Plan renamed/Plan renamed.md".to_owned(),
+            "joedocs/plans/Idea/Idea.md".to_owned(),
+            "joedocs/notes/Single/Single.md".to_owned(),
+            format!("joedocs/notes/Clash ({clash})/Clash ({clash}).md"),
+            "infra/plans/Cache/Cache.md".to_owned(),
+        ]
+    );
+    store
+        .update(&actor(), update(&single, "Later\n", 2))
+        .unwrap();
+    add_file(&mut store, &single, "notes/a", "A\n").unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    assert!(
+        before
+            .iter()
+            .any(|l| l.starts_with("revisions") && l.contains("to multi-file")),
+        "{before:?}"
+    );
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+}
+
+/// A `JoeDocs-Converted` trailer that does not fit the history is refused
+/// by `reindex`, naming the commit.
+#[test]
+fn bad_converted_trailers_are_refused() {
+    for (message, words) in [
+        (
+            "x\n\nJoeDocs-Converted: JD-1 two\n",
+            "JoeDocs-Converted JD-1 two is not a document ID and a revision",
+        ),
+        (
+            "x\n\nJoeDocs-Converted-Path: joedocs/plans/Stray.md\n",
+            "JoeDocs-Converted-Path without a JoeDocs-Converted before it",
+        ),
+        (
+            "x\n\nJoeDocs-Converted: JD-1 9\nJoeDocs-Converted-Path: a/b/c/c.md\n",
+            "JD-1 revision 9 found",
+        ),
+        (
+            "x\n\nJoeDocs-Converted: JD-1 4\n",
+            "no JoeDocs-Converted-Path for JD-1",
+        ),
+        (
+            "x\n\nJoeDocs-Converted: JD-1 4\nJoeDocs-Converted-Path: joedocs/plans/Stray.md\n",
+            "a folder's main file, for JD-1",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open(dir.path()).unwrap();
+        populate(&mut store).unwrap();
+        let other = paths(dir.path()).home.join("joedocs/plans/Stray.md");
+        fs::write(&other, "stray\n").unwrap();
+        git(dir.path())
+            .commit(&Commit {
+                paths: vec!["joedocs/plans/Stray.md".into()],
+                author: "admin".into(),
+                at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+                message: message.into(),
+            })
+            .unwrap();
+        let error = store.reindex().unwrap_err().to_string();
+        assert!(error.contains(words), "{message}: {error}");
+    }
+}
+
+/// The problems `check` finds besides the single-file documents this
+/// test's store has, as a store from before 0.7.0 does: the upgrade
+/// converts them (JD-124 REQ-12), and `check` names any left.
+fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
+    report.problems() - report.single_file.len()
 }

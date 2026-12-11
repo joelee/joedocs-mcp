@@ -91,6 +91,8 @@ impl Store {
 
     /// Brings an archived document back as it was before it was archived,
     /// at its old path or, if that is taken, with its ID appended.
+    /// A single-file document then converts to multi-file, in a second
+    /// revision (`convert`), so the result is its folder's main file.
     ///
     /// # Errors
     ///
@@ -181,7 +183,13 @@ impl Store {
             files: &touched,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        Ok(changed)
+        if row.multifile {
+            return Ok(changed);
+        }
+        // Every document is multi-file since 0.7.0 (JD-124 REQ-12): a
+        // single-file one comes back, then converts, in a second revision.
+        let id = parse_id(&row.id)?;
+        super::admin_files::convert_locked(conn, paths, settings, history.as_ref(), actor, at, &id)
     }
 }
 
