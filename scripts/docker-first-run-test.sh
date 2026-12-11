@@ -22,7 +22,7 @@
 # GitHub. Everything it creates is labelled and removed on exit.
 set -euo pipefail
 
-release="${1:-0.6.8}"
+release="${1:-0.6.9}"
 repo="joelee/joedocs-mcp"
 run="jd-first-run-$$"
 work="$(mktemp -d)"
