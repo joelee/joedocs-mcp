@@ -10,7 +10,7 @@
 
 **One home for every project's plans, ideas, issues, reviews and specs, shared by all your coding agents, on every machine.**
 
-JoeDocs is a self-hosted [MCP](https://modelcontextprotocol.io) server. Claude Code (or any MCP client) on your laptop, desktop and servers reads and writes the same documents through it. Every document is a plain Markdown file with YAML front matter, so you can open the whole collection as an [Obsidian](https://obsidian.md) vault. Every change is a git commit, so nothing is ever lost.
+JoeDocs is a self-hosted [MCP](https://modelcontextprotocol.io) server. Claude Code (or any MCP client) on your laptop, desktop and servers reads and writes the same documents through it. Every document is a plain Markdown file with YAML front matter, so you can read, grep or back up the whole collection with ordinary tools. Every change is a git commit, so nothing is ever lost.
 
 ```text
 You:    Plan the rate-limit work from the idea we captured yesterday.
@@ -51,7 +51,7 @@ flowchart LR
     J --> V["Vault<br/>Markdown + front matter"]
     J --> G["git history<br/>one commit per change"]
     J --> I["SQLite index<br/>search and filters"]
-    V -. "browse" .-> O["Obsidian<br/>for you"]
+    Y["You, in a browser"] -- "web interface<br/>Board, search, history" --> J
 ```
 
 One server holds the documents. Each agent connects with its own API key, scoped to the projects it may read or write. Every change lands in three places at once: the Markdown file you can read, a git commit you can roll back to, and the index that makes search fast.
@@ -67,8 +67,8 @@ One server holds the documents. Each agent connects with its own API key, scoped
 - **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. Administrators extend it per server or project with a TOML key file, and rename a key across a project in one commit. Keys starting with `x_` are always yours.
 - **Multi-file documents.** Every document is a folder of files under one ID, such as a roadmap and its backlog items, each with its own front matter, searched and filtered on its own, and changed by different agents without conflicts between files.
-- **Obsidian-friendly.** Titles are file names, so `[[wiki links]]` work; renamed documents keep their old titles as `aliases`; Mermaid and PlantUML blocks are stored as written.
-- **Admin web interface.** Optional pages under `/admin/` for the server's administrators: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with Obsidian-style rendering (callouts, wiki links, Mermaid diagrams), follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
+- **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and each document's page has a map of the documents it is linked with. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
+- **Admin web interface.** Optional pages under `/admin/` for the server's administrators: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams), follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
 - **User accounts with two-factor sign-in.** Administrators sign in to the web interface and the admin command line with a password and a TOTP code; the authenticator is set up at the first sign-in, and passwords are hashed with Argon2id.
 - **Easy to run.** One binary with SQLite built in. It runs as a systemd service on Linux, under `brew services` on macOS, or in Docker. Reach it from anywhere over Tailscale or behind your own TLS proxy.
 
@@ -79,7 +79,7 @@ One server holds the documents. Each agent connects with its own API key, scoped
 - **Code review records.** Keep review findings per project, filter the open ones by status and severity, and link them from the plans that fix them.
 - **Research and decisions.** Keep research notes and architecture decisions where every agent can find them, instead of repeating the same investigation.
 - **Issue logs and journals.** Append comments, status updates or session notes to a running document without rewriting it.
-- **One knowledge base across projects.** Search everything you are allowed to read at once with `project: "*"`, and browse it all as one Obsidian vault.
+- **One knowledge base across projects.** Search everything you are allowed to read at once with `project: "*"`, and follow it all on one Board.
 
 ## Install
 
@@ -93,7 +93,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.6.6 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.0 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -109,7 +109,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.6.6
+  joeworks/joedocs:0.7.0
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -172,11 +172,11 @@ To use one server from several machines, run it on a server and publish it over 
 
 | | Tools |
 | --- | --- |
-| Discover | `list_projects`, `list_documents`, `search_documents` |
+| Discover | `list_projects`, `list_documents`, `search_documents`, `list_front_matter_keys` |
 | Projects | `get_project` (a project's details and its `AGENTS.md` and `ABOUT.md`), `update_project` |
-| Read | `get_document` (any revision), `get_document_history`, `diff_document` |
-| Write | `new_document`, `update_document`, `edit_document`, `append_to_document`, `change_document_front_matter` |
-| Organise | `rename_document`, `move_document`, `restore_document_version`, `archive_document` |
+| Read | `get_document` (any revision), `get_document_history`, `diff_document`, `list_document_files` |
+| Write | `new_document`, `update_document`, `edit_document`, `append_to_document`, `change_document_front_matter`, `new_document_file`, `write_document_files` |
+| Organise | `rename_document`, `move_document`, `restore_document_version`, `archive_document`, `archive_document_file` |
 
 Administration is not an MCP tool, so a leaked client key cannot create keys or delete history: `joedocs project`, `key create|grant|ungrant|rotate|revoke`, `archive list|restore`, `reindex`, `check`, `status`, `get` and `backup` run on the server's command line, and so do `list`, `search`, `history`, `diff` and `audit`, which view and find documents and read the audit log (`--json` prints what the admin API returns). To run them from another machine, turn on the server's admin API and sign in as a user with a password and a code from an authenticator app (`joedocs user create` on the server, then `joedocs auth login --user NAME`). `joedocs backup` writes a consistent backup while the server runs, and `joedocs agents` prints instructions for an AI agent that maintains the server. The [reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference.md) lists every command, tool, parameter and error code.
 
