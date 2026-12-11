@@ -440,3 +440,137 @@ fn a_project_key_file_extends_the_list_for_that_project_only() {
     let (key, _, _) = refused(fx.store.create(&actor(), elsewhere));
     assert_eq!(key, "team");
 }
+
+// --- `check` (JD-124 STEP-07) ---------------------------------------------
+
+/// Replaces `old` with `new` in the vault file at `path`, by hand.
+fn hand_edit(fx: &Fixture, path: &str, old: &str, new: &str) {
+    let full = fx.paths.home.join(path);
+    let text = std::fs::read_to_string(&full).unwrap();
+    assert!(text.contains(old), "{text}");
+    std::fs::write(&full, text.replacen(old, new, 1)).unwrap();
+}
+
+#[test]
+fn a_clean_store_reports_no_key_problems() {
+    let mut fx = fixture();
+    fx.store
+        .create(&actor(), with("plans", "Plan", json!({"x_mine": 1})))
+        .unwrap();
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.key_problems, Vec::<String>::new());
+    assert_eq!(report.key_files, Vec::<String>::new());
+    assert_eq!(report.problems(), 0);
+}
+
+#[test]
+fn hand_edited_documents_report_unknown_and_missing_keys() {
+    let mut fx = fixture();
+    let plan = fx
+        .store
+        .create(&actor(), with("plans", "Plan", json!({})))
+        .unwrap();
+    let issue = fx
+        .store
+        .create(&actor(), with("issues", "Bug", issue_keys()))
+        .unwrap();
+    let id = multi(&mut fx);
+    fx.store
+        .create_file(&actor(), &new_file(&id, "items/one", json!({})))
+        .unwrap();
+    hand_edit(
+        &fx,
+        &plan.path,
+        "type: plans\n",
+        "type: plans\ncolour: red\n",
+    );
+    hand_edit(&fx, &issue.path, "severity: low\n", "");
+    let file = "joedocs/plans/Roadmap/items/one.md";
+    hand_edit(&fx, file, "revision:", "related_plan: [JD-1]\nrevision:");
+
+    let report = fx.store.check().unwrap();
+    assert_eq!(
+        report.key_problems,
+        [
+            format!(
+                "{}: \"colour\" is not a front matter key for a plans document; list_front_matter_keys lists them, and your own keys start with \"x_\"",
+                plan.id
+            ),
+            format!(
+                "{}: \"severity\" is required for an issues document",
+                issue.id
+            ),
+            format!("{id} file items/one: \"related_plan\" is an old name; use \"related_plans\""),
+        ]
+    );
+    // The hand edits are drift too; each key problem counts.
+    assert_eq!(report.problems(), report.drifted.len() + 3);
+}
+
+#[test]
+fn key_problems_are_not_reported_when_the_check_is_off() {
+    let mut fx = fixture();
+    let plan = fx
+        .store
+        .create(&actor(), with("plans", "Plan", json!({})))
+        .unwrap();
+    hand_edit(
+        &fx,
+        &plan.path,
+        "type: plans\n",
+        "type: plans\ncolour: red\n",
+    );
+    reopen(&mut fx, FrontMatterKeys::Off);
+    assert_eq!(fx.store.check().unwrap().key_problems, Vec::<String>::new());
+    reopen(&mut fx, FrontMatterKeys::Warn);
+    assert_eq!(fx.store.check().unwrap().key_problems.len(), 1);
+}
+
+#[test]
+fn key_file_problems_are_reported() {
+    let mut fx = fixture();
+    let path = fx.paths.home.join(".joedocs.toml");
+    std::fs::write(&path, "version = 1\n").unwrap();
+    assert_eq!(
+        fx.store.check().unwrap().key_files,
+        [".joedocs.toml: not written through JoeDocs (not in the history)"]
+    );
+    std::fs::remove_file(&path).unwrap();
+    fx.store
+        .write_key_file(&actor(), KeyScope::Server, "version = 1\n", 0, None)
+        .unwrap();
+    assert_eq!(fx.store.check().unwrap().problems(), 0);
+    std::fs::write(&path, "version = 1\n[keys.team]\n").unwrap();
+    assert_eq!(
+        fx.store.check().unwrap().key_files,
+        [".joedocs.toml: differs from the history"]
+    );
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(
+        fx.store.check().unwrap().key_files,
+        [".joedocs.toml: missing from the vault"]
+    );
+}
+
+#[test]
+fn a_committed_key_file_that_no_longer_merges_is_reported() {
+    let fx = fixture();
+    // As an older release could have written it: a committed key file
+    // the current rules refuse.
+    std::fs::write(fx.paths.home.join(".joedocs.toml"), "version = 2\n").unwrap();
+    git_for(&fx.paths)
+        .commit(&crate::history::Commit {
+            paths: vec![".joedocs.toml".into()],
+            author: "admin".into(),
+            at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+            message: "Update .joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+        })
+        .unwrap();
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.key_files.len(), 1, "{:?}", report.key_files);
+    assert!(
+        report.key_files[0].starts_with(".joedocs.toml: left out of the key list: "),
+        "{:?}",
+        report.key_files
+    );
+}

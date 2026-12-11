@@ -911,7 +911,7 @@ pub(crate) fn report_check(
     if !report.project_files.is_empty() {
         writeln!(
             out,
-            "Project files (AGENTS.md, ABOUT.md) that are missing, differ from the history or were not written through JoeDocs (writes to them are refused):"
+            "Project files (AGENTS.md, ABOUT.md, .joedocs.toml) that are missing, differ from the history or were not written through JoeDocs (writes to them are refused):"
         )?;
         for problem in &report.project_files {
             writeln!(out, "  {problem}")?;
@@ -926,6 +926,7 @@ pub(crate) fn report_check(
             paths.home.display()
         )?;
     }
+    report_key_checks(report, paths, out)?;
     if !report.unknown_history.is_empty() {
         writeln!(
             out,
@@ -937,6 +938,42 @@ pub(crate) fn report_check(
     }
     if report.problems() == 0 {
         writeln!(out, "No problems found.")?;
+    }
+    Ok(())
+}
+
+/// The key list part of [`report_check`] (JD-124 REQ-07).
+fn report_key_checks(
+    report: &CheckReport,
+    paths: &Paths,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    if !report.key_problems.is_empty() {
+        writeln!(
+            out,
+            "Front matter that breaks the key list (rename a key with `joedocs front-matter rename`, or add it to a key file):"
+        )?;
+        for problem in &report.key_problems {
+            writeln!(out, "  {problem}")?;
+        }
+    }
+    if !report.key_files.is_empty() {
+        writeln!(
+            out,
+            "Key files that are missing, differ from the history, were not written through JoeDocs or are left out of the key list:"
+        )?;
+        for problem in &report.key_files {
+            writeln!(out, "  {problem}")?;
+        }
+        writeln!(
+            out,
+            "  To discard a change, restore the committed file:\n    \
+             git --git-dir '{}' --work-tree '{}' restore --source=HEAD -- '<path>'\n  \
+             and move a file that was never committed out of the vault. \
+             To keep it, or to fix a file left out, write it with `joedocs front-matter put`.",
+            paths.git_dir().display(),
+            paths.home.display()
+        )?;
     }
     Ok(())
 }

@@ -28,6 +28,13 @@ pub struct CheckReport {
     /// differing from the history, never committed, or a revision out of
     /// sequence, as `<path>: <why>` (JD-89).
     pub project_files: Vec<String>,
+    /// Front matter that breaks the key list, per document and file, as
+    /// `<ID>: <problem>` or `<ID> file <path>: <problem>` (JD-124
+    /// REQ-07); empty when the check is off.
+    pub key_problems: Vec<String>,
+    /// Problems with the server key file (as with project files) and
+    /// committed key files the key list leaves out, as `<path>: <why>`.
+    pub key_files: Vec<String>,
 }
 
 impl CheckReport {
@@ -39,6 +46,8 @@ impl CheckReport {
             + self.unknown_files.len()
             + self.unknown_history.len()
             + self.project_files.len()
+            + self.key_problems.len()
+            + self.key_files.len()
     }
 }
 
@@ -89,6 +98,8 @@ impl Store {
                 .collect(),
             unknown_history,
             project_files: self.project_file_problems()?,
+            key_problems: self.document_key_problems()?,
+            key_files: self.key_file_problems()?,
         })
     }
 }

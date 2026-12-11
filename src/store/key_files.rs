@@ -405,24 +405,34 @@ impl Store {
     }
 
     fn build_key_list(&self, project: Option<&str>) -> Result<KeyList, Error> {
+        self.build_key_list_noting(project, &mut Vec::new())
+    }
+
+    /// [`Store::build_key_list`], adding to `left_out` each committed key
+    /// file left out, as `(layer, "<path>: left out of the key list: <why>")`.
+    fn build_key_list_noting(
+        &self,
+        project: Option<&str>,
+        left_out: &mut Vec<(Layer, String)>,
+    ) -> Result<KeyList, Error> {
         let built_in = built_in()?;
         let mut layers = vec![(Layer::BuiltIn, built_in)];
         let mut add = |layer: Layer, name: &str, text: Option<String>| {
             let Some(text) = text else { return };
-            match KeyFile::parse(&text) {
-                Ok(file) => {
-                    let mut trial: Vec<(Layer, &KeyFile)> =
-                        layers.iter().map(|(l, f)| (*l, f)).collect();
-                    trial.push((layer, &file));
-                    match KeyList::merge(&trial) {
-                        Ok(_) => layers.push((layer, file)),
-                        Err(error) => {
-                            tracing::warn!(file = name, %error, "key file left out of the key list");
-                        }
-                    }
-                }
+            let merged = KeyFile::parse(&text).and_then(|file| {
+                let mut trial: Vec<(Layer, &KeyFile)> =
+                    layers.iter().map(|(l, f)| (*l, f)).collect();
+                trial.push((layer, &file));
+                KeyList::merge(&trial).map(|_| file)
+            });
+            match merged {
+                Ok(file) => layers.push((layer, file)),
                 Err(error) => {
                     tracing::warn!(file = name, %error, "key file left out of the key list");
+                    left_out.push((
+                        layer,
+                        format!("{name}: left out of the key list: {}", error.0),
+                    ));
                 }
             }
         };
@@ -468,6 +478,104 @@ impl Store {
         KeyList::merge(&layers)
             .map(|_| ())
             .map_err(|e| Error::invalid("content", e.0))
+    }
+
+    /// Problems with the key files, for `check` (JD-124 REQ-07): the
+    /// server key file missing, never committed or differing from the
+    /// history (a project's is a project file, checked with the others),
+    /// and any committed key file the key list leaves out.
+    ///
+    /// # Errors
+    ///
+    /// Returns history and database errors.
+    pub(super) fn key_file_problems(&self) -> Result<Vec<String>, Error> {
+        let mut problems = Vec::new();
+        let path = keys::FILE_NAME;
+        let log = server_log(self.history.as_ref())?;
+        let on_disk = fs::read(self.paths.home.join(path)).ok();
+        let why = match (log.last(), on_disk) {
+            (None, None) => None,
+            (None, Some(_)) => Some("not written through JoeDocs (not in the history)"),
+            (Some(_), None) => Some("missing from the vault"),
+            (Some(last), Some(bytes)) => {
+                let committed = self.committed_server_file(last)?;
+                (committed.as_bytes() != bytes).then_some("differs from the history")
+            }
+        };
+        if let Some(why) = why {
+            problems.push(format!("{path}: {why}"));
+        }
+        let mut left_out = Vec::new();
+        self.build_key_list_noting(None, &mut left_out)?;
+        for project in db::list_projects(&self.conn)? {
+            self.build_key_list_noting(Some(&project.name), &mut left_out)?;
+        }
+        let mut server_seen = false;
+        for (layer, problem) in left_out {
+            if layer == Layer::Server {
+                if server_seen {
+                    continue;
+                }
+                server_seen = true;
+            }
+            problems.push(problem);
+        }
+        Ok(problems)
+    }
+
+    /// The front matter of every live document and file checked against
+    /// its project's key list, for `check` (JD-124 REQ-07): keys not on
+    /// the list, old names, bad values and missing required keys, as
+    /// `<ID>: <problem>` or `<ID> file <path>: <problem>`. Nothing when
+    /// `documents.front_matter_keys` is `off`. A vault file that cannot be
+    /// read is left to the drift check.
+    ///
+    /// # Errors
+    ///
+    /// Returns history and database errors.
+    pub(super) fn document_key_problems(&self) -> Result<Vec<String>, Error> {
+        use crate::document::front_matter;
+        if self.settings.front_matter_keys == FrontMatterKeys::Off {
+            return Ok(Vec::new());
+        }
+        let parse = |path: &str| {
+            let text = fs::read_to_string(self.paths.home.join(path)).ok()?;
+            let parsed = front_matter::parse(&text).ok()?;
+            Some(parsed.fields)
+        };
+        let mut problems = Vec::new();
+        let mut report = |name: String, found: Vec<keys::KeyProblem>| {
+            problems.extend(found.into_iter().map(|p| format!("{name}: {p}")));
+        };
+        let none = Fields::new();
+        for row in db::live_documents(&self.conn)? {
+            let list = self.key_list(Some(&row.project))?;
+            if let Some(fields) = parse(&row.path) {
+                let rules = list.rules_for(&row.doc_type, None);
+                let place = keys::place(&row.doc_type, None);
+                let extras = front_matter::extras(&fields);
+                report(
+                    row.id.clone(),
+                    keys::check_change(&rules, &place, &none, &extras, true, true),
+                );
+            }
+            if !row.multifile {
+                continue;
+            }
+            for file in db::live_files(&self.conn, &row.id)? {
+                let Some(fields) = parse(&super::files::vault_path(&row, &file.path)) else {
+                    continue;
+                };
+                let rules = list.rules_for(&row.doc_type, Some(&file.path));
+                let place = keys::place(&row.doc_type, Some(&file.path));
+                let extras = front_matter::file_extras(&fields);
+                report(
+                    format!("{} file {}", row.id, file.path),
+                    keys::check_change(&rules, &place, &none, &extras, true, false),
+                );
+            }
+        }
+        Ok(problems)
     }
 
     fn committed_server_file(&self, revision: &ServerRevision) -> Result<String, Error> {

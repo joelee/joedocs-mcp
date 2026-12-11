@@ -208,7 +208,14 @@ fn reindex_skips_key_file_commits_and_keeps_the_files() {
         fx.store.key_file(KeyScope::Project("joedocs")).unwrap().0,
         1
     );
-    assert_eq!(fx.store.check().unwrap().problems(), 0);
+    // The project file made `team` required after JD-1 was written: the
+    // one problem `check` finds (JD-124 REQ-07).
+    let checked = fx.store.check().unwrap();
+    assert_eq!(
+        checked.key_problems,
+        ["JD-1: \"team\" is required for a plans document"]
+    );
+    assert_eq!(checked.problems(), 1, "{checked:?}");
 }
 
 #[test]

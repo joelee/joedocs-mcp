@@ -1198,7 +1198,7 @@ fn check_reports_project_files_that_differ_from_the_history() {
         .assert()
         .code(1)
         .stdout(predicate::str::contains(
-            "Project files (AGENTS.md, ABOUT.md) that are missing, differ from the history or were not written through JoeDocs",
+            "Project files (AGENTS.md, ABOUT.md, .joedocs.toml) that are missing, differ from the history or were not written through JoeDocs",
         ))
         .stdout(predicate::str::contains(
             "  joedocs/ABOUT.md: not written through JoeDocs (not in the history)\n  joedocs/AGENTS.md: differs from the history\n",
@@ -2663,4 +2663,49 @@ fn restore_refuses_an_archive_whose_gzip_checksum_or_length_is_wrong() {
             "damaged{index} left files behind"
         );
     }
+}
+
+/// JD-124 REQ-07: `check` reports front matter that breaks the key list
+/// and a hand-edited server key file, each counted as a problem.
+#[test]
+fn check_reports_key_problems_and_key_files() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    store
+        .create(
+            &joedocs::store::Actor::new("laptop", "test"),
+            joedocs::store::NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                title: "Plan".into(),
+                content: "Body\n".into(),
+                ..joedocs::store::NewDocument::default()
+            },
+        )
+        .unwrap();
+    drop(store);
+    let plan = vault(root.path()).join("joedocs/plans/Plan.md");
+    let text = std::fs::read_to_string(&plan).unwrap();
+    std::fs::write(
+        &plan,
+        text.replacen("type: plans\n", "type: plans\ncolour: red\n", 1),
+    )
+    .unwrap();
+    std::fs::write(vault(root.path()).join(".joedocs.toml"), "version = 1\n").unwrap();
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Front matter that breaks the key list (rename a key with `joedocs front-matter rename`, or add it to a key file):\n  JD-1: \"colour\" is not a front matter key for a plans document",
+        ))
+        .stdout(predicate::str::contains(
+            "Key files that are missing, differ from the history, were not written through JoeDocs or are left out of the key list:\n  .joedocs.toml: not written through JoeDocs (not in the history)\n",
+        ))
+        .stdout(predicate::str::contains("joedocs front-matter put"));
 }
