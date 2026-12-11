@@ -352,6 +352,8 @@ impl Store {
     /// of the document; [`Error::Integrity`] when a file of the document was
     /// changed by hand; and the errors of [`Store::create`].
     pub fn create_file(&mut self, actor: &Actor, request: &NewFile) -> Result<Changed, Error> {
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.key_guard_for(&request.document_id)?;
         let id = parse_id(&request.document_id)?;
         let at = self.clock.now();
@@ -368,7 +370,6 @@ impl Store {
             now: &now,
             keys: guard.as_ref(),
         };
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let mut tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if !row.multifile {

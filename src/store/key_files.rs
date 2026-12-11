@@ -178,8 +178,8 @@ impl Store {
         }))
     }
 
-    /// The key guard for a write to the document `id`, read before the
-    /// write lock is taken. `None` for an ID that is not a document: the
+    /// The key guard for a write to the document `id`, read once the write
+    /// lock is taken (JD-124 AMD01-REQ-06). `None` for an ID that is not a document: the
     /// write itself then reports it.
     pub(super) fn key_guard_for(&self, id: &str) -> Result<Option<KeyGuard>, Error> {
         if self.settings.front_matter_keys == FrontMatterKeys::Off {

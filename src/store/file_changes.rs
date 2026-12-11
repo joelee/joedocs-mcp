@@ -450,6 +450,8 @@ impl Store {
         request: &FileEdit<'_>,
         edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Changed, Error> {
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.key_guard_for(request.id)?;
         let id = parse_id(request.id)?;
         let at = self.clock.now();
@@ -461,7 +463,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         require_multifile(&row, "file")?;
@@ -575,6 +576,8 @@ impl Store {
         let id = parse_id(&request.document_id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.key_guard_for(&request.document_id)?;
         let vars = WriteContext {
             actor,
@@ -588,7 +591,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let mut tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if !row.multifile {

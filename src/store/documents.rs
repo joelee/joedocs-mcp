@@ -396,6 +396,9 @@ impl Store {
     pub fn create(&mut self, actor: &Actor, request: NewDocument) -> Result<Changed, Error> {
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        // The key rules are read under the write lock, so a key file
+        // another process commits first applies (JD-124 AMD01-REQ-06).
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let guard = self.key_guard(&request.project)?;
         let vars = WriteContext {
             actor,
@@ -415,7 +418,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let Some(project) =
             db::find_project(&tx, &request.project)?.filter(|p| p.name == request.project)
@@ -921,6 +923,8 @@ impl Store {
             ref summary,
             relink,
         } = *request;
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.revision_guard(id, action)?;
         let id = parse_id(id)?;
         let at = self.clock.now();
@@ -932,7 +936,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if let Some(expected) = expected {
