@@ -2782,6 +2782,96 @@ fn project_set_sets_and_clears_project_fields() {
     cmd(root.path()).arg("check").assert().success();
 }
 
+/// A store from before 0.7.0 whose single-file JD-1 has the 0.6.9 review
+/// skill's `related_plan: JD-9`, written with the key check off.
+fn legacy_key_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use joedocs::store::{Actor, NewDocument};
+    use std::sync::Arc;
+    cmd(root).arg("init").assert().success();
+    cmd(root)
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let paths = joedocs::store::Paths {
+        home: vault(root),
+        state_dir: root.join("state"),
+    };
+    let git = joedocs::history::GitCli::new(paths.git_dir(), &paths.home);
+    let mut config = joedocs::Config::default();
+    config.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off;
+    let mut store = joedocs::store::Store::open(
+        paths,
+        joedocs::store::Settings::from_config(&config),
+        Box::new(git),
+        Arc::new(joedocs::clock::FixedClock::at(1_793_000_000)),
+    )?;
+    let mut front_matter = joedocs::document::front_matter::Fields::new();
+    front_matter.insert("related_plan".into(), "JD-9".into());
+    store.create(
+        &Actor::new("admin", "test"),
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("reviews".into()),
+            title: "Old review".into(),
+            content: "Body\n".into(),
+            front_matter,
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn restoring_a_backup_with_old_keys_notes_them_and_succeeds() {
+    let root = TempDir::new().unwrap();
+    legacy_key_store(root.path()).unwrap();
+    let file = root.path().join("old.tgz");
+    cmd(root.path())
+        .args(["backup", file.to_str().unwrap()])
+        .assert()
+        .success();
+    let restore = |dir: &str, file: &Path| {
+        let mut command = cmd(root.path());
+        command
+            .args(["backup", "--restore", "--content-dir"])
+            .arg(root.path().join(dir).join("vault"))
+            .arg("--state-dir")
+            .arg(root.path().join(dir).join("state"))
+            .arg(file);
+        command.assert()
+    };
+    restore("a", &file)
+        .success()
+        .stdout(predicate::str::contains(
+            "The backup has 1 single-file document from before 0.7.0",
+        ))
+        .stdout(predicate::str::contains(
+            "The backup has 1 front matter problem the key list of 0.7.0 reports: \
+             run `joedocs check` to list it, and `joedocs front-matter rename` to fix old names.\n",
+        ))
+        .stdout(predicate::str::contains("No problems found."));
+    // `check` still lists the key.
+    let a = root.path().join("a");
+    cmd_at(root.path(), &a.join("vault"), &a.join("state"))
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("related_plan"));
+
+    // Any other problem still fails the restore: a file changed by hand.
+    std::fs::write(
+        vault(root.path()).join("joedocs/reviews/Old review.md"),
+        "By hand\n",
+    )
+    .unwrap();
+    let drifted = root.path().join("drifted.tgz");
+    cmd(root.path())
+        .args(["backup", drifted.to_str().unwrap()])
+        .assert()
+        .success();
+    restore("b", &drifted).code(1);
+}
+
 /// Adds two single-file documents, as a store from before 0.7.0 has.
 fn single_file_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
     use joedocs::store::{Actor, NewDocument};

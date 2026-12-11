@@ -930,8 +930,10 @@ pub fn check(
 
 /// [`check`] after `joedocs backup --restore`: single-file documents are
 /// not problems there, since a backup from before 0.7.0 has them and
-/// `serve` converts them when it starts (JD-124 D-05); they are counted
-/// in a note instead.
+/// `serve` converts them when it starts (JD-124 D-05), and neither is front
+/// matter the key list reports, which such a backup almost always has
+/// (AMD01-REQ-04); each is counted in a note instead, and `check` still
+/// lists them.
 ///
 /// # Errors
 ///
@@ -948,6 +950,18 @@ pub fn check_restored(
         writeln!(
             out,
             "The backup has {single} single-file {noun} from before 0.7.0: `serve` backs the store up, then converts them to multi-file, when it starts."
+        )?;
+    }
+    let keys = std::mem::take(&mut report.key_problems).len();
+    if keys > 0 {
+        let (noun, them) = if keys == 1 {
+            ("problem", "it")
+        } else {
+            ("problems", "them")
+        };
+        writeln!(
+            out,
+            "The backup has {keys} front matter {noun} the key list of 0.7.0 reports: run `joedocs check` to list {them}, and `joedocs front-matter rename` to fix old names."
         )?;
     }
     check_report(store, &report, config_warnings, &[], out)

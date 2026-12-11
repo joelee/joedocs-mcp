@@ -26,7 +26,7 @@ Official front matter keys checked on every write, every document multi-file, an
 - **Every document is multi-file** (breaking): every new document is a folder, and `new_document`'s `multifile` is deprecated, accepted and ignored until 1.0. On its first start, `serve` backs the store up to `<state_dir>/backups/before-0.7.0-convert-<UTC time>.tgz` and converts every single-file document in one commit; a document changed by hand, or one for which no folder name is free, is left for `joedocs check` to report, and `serve` still starts. An archived single-file document comes back multi-file when restored (or, when it cannot be converted, comes back single-file with a warning).
 - **New history trailers** (`JoeDocs-Key-Renamed`, `JoeDocs-Converted`, `JoeDocs-Converted-Path`): 0.6.9 and earlier refuse to `reindex` a history that has them.
 - `get_project` also returns `git_origin`, `agent_profile` and `owner` when set.
-- `backup --restore` of a backup from before 0.7.0 no longer counts its single-file documents as problems: it says `serve` converts them.
+- `backup --restore` of a backup from before 0.7.0 no longer counts its single-file documents, or its front matter the key list reports, as problems: it says `serve` converts the documents, counts the front matter in a note, and exits `0`.
 - The agent skills write only official key names (`related_plans` in the code review skill, `architect_model` in the idea architect; the research scout no longer writes `rq` on notes), send no `multifile`, and keep their single-file passages only as notes for older plans and ideas.
 - The scratch server's sample data includes a project key file and project fields.
 
