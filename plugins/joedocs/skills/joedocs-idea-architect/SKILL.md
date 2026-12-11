@@ -14,7 +14,8 @@ allowed-tools: >-
   Bash(git status:*), Bash(git rev-parse:*), Bash(git branch --show-current),
   Bash(git remote get-url:*), Bash(git ls-files:*), Bash(git log:*),
   Bash(git diff:*), Bash(git show:*),
-  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project, mcp__plugin_joedocs_joedocs__list_documents,
+  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project,
+  mcp__plugin_joedocs_joedocs__list_front_matter_keys, mcp__plugin_joedocs_joedocs__list_documents,
   mcp__plugin_joedocs_joedocs__search_documents, mcp__plugin_joedocs_joedocs__get_document,
   mcp__plugin_joedocs_joedocs__get_document_history, mcp__plugin_joedocs_joedocs__diff_document,
   mcp__plugin_joedocs_joedocs__list_document_files,
@@ -124,6 +125,24 @@ about the project. They are not documents.
   when the user asks, with `update_project` and `expected_revision`; every
   change to `AGENTS.md` is shown to the project's users until one of them
   marks it reviewed.
+
+## Front matter keys
+
+This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+every write sets against a key list: the built-in list, extended or limited
+by the server's and the project's key files.
+
+- The keys this skill names are on the built-in list. Before writing a key
+  it does not name, read `list_front_matter_keys` (with `project`, `type`,
+  and `file` for a file other than the main file): it gives each key's
+  meaning, kind of value and allowed values.
+- Keys starting with `x_` are your own and are never checked. Use one only
+  when no listed key fits.
+- A write with a key or a value the list does not allow is refused, and
+  nothing is written: `invalid_argument`, with `field: "front_matter"` and
+  the `key`. When the key is an old name, `use` names the official key:
+  write it under that name. Otherwise read `list_front_matter_keys`, and
+  use a listed key that fits, an `x_` key, or none.
 
 ## Caller contract
 
@@ -366,8 +385,9 @@ it.
 
 The main file's current revision, for the older-revision check, is its newest
 entry in `get_document_history` with the main file whose action is not
-`convert`: converting the idea to multi-file (which the first critique does)
-leaves the main file's body and keys as they were.
+`convert`. A `convert` entry is an idea made multi-file before JoeDocs 0.7.0
+(by its first critique, or at the upgrade): it moved the main file but left
+its body and keys as they were.
 
 **Challenge revision**, only when the user explicitly asks for independent
 subagents:
@@ -379,10 +399,8 @@ subagents:
    (material claims and source quality), `operator` (feasibility, ownership,
    maintenance, delivery) and `sceptic` (counterexamples, hidden
    assumptions, better alternatives). Each writes only its own file,
-   `critique/<lens>`, in the idea document (the first one makes a
-   single-file idea multi-file, in a revision of its own that leaves the
-   main file's body and keys as they were), reads the other
-   critiques only after its own findings, and never writes to the repository.
+   `critique/<lens>`, in the idea document, reads the other critiques only
+   after its own findings, and never writes to the repository.
    When `joedocs-idea-critic` is not installed, use subagents in the same
    three roles that report back to you instead of writing.
 3. Read each round the critics handed back at the written revision its
@@ -459,7 +477,7 @@ open_questions_blocking: 0
 open_questions_non_blocking: 0
 related: [JD-7, src/api/limits.rs]  # leave out when empty
 sources: [https://example.org/spec]  # URLs relied on; leave out when empty
-model: <model id>                 # leave out when unknown
+architect_model: <model id>       # leave out when unknown
 ```
 
 Counts match the body exactly. `fact_check_status` is not `complete` while a

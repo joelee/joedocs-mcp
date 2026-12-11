@@ -14,6 +14,7 @@ background: false
 allowed-tools: >-
   WebSearch, WebFetch,
   mcp__joedocs__list_projects, mcp__joedocs__get_project,
+  mcp__joedocs__list_front_matter_keys,
   mcp__joedocs__search_documents, mcp__joedocs__get_document,
   mcp__joedocs__list_document_files, mcp__joedocs__get_document_history,
   mcp__joedocs__diff_document, mcp__joedocs__new_document_file,
@@ -57,11 +58,6 @@ The tool names below assume the JoeDocs server is registered as `joedocs`
 - **Write only your own file**, `critique/<lens>`, in the idea document.
   Never change the idea's main file, another critic's file, or any other
   document. Never set `attention`: the main file is the idea architect's.
-- **Adding your file makes a single-file idea multi-file.** JoeDocs converts
-  it as it adds the first file (`new_document_file`), as a revision of its
-  own: the main file's body and keys stay as they were, and only its
-  `revision` and `updated` move. That is the only effect on the idea you may
-  cause.
 - **Never change the repository**, run project code, or contact anyone.
 - **Every write passes `expected_revision`**, the document revision you last
   read. On `conflict` naming your own file, read it again and merge; another
@@ -113,6 +109,24 @@ about the project. They are not documents.
   change to `AGENTS.md` is shown to the project's users until one of them
   marks it reviewed.
 
+## Front matter keys
+
+This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+every write sets against a key list: the built-in list, extended or limited
+by the server's and the project's key files.
+
+- The keys this skill names are on the built-in list. Before writing a key
+  it does not name, read `list_front_matter_keys` (with `project`, `type`,
+  and `file` for a file other than the main file): it gives each key's
+  meaning, kind of value and allowed values.
+- Keys starting with `x_` are your own and are never checked. Use one only
+  when no listed key fits.
+- A write with a key or a value the list does not allow is refused, and
+  nothing is written: `invalid_argument`, with `field: "front_matter"` and
+  the `key`. When the key is an old name, `use` names the official key:
+  write it under that name. Otherwise read `list_front_matter_keys`, and
+  use a listed key that fits, an `x_` key, or none.
+
 ## Caller contract
 
 ```text
@@ -131,8 +145,8 @@ idea from its title.
 2. Fix the idea revision: for `Revision: rN`, document revision `N`; for
    `latest`, the revision at which the main file last changed
    (`get_document_history` with `file` set to the main file's name, as
-   `list_document_files` lists it, the newest entry; for a single-file idea,
-   the latest revision). This is your `idea_revision`. Read the main file at
+   `list_document_files` lists it, the newest entry). This is your
+   `idea_revision`. Read the main file at
    it with `get_document(version: <idea_revision>)`.
 3. Your file is `critique/<lens>`. If `list_document_files` shows it, this run
    is its next round (Step 5).
