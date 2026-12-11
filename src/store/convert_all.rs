@@ -52,6 +52,16 @@ pub struct ConvertedAll {
     pub skipped: Vec<String>,
 }
 
+/// What [`Store::convert_all`] would do, read without writing (JD-124
+/// AMD02-REQ-03).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversionPreview {
+    /// How many live single-file documents would convert.
+    pub convertible: usize,
+    /// The ones that would be left, as in [`ConvertedAll::skipped`].
+    pub skipped: Vec<String>,
+}
+
 /// The commit subject, which is also each revision's summary.
 fn subject(count: usize) -> String {
     if count == 1 {
@@ -77,12 +87,28 @@ impl Store {
     ///
     /// Returns storage errors.
     pub fn has_documents_to_convert(&self) -> Result<bool, Error> {
-        Ok(db::live_documents(&self.conn)?.iter().any(|row| {
-            !row.multifile
-                && read_verified(&self.paths.home, row)
-                    .is_ok_and(|text| front_matter::parse(&text).is_ok())
-                && folder_for(&self.conn, &self.paths.home, row).is_ok()
-        }))
+        Ok(self.conversion_preview()?.convertible > 0)
+    }
+
+    /// What [`Store::convert_all`] would do now: how many live single-file
+    /// documents would convert, and which would be left and why. Nothing
+    /// is written or logged.
+    ///
+    /// # Errors
+    ///
+    /// Returns storage errors.
+    pub fn conversion_preview(&self) -> Result<ConversionPreview, Error> {
+        let mut preview = ConversionPreview::default();
+        for row in db::live_documents(&self.conn)? {
+            if row.multifile {
+                continue;
+            }
+            match prepare(&self.conn, &self.paths.home, &row)? {
+                Ok(_) => preview.convertible += 1,
+                Err(reason) => preview.skipped.push(skipped_entry(&row, reason)),
+            }
+        }
+        Ok(preview)
     }
 
     /// Converts every live single-file document to multi-file, in one
@@ -115,7 +141,13 @@ impl Store {
             let (extra, body, folder) = match prepare(&tx, &paths.home, &row)? {
                 Ok(prepared) => prepared,
                 Err(reason) => {
-                    skipped.push(format!("{} {} ({reason})", row.id, row.path));
+                    tracing::warn!(
+                        document = %row.id,
+                        path = %row.path,
+                        reason,
+                        "not converted to multi-file"
+                    );
+                    skipped.push(skipped_entry(&row, reason));
                     continue;
                 }
             };
@@ -217,11 +249,16 @@ fn convert_one(
     ))
 }
 
+/// How a document left as single-file is listed: `JD-7 <path> (<reason>)`.
+fn skipped_entry(row: &DocumentRow, reason: &str) -> String {
+    format!("{} {} ({reason})", row.id, row.path)
+}
+
 /// What converting the single-file document `row` needs: its front matter
 /// keys, its body and its folder's main file. `Ok(Err(reason))` when it is
-/// left as it is, logged: its file was changed by hand, or no folder name
-/// is free. Nothing is written, so a skipped document leaves nothing in
-/// the commit (JD-124 AMD01-REQ-02).
+/// left as it is: its file was changed by hand, or no folder name is free.
+/// Nothing is written, so a skipped document leaves nothing in the commit
+/// (JD-124 AMD01-REQ-02); the caller logs it.
 fn prepare(
     tx: &db::Connection,
     home: &std::path::Path,
@@ -234,24 +271,12 @@ fn prepare(
     });
     let (extra, body) = match parsed {
         Ok(parsed) => parsed,
-        Err(Error::Integrity { .. }) => {
-            tracing::warn!(
-                document = %row.id,
-                path = %row.path,
-                "not converted to multi-file: its file was changed by hand"
-            );
-            return Ok(Err("its file was changed by hand"));
-        }
+        Err(Error::Integrity { .. }) => return Ok(Err("its file was changed by hand")),
         Err(error) => return Err(error),
     };
     match folder_for(tx, home, row) {
         Ok(folder) => Ok(Ok((extra, body, folder))),
         Err(Error::AlreadyExists(_)) => {
-            tracing::warn!(
-                document = %row.id,
-                path = %row.path,
-                "not converted to multi-file: no folder name is free for it"
-            );
             Ok(Err("no free folder name: rename it, then convert again"))
         }
         Err(error) => Err(error),

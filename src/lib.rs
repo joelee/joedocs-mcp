@@ -1370,15 +1370,25 @@ pub fn catch_up(store: &mut Store) -> Result<(), Error> {
 
 /// The upgrade to 0.7.0 (JD-124 D-05): when a live single-file document
 /// can be converted, backs the store up, then converts them all. A backup
-/// that cannot be written stops `serve`, with nothing converted.
+/// that cannot be written stops `serve`, with nothing converted. When none
+/// can be, it logs a warning for each one left, and writes nothing.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ConvertBackup`] when the backup cannot be written, and
 /// store errors.
 pub fn upgrade_to_multi_file(store: &mut Store) -> Result<(), Error> {
-    let Some((backup, converted)) = admin::convert_all_after_backup(store)? else {
-        return Ok(());
+    let (backup, converted) = match admin::convert_all_after_backup(store)? {
+        admin::ConvertAll::Nothing => return Ok(()),
+        admin::ConvertAll::Blocked(skipped) => {
+            // Nothing converts, so nothing logged these (JD-124
+            // AMD02-REQ-03); `joedocs check` lists them too.
+            for entry in &skipped {
+                tracing::warn!(left = %entry, "not converted to multi-file");
+            }
+            return Ok(());
+        }
+        admin::ConvertAll::Converted { backup, converted } => (backup, converted),
     };
     tracing::info!(
         backup = %backup.display(),

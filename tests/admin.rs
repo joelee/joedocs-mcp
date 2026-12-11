@@ -2965,6 +2965,58 @@ fn document_convert_all_backs_up_then_converts_every_single_file_document() {
     assert!(!restored.join("vault/joedocs/home/One").exists());
 }
 
+/// A single-file "Plan" (JD-1) whose two folder names are taken by the
+/// multi-file documents "Plan" and "Plan (JD-1)".
+fn blocked_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    use joedocs::store::{Actor, NewDocument};
+    let mut store = library_store(root)?;
+    store.add_project("joedocs", "JD", None)?;
+    let actor = Actor::new("admin", "test");
+    for (title, multifile) in [("Plan", false), ("Plan", true), ("Plan (JD-1)", true)] {
+        store.create(
+            &actor,
+            NewDocument {
+                project: "joedocs".into(),
+                title: title.into(),
+                content: "Body\n".into(),
+                multifile,
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// JD-124 AMD02-REQ-03: with only blocked single-file documents,
+/// `document convert --all` lists them, exits 0 and writes nothing, and
+/// the start-up conversion gets the same list and no backup.
+#[test]
+fn convert_all_lists_the_documents_it_cannot_convert() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    blocked_store(root.path()).unwrap();
+    cmd(root.path())
+        .args(["document", "convert", "--all"])
+        .assert()
+        .success()
+        .stdout(
+            "No single-file documents could be converted. Left as single-file documents (see `joedocs check`):\n\
+             \x20 JD-1 joedocs/home/Plan.md (no free folder name: rename it, then convert again)\n",
+        );
+    assert_eq!(backups(root.path()), Vec::<PathBuf>::new());
+    assert!(vault(root.path()).join("joedocs/home/Plan.md").exists());
+    let mut store = library_store(root.path()).unwrap();
+    let outcome = joedocs::admin::convert_all_after_backup(&mut store).unwrap();
+    assert_eq!(
+        outcome,
+        joedocs::admin::ConvertAll::Blocked(vec![
+            "JD-1 joedocs/home/Plan.md (no free folder name: rename it, then convert again)"
+                .to_owned()
+        ])
+    );
+    assert_eq!(backups(root.path()), Vec::<PathBuf>::new());
+}
+
 /// `document convert` takes a document ID or `--all`, not both.
 #[test]
 fn document_convert_needs_an_id_or_all() {

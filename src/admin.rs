@@ -721,9 +721,22 @@ pub fn write_document(
 
 /// `joedocs document convert --all`: the upgrade conversion, by hand.
 fn convert_all(store: &mut Store, out: &mut dyn Write) -> Result<(), Error> {
-    let Some((backup, converted)) = convert_all_after_backup(store)? else {
-        writeln!(out, "No single-file documents to convert.")?;
-        return Ok(());
+    let (backup, converted) = match convert_all_after_backup(store)? {
+        ConvertAll::Nothing => {
+            writeln!(out, "No single-file documents to convert.")?;
+            return Ok(());
+        }
+        ConvertAll::Blocked(skipped) => {
+            writeln!(
+                out,
+                "No single-file documents could be converted. Left as single-file documents (see `joedocs check`):"
+            )?;
+            for entry in &skipped {
+                writeln!(out, "  {entry}")?;
+            }
+            return Ok(());
+        }
+        ConvertAll::Converted { backup, converted } => (backup, converted),
     };
     writeln!(out, "Backed up the store to {}", backup.display())?;
     let count = converted.documents.len();
@@ -748,22 +761,43 @@ fn convert_all(store: &mut Store, out: &mut dyn Write) -> Result<(), Error> {
     Ok(())
 }
 
+/// What [`convert_all_after_backup`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConvertAll {
+    /// No live single-file document: nothing written.
+    Nothing,
+    /// Live single-file documents, none of which can be converted, each
+    /// with why (as [`store::ConvertedAll::skipped`]): nothing written, no
+    /// backup (JD-124 AMD02-REQ-03).
+    Blocked(Vec<String>),
+    /// The store was backed up to `backup`, then converted.
+    Converted {
+        /// The backup written first.
+        backup: std::path::PathBuf,
+        /// What the conversion did.
+        converted: store::ConvertedAll,
+    },
+}
+
 /// When a live single-file document can be converted (JD-124 D-05): backs
 /// the store up to `<state_dir>/backups/before-0.7.0-convert-<UTC
 /// time>.tgz` (`0600`, the `joedocs backup` format), then converts every
-/// one in one commit. `None` when there is nothing to convert: then no
-/// backup is written.
+/// one in one commit. When none can be, no backup is written, and the
+/// ones left are returned.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ConvertBackup`] when the backup cannot be written
 /// (nothing is converted), and store errors.
-pub fn convert_all_after_backup(
-    store: &mut Store,
-) -> Result<Option<(std::path::PathBuf, store::ConvertedAll)>, Error> {
+pub fn convert_all_after_backup(store: &mut Store) -> Result<ConvertAll, Error> {
     use std::os::unix::fs::DirBuilderExt as _;
-    if !store.has_documents_to_convert()? {
-        return Ok(None);
+    let preview = store.conversion_preview()?;
+    if preview.convertible == 0 {
+        return Ok(if preview.skipped.is_empty() {
+            ConvertAll::Nothing
+        } else {
+            ConvertAll::Blocked(preview.skipped)
+        });
     }
     let dir = store.paths().state_dir.join("backups");
     let stamp: String = store
@@ -789,7 +823,10 @@ pub fn convert_all_after_backup(
         })?;
     crate::backup::create(store, &path).map_err(failed)?;
     let converted = store.convert_all(&Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT))?;
-    Ok(Some((path, converted)))
+    Ok(ConvertAll::Converted {
+        backup: path,
+        converted,
+    })
 }
 
 /// Runs a `joedocs document` command and writes its report.

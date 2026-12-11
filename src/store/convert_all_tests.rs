@@ -182,6 +182,30 @@ fn a_document_with_no_free_folder_name_is_left_and_the_rest_convert() {
     assert_eq!(before, after);
 }
 
+/// JD-124 AMD02-REQ-03: when every single-file document is blocked, the
+/// preview lists them with their reasons and writes nothing.
+#[test]
+fn the_preview_lists_blocked_documents_without_writing() {
+    let mut fx = fixture();
+    let plan = blocked_plan(&mut fx);
+    let commits = git_for(&fx.paths).log().unwrap().len();
+    let preview = fx.store.conversion_preview().unwrap();
+    assert_eq!(preview.convertible, 0);
+    assert_eq!(
+        preview.skipped,
+        [format!(
+            "{plan} joedocs/plans/Plan.md (no free folder name: rename it, then convert again)"
+        )]
+    );
+    assert!(!fx.store.has_documents_to_convert().unwrap());
+    assert_eq!(git_for(&fx.paths).log().unwrap().len(), commits);
+    assert!(!fx.store.document_info(&plan).unwrap().multifile);
+    // With one that converts, it is counted too.
+    fx.store.create(&actor(), new_doc("Other")).unwrap();
+    let preview = fx.store.conversion_preview().unwrap();
+    assert_eq!((preview.convertible, preview.skipped.len()), (1, 1));
+}
+
 #[test]
 fn restoring_an_archived_document_with_no_free_folder_name_succeeds_with_a_warning() {
     let mut fx = fixture();

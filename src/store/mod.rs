@@ -67,7 +67,7 @@ pub use archive::ArchivedInfo;
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use check::CheckReport;
-pub use convert_all::{ConvertedAll, ConvertedDocument};
+pub use convert_all::{ConversionPreview, ConvertedAll, ConvertedDocument};
 pub use documents::{
     Archived, Changed, DocumentInfo, Fetched, ListAcross, ListRequest, Listing, MAX_LIST_LIMIT,
     NewDocument, RevisionInfo, Update,
