@@ -316,12 +316,14 @@ impl Store {
                 "must not be empty: a key file cannot be removed",
             ));
         }
+        // The merge check runs under the write lock, so a project key file
+        // saved meanwhile is checked too (JD-124 AMD02-REQ-01).
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         self.check_key_file(None, content)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let path = keys::FILE_NAME.to_owned();
         let full = self.paths.home.join(&path);
-        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let log = server_log(self.history.as_ref())?;
         let current = log.len() as u64;
         if expected_revision != current {
@@ -455,7 +457,8 @@ impl Store {
     /// rules, and merges with the layers below it, and the server's also
     /// with every project's committed key file above it, so a server write
     /// never drops a project's file from the key list (JD-124
-    /// AMD01-REQ-05).
+    /// AMD01-REQ-05). Callers hold the write lock, so the files it merges
+    /// with are the ones the write lands on (AMD02-REQ-01).
     pub(super) fn check_key_file(&self, project: Option<&str>, text: &str) -> Result<(), Error> {
         let file = KeyFile::parse(text).map_err(|e| Error::invalid("content", e.0))?;
         if project.is_none() && !file.project.is_empty() {

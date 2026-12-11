@@ -299,6 +299,9 @@ impl Store {
                 limit: self.settings.max_document_bytes,
             });
         }
+        // The key file's merge check runs under the write lock, so a server
+        // key file saved meanwhile is checked too (JD-124 AMD02-REQ-01).
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         if request.file == ProjectFile::Keys {
             self.check_key_file(Some(&project.name), request.content)?;
         }
@@ -307,7 +310,6 @@ impl Store {
         let file = request.file;
         let path = file.vault_path(&project.name);
         let full = self.paths.home.join(&path);
-        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let log = self.project_log()?;
         let revisions = log.get(&project.name).map_or(&[][..], Vec::as_slice);
         let current = revisions.len() as u64;
