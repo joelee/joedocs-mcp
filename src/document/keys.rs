@@ -180,6 +180,115 @@ pub struct KeyFile {
     /// Keys by document type.
     #[serde(default)]
     pub types: BTreeMap<String, TypeSpec>,
+    /// The project's own fields; only in a project's key file (JD-124
+    /// REQ-10).
+    #[serde(default)]
+    pub project: ProjectSpec,
+}
+
+/// The `[project]` table of a project's key file: fields about the project
+/// that agents read with `get_project` (JD-124 REQ-10).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSpec {
+    /// Where the project's code lives: an `https` or `ssh` URL, or the
+    /// `git@host:path` form, with no password or token in it.
+    pub git_origin: Option<String>,
+    /// One line on the agent to use for the project.
+    pub agent_profile: Option<String>,
+}
+
+impl ProjectSpec {
+    /// Whether it sets nothing.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.git_origin.is_none() && self.agent_profile.is_none()
+    }
+}
+
+/// The longest `agent_profile`, in characters.
+pub const MAX_AGENT_PROFILE_CHARS: usize = 500;
+
+/// Checks a `git_origin`: `https://host/path`, `ssh://[user@]host/path` or
+/// `[user@]host:path`, with no password, token or user information an
+/// `https` URL could carry a token in, and no spaces.
+///
+/// # Errors
+///
+/// Returns what is wrong, in a sentence.
+pub fn check_git_origin(url: &str) -> Result<(), String> {
+    const FORMS: &str =
+        "must use https or ssh (https://host/path, ssh://host/path or git@host:path)";
+    if url.is_empty() {
+        return Err("must not be empty".to_owned());
+    }
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("must not contain a space or control character".to_owned());
+    }
+    let (authority, path) = if let Some(rest) = url.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        if authority.contains('@') {
+            return Err(
+                "must not hold user information (a name, password or token) in an https URL"
+                    .to_owned(),
+            );
+        }
+        (authority, path)
+    } else if let Some(rest) = url.strip_prefix("ssh://") {
+        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let host = match authority.rsplit_once('@') {
+            Some((user, _)) if user.contains(':') => {
+                return Err("must not hold a password".to_owned());
+            }
+            Some((_, host)) => host,
+            None => authority,
+        };
+        (host, path)
+    } else if url.contains("://") || !url.contains(':') || url.starts_with('/') {
+        return Err(FORMS.to_owned());
+    } else {
+        let after_user = match url.split_once('@') {
+            Some((user, _)) if user.contains(':') => {
+                return Err("must not hold a password".to_owned());
+            }
+            Some((_, rest)) => rest,
+            None => url,
+        };
+        let (host, path) = after_user.split_once(':').unwrap_or((after_user, ""));
+        if host.contains('/') {
+            return Err(FORMS.to_owned());
+        }
+        (host, path)
+    };
+    let host = authority.split(':').next().unwrap_or_default();
+    if host.is_empty() {
+        return Err("needs a host".to_owned());
+    }
+    if path.is_empty() {
+        return Err("needs a path to the repository".to_owned());
+    }
+    Ok(())
+}
+
+/// Checks an `agent_profile`: one line, not empty, at most
+/// [`MAX_AGENT_PROFILE_CHARS`] characters.
+///
+/// # Errors
+///
+/// Returns what is wrong, in a sentence.
+pub fn check_agent_profile(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("must not be empty".to_owned());
+    }
+    if text.chars().any(char::is_control) {
+        return Err("must be one line, with no control characters".to_owned());
+    }
+    if text.chars().count() > MAX_AGENT_PROFILE_CHARS {
+        return Err(format!(
+            "must be at most {MAX_AGENT_PROFILE_CHARS} characters"
+        ));
+    }
+    Ok(())
 }
 
 impl KeyFile {
@@ -248,6 +357,13 @@ impl KeyFile {
                     Scope::File,
                 )?;
             }
+        }
+        if let Some(url) = &self.project.git_origin {
+            check_git_origin(url).map_err(|m| KeyFileError(format!("project.git_origin {m}")))?;
+        }
+        if let Some(text) = &self.project.agent_profile {
+            check_agent_profile(text)
+                .map_err(|m| KeyFileError(format!("project.agent_profile {m}")))?;
         }
         Ok(())
     }
@@ -768,6 +884,58 @@ mod tests {
 
     fn file(text: &str) -> KeyFile {
         KeyFile::parse(text).unwrap()
+    }
+
+    #[test]
+    fn git_origins_are_https_or_ssh_without_secrets() {
+        for allowed in [
+            "https://github.com/joelee/joedocs-mcp.git",
+            "https://git.example.com:8443/team/repo",
+            "ssh://git@github.com/joelee/joedocs-mcp.git",
+            "ssh://github.com:2222/joelee/repo.git",
+            "git@github.com:joelee/joedocs-mcp.git",
+            "github.com:joelee/repo",
+        ] {
+            assert_eq!(check_git_origin(allowed), Ok(()), "{allowed}");
+        }
+        for (refused, why) in [
+            ("http://github.com/a/b", "https or ssh"),
+            ("git://github.com/a/b", "https or ssh"),
+            ("file:///srv/repo.git", "https or ssh"),
+            ("/srv/repo.git", "https or ssh"),
+            ("https://user:token@github.com/a/b", "user information"),
+            ("https://ghp_abc123@github.com/a/b", "user information"),
+            ("ssh://git:secret@github.com/a/b", "password"),
+            ("git:secret@github.com:a/b", "password"),
+            ("https:///a/b", "host"),
+            ("https://github.com", "path"),
+            ("git@github.com:", "path"),
+            ("https://github.com/a b", "space"),
+            ("", "empty"),
+        ] {
+            let message = check_git_origin(refused).unwrap_err();
+            assert!(message.contains(why), "{refused}: {message}");
+        }
+    }
+
+    #[test]
+    fn project_fields_live_in_a_key_file_and_are_checked() {
+        let parsed = file(
+            "version = 1\n[project]\ngit_origin = \"git@github.com:a/b.git\"\nagent_profile = \"Rust, careful\"\n",
+        );
+        assert_eq!(
+            parsed.project.git_origin.as_deref(),
+            Some("git@github.com:a/b.git")
+        );
+        assert_eq!(
+            parsed.project.agent_profile.as_deref(),
+            Some("Rust, careful")
+        );
+        assert!(
+            error("version = 1\n[project]\ngit_origin = \"http://x/y\"").contains("git_origin")
+        );
+        assert!(error("version = 1\n[project]\nagent_profile = \"a\\nb\"").contains("one line"));
+        assert!(error("version = 1\n[project]\ncolour = \"red\"").starts_with("invalid key file"));
     }
 
     fn error(text: &str) -> String {

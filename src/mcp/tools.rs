@@ -21,9 +21,9 @@ use super::{Caller, Shared, ToolError};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
 use crate::store::{
-    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, NewDocument, NewFile, ProjectFile,
-    ProjectWrite, Replacement, RevisionInfo, SearchHit, SearchRequest, Sort, Store, Update,
-    WriteFiles,
+    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, NewDocument, NewFile, ProjectFields,
+    ProjectFile, ProjectWrite, Replacement, RevisionInfo, SearchHit, SearchRequest, Sort, Store,
+    Update, WriteFiles,
 };
 
 /// A tool's result. Tool signatures spell this out, because rmcp's macro
@@ -741,6 +741,18 @@ pub struct ProjectDetailsOut {
     /// exist then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub about_md: Option<String>,
+    /// Where the project's code lives (an https or ssh URL), set by an
+    /// administrator. Absent when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_origin: Option<String>,
+    /// One line on the agent to use for the project, set by an
+    /// administrator. Absent when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_profile: Option<String>,
+    /// The name of the user who owns the project, now (an earlier
+    /// `version` does not change it). Absent when unset.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// Result of `update_project`.
@@ -1345,7 +1357,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Read a project's details and its own files: AGENTS.md (instructions for agents working on the project, to follow) and ABOUT.md (about the project, background). A file that does not exist is left out. Pass version to read an earlier project revision.",
+        description = "Read a project's details and its own files: AGENTS.md (instructions for agents working on the project, to follow) and ABOUT.md (about the project, background), and the fields an administrator sets: git_origin (where its code lives), agent_profile and owner. A file or field that does not exist is left out. Pass version to read an earlier project revision.",
         annotations(read_only_hint = true)
     )]
     async fn get_project(
@@ -1360,6 +1372,8 @@ impl JoeDocsServer {
                 .map(|p| p.to_string())
                 .unwrap_or_default();
             let files = store.project_files(&params.project, params.version)?;
+            let fields = ProjectFields::from_key_file(files.keys.as_deref());
+            let owner = store.owner_name(files.project.owner_id.as_deref())?;
             let (updated, updated_by) = files
                 .change
                 .map(|change| (change.at, change.author))
@@ -1375,6 +1389,9 @@ impl JoeDocsServer {
                 updated_by,
                 agents_md: files.agents,
                 about_md: files.about,
+                git_origin: fields.git_origin,
+                agent_profile: fields.agent_profile,
+                owner,
             })
         })
         .await

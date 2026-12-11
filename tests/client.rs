@@ -738,6 +738,26 @@ fn front_matter_steps() -> Vec<Vec<&'static str>> {
     ]
 }
 
+/// `project set` steps (JD-124 REQ-10), on the project `other`.
+fn project_set_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec![
+            "project",
+            "set",
+            "other",
+            "--git-origin",
+            "git@github.com:a/b.git",
+            "--agent-profile",
+            "Rust",
+        ],
+        vec!["project", "set", "other", "--clear-agent-profile"],
+        vec!["project", "set", "other", "--clear-owner"],
+        vec!["project", "set", "other", "--owner", "nobody"],
+        vec!["project", "set", "other", "--git-origin", "https://u:t@h/a"],
+        vec!["project", "set", "nope", "--clear-owner"],
+    ]
+}
+
 /// Steps that pass an option as `""`: an empty value is a value, which
 /// reaches the store remotely as it does locally.
 fn empty_value_steps() -> Vec<Vec<&'static str>> {
@@ -778,7 +798,7 @@ fn remote_commands_print_what_local_commands_print() {
         std::fs::write(dir.join("bad.toml"), "version = 2\n").unwrap();
     }
     std::fs::write(local.dir.path().join("vault/stray.md"), "x").unwrap();
-    let steps = parity_steps();
+    let steps = [parity_steps(), project_set_steps()].concat();
     let mut renamed = None;
     for step in &steps {
         let local_run = outcome(local.cmd(), step).unwrap();
@@ -786,6 +806,13 @@ fn remote_commands_print_what_local_commands_print() {
         assert_eq!(remote_run, local_run, "joedocs {}", step.join(" "));
         if step.starts_with(&["front-matter", "rename", "x_owner"]) && renamed.is_none() {
             renamed = Some(local_run);
+        } else if step.get(4) == Some(&"git@github.com:a/b.git") {
+            assert_eq!(local_run.0, Some(0), "{}", local_run.1);
+            assert!(
+                local_run
+                    .1
+                    .contains("Changed git_origin, agent_profile of project other")
+            );
         }
     }
     let (code, output) = renamed.map(|run| (run.0, run.1)).unwrap();

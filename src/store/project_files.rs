@@ -550,7 +550,7 @@ impl Store {
         Ok(problems)
     }
 
-    fn named_project(&self, name: &str) -> Result<ProjectRow, Error> {
+    pub(super) fn named_project(&self, name: &str) -> Result<ProjectRow, Error> {
         db::find_project(&self.conn, name)?
             .filter(|project| project.name == name)
             .ok_or_else(|| Error::ProjectNotFound(name.to_owned()))

@@ -448,6 +448,9 @@ impl Command {
             Self::Project {
                 command: ProjectCommand::Title { .. },
             } => "project title",
+            Self::Project {
+                command: ProjectCommand::Set { .. },
+            } => "project set",
             Self::Key {
                 command: KeyCommand::Create { .. },
             } => "key create",
@@ -628,6 +631,61 @@ pub enum ProjectCommand {
         /// The new title.
         title: String,
     },
+    /// Set or clear a project's fields, which `get_project` shows agents.
+    Set {
+        /// Project name.
+        name: String,
+        /// Where the project's code lives: `https://host/path`,
+        /// `ssh://host/path` or `git@host:path`, with no password or token.
+        #[arg(long, value_name = "URL", conflicts_with = "clear_git_origin")]
+        git_origin: Option<String>,
+        /// One line on the agent to use for the project.
+        #[arg(long, value_name = "TEXT", conflicts_with = "clear_agent_profile")]
+        agent_profile: Option<String>,
+        /// The user who owns the project.
+        #[arg(long, value_name = "USER", conflicts_with = "clear_owner")]
+        owner: Option<String>,
+        /// Remove the project's `git_origin`.
+        #[arg(long)]
+        clear_git_origin: bool,
+        /// Remove the project's `agent_profile`.
+        #[arg(long)]
+        clear_agent_profile: bool,
+        /// Remove the project's owner.
+        #[arg(long)]
+        clear_owner: bool,
+    },
+}
+
+impl ProjectCommand {
+    /// `project set`'s change, for any other command nothing.
+    #[must_use]
+    pub fn fields_change(&self) -> crate::store::ProjectFieldsChange<'_> {
+        use crate::store::FieldChange;
+        fn change(value: Option<&String>, clear: bool) -> FieldChange<'_> {
+            match (value, clear) {
+                (Some(value), _) => FieldChange::Set(value),
+                (None, true) => FieldChange::Clear,
+                (None, false) => FieldChange::Keep,
+            }
+        }
+        match self {
+            Self::Set {
+                git_origin,
+                agent_profile,
+                owner,
+                clear_git_origin,
+                clear_agent_profile,
+                clear_owner,
+                ..
+            } => crate::store::ProjectFieldsChange {
+                git_origin: change(git_origin.as_ref(), *clear_git_origin),
+                agent_profile: change(agent_profile.as_ref(), *clear_agent_profile),
+                owner: change(owner.as_ref(), *clear_owner),
+            },
+            _ => crate::store::ProjectFieldsChange::default(),
+        }
+    }
 }
 
 /// `systemd` subcommands.

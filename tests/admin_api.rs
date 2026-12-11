@@ -1457,3 +1457,87 @@ async fn the_rename_route_renames_a_key_across_a_project() -> TestResult<()> {
     assert!(log.starts_with("laptop\nRename front matter key"), "{log}");
     server.stop().await
 }
+
+/// JD-124 REQ-10: `POST /admin/v1/projects/{name}/fields` sets and clears
+/// a project's fields, refuses a URL with a token, an unknown user and an
+/// unknown field, and audits each call as `admin:projects.fields`.
+#[tokio::test]
+async fn the_fields_route_sets_and_clears_project_fields() -> TestResult<()> {
+    let server = start_seeded(true, Config::default(), |store| {
+        store.add_project("p", "P", None)?;
+        store.create_user("alice", "$argon2id$one-time", &joedocs::auth::OsRandom)?;
+        Ok(())
+    })
+    .await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let set = server
+        .send(
+            "POST",
+            "/admin/v1/projects/p/fields",
+            &auth,
+            r#"{"git_origin":"https://github.com/a/b","owner":"alice"}"#,
+        )
+        .await?;
+    assert_eq!(set.status, 200, "{:?}", set.json);
+    assert_eq!(
+        set.json["output"],
+        "Changed git_origin, owner of project p (project revision 1):\n  git_origin     https://github.com/a/b\n  agent_profile  (unset)\n  owner          alice\n"
+    );
+    let cleared = server
+        .send(
+            "POST",
+            "/admin/v1/projects/p/fields",
+            &auth,
+            r#"{"owner":null}"#,
+        )
+        .await?;
+    assert_eq!(cleared.status, 200, "{:?}", cleared.json);
+    assert!(
+        cleared.json["output"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("Changed owner of project p:\n"),
+        "{:?}",
+        cleared.json
+    );
+    for (path, body, status) in [
+        (
+            "/admin/v1/projects/p/fields",
+            r#"{"git_origin":"https://me:ghp_x@github.com/a/b"}"#,
+            400,
+        ),
+        ("/admin/v1/projects/p/fields", r#"{"owner":"nobody"}"#, 404),
+        ("/admin/v1/projects/p/fields", r#"{"colour":"red"}"#, 400),
+        ("/admin/v1/projects/p/fields", r#"{"owner":1}"#, 400),
+        ("/admin/v1/projects/p/fields", "{}", 400),
+        (
+            "/admin/v1/projects/nowhere/fields",
+            r#"{"owner":null}"#,
+            404,
+        ),
+    ] {
+        let refused = server.send("POST", path, &auth, body).await?;
+        assert_eq!(refused.status, status, "{path} {body}: {:?}", refused.json);
+    }
+    let audit = server.audit()?;
+    let outcomes: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool == "admin:projects.fields")
+        .map(|(_, outcome)| outcome.as_str())
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            "ok",
+            "ok",
+            "invalid_argument",
+            "not_found",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "not_found"
+        ]
+    );
+    server.stop().await
+}

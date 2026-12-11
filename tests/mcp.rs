@@ -2294,3 +2294,56 @@ async fn list_front_matter_keys_needs_read_and_a_known_type() {
     assert_eq!(listed_key(&unmatched, "related")["layer"], "built-in");
     reader.cancel().await.unwrap();
 }
+
+/// JD-124 REQ-10: `get_project` shows the project fields, read-only; an
+/// earlier `version` shows the key file fields of that revision.
+#[tokio::test]
+async fn get_project_shows_the_project_fields() {
+    use joedocs::store::{FieldChange, ProjectFieldsChange};
+    let server = start_with(|store| {
+        store.create_user("alice", "$argon2id$one-time", &joedocs::auth::OsRandom)?;
+        let admin = Actor::new("admin", "test");
+        store.set_project_fields(
+            &admin,
+            "joedocs",
+            &ProjectFieldsChange {
+                git_origin: FieldChange::Set("git@github.com:joelee/joedocs-mcp.git"),
+                agent_profile: FieldChange::Keep,
+                owner: FieldChange::Set("alice"),
+            },
+        )?;
+        store.set_project_fields(
+            &admin,
+            "joedocs",
+            &ProjectFieldsChange {
+                agent_profile: FieldChange::Set("Rust, test first"),
+                ..ProjectFieldsChange::default()
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let reader = server.client(&server.reader).await.unwrap();
+    let latest = ok(&reader, "get_project", json!({"project": "joedocs"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        latest["git_origin"],
+        "git@github.com:joelee/joedocs-mcp.git"
+    );
+    assert_eq!(latest["agent_profile"], "Rust, test first");
+    assert_eq!(latest["owner"], "alice");
+    assert_eq!(latest["revision"], 2);
+    let first = ok(
+        &reader,
+        "get_project",
+        json!({"project": "joedocs", "version": 1}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first["git_origin"], "git@github.com:joelee/joedocs-mcp.git");
+    assert_eq!(first.get("agent_profile"), None);
+    reader.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}

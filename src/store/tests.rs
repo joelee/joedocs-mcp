@@ -24,6 +24,9 @@ mod key_files;
 #[path = "key_check_tests.rs"]
 mod key_check;
 
+#[path = "project_fields_tests.rs"]
+mod project_fields;
+
 #[path = "settings_tests.rs"]
 mod settings;
 

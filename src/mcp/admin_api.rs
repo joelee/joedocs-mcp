@@ -512,6 +512,7 @@ enum Route {
     ProjectsList,
     ProjectsAdd,
     ProjectsTitle(String),
+    ProjectsFields(String),
     FrontMatterShow,
     FrontMatterGet(Option<String>),
     FrontMatterPut(Option<String>),
@@ -568,6 +569,7 @@ impl Route {
             ["projects"] if get => Self::ProjectsList,
             ["projects"] if post => Self::ProjectsAdd,
             ["projects", name, "title"] if post => Self::ProjectsTitle((*name).to_owned()),
+            ["projects", name, "fields"] if post => Self::ProjectsFields(percent_decode(name)),
             ["front-matter", "keys"] if get => Self::FrontMatterShow,
             ["front-matter"] if get => Self::FrontMatterGet(None),
             ["front-matter"] if put => Self::FrontMatterPut(None),
@@ -635,6 +637,7 @@ impl Route {
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::ProjectsTitle(_) => "admin:projects.title",
+            Self::ProjectsFields(_) => "admin:projects.fields",
             Self::FrontMatterShow => "admin:front_matter.show",
             Self::FrontMatterGet(_) => "admin:front_matter.get",
             Self::FrontMatterPut(_) => "admin:front_matter.put",
@@ -750,6 +753,7 @@ async fn route_call(
         Route::ProjectsList => projects_list(state, call).await,
         Route::ProjectsAdd => projects_add(state, call, body).await,
         Route::ProjectsTitle(name) => projects_title(state, call, name, body).await,
+        Route::ProjectsFields(name) => projects_fields(state, call, name, body).await,
         Route::FrontMatterShow => front_matter_show(state, call, uri).await,
         Route::FrontMatterGet(project) => front_matter_get(state, call, project).await,
         Route::FrontMatterPut(project) => front_matter_put(state, call, project, body).await,
@@ -1203,6 +1207,65 @@ async fn projects_title(state: Arc<ApiState>, call: Call, name: String, body: By
         text(|out| crate::admin::project(store, &command, out))
     })
     .await
+}
+
+/// `POST /admin/v1/projects/{name}/fields` with `git_origin`,
+/// `agent_profile` and `owner`, each a string to set it or `null` to clear
+/// it, left out to keep it: as `joedocs project set` (JD-124 REQ-10).
+async fn projects_fields(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let fields = field_changes(&body)?;
+        let change = crate::store::ProjectFieldsChange {
+            git_origin: fields[0].as_change(),
+            agent_profile: fields[1].as_change(),
+            owner: fields[2].as_change(),
+        };
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| crate::admin::project_set(store, &actor, &name, &change, out))
+    })
+    .await
+}
+
+/// One field of a fields body, as sent.
+enum Sent {
+    Keep,
+    Set(String),
+    Clear,
+}
+
+impl Sent {
+    fn as_change(&self) -> crate::store::FieldChange<'_> {
+        match self {
+            Self::Keep => crate::store::FieldChange::Keep,
+            Self::Set(value) => crate::store::FieldChange::Set(value),
+            Self::Clear => crate::store::FieldChange::Clear,
+        }
+    }
+}
+
+/// The project fields of `body`, in order, refusing any other key and a
+/// value that is not a string or `null`.
+fn field_changes(body: &Value) -> Result<[Sent; 3], ApiError> {
+    const FIELDS: [&str; 3] = ["git_origin", "agent_profile", "owner"];
+    let bad = |message: String| ApiError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    let object = body
+        .as_object()
+        .ok_or_else(|| bad("the body must be a JSON object".to_owned()))?;
+    if let Some(unknown) = object.keys().find(|k| !FIELDS.contains(&k.as_str())) {
+        return Err(bad(format!(
+            "`{unknown}` is not a project field (git_origin, agent_profile, owner)"
+        )));
+    }
+    let sent = |key: &str| match object.get(key) {
+        None => Ok(Sent::Keep),
+        Some(Value::Null) => Ok(Sent::Clear),
+        Some(Value::String(value)) => Ok(Sent::Set(value.clone())),
+        Some(_) => Err(bad(format!(
+            "`{key}` must be a string, or null to clear it"
+        ))),
+    };
+    Ok([sent(FIELDS[0])?, sent(FIELDS[1])?, sent(FIELDS[2])?])
 }
 
 /// `GET /admin/v1/front-matter/keys?type=T[&project=P][&file=F]`: as

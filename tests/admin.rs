@@ -2709,3 +2709,59 @@ fn check_reports_key_problems_and_key_files() {
         ))
         .stdout(predicate::str::contains("joedocs front-matter put"));
 }
+
+/// JD-124 REQ-10: `project set` sets and clears a project's fields; a
+/// field and its `--clear-` flag together are refused.
+#[test]
+fn project_set_sets_and_clears_project_fields() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    cmd(root.path())
+        .args([
+            "project",
+            "set",
+            "joedocs",
+            "--git-origin",
+            "git@github.com:joelee/joedocs-mcp.git",
+            "--agent-profile",
+            "Rust, test first",
+        ])
+        .assert()
+        .success()
+        .stdout(
+            "Changed git_origin, agent_profile of project joedocs (project revision 1):\n  git_origin     git@github.com:joelee/joedocs-mcp.git\n  agent_profile  Rust, test first\n  owner          (unset)\n",
+        );
+    cmd(root.path())
+        .args(["project", "set", "joedocs", "--clear-agent-profile"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "Changed agent_profile of project joedocs (project revision 2):\n",
+        ));
+    cmd(root.path())
+        .args([
+            "project",
+            "set",
+            "joedocs",
+            "--owner",
+            "alice",
+            "--clear-owner",
+        ])
+        .assert()
+        .code(2);
+    cmd(root.path())
+        .args(["project", "set", "joedocs", "--owner", "nobody"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nobody"));
+    cmd(root.path())
+        .args(["project", "set", "joedocs", "--git-origin", "http://x/y"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("https or ssh"));
+    cmd(root.path()).arg("check").assert().success();
+}

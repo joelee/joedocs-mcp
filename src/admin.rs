@@ -1260,6 +1260,45 @@ pub fn project(
                 project.name, project.title
             )?;
         }
+        ProjectCommand::Set { name, .. } => {
+            let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+            project_set(store, &actor, name, &command.fields_change(), out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Sets and clears `name`'s fields (JD-124 REQ-10), as `project set`, and
+/// prints what changed and the fields now.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn project_set(
+    store: &mut Store,
+    actor: &Actor,
+    name: &str,
+    change: &store::ProjectFieldsChange<'_>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let set = store.set_project_fields(actor, name, change)?;
+    let revision = set
+        .revision
+        .map(|r| format!(" (project revision {r})"))
+        .unwrap_or_default();
+    writeln!(
+        out,
+        "Changed {} of project {name}{revision}:",
+        set.changed.join(", ")
+    )?;
+    let unset = || "(unset)".to_owned();
+    let rows = [
+        ("git_origin", set.fields.git_origin),
+        ("agent_profile", set.fields.agent_profile),
+        ("owner", set.fields.owner),
+    ];
+    for (field, value) in rows {
+        writeln!(out, "  {field:<14} {}", value.unwrap_or_else(unset))?;
     }
     Ok(())
 }

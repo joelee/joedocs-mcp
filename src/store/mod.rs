@@ -37,6 +37,7 @@ mod linked;
 mod links;
 mod marks;
 mod principal;
+mod project_fields;
 mod project_files;
 mod registry;
 mod reindex;
@@ -81,6 +82,7 @@ pub use linked::{
 };
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
 pub use principal::Admin;
+pub use project_fields::{FieldChange, ProjectFields, ProjectFieldsChange, ProjectFieldsSet};
 pub use project_files::{
     AgentsNotice, ProjectDiff, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite,
     ProjectWritten,

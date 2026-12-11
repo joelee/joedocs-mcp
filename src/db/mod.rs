@@ -47,7 +47,7 @@ pub use marks::{
 };
 pub use projects::{
     ProjectRow, allocate_seq, find_project, find_project_by_id, insert_project, list_projects,
-    raise_next_seq, set_project_title,
+    raise_next_seq, set_project_owner, set_project_title,
 };
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};
@@ -88,6 +88,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0010_web_ui_config.sql"),
     include_str!("migrations/0011_key_names.sql"),
     include_str!("migrations/0012_titles.sql"),
+    include_str!("migrations/0013_project_owner.sql"),
 ];
 
 /// The schema version this build expects.
@@ -621,7 +622,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 12);
+        assert_eq!(SCHEMA_VERSION, 13);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -693,6 +694,36 @@ mod tests {
     }
 
     #[test]
+    fn a_version_12_database_gains_a_project_owner_column_left_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..12] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 12).unwrap();
+        tx.execute(
+            "INSERT INTO projects (name, key, title, created_at) VALUES ('p', 'P', 'P', 't')",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 13);
+        let project = find_project(&conn, "p").unwrap().unwrap();
+        assert_eq!(project.owner_id, None);
+        // The owner must be a user.
+        assert!(set_project_owner(&conn, project.id, Some("no-such-user")).is_err());
+        assert_eq!(find_project(&conn, "p").unwrap().unwrap().owner_id, None);
+    }
+
+    #[test]
     fn a_version_11_database_gains_the_title_index_filled_from_its_search_index() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("joedocs.db");
@@ -718,7 +749,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 12);
+        assert_eq!(version, SCHEMA_VERSION);
         let rows = |table: &str| -> Vec<(i64, String)> {
             conn.prepare(&format!("SELECT rowid, title FROM {table} ORDER BY rowid"))
                 .unwrap()

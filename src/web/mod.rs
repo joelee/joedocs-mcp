@@ -62,6 +62,7 @@
 //! | `GET /admin/projects/{name}/history` | `admin:projects.history` |
 //! | `GET /admin/projects/{name}/diff` | `admin:projects.diff` |
 //! | `POST /admin/projects/{name}/title` | `admin:projects.title` |
+//! | `POST /admin/projects/{name}/fields` | `admin:projects.fields` |
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
 //! | `POST /admin/projects/{name}/front-matter` | `admin:projects.front_matter` |
 //! | `POST /admin/projects/{name}/front-matter/rename` | `admin:front_matter.rename` |
@@ -313,6 +314,7 @@ pub(crate) enum Route {
     ProjectHistory(String),
     ProjectDiff(String),
     ProjectTitle(String),
+    ProjectFields(String),
     /// `POST /admin/projects/{name}/agents-reviewed`: a signed-in user only.
     AgentsReviewed(String),
     /// `POST /admin/projects/{name}/front-matter`: the project key file
@@ -487,6 +489,7 @@ impl Route {
             (["history"], true, _) => Self::ProjectHistory(name),
             (["diff"], true, _) => Self::ProjectDiff(name),
             (["title"], _, true) => Self::ProjectTitle(name),
+            (["fields"], _, true) => Self::ProjectFields(name),
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
@@ -548,6 +551,7 @@ impl Route {
             Self::ProjectHistory(_) => "admin:projects.history",
             Self::ProjectDiff(_) => "admin:projects.diff",
             Self::ProjectTitle(_) => "admin:projects.title",
+            Self::ProjectFields(_) => "admin:projects.fields",
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
             Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
             Self::ProjectKeyRename(_) => "admin:front_matter.rename",

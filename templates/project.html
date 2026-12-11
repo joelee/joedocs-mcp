@@ -11,13 +11,14 @@
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
     <button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
+    <button type="button" role="menuitem" commandfor="project-fields" command="show-modal">Edit project fields</button>
     <button type="button" role="menuitem" commandfor="project-keys" command="show-modal">Edit front matter keys</button>
     <button type="button" role="menuitem" commandfor="project-rename-key" command="show-modal">Rename a front matter key</button>
   </div>
 </div>
 
 {% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
-{% if open != Some(Dialog::Keys) && open != Some(Dialog::Rename) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+{% if open != Some(Dialog::Keys) && open != Some(Dialog::Rename) && open != Some(Dialog::Fields) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
 {% if let Some(notice) = notice %}{% include "agents_notice.html" %}{% endif %}
 
 <section class="cards" aria-label="Project">
@@ -28,6 +29,9 @@
       <dt>Key</dt><dd><code>{{ files.project.key }}</code></dd>
       <dt>Created</dt><dd><time datetime="{{ files.project.created_at }}">{{ files.project.created_at }}</time></dd>
       <dt>Revision</dt><dd>{{ files.revision }} <span class="hint">of AGENTS.md, ABOUT.md and .joedocs.toml</span>{% if files.revision > 0 %} · <a href="/admin/projects/{{ files.project.name }}/history">History</a>{% endif %}</dd>
+      <dt>Git origin</dt>{% if let Some(url) = fields.git_origin %}<dd><code>{{ url }}</code></dd>{% else %}<dd><span class="hint">not set</span></dd>{% endif %}
+      <dt>Agent profile</dt>{% if let Some(text) = fields.agent_profile %}<dd>{{ text }}</dd>{% else %}<dd><span class="hint">not set</span></dd>{% endif %}
+      <dt>Owner</dt>{% if let Some(owner) = fields.owner %}<dd>{{ owner }}</dd>{% else %}<dd><span class="hint">not set</span></dd>{% endif %}
     </dl>
   </article>
   <article class="card" aria-labelledby="documents-heading">
@@ -84,6 +88,28 @@
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="project-title" command="close">Cancel</button>
       <button type="submit">Change title</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="project-fields" aria-labelledby="project-fields-heading"{% if open == Some(Dialog::Fields) %} open{% endif %}>
+  <form method="post" action="/admin/projects/{{ files.project.name }}/fields" class="stack">
+    <h2 id="project-fields-heading">Edit project fields</h2>
+    {% if open == Some(Dialog::Fields) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
+    <p class="hint">Agents read these with <code>get_project</code>. Leave a field empty to clear it. The git origin and agent profile are kept in the project's <code>.joedocs.toml</code>, with history.</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <label for="pf-git-origin">Git origin <span class="hint">(https://host/path, ssh://host/path or git@host:path, with no password or token)</span></label>
+    <input id="pf-git-origin" name="git_origin" value="{{ fields_value.git_origin.as_deref().unwrap_or_default() }}" autocomplete="off" spellcheck="false">
+    <label for="pf-agent-profile">Agent profile <span class="hint">(one line)</span></label>
+    <input id="pf-agent-profile" name="agent_profile" value="{{ fields_value.agent_profile.as_deref().unwrap_or_default() }}" maxlength="500" autocomplete="off">
+    <label for="pf-owner">Owner</label>
+    <select id="pf-owner" name="owner">
+      <option value="">No owner</option>
+      {% for user in owners %}<option value="{{ user }}"{% if fields_value.owner.as_deref() == Some(user.as_str()) %} selected{% endif %}>{{ user }}</option>{% endfor %}
+    </select>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="project-fields" command="close">Cancel</button>
+      <button type="submit">Save</button>
     </div>
   </form>
 </dialog>

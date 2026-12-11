@@ -455,6 +455,12 @@ impl Store {
     /// rules, and merges with the layers below it.
     pub(super) fn check_key_file(&self, project: Option<&str>, text: &str) -> Result<(), Error> {
         let file = KeyFile::parse(text).map_err(|e| Error::invalid("content", e.0))?;
+        if project.is_none() && !file.project.is_empty() {
+            return Err(Error::invalid(
+                "content",
+                "[project] belongs in a project's key file, not the server's",
+            ));
+        }
         let built_in = built_in()?;
         let mut layers: Vec<(Layer, &KeyFile)> = vec![(Layer::BuiltIn, &built_in)];
         let server = match project {

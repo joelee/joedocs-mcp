@@ -13,7 +13,10 @@ use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
-use crate::store::{AgentsNotice, KeyScope, ProjectFile, ProjectFiles, STARRED, Store};
+use crate::store::{
+    AgentsNotice, FieldChange, KeyScope, ProjectFields, ProjectFieldsChange, ProjectFile,
+    ProjectFiles, STARRED, Store,
+};
 
 /// One project in the table.
 pub(crate) struct ProjectLine {
@@ -239,6 +242,13 @@ struct ProjectPage<'a> {
     /// The old and new keys the rename dialog holds, after a refusal.
     rename_old: String,
     rename_new: String,
+    /// The project fields now (JD-124 REQ-10).
+    fields: ProjectFields,
+    /// The values the fields dialog holds: what was sent, after a
+    /// refusal, else the fields now.
+    fields_value: ProjectFields,
+    /// The users who can own the project: live ones, by name.
+    owners: Vec<String>,
     /// Which dialog opens with the page, after a refusal.
     open: Option<Dialog>,
 }
@@ -249,6 +259,7 @@ enum Dialog {
     Title,
     Keys,
     Rename,
+    Fields,
 }
 
 /// What a form leaves on the Project page: its outcome, and after a
@@ -261,6 +272,8 @@ struct Outcome {
     keys_value: Option<String>,
     /// The keys the rename dialog holds, after a refusal.
     rename: Option<(String, String)>,
+    /// The values the fields dialog holds, after a refusal.
+    fields: Option<ProjectFields>,
     open: Option<Dialog>,
 }
 
@@ -288,6 +301,11 @@ pub(crate) fn project(
                 files.project.name
             )
         })
+    } else if request.query("fields").is_some() {
+        Some(format!(
+            "Changed the project fields of {}.",
+            files.project.name
+        ))
     } else if let Some(count) = request.query("renamed") {
         renamed_message(count, request.query("old"), request.query("new"))
     } else {
@@ -345,6 +363,14 @@ fn project_page(
         .map(|user| store.count_marked_in(&user.id, STARRED, name))
         .transpose()
         .map_err(stored)?;
+    let fields = store.project_fields(name).map_err(stored)?;
+    let owners = store
+        .users()
+        .map_err(stored)?
+        .into_iter()
+        .filter(|user| user.row.removed_at.is_none())
+        .map(|user| user.row.name)
+        .collect();
     let mut needs_pele = false;
     let panels = [
         (ProjectFile::About, "about", files.about.as_deref()),
@@ -391,6 +417,9 @@ fn project_page(
             .map(|r| r.0.clone())
             .unwrap_or_default(),
         rename_new: outcome.rename.map(|r| r.1).unwrap_or_default(),
+        fields_value: outcome.fields.unwrap_or_else(|| fields.clone()),
+        fields,
+        owners,
         open: outcome.open,
     };
     let response = render(status, &page);
@@ -427,6 +456,68 @@ pub(crate) fn title(
                 error: Some(refused.message.clone()),
                 title_value: Some(wanted),
                 open: Some(Dialog::Title),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+    }
+}
+
+/// `POST /admin/projects/{name}/fields`: `git_origin`, `agent_profile` and
+/// `owner` (a user's name), as `joedocs project set` (JD-124 REQ-10). An
+/// empty field clears it. A refusal shows the page with the dialog open
+/// and the values kept, except a refused `git_origin`, which may hold a
+/// token.
+pub(crate) fn fields(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let form = |key: &str| request.form(key).unwrap_or("").trim().to_owned();
+    let (git_origin, agent_profile, owner) =
+        (form("git_origin"), form("agent_profile"), form("owner"));
+    let set = store
+        .set_project_fields(
+            &super::actor(session),
+            name,
+            &ProjectFieldsChange {
+                git_origin: FieldChange::from_form(&git_origin),
+                agent_profile: FieldChange::from_form(&agent_profile),
+                owner: FieldChange::from_form(&owner),
+            },
+        )
+        .map_err(|e| WebError::from_store(&e));
+    match set {
+        Ok(_) => Ok(redirect(&format!("/admin/projects/{name}?fields=1"))),
+        Err(refused)
+            if refused.status == StatusCode::NOT_FOUND && store.project_fields(name).is_err() =>
+        {
+            Err(refused)
+        }
+        Err(refused) => {
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let kept_origin = if crate::document::keys::check_git_origin(&git_origin).is_ok() {
+                Some(git_origin)
+            } else {
+                store
+                    .project_fields(name)
+                    .map_err(|e| WebError::from_store(&e))?
+                    .git_origin
+            };
+            let nonempty = |value: String| (!value.is_empty()).then_some(value);
+            let outcome = Outcome {
+                error: Some(refused.message.clone()),
+                fields: Some(ProjectFields {
+                    git_origin: kept_origin,
+                    agent_profile: nonempty(agent_profile),
+                    owner: nonempty(owner),
+                }),
+                open: Some(Dialog::Fields),
                 ..Outcome::default()
             };
             let shown = project_page(store, state, session, refused.status, &files, outcome)?;

@@ -17,10 +17,13 @@ pub struct ProjectRow {
     pub created_at: String,
     /// Number of live (not archived) documents.
     pub documents: u64,
+    /// The ID of the user who owns it, if one was set (JD-124 D-10).
+    pub owner_id: Option<String>,
 }
 
 const SELECT: &str = "SELECT p.id, p.name, p.key, p.title, p.created_at,
-    (SELECT count(*) FROM documents d WHERE d.project_id = p.id AND d.archived_at IS NULL)
+    (SELECT count(*) FROM documents d WHERE d.project_id = p.id AND d.archived_at IS NULL),
+    p.owner_id
     FROM projects p";
 
 fn from_row(row: &Row<'_>) -> rusqlite::Result<ProjectRow> {
@@ -31,7 +34,26 @@ fn from_row(row: &Row<'_>) -> rusqlite::Result<ProjectRow> {
         title: row.get(3)?,
         created_at: row.get(4)?,
         documents: row.get(5)?,
+        owner_id: row.get(6)?,
     })
+}
+
+/// Sets (or, with `None`, clears) the owner of the project with row ID
+/// `id`: a user's ID.
+///
+/// # Errors
+///
+/// Returns an error when the user does not exist or the statement fails.
+pub fn set_project_owner(
+    conn: &Connection,
+    id: i64,
+    owner_id: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE projects SET owner_id = ?2 WHERE id = ?1",
+        params![id, owner_id],
+    )?;
+    Ok(())
 }
 
 /// Inserts a project and returns its row ID.

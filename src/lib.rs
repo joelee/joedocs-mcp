@@ -815,6 +815,29 @@ fn remote_key(
     }
 }
 
+/// The admin API body of a project fields change: a field set to its
+/// value, a cleared field to `null`, a kept field left out.
+fn project_fields_body(change: &store::ProjectFieldsChange<'_>) -> serde_json::Value {
+    use store::FieldChange;
+    let mut body = serde_json::Map::new();
+    for (key, field) in [
+        ("git_origin", change.git_origin),
+        ("agent_profile", change.agent_profile),
+        ("owner", change.owner),
+    ] {
+        match field {
+            FieldChange::Keep => {}
+            FieldChange::Set(value) => {
+                body.insert(key.to_owned(), value.into());
+            }
+            FieldChange::Clear => {
+                body.insert(key.to_owned(), serde_json::Value::Null);
+            }
+        }
+    }
+    body.into()
+}
+
 /// The admin commands that run remotely and print what they print locally.
 fn remote_admin(
     remote: &client::Remote<'_>,
@@ -832,6 +855,16 @@ fn remote_admin(
         } => {
             let body = json!({"name": name, "key": key, "title": title});
             remote_text(remote, &Method::POST, "projects", Some(&body), out)
+        }
+        Command::Project {
+            command: command @ ProjectCommand::Set { name, .. },
+        } => {
+            let path = format!("projects/{}/fields", percent_encode(name));
+            let body = project_fields_body(&command.fields_change());
+            remote_text(remote, &Method::POST, &path, Some(&body), out).map_err(|e| match e {
+                Error::Client(error) => newer_route(error, remote.server(), "project set").into(),
+                other => other,
+            })
         }
         Command::Key { command } => remote_key(remote, command, out),
         Command::Archive {

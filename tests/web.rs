@@ -10850,7 +10850,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 22, "every dialog is checked");
+    assert_eq!(dialogs, 23, "every dialog is checked");
     Ok(())
 }
 
@@ -14133,5 +14133,138 @@ async fn the_project_page_renames_a_front_matter_key() -> TestResult<()> {
         .map(|(_, _, outcome)| outcome)
         .collect();
     assert_eq!(outcomes, ["invalid_argument", "ok", "forbidden"]);
+    server.stop().await
+}
+
+fn fields_fixture(store: &mut Store) -> TestResult<()> {
+    project_fixture(store)?;
+    store.create_user("alice", "$argon2id$one-time", &joedocs::auth::OsRandom)?;
+    Ok(())
+}
+
+/// The fields dialog's refusal of a URL with a token: sent open with the
+/// error and the other values kept, without the URL.
+async fn fields_refused(server: &Server, cookie: &str, csrf: &str) -> TestResult<()> {
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/fields",
+            cookie,
+            Some(csrf),
+            &[
+                ("git_origin", "https://me:token@github.com/a/b"),
+                ("agent_profile", "Rust, test first"),
+                ("owner", "alice"),
+            ],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let dialog = segment(&refused.body, "<dialog id=\"project-fields\"", "</dialog>");
+    assert!(dialog.contains(" open"), "{dialog}");
+    assert!(
+        dialog.contains("must not hold user information"),
+        "{dialog}"
+    );
+    assert!(
+        dialog.contains("value=\"Rust, test first\"")
+            && dialog.contains("<option value=\"alice\" selected>alice</option>"),
+        "{dialog}"
+    );
+    assert!(
+        !dialog.contains("token@"),
+        "the refused URL is not shown again"
+    );
+    Ok(())
+}
+
+/// JD-124 REQ-10: the Project page shows the project fields and edits them
+/// in a dialog from its Actions menu: an empty field clears it, a refusal
+/// shows the error in the dialog with the values kept, and each change is
+/// audited as `admin:projects.fields`.
+#[tokio::test]
+async fn the_project_page_sets_the_project_fields() -> TestResult<()> {
+    let server = start_full(|_| {}, fields_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    assert!(
+        page.body.contains(
+            "commandfor=\"project-fields\" command=\"show-modal\">Edit project fields</button>"
+        ),
+        "{}",
+        page.body
+    );
+    let details = segment(&page.body, "<h2>Details</h2>", "</dl>");
+    assert!(
+        details.contains("<dt>Git origin</dt><dd><span class=\"hint\">not set</span></dd>")
+            && details.contains("<dt>Owner</dt><dd><span class=\"hint\">not set</span></dd>"),
+        "{details}"
+    );
+    let dialog = segment(&page.body, "<dialog id=\"project-fields\"", "</dialog>");
+    assert!(
+        dialog.contains("<option value=\"alice\">alice</option>"),
+        "{dialog}"
+    );
+    let path = "/admin/projects/joedocs/fields";
+    fields_refused(&server, &cookie, &csrf).await?;
+    let set = server
+        .post_form(
+            path,
+            &cookie,
+            Some(&csrf),
+            &[
+                ("git_origin", "git@github.com:joelee/joedocs-mcp.git"),
+                ("agent_profile", "Rust, test first"),
+                ("owner", "alice"),
+            ],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let location = set.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(location, "/admin/projects/joedocs?fields=1");
+    let page = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        page.body.contains("Changed the project fields of joedocs."),
+        "{}",
+        page.body
+    );
+    let details = segment(&page.body, "<h2>Details</h2>", "</dl>");
+    assert!(
+        details.contains(
+            "<dt>Git origin</dt><dd><code>git@github.com:joelee/joedocs-mcp.git</code></dd>"
+        ) && details.contains("<dt>Agent profile</dt><dd>Rust, test first</dd>")
+            && details.contains("<dt>Owner</dt><dd>alice</dd>"),
+        "{details}"
+    );
+    let cleared = server
+        .post_form(
+            path,
+            &cookie,
+            Some(&csrf),
+            &[
+                ("git_origin", "git@github.com:joelee/joedocs-mcp.git"),
+                ("agent_profile", ""),
+                ("owner", ""),
+            ],
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    let details = segment(&page.body, "<h2>Details</h2>", "</dl>");
+    assert!(
+        details.contains("<dt>Agent profile</dt><dd><span class=\"hint\">not set</span></dd>")
+            && details.contains("<dt>Owner</dt><dd><span class=\"hint\">not set</span></dd>"),
+        "{details}"
+    );
+    let forged = server
+        .post_form(path, &cookie, None, &[("owner", "alice")])
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let outcomes: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:projects.fields")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(outcomes, ["invalid_argument", "ok", "ok", "forbidden"]);
     server.stop().await
 }

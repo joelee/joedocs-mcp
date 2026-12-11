@@ -305,6 +305,7 @@ pub(crate) fn page(
         Route::ProjectHistory(name) => projects::history(store, session, name),
         Route::ProjectDiff(name) => projects::diff(store, request, session, name),
         Route::ProjectTitle(name) => projects::title(store, state, request, session, name),
+        Route::ProjectFields(name) => projects::fields(store, state, request, session, name),
         Route::AgentsReviewed(name) => projects::reviewed(store, request, session, name),
         Route::ProjectFrontMatter(name) => {
             projects::front_matter(store, state, request, session, name)
