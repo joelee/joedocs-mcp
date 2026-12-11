@@ -211,7 +211,9 @@ pub const MAX_AGENT_PROFILE_CHARS: usize = 500;
 
 /// Checks a `git_origin`: `https://host/path`, `ssh://[user@]host/path` or
 /// `[user@]host:path`, with no password, token or user information an
-/// `https` URL could carry a token in, and no spaces.
+/// `https` URL could carry a token in, no query or fragment (`?`, `#`),
+/// which could carry one too (JD-124 AMD01-REQ-01), and no spaces. The
+/// messages never repeat the value.
 ///
 /// # Errors
 ///
@@ -224,6 +226,11 @@ pub fn check_git_origin(url: &str) -> Result<(), String> {
     }
     if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("must not contain a space or control character".to_owned());
+    }
+    if url.contains(['?', '#']) {
+        return Err(
+            "must not hold a query or fragment (`?` or `#`), which could carry a token".to_owned(),
+        );
     }
     let (authority, path) = if let Some(rest) = url.strip_prefix("https://") {
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -912,9 +919,19 @@ mod tests {
             ("git@github.com:", "path"),
             ("https://github.com/a b", "space"),
             ("", "empty"),
+            ("https://github.com/a/b.git?token=x", "query or fragment"),
+            ("https://github.com/a/b#x", "query or fragment"),
+            ("https://github.com?x=1/a/b", "query or fragment"),
+            ("ssh://git@github.com/a/b?x", "query or fragment"),
+            ("git@github.com:a/b?x", "query or fragment"),
+            ("github.com:a/b#token", "query or fragment"),
         ] {
             let message = check_git_origin(refused).unwrap_err();
             assert!(message.contains(why), "{refused}: {message}");
+            assert!(
+                !message.contains("token=") && !message.contains("#x"),
+                "{message}"
+            );
         }
     }
 

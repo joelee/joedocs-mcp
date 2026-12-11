@@ -185,6 +185,37 @@ fn bad_values_unknown_users_and_empty_changes_are_refused_before_writing() {
         ),
     );
     assert!(field(bad_url).starts_with("git_origin: must not hold user information"));
+    // A token in a query or fragment (JD-124 AMD01-REQ-01), not repeated back.
+    for url in [
+        "https://github.com/a/b.git?private_token=secret-value",
+        "https://github.com/a/b#secret-value",
+    ] {
+        let message = field(refused(
+            &mut fx,
+            set(FieldChange::Set(url), FieldChange::Keep, FieldChange::Keep),
+        ));
+        assert!(
+            message.starts_with("git_origin: must not hold a query or fragment"),
+            "{message}"
+        );
+        assert!(!message.contains("secret-value"), "{message}");
+    }
+    let key_file = fx
+        .store
+        .write_key_file(
+            &actor(),
+            KeyScope::Project("joedocs"),
+            "version = 1\n[project]\ngit_origin = \"https://github.com/a/b?private_token=secret-value\"\n",
+            0,
+            None,
+        )
+        .unwrap_err();
+    let message = field(key_file);
+    assert!(
+        message.contains("must not hold a query or fragment"),
+        "{message}"
+    );
+    assert!(!message.contains("secret-value"), "{message}");
     let bad_profile = refused(
         &mut fx,
         set(
