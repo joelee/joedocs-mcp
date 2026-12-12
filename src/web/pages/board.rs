@@ -202,7 +202,9 @@ struct Card {
     updated_by: Author,
     /// The `attention` reason, when the card is lit.
     attention: Option<String>,
-    /// For an approved plan being built: its state and current step.
+    /// For a plan being built (approved, or in progress under the 0.7.1
+    /// workflow), its state and current step; for a built plan in
+    /// review, its finished state (JD-128 D-16).
     building: Option<Building>,
     /// The key of the row the card sits in.
     row: String,
@@ -623,9 +625,10 @@ fn grid(
         if view.starred_only && !starred {
             continue;
         }
-        let built = (d.status == "approved")
-            .then(|| building.get(&d.id).cloned())
-            .flatten();
+        let built = building
+            .get(&d.id)
+            .filter(|build| build.shows_on(&d.status))
+            .cloned();
         cards.push(card(d, reason, built, starred, view.group, names));
     }
     sort_cards(&mut cards, view);
@@ -814,11 +817,19 @@ fn attention(store: &Store, projects: &[String]) -> Result<HashMap<String, Strin
 /// A plan's build, as its builder records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Building {
-    /// `implementation_status`: one of [`BUILDING_STATES`].
+    /// `implementation_status`: one of [`BUILDING_STATES`] or
+    /// [`BUILT_STATES`].
     state: String,
     /// `current_step` when it is a string, cut to [`STEP_CHARS`].
     step: Option<String>,
+    /// The main file's `amendment`, the amendment being or last built
+    /// (JD-128 D-20).
+    amendment: Option<u64>,
 }
+
+/// The `implementation_status` values of a plan whose build has finished:
+/// marked 🏗️ built while the plan is in `review` (JD-128 D-16).
+const BUILT_STATES: [&str; 2] = ["completed", "in-review"];
 
 /// The `implementation_status` values of a plan being built: building its
 /// steps, stopped on a blocker, paused for the user, or building an
@@ -826,13 +837,54 @@ struct Building {
 const BUILDING_STATES: [&str; 4] = ["in-progress", "blocked", "waiting-for-user", "fixing"];
 
 impl Building {
-    /// How the mark names a state other than plain building.
-    fn phrase(&self) -> Option<&'static str> {
+    /// Whether the build is over: the built mark, not the building one.
+    fn built(&self) -> bool {
+        BUILT_STATES.contains(&self.state.as_str())
+    }
+
+    /// Whether a card in `status` shows the mark: the built mark in
+    /// `review`; the building mark while `approved` or, as the 0.7.1
+    /// builder sets it, `in-progress`.
+    fn shows_on(&self, status: &str) -> bool {
+        if self.built() {
+            status == "review"
+        } else {
+            matches!(status, "approved" | "in-progress")
+        }
+    }
+
+    /// The amendment as the marks write it, two digits: `01`.
+    fn amendment_text(&self) -> Option<String> {
+        self.amendment.map(|n| format!("{n:02}"))
+    }
+
+    /// How the building mark names a state other than plain building;
+    /// fixing names its amendment, `fixing (02)`.
+    fn phrase(&self) -> Option<String> {
         match self.state.as_str() {
-            "blocked" => Some("blocked"),
-            "waiting-for-user" => Some("waiting for you"),
-            "fixing" => Some("fixing"),
+            "blocked" => Some("blocked".to_owned()),
+            "waiting-for-user" => Some("waiting for you".to_owned()),
+            "fixing" => Some(match self.amendment_text() {
+                Some(n) => format!("fixing ({n})"),
+                None => "fixing".to_owned(),
+            }),
             _ => None,
+        }
+    }
+
+    /// The built mark's accessible name and title.
+    fn built_label(&self) -> String {
+        match self.amendment_text() {
+            Some(n) => format!("Built, after amendment {n}"),
+            None => "Built".to_owned(),
+        }
+    }
+
+    /// The built mark's text beside 🏗️: `built`, or `built (01)`.
+    fn built_text(&self) -> String {
+        match self.amendment_text() {
+            Some(n) => format!("built ({n})"),
+            None => "built".to_owned(),
         }
     }
 }
@@ -840,8 +892,8 @@ impl Building {
 /// The longest `current_step` a card shows, in characters.
 const STEP_CHARS: usize = 24;
 
-/// Plans whose builder has started and not finished, with their state and
-/// current step.
+/// Plans whose builder has started, with their state, current step and
+/// amendment: one search per state.
 fn building(store: &Store, projects: &[String]) -> Result<HashMap<String, Building>, WebError> {
     if projects.is_empty() {
         return Ok(HashMap::new());
@@ -852,7 +904,7 @@ fn building(store: &Store, projects: &[String]) -> Result<HashMap<String, Buildi
     if !store.settings().types.iter().any(|t| t == "plans") {
         return Ok(found);
     }
-    for state in BUILDING_STATES {
+    for state in BUILDING_STATES.iter().chain(&BUILT_STATES) {
         for id in matching(
             store,
             projects,
@@ -860,19 +912,23 @@ fn building(store: &Store, projects: &[String]) -> Result<HashMap<String, Buildi
             "implementation_status",
             json!(state),
         )? {
-            let step = store
+            let front = store
                 .get(&id, None)
                 .ok()
-                .and_then(|fetched| split_front_matter(&fetched.markdown).0)
-                .and_then(|front| {
-                    let step = front.get("current_step")?.as_str()?.trim().to_owned();
-                    (!step.is_empty()).then(|| step.chars().take(STEP_CHARS).collect())
-                });
+                .and_then(|fetched| split_front_matter(&fetched.markdown).0);
+            let step = front.as_ref().and_then(|front| {
+                let step = front.get("current_step")?.as_str()?.trim().to_owned();
+                (!step.is_empty()).then(|| step.chars().take(STEP_CHARS).collect())
+            });
+            let amendment = front
+                .as_ref()
+                .and_then(|front| front.get("amendment")?.as_u64());
             found.insert(
                 id,
                 Building {
-                    state: state.to_owned(),
+                    state: (*state).to_owned(),
                     step,
+                    amendment,
                 },
             );
         }

@@ -1326,6 +1326,23 @@ mod tests {
     }
 
     #[test]
+    fn a_plans_main_file_has_a_numeric_amendment_key() {
+        let found = problems("plans", None, json!({}), json!({"amendment": "01"}), false);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0]
+                .message
+                .starts_with("\"amendment\" must be a number"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(
+            problems("plans", None, json!({}), json!({"amendment": 2}), false),
+            NONE
+        );
+    }
+
+    #[test]
     fn only_keys_the_write_sets_are_checked() {
         let before = json!({"legacy": 1, "x_old": 2, "related_plan": "JD-1"});
         let mut after = before.clone();

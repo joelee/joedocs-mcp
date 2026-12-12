@@ -14896,3 +14896,107 @@ async fn a_status_change_from_the_page_records_the_user_and_the_reason() -> Test
     assert_eq!(status_outcomes(&server)?, ["ok", "conflict"]);
     server.stop().await
 }
+
+// --- JD-128 STEP-08: the built mark and the amendment number --------------------
+
+/// Plans for the built mark, BL-1 to BL-8 in this order.
+fn board_built_fixture(store: &mut Store) -> TestResult<()> {
+    use serde_json::json;
+    store.add_project("build", "BL", Some("Build"))?;
+    for (status, title, fields) in [
+        (
+            "review",
+            "Built",
+            json!({"implementation_status": "completed"}),
+        ),
+        (
+            "review",
+            "Built after 01",
+            json!({"implementation_status": "completed", "amendment": 1}),
+        ),
+        (
+            "review",
+            "In review",
+            json!({"implementation_status": "in-review"}),
+        ),
+        (
+            "review",
+            "Fresh",
+            json!({"implementation_status": "not-started"}),
+        ),
+        ("review", "No build", json!({})),
+        (
+            "in-progress",
+            "Fixing 02",
+            json!({"implementation_status": "fixing", "amendment": 2, "current_step": "AMD02-STEP-01"}),
+        ),
+        (
+            "in-progress",
+            "Building",
+            json!({"implementation_status": "in-progress", "current_step": "STEP-03"}),
+        ),
+        (
+            "approved",
+            "Built, approved",
+            json!({"implementation_status": "completed"}),
+        ),
+    ] {
+        board_doc(store, ("build", "plans", status), title, fields)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_board_marks_built_plans_in_review_with_their_amendment() -> TestResult<()> {
+    let server = start_full(|_| {}, board_built_fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for (id, state, label, title, text) in [
+        ("BL-1", "completed", "Built", "Built", "built"),
+        (
+            "BL-2",
+            "completed",
+            "Built, after amendment 01",
+            "Built, after amendment 01",
+            "built (01)",
+        ),
+        ("BL-3", "in-review", "Built", "Built", "built"),
+    ] {
+        let card = board_card(&page.body, id);
+        for part in [
+            format!("data-building=\"{state}\""),
+            format!("aria-label=\"{label}\""),
+            format!("title=\"{title}\""),
+            format!("<span class=\"bcard-step\">{text}</span>"),
+            "&#127959;&#65039;".to_owned(),
+        ] {
+            assert!(card.contains(&part), "{id}: {part}: {card}");
+        }
+    }
+    // A plan in review with no build, or one not started, has no mark;
+    // nor has a built plan that is not in review.
+    for id in ["BL-4", "BL-5", "BL-8"] {
+        let card = board_card(&page.body, id);
+        assert!(
+            !card.is_empty() && !card.contains("data-building") && !card.contains("bcard-build"),
+            "{id}: {card}"
+        );
+    }
+    // A plan being built is in-progress under the 0.7.1 workflow; the
+    // fixing mark names its amendment.
+    let fixing = board_card(&page.body, "BL-6");
+    for part in [
+        "data-building=\"fixing\"",
+        "aria-label=\"Being built, fixing (02), AMD02-STEP-01\"",
+        "title=\"Being built (fixing (02)): AMD02-STEP-01\"",
+    ] {
+        assert!(fixing.contains(part), "{part}: {fixing}");
+    }
+    let building = board_card(&page.body, "BL-7");
+    assert!(
+        building.contains("aria-label=\"Being built, STEP-03\""),
+        "{building}"
+    );
+    Ok(())
+}

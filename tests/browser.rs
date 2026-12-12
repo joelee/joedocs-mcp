@@ -1330,3 +1330,86 @@ async fn firefox_change_status_from_the_document_page() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-128 STEP-08: the built mark on the Board --------------------------------
+
+/// A script giving the mark on card `id` as `<accessible name>|<text>`,
+/// or `null` without one.
+fn built_mark(id: &str) -> String {
+    format!(
+        "const card = document.getElementById('card-{id}'); const mark = card && card.querySelector('.bcard-build'); return mark ? mark.getAttribute('aria-label') + '|' + mark.textContent.trim() : null;"
+    )
+}
+
+/// A script that is true once the mark on card `id` reads `want`.
+fn built_mark_is(id: &str, want: &str) -> String {
+    format!(
+        "return (() => {{ {} }})() === {};",
+        built_mark(id),
+        json!(want)
+    )
+}
+
+/// The Board's live refresh adds the built mark when a plan moves to
+/// `review` with a finished build, and names its amendment.
+async fn the_built_mark_comes_with_the_live_refresh(page: &Page) -> TestResult<()> {
+    let created = page
+        .server
+        .mcp(
+            "new_document",
+            json!({ "project": "demo", "type": "plans", "title": "Rollout plan",
+                    "content": "# Rollout\n", "status": "approved" }),
+        )
+        .await?;
+    let id = created["document_id"]
+        .as_str()
+        .ok_or("no document id")?
+        .to_owned();
+    page.goto("/admin/board").await?;
+    let before = page.session.run(&built_mark(&id), &[]).await?;
+    ensure(before == Value::Null, || {
+        format!("an approved plan with no build has a mark: {before}")
+    })?;
+    page.server
+        .mcp(
+            "change_document_front_matter",
+            json!({ "document_id": id, "expected_revision": 1,
+                    "set": { "status": "review", "implementation_status": "completed",
+                             "amendment": 1 } }),
+        )
+        .await?;
+    let want = "Built, after amendment 01|\u{1f3d7}\u{fe0f} built (01)";
+    let shown = page
+        .session
+        .wait_for(
+            "the built mark after the live refresh",
+            &built_mark_is(&id, want),
+            WAIT,
+        )
+        .await;
+    let mark = page.session.run(&built_mark(&id), &[]).await?;
+    shown.map_err(|e| format!("{e}; the card's mark: {mark}"))?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_built_mark_comes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "built-mark",
+        the_built_mark_comes_with_the_live_refresh,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_built_mark_comes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "built-mark",
+        the_built_mark_comes_with_the_live_refresh,
+    )
+    .await
+}

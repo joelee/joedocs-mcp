@@ -71,6 +71,7 @@ async fn main() -> Result<()> {
         archived(&client).await?;
         sandbox(&client).await?;
         research(&client).await?;
+        builds(&client).await?;
         project_files(&client).await?;
     }
     links(&client).await?;
@@ -232,6 +233,46 @@ async fn showcase(client: &Client) -> Result<()> {
     )
     .await?;
     say("showcase document")?;
+    Ok(())
+}
+
+/// Plans at each stage of a 0.7.1 build, for the Board's marks (JD-128):
+/// being built, fixing an amendment, built, and built after an amendment.
+async fn builds(client: &Client) -> Result<()> {
+    for (status, title, front_matter) in [
+        (
+            "in-progress",
+            "Search ranking plan",
+            json!({"implementation_status": "in-progress", "current_step": "STEP-03"}),
+        ),
+        (
+            "in-progress",
+            "Export formats plan",
+            json!({"implementation_status": "fixing", "amendment": 2,
+                   "current_step": "AMD02-STEP-01"}),
+        ),
+        (
+            "review",
+            "Mobile layout plan",
+            json!({"implementation_status": "completed"}),
+        ),
+        (
+            "review",
+            "Offline sync plan",
+            json!({"implementation_status": "completed", "amendment": 1}),
+        ),
+    ] {
+        create(
+            client,
+            "demo",
+            ("plans", status),
+            title,
+            &format!("# {title}\n\nSample plan for the Board's build marks.\n"),
+            front_matter,
+        )
+        .await?;
+    }
+    say("plans being built and built")?;
     Ok(())
 }
 
