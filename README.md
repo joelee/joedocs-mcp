@@ -235,7 +235,6 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 Of the releases planned on the way to 1.0, twelve have shipped, from 0.6.0 to 0.7.1. The latest three brought a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1), official front matter keys, every document multi-file and project fields for agents (0.7.0), and a map of each document's links and post-quantum key exchange for the command line (0.6.9). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **The Board showcase:** the showcase playing 0.7.1's plan flow (the `in-progress` column and the built mark), recorded as a GIF for this README.
 - **0.7.2, comments and links:** comments on documents by users and agents, never edited, with a Comments tab and replies; quick links to documents, revisions and comments, such as `((JD-88r2))`, in rendered text; and links from other documents' text on the link map.
 - **0.7.3, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project, building on project owners. Writers own their MCP keys, within the projects they are granted. With ways to stop hand edits of the vault, so every change is in the history.
 - **0.7.x:** filters such as `type:plans` in the search text.
