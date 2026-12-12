@@ -152,6 +152,7 @@ impl Store {
             let summary = tidy_line(summary);
             return self.restore_folder(actor, id, version, expected_revision, summary);
         }
+        let reason = tidy_line(summary);
         let revision = revision_with_content(&self.conn, &row, version, "version")?;
         let text = self.committed_text(&row, &revision)?;
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
@@ -162,13 +163,13 @@ impl Store {
             .map(str::to_owned);
         let mut extra = front_matter::extras(&parsed.fields);
         let body = parsed.body.to_owned();
-        let summary = tidy_line(summary).unwrap_or_else(|| format!("revision {version}"));
-        self.revise(
+        let summary = reason
+            .clone()
+            .unwrap_or_else(|| format!("revision {version}"));
+        self.revise_restoring(
             actor,
-            id,
-            expected_revision,
-            Action::Restore,
-            Some(summary),
+            (id, expected_revision),
+            (summary, reason),
             move |draft, settings, _| {
                 match draft.extra.get("aliases") {
                     Some(aliases) => {

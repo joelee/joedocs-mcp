@@ -53,6 +53,7 @@ mod throttle;
 mod users;
 mod variables;
 mod vault;
+mod workflow;
 
 use std::fs::{self, File, OpenOptions};
 use std::io;

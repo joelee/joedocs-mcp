@@ -39,6 +39,9 @@ mod suggest;
 #[path = "linked_tests.rs"]
 mod links_and_graph;
 
+#[path = "workflow_tests.rs"]
+mod workflow;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,

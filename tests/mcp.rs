@@ -1322,6 +1322,61 @@ async fn changes_that_change_nothing_are_refused() {
 }
 
 #[tokio::test]
+async fn change_document_front_matter_records_its_summary() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    ok(
+        &client,
+        "new_document",
+        json!({"project": "joedocs", "title": "Plan", "content": "Body.\n"}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &client,
+        "new_document_file",
+        json!({"document_id": "JD-1", "file": "notes", "content": "Notes.\n"}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &client,
+        "change_document_front_matter",
+        json!({"document_id": "JD-1", "set": {"status": "review"},
+               "summary": "Ready for review", "expected_revision": 2}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &client,
+        "change_document_front_matter",
+        json!({"document_id": "JD-1", "file": "notes", "set": {"x_owner": "joel"},
+               "summary": "Owner noted", "expected_revision": 3}),
+    )
+    .await
+    .unwrap();
+    let history = ok(
+        &client,
+        "get_document_history",
+        json!({"document_id": "JD-1"}),
+    )
+    .await
+    .unwrap();
+    let summaries: Vec<&str> = history["revisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .take(2)
+        .map(|r| r["summary"].as_str().unwrap())
+        .collect();
+    assert!(summaries[0].ends_with(": Owner noted"), "{history}");
+    assert!(summaries[1].ends_with(": Ready for review"), "{history}");
+
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn grants_limit_what_a_key_can_see_and_change() {
     let server = start().await.unwrap();
     let writer = server.client(&server.writer).await.unwrap();

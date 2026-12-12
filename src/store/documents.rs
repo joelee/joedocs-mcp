@@ -530,6 +530,7 @@ impl Store {
         if let Some(guard) = vars.keys {
             guard.check(&doc_type, None, &Fields::new(), &extra, true)?;
         }
+        super::workflow::check_start(&self.settings, &doc_type, &status)?;
         Ok((doc_type, status, title, extra))
     }
 
@@ -622,6 +623,7 @@ impl Store {
             expected: expected_revision,
             action: Action::Rename,
             summary: None,
+            reason: None,
             relink: options.rewrite_links,
         };
         let (changed, relinked) = self.revise_with(actor, &request, edit)?;
@@ -642,6 +644,25 @@ impl Store {
         remove: &[String],
         expected_revision: Option<u64>,
     ) -> Result<Changed, Error> {
+        self.change_front_matter_with_summary(actor, id, set, remove, expected_revision, None)
+    }
+
+    /// [`Store::change_front_matter`] with a summary, the revision's
+    /// summary in the history and, while the status workflow is on, the
+    /// reason a status change needs (JD-128 REQ-03).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::change_front_matter`].
+    pub fn change_front_matter_with_summary(
+        &mut self,
+        actor: &Actor,
+        id: &str,
+        set: &Fields,
+        remove: &[String],
+        expected_revision: Option<u64>,
+        summary: Option<&str>,
+    ) -> Result<Changed, Error> {
         if set.is_empty() && remove.is_empty() {
             return Err(Error::invalid(
                 "front_matter",
@@ -653,7 +674,7 @@ impl Store {
             id,
             expected_revision,
             Action::FrontMatter,
-            None,
+            tidy_line(summary),
             |draft, settings, vars| {
                 let before = draft.clone();
                 apply_front_matter(draft, set, remove, settings, vars)?;
@@ -887,7 +908,30 @@ impl Store {
             id,
             expected,
             action,
+            reason: summary.clone(),
             summary,
+            relink: false,
+        };
+        self.revise_with(actor, &request, edit)
+            .map(|(changed, _)| changed)
+    }
+
+    /// [`Store::revise`] for a restore: `summary` is the commit's, with a
+    /// default filled in; `reason` is the one the client gave, which a
+    /// status change needs while the workflow is on.
+    pub(super) fn revise_restoring(
+        &mut self,
+        actor: &Actor,
+        (id, expected): (&str, Option<u64>),
+        (summary, reason): (String, Option<String>),
+        edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
+    ) -> Result<Changed, Error> {
+        let request = Revision {
+            id,
+            expected,
+            action: Action::Restore,
+            summary: Some(summary),
+            reason,
             relink: false,
         };
         self.revise_with(actor, &request, edit)
@@ -921,6 +965,7 @@ impl Store {
             expected,
             action,
             ref summary,
+            ref reason,
             relink,
         } = *request;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
@@ -953,7 +998,8 @@ impl Store {
             extra: front_matter::extras(&parsed.fields),
             body: parsed.body.to_owned(),
         };
-        edit_checked(&mut draft, settings, (actor, &now, guard.as_ref()), edit)?;
+        let vars = (actor, now.as_str(), guard.as_ref());
+        edit_checked(&mut draft, settings, vars, reason.as_deref(), edit)?;
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
         } else {
@@ -1055,6 +1101,9 @@ struct Revision<'a> {
     expected: Option<u64>,
     action: Action,
     summary: Option<String>,
+    /// The summary the client gave, which a status change needs while the
+    /// status workflow is on (JD-128 REQ-03).
+    reason: Option<String>,
     /// Rewrite the links to the old title (a rename with `rewrite_links`).
     relink: bool,
 }
@@ -1533,17 +1582,21 @@ pub(super) fn remove_empty_parent(file: &Path) {
 }
 
 /// Runs `edit` on `draft` as `actor` at `now`, then checks the keys it
-/// set or removed against the key list `keys` (JD-124 REQ-05).
+/// set or removed against the key list `keys` (JD-124 REQ-05), and a
+/// status change against the status workflow, with `reason` the summary
+/// the client gave (JD-128 REQ-02, REQ-03).
 fn edit_checked(
     draft: &mut Draft,
     settings: &Settings,
     (actor, now, keys): (&Actor, &str, Option<&super::key_files::KeyGuard>),
+    reason: Option<&str>,
     edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let before = draft.extra.clone();
+    let (doc_type, status) = (draft.doc_type.clone(), draft.status.clone());
     edit(draft, settings, &WriteContext { actor, now, keys })?;
     if let Some(guard) = keys {
         guard.check(&draft.doc_type, None, &before, &draft.extra, false)?;
     }
-    Ok(())
+    super::workflow::check_change(settings, &doc_type, &status, &draft.status, reason)
 }

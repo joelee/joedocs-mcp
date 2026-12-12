@@ -389,6 +389,32 @@ impl Store {
         remove: &[String],
         expected_revision: Option<u64>,
     ) -> Result<Changed, Error> {
+        self.change_file_front_matter_with_summary(
+            actor,
+            (id, file),
+            set,
+            remove,
+            expected_revision,
+            None,
+        )
+    }
+
+    /// [`Store::change_file_front_matter`] with a summary for the history.
+    /// A sub-file's `status` is a custom key: the status workflow does not
+    /// check it (JD-128 REQ-02).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::change_file_front_matter`].
+    pub fn change_file_front_matter_with_summary(
+        &mut self,
+        actor: &Actor,
+        (id, file): (&str, &str),
+        set: &Fields,
+        remove: &[String],
+        expected_revision: Option<u64>,
+        summary: Option<&str>,
+    ) -> Result<Changed, Error> {
         if set.is_empty() && remove.is_empty() {
             return Err(Error::invalid(
                 "front_matter",
@@ -400,7 +426,7 @@ impl Store {
             file,
             expected: expected_revision,
             action: Action::FrontMatter,
-            summary: None,
+            summary: tidy_line(summary),
             new_file: None,
         };
         self.revise_file(actor, &edit, |draft, vars| {

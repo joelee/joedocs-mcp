@@ -513,6 +513,13 @@ impl Store {
         verify_all(&paths.home, &row, &live)?;
         let (status, extra, body) =
             restored_main(history.as_ref(), &row, &then, &current, settings)?;
+        super::workflow::check_change(
+            settings,
+            &row.doc_type,
+            &row.status,
+            &status,
+            summary.as_deref(),
+        )?;
         let mut wanted = files_then(&tx, history.as_ref(), &row, &then)?;
         if let Some((path, _)) = wanted.get(&main_stem(&row).to_lowercase()) {
             return Err(Error::AlreadyExists(format!(
