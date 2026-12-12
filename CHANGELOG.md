@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - The research writer's `round` on a `responses/*` file is no longer refused (JD-127): it is on the key list for those files, and the skills test also checks the front matter objects the skills give inline in their prose.
+- A document page reached again at the address of an archive restore that left the document single-file no longer repeats that restore's warning once the document is multi-file (JD-126).
 
 ## [0.7.0] - 2026-12-11
 

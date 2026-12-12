@@ -14250,6 +14250,78 @@ async fn a_restore_left_single_file_shows_a_warning() -> TestResult<()> {
     server.stop().await
 }
 
+/// JD-126: the restore's warning shows only while the document is still
+/// single-file. Once it is converted, revisiting the restore's address
+/// (`done=unarchived-single`, from the browser's history) shows neither the
+/// warning nor its rename-and-convert instruction.
+#[tokio::test]
+async fn a_stale_restore_address_shows_no_warning_after_conversion() -> TestResult<()> {
+    let server = start_full(|_| {}, blocked_restore_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let archive = server.get("/admin/archive", Some(&cookie)).await?;
+    let at = archive.body.find("Blocked").ok_or("no Blocked")?;
+    let before = &archive.body[..at];
+    let start = before.rfind("data-archived=\"").ok_or("no row")? + 15;
+    let end = start + before[start..].find('"').ok_or("no end")?;
+    let blocked = before[start..end].to_owned();
+    let restored = server
+        .post_form(
+            &format!("/admin/archive/{blocked}/restore"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    let address = restored.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(
+        address,
+        format!("/admin/documents/{blocked}?done=unarchived-single")
+    );
+
+    // The multi-file "Blocked", created two after the restored one, holds
+    // its folder name: archiving it lets the conversion through.
+    let number: u64 = blocked.trim_start_matches("JD-").parse()?;
+    let taker = format!("JD-{}", number + 2);
+    let taker_page = server
+        .get(&format!("/admin/documents/{taker}"), Some(&cookie))
+        .await?;
+    assert!(
+        taker_page.body.contains("<title>Blocked"),
+        "{}",
+        taker_page.body
+    );
+    let archived = server
+        .post_form(
+            &format!("/admin/documents/{taker}/archive"),
+            &cookie,
+            Some(&csrf),
+            &[("reason", "make room")],
+        )
+        .await?;
+    assert_eq!(archived.status, 303, "{}", archived.body);
+    let converted = server
+        .post_form(
+            &format!("/admin/documents/{blocked}/convert"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(converted.status, 303, "{}", converted.body);
+
+    let stale = server.get(&address, Some(&cookie)).await?;
+    assert_eq!(stale.status, 200, "{}", stale.body);
+    assert!(
+        !stale.body.contains("notice warn")
+            && !stale.body.contains("as a single-file document")
+            && !stale.body.contains("joedocs document convert --all"),
+        "{}",
+        stale.body
+    );
+    server.stop().await
+}
+
 /// [`project_fixture`] with two plans carrying the custom key `x_plans`.
 fn rename_fixture(store: &mut Store) -> TestResult<()> {
     use joedocs::store::{Actor, NewDocument};

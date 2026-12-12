@@ -353,7 +353,7 @@ pub(crate) fn view(
             .is_none()
             .then(|| format!("/admin/documents/{}/stream", document.id)),
         notice: notice(request, document, file),
-        notice_kind: notice_kind(request),
+        notice_kind: notice_kind(request, document),
         menu: Menu {
             archive: pinned.is_none() && file.is_none(),
             offer: match (pinned, document.multifile, file) {
@@ -669,8 +669,9 @@ fn notice(
             "Restored {id} from the archive; it is now at revision {revision}."
         )),
         // The restore could not convert it (JD-124 AMD02-REQ-04); the
-        // store's warning text is not carried, only this fixed code.
-        "unarchived-single" => Some(format!(
+        // store's warning text is not carried, only this fixed code. Once
+        // the document is multi-file the address is stale (JD-126).
+        "unarchived-single" if !document.multifile => Some(format!(
             "Restored {id} from the archive at revision {revision}, as a single-file document: it could not be converted to multi-file."
         )),
         "converted" => Some(format!(
@@ -693,10 +694,10 @@ fn notice(
     }
 }
 
-/// The class of [`notice`]'s line: `warn` for a restore left single-file,
-/// else `ok`.
-fn notice_kind(request: &WebRequest) -> &'static str {
-    if request.query("done") == Some("unarchived-single") {
+/// The class of [`notice`]'s line: `warn` for a restore left single-file
+/// while the document still is, else `ok`.
+fn notice_kind(request: &WebRequest, document: &crate::store::DocumentInfo) -> &'static str {
+    if request.query("done") == Some("unarchived-single") && !document.multifile {
         "warn"
     } else {
         "ok"
