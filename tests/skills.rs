@@ -143,6 +143,197 @@ fn line_problems(rules: &Rules, main: bool, place: &str, line: &str) -> Vec<Stri
     problems
 }
 
+/// The front matter objects the skills give inline, in their prose (JD-127):
+/// the skill, the object as it appears (whitespace collapsed, with enough
+/// text before it to make it unique), and where it is written.
+const INLINE: &[(&str, &str, Place)] = &[
+    (
+        "joedocs-code-review",
+        r#"set: {"status": "superseded", "superseded_by": "<new ID>"}"#,
+        ("reviews", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"start work with `{"status": "review"}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"`{"related_plans": ["JD-20"]}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"`{"status": "done", "resolution": "fixed", "fixed_in": "X"}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"Set `{"status": "superseded", "resolution": "duplicate", "duplicate_of": "JD-n"}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"target_version": "<version>"}"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"front_matter: {"role": "builder"}"#,
+        ("plans", Some("builder/steps")),
+    ),
+    (
+        "joedocs-planner",
+        r#"front_matter: {"status": "approved", "build_ready": true, "approved_by": "<the user's name, as they give it>"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"reviews": [<every review ID recorded so far, plus the new ones>], "implementation_status": "in-review"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "rejected"}"#,
+        ("plans", Some("amendments/01-fixes")),
+    ),
+    (
+        "joedocs-planner",
+        r#"front_matter: {"status": "approved", "build_ready": true, "approved_by": "<the user's name>"}"#,
+        ("plans", Some("amendments/01-fixes")),
+    ),
+    (
+        "joedocs-planner",
+        r#"to `{"status": "superseded", "superseded_by": "<new ID>"}`"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "done"}`"#,
+        ("plans", Some("amendments/01-fixes")),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "done", "signed_off_by":"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-research-coordinator",
+        r#"set: {"status": "approved", "approved_by": "<the user's name>"}"#,
+        ("research", Some("brief")),
+    ),
+    (
+        "joedocs-research-scout",
+        r#"`{"skill": "joedocs-research-scout","#,
+        ("research", Some("notes/RQ-01")),
+    ),
+    (
+        "joedocs-research-writer",
+        r#"`{"skill": "joedocs-research-writer","#,
+        ("research", Some("responses/R1")),
+    ),
+];
+
+/// `text` with every run of whitespace made one space.
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The top-level `"key": value` pairs of the JSON-like object that starts
+/// at the first `{` of `text`, as example lines (`key: value`). A string
+/// value loses its quotes unless it is a placeholder (`<...>`, `${...}`);
+/// other values (numbers, booleans, lists, placeholders) are kept as
+/// written.
+fn inline_lines(text: &str) -> Vec<String> {
+    let Some(start) = text.find('{') else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut item = String::new();
+    for c in text[start..].chars() {
+        if in_string {
+            in_string = c != '"';
+            item.push(c);
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                item.push(c);
+            }
+            '{' | '[' => {
+                depth += 1;
+                if depth > 1 {
+                    item.push(c);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    lines.extend(pair_line(&item));
+                    break;
+                }
+                item.push(c);
+            }
+            ',' if depth == 1 => {
+                lines.extend(pair_line(&item));
+                item.clear();
+            }
+            _ => item.push(c),
+        }
+    }
+    lines
+}
+
+/// One `"key": value` item as an example line.
+fn pair_line(item: &str) -> Option<String> {
+    let (key, value) = item.split_once(':')?;
+    let key = key.trim().trim_matches('"');
+    let value = value.trim();
+    let shown = match value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        Some(inner) if !inner.starts_with(['<', '$']) => inner,
+        _ => value,
+    };
+    Some(format!("{key}: {shown}"))
+}
+
+#[test]
+fn the_skills_inline_front_matter_uses_the_key_list() -> TestResult<()> {
+    let list = KeyList::built_in()?;
+    let mut problems = Vec::new();
+    for (name, _) in PLACES {
+        let text = collapse_whitespace(&skill(name)?);
+        let listed: Vec<&(&str, &str, Place)> =
+            INLINE.iter().filter(|(skill, ..)| skill == name).collect();
+        let mut starts = Vec::new();
+        for (_, marker, (doc_type, file)) in &listed {
+            let found: Vec<usize> = text.match_indices(marker).map(|(at, _)| at).collect();
+            assert_eq!(found.len(), 1, "{name}: {marker} must occur once");
+            let at = found[0];
+            starts.extend(text[at..].find('{').map(|brace| at + brace));
+            let rules = list.rules_for(doc_type, *file);
+            let place = format!("{name} {doc_type} {}", file.unwrap_or("main file"));
+            for line in inline_lines(&text[at..]) {
+                problems.extend(line_problems(&rules, file.is_none(), &place, &line));
+            }
+        }
+        for pattern in ["front_matter: {", "set: {"] {
+            for (at, _) in text.match_indices(pattern) {
+                let brace = at + pattern.len() - 1;
+                assert!(
+                    starts.contains(&brace),
+                    "{name}: name the place of `{}` in INLINE",
+                    &text[at..text.len().min(at + 60)]
+                );
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    Ok(())
+}
+
 #[test]
 fn the_skills_front_matter_examples_use_the_key_list() -> TestResult<()> {
     let list = KeyList::built_in()?;

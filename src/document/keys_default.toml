@@ -211,6 +211,7 @@ complete = { description = "Whether the critique is complete", value = "boolean"
 skill = { description = "The skill that wrote the file" }
 skill_model = { description = "The model the skill ran as" }
 task = { description = "The task, T-NNN" }
+round = { description = "The critique round", value = "number" }
 critiques = { description = "The critique files this response answers", value = "list" }
 report_revision_before = { description = "The report revision before the response", value = "number" }
 report_revision_after = { description = "The report revision after the response", value = "number" }

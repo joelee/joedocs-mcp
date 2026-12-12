@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- The research writer's `round` on a `responses/*` file is no longer refused (JD-127): it is on the key list for those files, and the skills test also checks the front matter objects the skills give inline in their prose.
+
 ## [0.7.0] - 2026-12-11
 
 Official front matter keys checked on every write, every document multi-file, and project fields for agents. The database moves to version 13. This release has breaking changes for agents and for what is stored: read the [upgrade note](docs/upgrading.md#069-to-070) first, and reload every agent after upgrading.
