@@ -1174,3 +1174,159 @@ async fn chrome_the_map_fold_is_remembered() -> TestResult<()> {
 async fn firefox_the_map_fold_is_remembered() -> TestResult<()> {
     in_browser(Browser::Firefox, "map-fold", the_map_fold_is_remembered).await
 }
+
+// --- JD-128 STEP-07: Change status on the document page ----------------------
+
+/// The page's session, signed out of the admin token and signed in as a
+/// new user, `alice`, through the first sign-in's setup page.
+async fn sign_in_as_a_user(page: &Page) -> TestResult<()> {
+    let created = cli(page.server.dir.path(), &["user", "create", "alice"])?;
+    let initial = last_line(&created)?;
+    let s = &page.session;
+    s.run(
+        "document.querySelector('form[action=\"/admin/logout\"]').submit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the sign-in page after signing out",
+        "return location.pathname === '/admin/login' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("#user").await?, "alice").await?;
+    s.type_into(&s.find("#password").await?, &initial).await?;
+    s.click(
+        &s.find("form[action=\"/admin/sign-in\"] button[type=submit]")
+            .await?,
+    )
+    .await?;
+    let secret = s
+        .wait_across_pages(
+            "the setup page",
+            "const el = document.getElementById('totp-secret'); return el ? el.textContent.trim() : false;",
+            WAIT,
+        )
+        .await?;
+    let secret = joedocs::totp::base32_decode(secret.as_str().ok_or("no secret text")?)
+        .ok_or("bad base32")?;
+    let password = "correct horse battery staple";
+    s.type_into(&s.find("#password").await?, password).await?;
+    s.type_into(&s.find("#password-again").await?, password)
+        .await?;
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let code = joedocs::totp::code(&secret, joedocs::totp::step_at(now));
+    s.type_into(&s.find("#code").await?, &code).await?;
+    s.click(
+        &s.find("form[action=\"/admin/setup\"] button[type=submit]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the Overview after the first sign-in",
+        "return location.pathname === '/admin/' && document.documentElement.classList.contains('js');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether the Change status dialog is open.
+const STATUS_DIALOG_OPEN: &str = "return document.getElementById('status-dialog').open;";
+
+/// Opens the Change status dialog from the Actions menu.
+async fn open_status_dialog(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("[commandfor=\"status-dialog\"][role=\"menuitem\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_for("the Change status dialog to open", STATUS_DIALOG_OPEN, WAIT)
+        .await?;
+    Ok(())
+}
+
+/// A signed-in user changes a document's status from its page: the dialog
+/// offers only the allowed statuses, Escape cancels it, and Enter in the
+/// reason saves the change.
+async fn change_status_from_the_document_page(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}");
+    page.goto(&path).await?;
+    open_status_dialog(page).await?;
+    let offered = page
+        .session
+        .run(
+            "return [...document.querySelectorAll('#status-to option')].map(o => o.value).join(',');",
+            &[],
+        )
+        .await?;
+    ensure(offered == json!("review,approved,rejected,parked"), || {
+        format!("the dialog offered {offered}")
+    })?;
+    page.session.press(ESCAPE).await?;
+    page.session
+        .wait_for(
+            "Escape to close the dialog",
+            "return !document.getElementById('status-dialog').open;",
+            WAIT,
+        )
+        .await?;
+    open_status_dialog(page).await?;
+    page.session
+        .run(
+            "document.getElementById('status-to').value = 'approved';",
+            &[],
+        )
+        .await?;
+    let reason = page.session.find("#status-reason").await?;
+    page.session.type_into(&reason, "Reviewed").await?;
+    page.session.press(ENTER).await?;
+    page.session
+        .wait_across_pages(
+            "the page after the change",
+            "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'approved';",
+            WAIT,
+        )
+        .await?;
+    let notice = page
+        .session
+        .run(
+            "return document.querySelector('.notice.ok').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(
+        notice
+            .as_str()
+            .is_some_and(|n| n.starts_with(&format!("Changed the status of {id} to approved"))),
+        || format!("the notice read {notice}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_change_status_from_the_document_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Chrome,
+        "change-status",
+        &[("JOEDOCS__STATUS_WORKFLOW__ENABLED", "true")],
+        change_status_from_the_document_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_change_status_from_the_document_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Firefox,
+        "change-status",
+        &[("JOEDOCS__STATUS_WORKFLOW__ENABLED", "true")],
+        change_status_from_the_document_page,
+    )
+    .await
+}

@@ -125,6 +125,36 @@ pub(crate) struct Menu {
     /// Whether it offers to archive the document: on the latest revision
     /// of its main page.
     pub(crate) archive: bool,
+    /// The statuses Change status offers, on the latest revision of the
+    /// main page, to a signed-in user, while the status workflow is on
+    /// (JD-128 D-05); empty for no action.
+    pub(crate) statuses: Vec<String>,
+}
+
+impl Menu {
+    /// The menu of `document`'s page for `session`, at revision `pinned`
+    /// (`None` for the latest) of `file` (`None` for the main file).
+    fn of(
+        store: &Store,
+        session: &Session,
+        document: &store::DocumentInfo,
+        (pinned, file): (Option<u64>, Option<&str>),
+    ) -> Self {
+        let main_latest = pinned.is_none() && file.is_none();
+        Self {
+            archive: main_latest,
+            statuses: if main_latest && session.admin.user().is_some() {
+                store.status_choices(&document.doc_type, &document.status)
+            } else {
+                Vec::new()
+            },
+            offer: match (pinned, document.multifile, file) {
+                (None, false, None) => Offer::Convert,
+                (None, true, Some(_)) => Offer::Move,
+                _ => Offer::Nothing,
+            },
+        }
+    }
 }
 
 /// What the Actions menu offers on the page shown.
@@ -354,14 +384,7 @@ pub(crate) fn view(
             .then(|| format!("/admin/documents/{}/stream", document.id)),
         notice: notice(request, document, file),
         notice_kind: notice_kind(request, document),
-        menu: Menu {
-            archive: pinned.is_none() && file.is_none(),
-            offer: match (pinned, document.multifile, file) {
-                (None, false, None) => Offer::Convert,
-                (None, true, Some(_)) => Offer::Move,
-                _ => Offer::Nothing,
-            },
-        },
+        menu: Menu::of(store, session, document, (pinned, file)),
         history_href: link(
             &format!("/admin/documents/{}/history", document.id),
             &[("file", file)],
@@ -677,6 +700,10 @@ fn notice(
         "converted" => Some(format!(
             "Converted {id} to a multi-file document at revision {revision}."
         )),
+        "status" => Some(format!(
+            "Changed the status of {id} to {}; it is now at revision {revision}.",
+            document.status
+        )),
         "moved" => {
             let source = from?.parse::<crate::document::DocumentId>().ok()?;
             Some(format!(
@@ -816,6 +843,48 @@ pub(crate) fn archive(
     Ok(super::super::redirect(&link(
         "/admin/archive",
         &[("done", Some("archived")), ("id", Some(&archived.id))],
+    )))
+}
+
+/// `POST /admin/documents/{id}/status` with `status`, `reason` and the
+/// `revision` shown (JD-128 D-05): a signed-in user's status change, as
+/// `change_document_front_matter` with a summary, so the status workflow's
+/// rules apply and the user is recorded in `status_changed_by` and the
+/// history. `403 user_required` for an admin token's session.
+pub(crate) fn change_status(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let text = request.form("revision").unwrap_or("").trim();
+    let revision = text.parse::<u64>().map_err(|_| {
+        WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!("`revision` must be a revision number, not \"{text}\""),
+        )
+    })?;
+    let status = request.form("status").unwrap_or("").trim();
+    let mut set = crate::document::front_matter::Fields::new();
+    set.insert("status".to_owned(), status.into());
+    let changed = store
+        .change_front_matter_with_summary(
+            &actor(session),
+            id,
+            &set,
+            &[],
+            Some(revision),
+            Some(request.form("reason").unwrap_or("")),
+        )
+        .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
+    Ok(super::super::redirect(&link(
+        &back(&changed.id),
+        &[("done", Some("status"))],
     )))
 }
 

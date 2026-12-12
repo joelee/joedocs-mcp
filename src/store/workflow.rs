@@ -5,7 +5,22 @@
 //! the workflow off nothing is checked. A sub-file's `status` is a custom
 //! key and is never checked here.
 
-use super::{Error, Settings};
+use super::{Error, Settings, Store};
+
+impl Store {
+    /// The statuses a document of `doc_type` now in `status` may change
+    /// to, while the status workflow is on; empty while it is off, so
+    /// nothing offers a change (JD-128 D-05).
+    #[must_use]
+    pub fn status_choices(&self, doc_type: &str, status: &str) -> Vec<String> {
+        let workflow = &self.settings.status_workflow;
+        if workflow.enabled {
+            workflow.next_for(doc_type, status).to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+}
 
 /// Checks a main file's status going from `from` to `to` on a document of
 /// `doc_type`, with `reason` the write's summary as the client gave it.

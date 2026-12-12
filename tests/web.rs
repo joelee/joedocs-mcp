@@ -9457,23 +9457,28 @@ async fn start_with_two_users() -> TestResult<(Server, String, String)> {
 async fn start_with_two_users_on(
     fill: fn(&mut Store) -> TestResult<()>,
 ) -> TestResult<(Server, String, String)> {
+    start_with_two_users_configured(|_| {}, fill).await
+}
+
+/// [`start_with_two_users_on`] with `edit` applied to the configuration.
+async fn start_with_two_users_configured(
+    edit: impl FnOnce(&mut Config),
+    fill: fn(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String, String)> {
     let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let keep = Arc::clone(&initial);
-    let server = start_full(
-        |_| {},
-        move |store| {
-            fill(store)?;
-            for name in ["alice", "bob"] {
-                let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
-                let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
-                store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
-                if let Ok(mut slot) = keep.lock() {
-                    slot.push(password.expose_secret().to_owned());
-                }
+    let server = start_full(edit, move |store| {
+        fill(store)?;
+        for name in ["alice", "bob"] {
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
+            if let Ok(mut slot) = keep.lock() {
+                slot.push(password.expose_secret().to_owned());
             }
-            Ok(())
-        },
-    )
+        }
+        Ok(())
+    })
     .await?;
     let passwords = initial.lock().map(|p| p.clone()).unwrap_or_default();
     let [alice, bob]: [String; 2] = passwords.try_into().map_err(|_| "two passwords")?;
@@ -10962,7 +10967,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 23, "every dialog is checked");
+    assert_eq!(dialogs, 24, "every dialog is checked");
     Ok(())
 }
 
@@ -14648,5 +14653,246 @@ async fn the_project_page_sets_the_project_fields() -> TestResult<()> {
         .map(|(_, _, outcome)| outcome)
         .collect();
     assert_eq!(outcomes, ["invalid_argument", "ok", "ok", "forbidden"]);
+    server.stop().await
+}
+
+// --- JD-128 STEP-07: Change status on the document page ------------------------
+
+/// Project `joedocs` with a draft plan, JD-1.
+fn status_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("plans".into()),
+            title: "Rollout plan".into(),
+            content: "# Rollout\n".into(),
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The Change status dialog's options, in order.
+fn status_options(body: &str) -> Vec<String> {
+    select_options(body, "status-to")
+        .into_iter()
+        .map(|(value, _, _)| value)
+        .collect()
+}
+
+#[tokio::test]
+async fn change_status_is_offered_to_a_signed_in_user_while_the_workflow_is_on() -> TestResult<()> {
+    // Off: no action, even for a user.
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|_| {}, status_fixture).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("Archive document"), "{}", page.body);
+    assert!(!page.body.contains("status-dialog"), "{}", page.body);
+    server.stop().await?;
+
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|c| c.status_workflow.enabled = true, status_fixture)
+            .await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(
+        page.body
+            .contains("role=\"menuitem\" commandfor=\"status-dialog\" command=\"show-modal\""),
+        "{}",
+        page.body
+    );
+    let dialog = segment(&page.body, "<dialog id=\"status-dialog\"", "</dialog>");
+    assert!(
+        dialog.contains("action=\"/admin/documents/JD-1/status\""),
+        "{dialog}"
+    );
+    assert!(dialog.contains("name=\"revision\" value=\"1\""), "{dialog}");
+    assert!(
+        dialog.contains("<input id=\"status-reason\" name=\"reason\" required"),
+        "{dialog}"
+    );
+    // Only the statuses a draft plan may go to.
+    assert_eq!(
+        status_options(dialog),
+        ["review", "approved", "rejected", "parked"]
+    );
+    // An admin token's session sees no action.
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("status-dialog"), "{}", page.body);
+    server.stop().await
+}
+
+/// A server with the status workflow on, `alice` signed in, and her
+/// session's CSRF token.
+async fn status_server() -> TestResult<(Server, String, String)> {
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|c| c.status_workflow.enabled = true, status_fixture)
+            .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    Ok((server, alice, csrf))
+}
+
+/// The Change status form's fields.
+fn status_change<'a>(
+    status: &'a str,
+    reason: &'a str,
+    revision: &'a str,
+) -> [(&'a str, &'a str); 3] {
+    [
+        ("status", status),
+        ("reason", reason),
+        ("revision", revision),
+    ]
+}
+
+/// The outcomes of the audited Change status requests, in order.
+fn status_outcomes(server: &Server) -> TestResult<Vec<String>> {
+    Ok(server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:documents.status")
+        .map(|(_, _, outcome)| outcome)
+        .collect())
+}
+
+#[tokio::test]
+async fn a_status_change_from_the_page_needs_a_user_a_reason_and_an_allowed_status()
+-> TestResult<()> {
+    let (server, alice, csrf) = status_server().await?;
+    let path = "/admin/documents/JD-1/status";
+    let forged = server
+        .post_form(path, &alice, None, &status_change("review", "Ready", "1"))
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let refused = server
+        .post_form(
+            path,
+            &token,
+            Some(&token_csrf),
+            &status_change("review", "Ready", "1"),
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("signed-in user"), "{}", refused.body);
+    let no_reason = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("review", " ", "1"),
+        )
+        .await?;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    assert!(
+        no_reason.body.contains("needs a reason"),
+        "{}",
+        no_reason.body
+    );
+    assert!(
+        no_reason.body.contains("href=\"/admin/documents/JD-1\""),
+        "{}",
+        no_reason.body
+    );
+    let disallowed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("done", "Skip", "1"),
+        )
+        .await?;
+    assert_eq!(disallowed.status, 400, "{}", disallowed.body);
+    assert!(
+        disallowed
+            .body
+            .contains("review, approved, rejected, parked"),
+        "{}",
+        disallowed.body
+    );
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(page.body.contains("revision 1"), "nothing was written");
+    assert_eq!(
+        status_outcomes(&server)?,
+        [
+            "forbidden",
+            "user_required",
+            "invalid_argument",
+            "invalid_argument"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_status_change_from_the_page_records_the_user_and_the_reason() -> TestResult<()> {
+    let (server, alice, csrf) = status_server().await?;
+    let path = "/admin/documents/JD-1/status";
+    let changed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("review", "Ready for review", "1"),
+        )
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    assert_eq!(
+        changed.header("location"),
+        Some("/admin/documents/JD-1?done=status")
+    );
+    // The page now shown is revision 2: a form from revision 1 is stale.
+    let stale = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("approved", "Approve", "1"),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let page = server
+        .get("/admin/documents/JD-1?done=status", Some(&alice))
+        .await?;
+    assert!(
+        page.body
+            .contains("Changed the status of JD-1 to review; it is now at revision 2."),
+        "{}",
+        page.body
+    );
+    // Not offered on an older revision.
+    let old = server
+        .get("/admin/documents/JD-1?version=1", Some(&alice))
+        .await?;
+    assert_eq!(old.status, 200, "{}", old.body);
+    assert!(!old.body.contains("status-dialog"), "{}", old.body);
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: review"), "{}", source.body);
+    assert!(
+        source.body.contains("status_changed_by: alice"),
+        "{}",
+        source.body
+    );
+    let history = server
+        .get("/admin/documents/JD-1/history", Some(&alice))
+        .await?;
+    assert!(
+        history.body.contains("Ready for review"),
+        "{}",
+        history.body
+    );
+    assert!(history.body.contains("alice"), "{}", history.body);
+    assert_eq!(status_outcomes(&server)?, ["ok", "conflict"]);
     server.stop().await
 }

@@ -84,6 +84,7 @@
 //! | `POST /admin/documents/{id}/move-file` | `admin:document.move_file` |
 //! | `POST /admin/documents/{id}/restore-file` | `admin:document.restore_file` |
 //! | `POST /admin/documents/{id}/archive` | `admin:document.archive` |
+//! | `POST /admin/documents/{id}/status` | `admin:documents.status` |
 //! | `GET /admin/maintenance` | `admin:web.maintenance_page` |
 //! | `POST /admin/maintenance/check` | `admin:check` |
 //! | `POST /admin/maintenance/reindex` | `admin:reindex` |
@@ -348,6 +349,9 @@ pub(crate) enum Route {
     /// succeeds, as a star is private to its user.
     Star(String),
     DocumentArchive(String),
+    /// `POST /admin/documents/{id}/status` (JD-128 D-05): a signed-in
+    /// user's Change status, while the status workflow is on.
+    DocumentStatus(String),
     FileMove(String),
     FileRestore(String),
     Maintenance,
@@ -457,6 +461,7 @@ impl Route {
                     "convert" => Self::DocumentConvert(id),
                     "star" => Self::Star(id),
                     "archive" => Self::DocumentArchive(id),
+                    "status" => Self::DocumentStatus(id),
                     "move-file" => Self::FileMove(id),
                     "restore-file" => Self::FileRestore(id),
                     _ => Self::Unknown,
@@ -575,6 +580,7 @@ impl Route {
             Self::DocumentConvert(_) => "admin:document.convert",
             Self::Star(_) => "admin:web.star",
             Self::DocumentArchive(_) => "admin:document.archive",
+            Self::DocumentStatus(_) => "admin:documents.status",
             Self::FileMove(_) => "admin:document.move_file",
             Self::FileRestore(_) => "admin:document.restore_file",
             Self::Maintenance => "admin:web.maintenance_page",

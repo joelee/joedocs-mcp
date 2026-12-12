@@ -328,6 +328,7 @@ pub(crate) fn page(
         Route::DocumentConvert(id) => document::convert(store, session, id),
         Route::Star(id) => document::star(store, request, session, id),
         Route::DocumentArchive(id) => document::archive(store, request, session, id),
+        Route::DocumentStatus(id) => document::change_status(store, request, session, id),
         Route::FileMove(id) => document::move_file(store, request, session, id),
         Route::FileRestore(id) => document::restore_file(store, request, session, id),
         Route::Maintenance => maintenance::page(store, session),
