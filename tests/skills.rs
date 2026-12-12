@@ -144,6 +144,15 @@ fn line_problems(rules: &Rules, main: bool, place: &str, line: &str) -> Vec<Stri
     if matches!(rule.value, Some(ValueKind::List | ValueKind::Ids)) && !is_placeholder(value) {
         problems.push(format!("{place}: {key} is a list, not {value}"));
     }
+    // A number written as a letter (`N`, `NN`) stands for one.
+    let number_letter = !value.is_empty() && value.chars().all(|c| c.is_ascii_uppercase());
+    if rule.value == Some(ValueKind::Number)
+        && !is_placeholder(value)
+        && !number_letter
+        && value.parse::<f64>().is_err()
+    {
+        problems.push(format!("{place}: {key} is a number, not {value}"));
+    }
     problems
 }
 
@@ -151,6 +160,27 @@ fn line_problems(rules: &Rules, main: bool, place: &str, line: &str) -> Vec<Stri
 /// the skill, the object as it appears (whitespace collapsed, with enough
 /// text before it to make it unique), and where it is written.
 const INLINE: &[(&str, &str, Place)] = &[
+    // The plan's status through its build (JD-128 REQ-16).
+    (
+        "joedocs-builder",
+        r#"set: {"status": "in-progress", "implementation_status": "in-progress"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-builder",
+        r#"set: {"status": "in-progress", "implementation_status": "fixing", "amendment": 2}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-builder",
+        r#"set: {"status": "review", "implementation_status": "completed"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "approved"}"#,
+        ("plans", None),
+    ),
     (
         "joedocs-code-review",
         r#"set: {"status": "superseded", "superseded_by": "<new ID>"}"#,
@@ -403,8 +433,8 @@ const STARTS: &[(&str, &str, &str)] = &[
 ];
 
 /// The main-file status changes each skill makes: skill, type, from, to.
-/// The 0.7.0 builder changes no status; the critics, scout and writer
-/// write only their own files, whose statuses the workflow does not check.
+/// The critics, scout and writer write only their own files, whose
+/// statuses the workflow does not check.
 const CHANGES: &[(&str, &str, &str, &str)] = &[
     // A re-review in place: open while a finding is, done when none is;
     // a re-review as a new document supersedes the earlier one.
@@ -440,6 +470,13 @@ const CHANGES: &[(&str, &str, &str, &str)] = &[
     ("joedocs-issue-log", "issues", "superseded", "review"),
     ("joedocs-issue-log", "issues", "parked", "draft"),
     ("joedocs-issue-log", "issues", "parked", "review"),
+    // The plan's status through its build, on a server with `in-progress`
+    // (JD-128 REQ-16): the builder starts a build or an amendment, and
+    // finishes it; the planner approves an amendment, and signs off.
+    ("joedocs-builder", "plans", "approved", "in-progress"),
+    ("joedocs-builder", "plans", "in-progress", "review"),
+    ("joedocs-planner", "plans", "review", "approved"),
+    ("joedocs-planner", "plans", "review", "done"),
     // Approving, closing, superseding, cancelling and parking a plan.
     ("joedocs-planner", "plans", "draft", "approved"),
     ("joedocs-planner", "plans", "review", "approved"),
