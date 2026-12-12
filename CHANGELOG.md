@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.1]
+
 ### Added
 
 - **A status workflow** (JD-128), off by default: `[status_workflow]` with `enabled`, `initial` (the statuses a new document may start in), `transitions` (for each status, the statuses it may change to) and per-type tables under `types`, which replace only the statuses they list. The defaults allow everything the bundled skills do. Overrides work for every key the defaults have (`JOEDOCS__STATUS_WORKFLOW__TRANSITIONS__DRAFT`); a type under `types` that is not a document type, or, while enabled, a status that is not in `documents.statuses`, stops the server. While enabled, a write that changes a main file's status (`update_document`, `change_document_front_matter`, `restore_document_version`) must follow the transitions and give a reason in `summary`, and `new_document` must start in a starting status; otherwise `invalid_argument` with `field: "status"` or `field: "summary"`, and nothing is written. See [the configuration guide](docs/configuration.md#the-status-workflow).
@@ -760,7 +762,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/joelee/joedocs-mcp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/joelee/joedocs-mcp/compare/v0.6.9...v0.7.0
 [0.6.9]: https://github.com/joelee/joedocs-mcp/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/joelee/joedocs-mcp/compare/v0.6.7...v0.6.8
