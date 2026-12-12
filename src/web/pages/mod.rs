@@ -311,6 +311,7 @@ pub(crate) fn page(
             projects::front_matter(store, state, request, session, name)
         }
         Route::ProjectKeyRename(name) => projects::rename_key(store, state, request, session, name),
+        Route::ProjectKeyFix(name) => projects::fix_keys(store, state, request, session, name),
         Route::FrontMatter => front_matter::page(store, request, session),
         Route::FrontMatterWrite => front_matter::write(store, request, session),
         Route::KeysList => keys::list(store, request, session),

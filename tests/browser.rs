@@ -1413,3 +1413,103 @@ async fn firefox_the_built_mark_comes_with_the_live_refresh() -> TestResult<()> 
     )
     .await
 }
+
+// --- JD-128 STEP-12: Fix front matter keys on the project page ------------------
+
+/// A script that is true once the Fix front matter keys dialog is open as
+/// a modal dialog.
+const FIX_DIALOG_MODAL: &str = "const d = document.getElementById('project-fix-keys'); return !!d && d.open && d.matches(':modal');";
+
+/// Opens the Fix front matter keys dialog from the project's Actions menu.
+async fn open_fix_dialog(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find("#project-actions-button").await?).await?;
+    s.click(&s.find("#project-actions a[href$=\"?fix=keys\"]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the Fix front matter keys dialog to open",
+        FIX_DIALOG_MODAL,
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The project page's Fix front matter keys dialog opens modal with the
+/// dry run from the Actions menu; Escape cancels it; Enter fixes the keys
+/// and the page names the revision.
+async fn fix_front_matter_keys_from_the_project_page(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document_with(json!({ "title": "Old keys", "content": "Old.\n",
+                                    "front_matter": { "legacy": "kept" } }))
+        .await?;
+    page.goto("/admin/projects/demo").await?;
+    open_fix_dialog(page).await?;
+    let rows = page
+        .session
+        .run(
+            "return [...document.querySelectorAll('#project-fix-keys tbody tr')].map(r => [...r.cells].map(c => c.textContent.trim()).join('|'));",
+            &[],
+        )
+        .await?;
+    let first = rows[0].as_str().unwrap_or_default().to_owned();
+    ensure(
+        rows.as_array().map_or(0, Vec::len) == 1
+            && first.starts_with(&format!("{id}|legacy|"))
+            && first.ends_with("|Rename to x_legacy"),
+        || format!("the dry run listed {rows}"),
+    )?;
+    page.session.press(ESCAPE).await?;
+    page.session
+        .wait_for(
+            "Escape to close the dialog",
+            "return !document.getElementById('project-fix-keys').open;",
+            WAIT,
+        )
+        .await?;
+    open_fix_dialog(page).await?;
+    page.session.press(ENTER).await?;
+    page.session
+        .wait_across_pages(
+            "the page after the fix",
+            "return location.search.startsWith('?keys_fixed=') && !!document.querySelector('.notice.ok');",
+            WAIT,
+        )
+        .await?;
+    let notice = page
+        .session
+        .run(
+            "return document.querySelector('.notice.ok').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(
+        notice == json!(format!("Fixed front matter keys: {id} revision 2.")),
+        || format!("the notice read {notice}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_fix_front_matter_keys_from_the_project_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Chrome,
+        "fix-keys",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        fix_front_matter_keys_from_the_project_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_fix_front_matter_keys_from_the_project_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Firefox,
+        "fix-keys",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        fix_front_matter_keys_from_the_project_page,
+    )
+    .await
+}

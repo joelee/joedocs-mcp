@@ -66,6 +66,7 @@
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
 //! | `POST /admin/projects/{name}/front-matter` | `admin:projects.front_matter` |
 //! | `POST /admin/projects/{name}/front-matter/rename` | `admin:front_matter.rename` |
+//! | `POST /admin/projects/{name}/front-matter/fix` | `admin:front_matter.fix` |
 //! | `GET /admin/front-matter` | `admin:front_matter.get` |
 //! | `POST /admin/front-matter` | `admin:front_matter.put` |
 //! | `GET /admin/keys` | `admin:keys.list` |
@@ -327,6 +328,9 @@ pub(crate) enum Route {
     /// `POST /admin/projects/{name}/front-matter/rename`: renames a key
     /// in the project's documents (JD-124 REQ-08).
     ProjectKeyRename(String),
+    /// `POST /admin/projects/{name}/front-matter/fix`: renames the keys
+    /// the list refuses to `x_<key>` (JD-128 REQ-08).
+    ProjectKeyFix(String),
     /// `GET /admin/front-matter`: the server key file and the built-in
     /// list (JD-124 D-09).
     FrontMatter,
@@ -501,6 +505,7 @@ impl Route {
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
+            (["front-matter", "fix"], _, true) => Self::ProjectKeyFix(name),
             _ => Self::Unknown,
         }
     }
@@ -563,6 +568,7 @@ impl Route {
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
             Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
             Self::ProjectKeyRename(_) => "admin:front_matter.rename",
+            Self::ProjectKeyFix(_) => "admin:front_matter.fix",
             Self::FrontMatter => "admin:front_matter.get",
             Self::FrontMatterWrite => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",

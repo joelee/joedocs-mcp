@@ -10967,7 +10967,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 24, "every dialog is checked");
+    assert_eq!(dialogs, 25, "every dialog is checked");
     Ok(())
 }
 
@@ -14999,4 +14999,170 @@ async fn the_board_marks_built_plans_in_review_with_their_amendment() -> TestRes
         "{building}"
     );
     Ok(())
+}
+
+// --- JD-128 STEP-12: Fix front matter keys on the project page -----------------
+
+/// A project with keys the list refuses, written with the check off: KF-1
+/// has `legacy` and `colour`, KF-2 `legacy` beside a taken `x_legacy`.
+fn key_fix_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("fixes", "KF", Some("Fixes"))?;
+    for (title, front_matter) in [
+        (
+            "Fix one",
+            serde_json::json!({"legacy": "a", "colour": "red"}),
+        ),
+        (
+            "Fix two",
+            serde_json::json!({"legacy": "b", "x_legacy": "c"}),
+        ),
+    ] {
+        store.create(
+            &Actor::new("laptop-key", "claude-code"),
+            NewDocument {
+                project: "fixes".into(),
+                doc_type: Some("notes".into()),
+                title: title.into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(front_matter)?,
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// JD-128 REQ-08: the project page's Fix front matter keys opens a dialog
+/// with the dry run; confirming fixes and names the revisions; the page
+/// says what is left.
+#[tokio::test]
+async fn the_project_page_fixes_front_matter_keys() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        key_fix_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/projects/fixes", Some(&cookie)).await?;
+    assert!(
+        page.body.contains(
+            "<a role=\"menuitem\" href=\"/admin/projects/fixes?fix=keys\">Fix front matter keys</a>"
+        ),
+        "{}",
+        page.body
+    );
+    // The dialog is sent open only when asked for, with the dry run.
+    let closed = segment(&page.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        !closed.contains(" open") && !closed.contains("KF-1"),
+        "{closed}"
+    );
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    assert_eq!(asked.status, 200);
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    for part in [
+        " open>",
+        "<a href=\"/admin/documents/KF-1\">KF-1</a>",
+        "<code>legacy</code>",
+        "Rename to <code>x_legacy</code>",
+        "Rename to <code>x_colour</code>",
+        "Skip: <code>x_legacy</code> is already set",
+        "3 problems: 2 to fix, 1 skipped, 0 to add by hand.",
+        "<button type=\"submit\" autofocus>Fix 2 keys</button>",
+        "action=\"/admin/projects/fixes/front-matter/fix\"",
+    ] {
+        assert!(dialog.contains(part), "{part}: {dialog}");
+    }
+    let path = "/admin/projects/fixes/front-matter/fix";
+    let forged = server.post_form(path, &cookie, None, &[]).await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let fixed = server.post_form(path, &cookie, Some(&csrf), &[]).await?;
+    assert_eq!(fixed.status, 303, "{}", fixed.body);
+    let location = fixed.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(location, "/admin/projects/fixes?keys_fixed=KF-1.2&left=1");
+    let after = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        after.body.contains(
+            "Fixed front matter keys: KF-1 revision 2. 1 problem is left: see Fix front matter keys in the Actions menu."
+        ),
+        "{}",
+        after.body
+    );
+    let odd = server
+        .get(
+            "/admin/projects/fixes?keys_fixed=%3Cb%3E.2&left=1",
+            Some(&cookie),
+        )
+        .await?;
+    assert!(
+        !odd.body.contains("Fixed front matter keys"),
+        "only IDs and numbers are shown"
+    );
+    // What is left: the skip alone, and no fix button.
+    let left = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&left.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        dialog.contains("1 problem: 0 to fix, 1 skipped") && !dialog.contains("type=\"submit\""),
+        "{dialog}"
+    );
+    let outcomes: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:front_matter.fix")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(outcomes, ["forbidden", "ok"]);
+    server.stop().await
+}
+
+/// A file changed by hand refuses the fix: the dialog comes back open with
+/// what was wrong, and nothing is written.
+#[tokio::test]
+async fn a_refused_key_fix_shows_what_was_wrong_in_the_dialog() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        key_fix_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let file = server
+        .dir
+        .path()
+        .join("vault/fixes/notes/Fix two/Fix two.md");
+    let text = std::fs::read_to_string(&file)?;
+    std::fs::write(&file, text.replace("Body", "Edited by hand"))?;
+    let refused = server
+        .post_form(
+            "/admin/projects/fixes/front-matter/fix",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_ne!(refused.status, 303, "{}", refused.body);
+    let dialog = segment(
+        &refused.body,
+        "<dialog id=\"project-fix-keys\"",
+        "</dialog>",
+    );
+    assert!(
+        dialog.contains(" open>") && dialog.contains("outside JoeDocs"),
+        "{dialog}"
+    );
+    let one = std::fs::read_to_string(
+        server
+            .dir
+            .path()
+            .join("vault/fixes/notes/Fix one/Fix one.md"),
+    )?;
+    assert!(one.contains("legacy: a"), "{one}");
+    server.stop().await
 }
