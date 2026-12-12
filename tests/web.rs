@@ -7604,11 +7604,11 @@ async fn the_board_shows_open_documents_by_status_and_type() -> TestResult<()> {
         home.header("content-security-policy"),
         "the Board keeps the default policy"
     );
-    // Columns: every status but the closed ones, in documents.statuses
+    // Columns: the active statuses (JD-128 REQ-14), in documents.statuses
     // order; rows: types with cards, in documents.types order.
     assert_eq!(
         data_values(&page.body, "column"),
-        ["draft", "review", "approved", "parked"]
+        ["draft", "review", "approved", "in-progress"]
     );
     assert_eq!(
         data_values(&page.body, "row-key"),
@@ -7687,6 +7687,102 @@ async fn the_board_shows_open_documents_by_status_and_type() -> TestResult<()> {
         .await?;
     assert!(!board_cards(&folded.body).contains(&"AL-1".to_owned()));
     assert!(folded.body.contains("data-lit=\"1\""));
+    server.stop().await
+}
+
+/// JD-128 REQ-13 and REQ-14: the Board lights the active statuses by
+/// default (draft, review, approved, in-progress): a document `in-progress`
+/// shows in its column, one `parked` only when asked for.
+#[tokio::test]
+async fn the_board_lights_the_active_statuses_by_default() -> TestResult<()> {
+    let server = start_full(
+        |_| {},
+        |store| {
+            board_fixture(store)?;
+            board_doc(
+                store,
+                ("alpha", "plans", "in-progress"),
+                "Plan in progress",
+                serde_json::json!({}),
+            )?;
+            board_doc(
+                store,
+                ("alpha", "plans", "parked"),
+                "Parked plan",
+                serde_json::json!({}),
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        data_values(&page.body, "column"),
+        ["draft", "review", "approved", "in-progress"]
+    );
+    assert!(
+        page.body
+            .contains("<span class=\"badge badge-status-in-progress\">in-progress</span>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("class=\"board-cell board-cell-in-progress\""),
+        "{}",
+        page.body
+    );
+    let shown = |body: &str, title: &str| body.contains(&format!(">{title}</a>"));
+    assert!(shown(&page.body, "Plan in progress"), "{}", page.body);
+    assert!(!shown(&page.body, "Parked plan"), "parked is not active");
+    // The status pills list in-progress in documents.statuses order, lit.
+    let draft = page
+        .body
+        .find("id=\"bf-status-draft\"")
+        .ok_or("draft pill")?;
+    let approved = page
+        .body
+        .find("id=\"bf-status-approved\"")
+        .ok_or("approved pill")?;
+    let in_progress = page
+        .body
+        .find("id=\"bf-status-in-progress\"")
+        .ok_or("in-progress pill")?;
+    let done = page.body.find("id=\"bf-status-done\"").ok_or("done pill")?;
+    assert!(draft < approved && approved < in_progress && in_progress < done);
+    assert!(
+        page.body
+            .contains("value=\"in-progress\" checked id=\"bf-status-in-progress\""),
+        "{}",
+        page.body
+    );
+    let parked = server
+        .get("/admin/board?status=parked", Some(&cookie))
+        .await?;
+    assert!(shown(&parked.body, "Parked plan"), "{}", parked.body);
+    server.stop().await
+}
+
+/// JD-128 REQ-13: `in-progress` takes `review`'s colours wherever a status
+/// has its own: badges, the filter pills, the Board's cells and the link
+/// map's marks.
+#[tokio::test]
+async fn in_progress_takes_the_review_colours() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let (_, path) = asset_link(&page.body, "app.css").ok_or("app.css not linked")?;
+    let css = server.get(&path, None).await?.body;
+    for rule in [
+        ".badge-status-review, .badge-status-in-progress {",
+        ".pill.st-review:has(input:checked), .pill.st-in-progress:has(input:checked) {",
+        ".board-cell-review, .board-cell-in-progress {",
+        ".lm-status-review, .lm-status-in-progress {",
+    ] {
+        assert!(css.contains(rule), "{rule}");
+    }
     server.stop().await
 }
 
@@ -7947,8 +8043,8 @@ async fn the_board_filter_panel_has_a_header_line_pills_and_a_picker() -> TestRe
     let all = find(body, "data-pills-all").ok_or("no All pill")?;
     assert_eq!(all.get("aria-pressed"), Some("true"));
     assert!(body.contains("class=\"pill st-review\""));
-    assert!(body.contains("data-filter-default=\"draft,review,approved,parked\""));
-    assert!(body.contains(">Open only<"));
+    assert!(body.contains("data-filter-default=\"draft,review,approved,in-progress\""));
+    assert!(body.contains(">Active only<"));
     // The attention switch.
     assert!(body.contains("role=\"switch\" name=\"attention\" value=\"1\""));
     // Filters in force: the count, Clear all, the All pill released, and
@@ -8000,11 +8096,12 @@ async fn status_shortcuts_and_clear_all_show_only_when_they_do_something() -> Te
     let body = &bare.body;
     assert!(
         hidden(body, "data-pills-default")?,
-        "Open only at the default"
+        "Active only at the default"
     );
     assert!(!hidden(body, "data-pills-every")?);
     assert!(!hidden(body, "data-pills-tools")?);
-    let every = get("status=draft,review,approved,parked,done,rejected,superseded").await?;
+    let every =
+        get("status=draft,review,approved,in-progress,done,parked,superseded,rejected").await?;
     assert!(!hidden(&every.body, "data-pills-default")?);
     assert!(
         hidden(&every.body, "data-pills-every")?,
@@ -8026,12 +8123,13 @@ async fn status_shortcuts_and_clear_all_show_only_when_they_do_something() -> Te
 }
 
 #[tokio::test]
-async fn status_shortcuts_hide_when_nothing_is_closed() -> TestResult<()> {
-    // An empty list falls back to the default, so a list naming no known
-    // status is what closes nothing: every status is then the default, and
-    // Open only and All would both do nothing.
+async fn status_shortcuts_hide_when_every_status_is_active() -> TestResult<()> {
+    // Every status active: every status is then the default, and Active
+    // only and All would both do nothing (JD-128 REQ-14; was
+    // `status_shortcuts_hide_when_nothing_is_closed`, when the default was
+    // every status not closed).
     let server = start_full(
-        |config| config.documents.closed_statuses = vec!["no-such-status".to_owned()],
+        |config| config.documents.active_statuses = config.documents.statuses.clone(),
         board_fixture,
     )
     .await?;

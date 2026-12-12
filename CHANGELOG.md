@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **A new status, `in-progress`** (JD-128), between `approved` and `done`, for approved work being done, in `review`'s colours on badges, the filter pills, the Board and the link map.
+- **`documents.active_statuses`** (`JOEDOCS__DOCUMENTS__ACTIVE_STATUSES`, default `["draft", "review", "approved", "in-progress"]`): the statuses the Board lights by default. Its status filter's shortcut now reads **Active only** (was Open only), and the picker's label **Active statuses**. An empty list or an unknown name stops the server, naming the key.
+
+### Changed
+
+- **The default status order** is now `draft`, `review`, `approved`, `in-progress`, `done`, `parked`, `superseded`, `rejected`, which the Board's columns and status filter follow. A server whose `config.toml` lists its own statuses keeps them; add `in-progress` there to use it ([upgrade note](docs/upgrading.md#070-to-071)).
+- **The Board no longer lights `parked` by default:** it lights `documents.active_statuses`. `documents.closed_statuses` and what reads it (the attention light, the counts, `list_projects`) are unchanged.
+
 ### Fixed
 
 - The research writer's `round` on a `responses/*` file is no longer refused (JD-127): it is on the key list for those files, and the skills test also checks the front matter objects the skills give inline in their prose.

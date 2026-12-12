@@ -105,6 +105,7 @@ impl ServerOptions {
                 diagram_timeout: crate::web::plantuml::DRAW_TIMEOUT,
                 board: crate::web::BoardOptions {
                     closed_statuses: config.documents.closed_statuses(),
+                    active_statuses: config.documents.active_statuses(),
                     refresh_ms: config.admin.board_refresh_ms,
                     preview_ms: config.admin.board_preview_ms,
                     keep_alive: std::time::Duration::from_secs(15),

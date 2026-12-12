@@ -104,12 +104,12 @@ struct Panel {
     projects: Group,
     types: Group,
     statuses: Group,
-    /// The statuses lit by default (the open ones), comma-separated.
+    /// The statuses lit by default (the active ones), comma-separated.
     status_default: String,
     /// How many filters differ from their defaults: the header line's
     /// chips (Clear all shows from two, JD-71 amendment 03).
     active: usize,
-    /// The lit statuses are the default, so Open only would do nothing.
+    /// The lit statuses are the default, so Active only would do nothing.
     statuses_at_default: bool,
     /// Every status is lit, so All would do nothing.
     statuses_all_lit: bool,
@@ -256,7 +256,7 @@ pub(crate) fn page(
     let projects = chosen("project", &project_names, &|_| true);
     let types = chosen("type", &settings.types, &|_| true);
     let statuses = chosen("status", &settings.statuses, &|s| {
-        !board.closed_statuses.iter().any(|c| c == s)
+        board.active_statuses.iter().any(|a| a == s)
     });
     let view = View::of(request);
     let mut grid = grid(
@@ -280,7 +280,7 @@ pub(crate) fn page(
     let status_default: Vec<String> = settings
         .statuses
         .iter()
-        .filter(|s| !board.closed_statuses.iter().any(|c| c == *s))
+        .filter(|s| board.active_statuses.contains(s))
         .cloned()
         .collect();
     let panel = Panel {

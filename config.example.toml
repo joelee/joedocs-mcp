@@ -32,9 +32,10 @@ state_dir = ""
 [documents]
 # Document types; each is a folder under every project. "all" is reserved.
 types = ["home", "plans", "ideas", "issues", "reviews", "research", "specs", "notes"]
-# Allowed values of the status front matter key. "parked" is work set aside
-# to do something more important first, to come back to later.
-statuses = ["draft", "review", "approved", "rejected", "superseded", "done", "parked"]
+# Allowed values of the status front matter key, in the Board's column order.
+# "in-progress" is approved work being done; "parked" is work set aside to do
+# something more important first, to come back to later.
+statuses = ["draft", "review", "approved", "in-progress", "done", "parked", "superseded", "rejected"]
 # Type and status used when a new document names none.
 default_type = "home"
 default_status = "draft"
@@ -45,6 +46,11 @@ max_files = 500
 # a warning that `joedocs check` and `joedocs status` report; the server
 # still starts.
 closed_statuses = ["done", "rejected", "superseded"]
+# Active work: the statuses the web interface's Board lights by default (its
+# Active only button). Must not be empty, and every name must be in statuses;
+# the default's names a server does not list are dropped, and if none is
+# left the Board lights every status not closed.
+active_statuses = ["draft", "review", "approved", "in-progress"]
 # What to do with a front matter key the key list does not allow (see
 # `list_front_matter_keys`): "reject" the write, "warn" (accept it and
 # return the problems as warnings), or "off" (check nothing). Keys starting

@@ -666,11 +666,15 @@ async fn firefox_enter_searches_the_new_text_while_a_reply_is_held() -> TestResu
     .await
 }
 
-// --- JD-120: the last status chip returns the open statuses ------------------
+// --- JD-120: the last status chip returns the active statuses ----------------
 
 /// Thirteen statuses, as `a_long_status_list_is_a_picker` in `tests/web.rs`:
 /// more than twelve, so the Board's status filter is a picker with chips.
-const THIRTEEN_STATUSES: &str = r#"["draft", "review", "approved", "rejected", "superseded", "done", "parked", "extra-1", "extra-2", "extra-3", "extra-4", "extra-5", "extra-6"]"#;
+const THIRTEEN_STATUSES: &str = r#"["draft", "review", "approved", "in-progress", "done", "parked", "superseded", "rejected", "extra-1", "extra-2", "extra-3", "extra-4", "extra-5"]"#;
+
+/// Ten of them active (every one but the closed ones), so more are lit by
+/// default than the picker shows as chips.
+const TEN_ACTIVE_STATUSES: &str = r#"["draft", "review", "approved", "in-progress", "parked", "extra-1", "extra-2", "extra-3", "extra-4", "extra-5"]"#;
 
 /// The Board's status filter as the page shows it.
 const STATUS_FILTER: &str = r#"
@@ -705,9 +709,10 @@ fn lit_statuses_are(n: usize) -> String {
 }
 
 /// Removing every status chip in the Board's picker, one by one, returns
-/// the open statuses and says so (JD-120: the chip's remove button skipped
-/// the back-to-default rule, leaving no status chosen).
-async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResult<()> {
+/// the active statuses and says so (JD-120: the chip's remove button skipped
+/// the back-to-default rule, leaving no status chosen). JD-128 REQ-14: the
+/// default is the active statuses, no longer the open ones.
+async fn the_last_status_chip_returns_the_active_statuses(page: &Page) -> TestResult<()> {
     page.server
         .new_document_with(json!({ "title": "Open work", "content": "Open.\n" }))
         .await?;
@@ -722,7 +727,7 @@ async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResu
     let lit = start["lit"].as_array().map_or(0, Vec::len);
     ensure(
         lit > 6 && start["picker_chips"] == json!(6) && start["bar_chips"] == json!([]),
-        || format!("the Board did not start at the open statuses in a picker: {start}"),
+        || format!("the Board did not start at the active statuses in a picker: {start}"),
     )?;
     s.run(KEEP_SAID, &[]).await?;
     for removed in 1..=lit {
@@ -741,8 +746,8 @@ async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResu
     }
     let announced = s
         .wait_for(
-            "the announcement that the statuses are back to open",
-            "return window.joedocsSaid.some((text) => text.includes('Statuses: back to open'));",
+            "the announcement that the statuses are back to active",
+            "return window.joedocsSaid.some((text) => text.includes('Statuses: back to active'));",
             WAIT,
         )
         .await;
@@ -753,30 +758,40 @@ async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResu
             && end["bar_chips"] == json!([])
             && end["count"] == json!("")
             && end["address"] == json!(""),
-        || format!("after the last chip the status filter is {end}, not the open statuses {start}"),
+        || {
+            format!(
+                "after the last chip the status filter is {end}, not the active statuses {start}"
+            )
+        },
     )
 }
 
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
-async fn chrome_the_last_status_chip_returns_the_open_statuses() -> TestResult<()> {
+async fn chrome_the_last_status_chip_returns_the_active_statuses() -> TestResult<()> {
     in_browser_with(
         Browser::Chrome,
         "last-status-chip",
-        &[("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES)],
-        the_last_status_chip_returns_the_open_statuses,
+        &[
+            ("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES),
+            ("JOEDOCS__DOCUMENTS__ACTIVE_STATUSES", TEN_ACTIVE_STATUSES),
+        ],
+        the_last_status_chip_returns_the_active_statuses,
     )
     .await
 }
 
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
-async fn firefox_the_last_status_chip_returns_the_open_statuses() -> TestResult<()> {
+async fn firefox_the_last_status_chip_returns_the_active_statuses() -> TestResult<()> {
     in_browser_with(
         Browser::Firefox,
         "last-status-chip",
-        &[("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES)],
-        the_last_status_chip_returns_the_open_statuses,
+        &[
+            ("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES),
+            ("JOEDOCS__DOCUMENTS__ACTIVE_STATUSES", TEN_ACTIVE_STATUSES),
+        ],
+        the_last_status_chip_returns_the_active_statuses,
     )
     .await
 }

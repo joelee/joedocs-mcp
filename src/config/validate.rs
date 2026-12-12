@@ -147,7 +147,7 @@ impl Config {
             "documents.statuses",
             &docs.statuses,
         )?;
-        Ok(())
+        active_statuses(docs)
     }
 
     /// The rules for `[admin]` and `[client]`.
@@ -218,6 +218,31 @@ impl Config {
             ));
         }
         Ok(())
+    }
+}
+
+/// `documents.active_statuses` (JD-128 D-17): not empty, and every name in
+/// `documents.statuses`, except the default's, which a server with its own
+/// statuses may not list ([`super::DocumentsConfig::active_statuses`] drops
+/// them).
+fn active_statuses(docs: &super::DocumentsConfig) -> Result<(), Violation> {
+    let key = "documents.active_statuses";
+    if docs.active_statuses.is_empty() {
+        return Err(Violation::new(key, "must not be empty"));
+    }
+    if docs.active_statuses == super::DEFAULT_ACTIVE_STATUSES {
+        return Ok(());
+    }
+    match docs
+        .active_statuses
+        .iter()
+        .find(|name| !docs.statuses.contains(name))
+    {
+        Some(name) => Err(Violation::new(
+            key,
+            format!("\"{name}\" is not one of documents.statuses"),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -515,7 +540,7 @@ mod tests {
         // In the order of documents.statuses.
         assert_eq!(
             config.documents.closed_statuses(),
-            ["rejected", "superseded", "done"]
+            ["done", "superseded", "rejected"]
         );
         assert_eq!(config.warnings(), []);
     }
@@ -527,7 +552,7 @@ mod tests {
         assert!(config.validate().is_ok(), "a warning, not an error");
         assert_eq!(
             config.documents.closed_statuses(),
-            ["rejected", "superseded", "done"]
+            ["done", "superseded", "rejected"]
         );
         let warnings = config.warnings();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -560,6 +585,30 @@ mod tests {
             [],
             "the default was not chosen by the operator"
         );
+    }
+
+    #[test]
+    fn active_statuses_must_be_listed_statuses_and_not_empty() {
+        let empty = violation(|c| c.documents.active_statuses = Vec::new());
+        assert_eq!(empty.key, "documents.active_statuses");
+        assert!(empty.message.contains("must not be empty"), "{empty}");
+        let unknown = violation(|c| {
+            c.documents.active_statuses = vec!["draft".into(), "nope".into()];
+        });
+        assert_eq!(unknown.key, "documents.active_statuses");
+        assert!(
+            unknown
+                .message
+                .contains("\"nope\" is not one of documents.statuses"),
+            "{unknown}"
+        );
+        // The default's names a server does not list are not an error.
+        let mut config = Config::default();
+        config.documents.statuses = vec!["draft".into(), "done".into()];
+        assert_eq!(config.validate(), Ok(()));
+        config.documents.statuses = vec!["open".into(), "done".into()];
+        config.documents.default_status = "open".into();
+        assert_eq!(config.validate(), Ok(()));
     }
 
     #[test]

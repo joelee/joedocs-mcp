@@ -286,7 +286,7 @@ The Board shows every live document of the chosen projects as a card, in a colum
 
 - **Projects:** the chosen projects as chips, and a button that opens a list with a search box (matching a project's title, name or key), **Select all**, **Clear**, and **Only** beside each project. Enter in the search box ticks the first project shown; Escape closes the list. On a narrow screen the list opens from the bottom of the window.
 - **Types:** a pill per type, and **All**, styled apart, which clears the choice.
-- **Statuses:** a pill per status, lit when shown, in the status colours; **Open only** returns to the statuses that are not in `documents.closed_statuses` (the default), and **All** lights every status; each shows only while it would change something. Unlighting the last status returns to the default.
+- **Statuses:** a pill per status, lit when shown, in the status colours; **Active only** returns to the statuses in `documents.active_statuses` (the default, 0.7.1; before 0.7.1 the default was every status not in `documents.closed_statuses`, and the button read Open only), and **All** lights every status; each shows only while it would change something. Unlighting the last status returns to the default.
 - **Notices:** above the cards, a notice for each project in view whose `AGENTS.md` changed since it was last reviewed (0.6.2), as on the Overview; it comes and goes with the live refresh, and is marked reviewed on the project's page.
 - **Show:** the **Only needing attention** switch, with the number of documents in the current view that need attention, and, for a signed-in user, **Only starred** (`starred=1`, 0.6.1), which shows only the cards they starred; with both on, a card must be both. A ★ beside a card's ID marks a document the signed-in user starred.
 
@@ -521,7 +521,7 @@ These are ordinary keys on the built-in list, but JoeDocs gives them a meaning, 
 | `previous_plan`, `previous_review` | Link map | Succession: a bold arrow from the document named (the older) to this one. |
 | Any key whose value is exactly a live document's ID | Link map, Properties panel | A link to that document: a plain arrow on the link map, a link in the panel. A list counts item by item. |
 
-The Board's open and closed statuses come from configuration (`documents.closed_statuses`), not front matter.
+The Board's closed statuses (`documents.closed_statuses`) and the statuses it lights by default (`documents.active_statuses`, 0.7.1) come from configuration, not front matter.
 
 #### Server-filled variables
 

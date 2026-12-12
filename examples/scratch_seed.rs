@@ -34,14 +34,15 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 const TYPES: [&str; 8] = [
     "home", "plans", "ideas", "issues", "reviews", "research", "specs", "notes",
 ];
-const STATUSES: [&str; 7] = [
+const STATUSES: [&str; 8] = [
     "draft",
     "review",
     "approved",
-    "rejected",
-    "superseded",
+    "in-progress",
     "done",
     "parked",
+    "superseded",
+    "rejected",
 ];
 /// Documents made in bulk in `demo`: more than one page of 200.
 const BULK: usize = 210;

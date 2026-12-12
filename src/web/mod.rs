@@ -155,6 +155,9 @@ pub struct WebOptions {
 pub struct BoardOptions {
     /// The closed statuses in effect (`DocumentsConfig::closed_statuses`).
     pub closed_statuses: Vec<String>,
+    /// The active statuses in effect (`DocumentsConfig::active_statuses`):
+    /// the Board's default status filter (JD-128 REQ-14).
+    pub active_statuses: Vec<String>,
     /// `admin.board_refresh_ms`.
     pub refresh_ms: u32,
     /// `admin.board_preview_ms`.

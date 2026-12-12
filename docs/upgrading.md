@@ -106,6 +106,11 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.0 to 0.7.1
+
+- **A new default status, `in-progress`,** between `approved` and `done`, for approved work being done, in `review`'s colours; the default order is now `draft`, `review`, `approved`, `in-progress`, `done`, `parked`, `superseded`, `rejected`, which the Board's columns and status filter follow. It is added only where the built-in list is used: a `config.toml` that sets `[documents] statuses` keeps exactly its own list, so add `"in-progress"` there to use it (the planner and builder skills keep 0.7.0's behaviour without it).
+- **The Board lights the active statuses by default** (`documents.active_statuses`, default `draft`, `review`, `approved`, `in-progress`): **Active only** replaces Open only, and `parked` is no longer lit by default. A server with its own statuses keeps the default's names it lists, and when it lists none of them the Board lights every status not closed, as in 0.7.0. `documents.closed_statuses` is unchanged. 0.7.0 does not know `documents.active_statuses` and refuses to start with it, so remove it before going back.
+
 ### 0.6.9 to 0.7.0
 
 0.7.0 has breaking changes for agents and for what is stored. Read this note through before you upgrade.

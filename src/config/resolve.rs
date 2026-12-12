@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 31);
+        assert_eq!(resolved.sources.len(), 32);
     }
 
     #[test]
@@ -689,6 +689,36 @@ mod tests {
         assert_eq!(
             resolved.config.documents.closed_statuses,
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn active_statuses_have_a_default_and_an_override() {
+        let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
+        assert_eq!(
+            resolved.config.documents.active_statuses,
+            ["draft", "review", "approved", "in-progress"]
+        );
+        let env = MapEnv::new().with(
+            "MY_APP__DOCUMENTS__ACTIVE_STATUSES",
+            "[\"draft\", \"parked\"]",
+        );
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert_eq!(
+            resolved.config.documents.active_statuses,
+            ["draft", "parked"]
+        );
+        let env = MapEnv::new().with("MY_APP__DOCUMENTS__ACTIVE_STATUSES", "[\"nope\"]");
+        let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("documents.active_statuses"),
+            "{err}"
+        );
+        let env = MapEnv::new().with("MY_APP__DOCUMENTS__ACTIVE_STATUSES", "[]");
+        let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("documents.active_statuses"),
+            "{err}"
         );
     }
 
