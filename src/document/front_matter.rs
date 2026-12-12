@@ -15,7 +15,7 @@ use serde_json::Value;
 pub type Fields = IndexMap<String, Value>;
 
 /// Keys only the server writes, in the order they are serialised.
-pub const SERVER_OWNED: [&str; 12] = [
+pub const SERVER_OWNED: [&str; 14] = [
     "id",
     "title",
     "project",
@@ -28,6 +28,8 @@ pub const SERVER_OWNED: [&str; 12] = [
     "updated_by",
     "updated_by_key",
     "client",
+    "status_changed",
+    "status_changed_by",
 ];
 
 /// The server-owned keys that hold the ID of the API key that created the
@@ -78,6 +80,12 @@ pub struct Header {
     pub updated_by: String,
     /// MCP client name that wrote the latest revision.
     pub client: String,
+    /// When the status last changed, or the document was created
+    /// (JD-128 D-04); none for a document from before 0.7.1 whose status
+    /// has not changed since, which is then written without the key.
+    pub status_changed: Option<String>,
+    /// Who changed it: the API key's name or the signed-in user's.
+    pub status_changed_by: Option<String>,
 }
 
 impl Header {
@@ -97,6 +105,12 @@ impl Header {
         put("updated", self.updated.clone().into());
         put("updated_by", self.updated_by.clone().into());
         put("client", self.client.clone().into());
+        if let Some(at) = &self.status_changed {
+            put("status_changed", at.clone().into());
+        }
+        if let Some(by) = &self.status_changed_by {
+            put("status_changed_by", by.clone().into());
+        }
         map
     }
 }
@@ -495,6 +509,8 @@ mod tests {
             updated: "2026-11-05T14:40:10Z".into(),
             updated_by: "desktop".into(),
             client: "claude-code".into(),
+            status_changed: None,
+            status_changed_by: None,
         }
     }
 

@@ -42,6 +42,9 @@ mod links_and_graph;
 #[path = "workflow_tests.rs"]
 mod workflow;
 
+#[path = "provenance_tests.rs"]
+mod provenance;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,
@@ -316,6 +319,7 @@ fn create_writes_the_file_commits_and_indexes_it() {
         "---\nid: JD-1\ntitle: \"Initial plan: v1\"\nproject: joedocs\ntype: plans\n\
          status: draft\nrevision: 1\ncreated: \"2026-10-26T07:33:20Z\"\ncreated_by: laptop\n\
          updated: \"2026-10-26T07:33:20Z\"\nupdated_by: laptop\nclient: claude-code\n\
+         status_changed: \"2026-10-26T07:33:20Z\"\nstatus_changed_by: laptop\n\
          tags:\n- mvp\nx_owner: joel\n---\nBody\n"
     );
     assert_eq!(

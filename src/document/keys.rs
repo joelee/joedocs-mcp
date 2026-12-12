@@ -1051,6 +1051,14 @@ mod tests {
     }
 
     #[test]
+    fn the_provenance_keys_cannot_be_listed() {
+        for name in ["status_changed", "status_changed_by"] {
+            let text = format!("version = 1\n[keys.{name}]\ndescription = \"d\"");
+            assert!(error(&text).contains("reserves"), "{name}");
+        }
+    }
+
+    #[test]
     fn a_sub_file_may_list_status_and_title() {
         let f = file(
             "version = 1\n[types.plans.files.\"amendments/*\".keys.status]\ndescription = \"s\"\n\

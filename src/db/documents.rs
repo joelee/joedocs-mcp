@@ -49,6 +49,12 @@ pub struct DocumentRow {
     /// The revision at which the main file last changed (equal to
     /// `revision` for single-file documents).
     pub main_revision: u64,
+    /// When the main file's status last changed, or the document was
+    /// created (JD-128 D-04); none for a document from before 0.7.1 whose
+    /// status has not changed since.
+    pub status_changed_at: Option<String>,
+    /// Who made that change: the API key's name or the signed-in user's.
+    pub status_changed_by: Option<String>,
 }
 
 /// The columns [`from_row`] reads, from `documents d` joined to `projects p`.
@@ -56,12 +62,17 @@ macro_rules! columns {
     () => {
         "d.id, d.project_id, p.name, d.seq, d.type, d.title, d.path, d.status, d.revision,
         d.created_at, d.created_by, d.updated_at, d.updated_by, d.client, d.content_sha256,
-        d.archived_at, d.archived_by, d.archive_reason, d.multifile, d.main_revision"
+        d.archived_at, d.archived_by, d.archive_reason, d.multifile, d.main_revision,
+        d.status_changed_at, d.status_changed_by"
     };
 }
 
 /// The columns [`from_row`] reads, for other queries.
 pub(super) const SELECT_COLUMNS: &str = columns!();
+
+/// How many columns [`from_row`] reads: a query that selects more after
+/// [`SELECT_COLUMNS`] finds them from this index on.
+pub(super) const ROW_COLUMNS: usize = 22;
 
 const SELECT: &str = concat!(
     "SELECT ",
@@ -91,6 +102,8 @@ pub(super) fn from_row(row: &Row<'_>) -> rusqlite::Result<DocumentRow> {
         archive_reason: row.get(17)?,
         multifile: row.get(18)?,
         main_revision: row.get(19)?,
+        status_changed_at: row.get(20)?,
+        status_changed_by: row.get(21)?,
     })
 }
 
@@ -104,9 +117,10 @@ pub fn insert_document(conn: &Connection, doc: &DocumentRow) -> rusqlite::Result
     conn.execute(
         "INSERT INTO documents (id, project_id, seq, type, title, path, status, revision,
             created_at, created_by, updated_at, updated_by, client, content_sha256,
-            archived_at, archived_by, archive_reason, multifile, main_revision)
+            archived_at, archived_by, archive_reason, multifile, main_revision,
+            status_changed_at, status_changed_by)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-            ?18, ?19)",
+            ?18, ?19, ?20, ?21)",
         params![
             doc.id,
             doc.project_id,
@@ -127,6 +141,8 @@ pub fn insert_document(conn: &Connection, doc: &DocumentRow) -> rusqlite::Result
             doc.archive_reason,
             doc.multifile,
             doc.main_revision,
+            doc.status_changed_at,
+            doc.status_changed_by,
         ],
     )?;
     Ok(())
@@ -142,7 +158,7 @@ pub fn save_document(conn: &Connection, doc: &DocumentRow) -> rusqlite::Result<(
         "UPDATE documents SET type = ?2, title = ?3, path = ?4, status = ?5, revision = ?6,
             updated_at = ?7, updated_by = ?8, client = ?9, content_sha256 = ?10,
             archived_at = ?11, archived_by = ?12, archive_reason = ?13, multifile = ?14,
-            main_revision = ?15
+            main_revision = ?15, status_changed_at = ?16, status_changed_by = ?17
          WHERE id = ?1",
         params![
             doc.id,
@@ -160,6 +176,8 @@ pub fn save_document(conn: &Connection, doc: &DocumentRow) -> rusqlite::Result<(
             doc.archive_reason,
             doc.multifile,
             doc.main_revision,
+            doc.status_changed_at,
+            doc.status_changed_by,
         ],
     )?;
     Ok(())
@@ -618,6 +636,8 @@ mod tests {
             archive_reason: None,
             multifile: false,
             main_revision: 1,
+            status_changed_at: None,
+            status_changed_by: None,
         }
     }
 

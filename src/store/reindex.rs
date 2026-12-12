@@ -1144,6 +1144,13 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
             .map(str::to_owned)
             .ok_or_else(|| bad(&commit, format!("{path} has no {key} in its front matter")))
     };
+    let optional = |key: &str| {
+        parsed
+            .fields
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
     if field("id")? != id {
         return Err(bad(&commit, format!("{path} does not have id {id}")));
     }
@@ -1179,6 +1186,8 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         } else {
             last.revision
         },
+        status_changed_at: optional("status_changed"),
+        status_changed_by: optional("status_changed_by"),
     };
     let body = parsed.body.to_owned();
     let mut files = Vec::with_capacity(live.len() + gone.len());

@@ -331,7 +331,7 @@ fn state(root: &Path, store: &Store, ids: &[&str]) -> TestResult<Vec<String>> {
 fn an_oversize_rewrite_is_refused_and_changes_nothing() {
     let dir = TempDir::new().unwrap();
     let mut config = Config::default();
-    config.server.max_document_bytes = 420;
+    config.server.max_document_bytes = 480;
     let mut store = open_with(dir.path(), &config).unwrap();
     let plan = create(&mut store, "joedocs", "P", "Body.\n").unwrap();
     let small = create(&mut store, "joedocs", "Small", "[[P]]\n").unwrap();

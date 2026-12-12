@@ -452,7 +452,7 @@ impl Store {
             revision: 1,
             created_at: now.clone(),
             created_by: actor.name().to_owned(),
-            updated_at: now,
+            updated_at: now.clone(),
             updated_by: actor.name().to_owned(),
             client: actor.client().to_owned(),
             content_sha256: Vec::new(),
@@ -461,6 +461,8 @@ impl Store {
             archive_reason: None,
             multifile: request.multifile,
             main_revision: 1,
+            status_changed_at: Some(now),
+            status_changed_by: Some(actor.name().to_owned()),
         };
         let (row, fields, journal) = write_revision(
             &tx,
@@ -1012,12 +1014,7 @@ impl Store {
         if row.title != old_title || row.doc_type != old_type {
             row.path = moved_path(&tx, &paths.home, &row, &old_path)?;
         }
-        row.status = draft.status;
-        row.revision += 1;
-        row.main_revision = row.revision;
-        now.clone_into(&mut row.updated_at);
-        actor.name().clone_into(&mut row.updated_by);
-        actor.client().clone_into(&mut row.client);
+        next_main_revision(&mut row, draft.status, &now, actor);
         let (row, fields, journal, moved) = super::folders::write_main(
             &tx,
             &paths.home,
@@ -1362,7 +1359,26 @@ fn header(row: &DocumentRow) -> Header {
         updated: row.updated_at.clone(),
         updated_by: row.updated_by.clone(),
         client: row.client.clone(),
+        status_changed: row.status_changed_at.clone(),
+        status_changed_by: row.status_changed_by.clone(),
     }
+}
+
+/// Moves `row` to a new revision of its main file with `status`, written
+/// by `actor` at `now`. A status change stamps approval provenance, the
+/// write's time and who made it, whether the status workflow is on or off
+/// (JD-128 D-04); a write that keeps the status keeps the stamp.
+pub(super) fn next_main_revision(row: &mut DocumentRow, status: String, now: &str, actor: &Actor) {
+    if row.status != status {
+        row.status = status;
+        row.status_changed_at = Some(now.to_owned());
+        row.status_changed_by = Some(actor.name().to_owned());
+    }
+    row.revision += 1;
+    row.main_revision = row.revision;
+    now.clone_into(&mut row.updated_at);
+    actor.name().clone_into(&mut row.updated_by);
+    actor.client().clone_into(&mut row.client);
 }
 
 /// Sets `set` (its variables filled for the write `vars`) and removes

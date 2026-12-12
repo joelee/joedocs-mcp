@@ -451,6 +451,8 @@ updated: 2026-11-05T14:40:10Z
 updated_by: desktop
 updated_by_key: 2bb02bb02bb0
 client: claude-code
+status_changed: 2026-11-05T14:40:10Z
+status_changed_by: desktop
 aliases: [Search syntax]
 tags: [search, fts]
 priority: 2
@@ -459,7 +461,7 @@ priority: 2
 
 | Class | Keys | Rules |
 | --- | --- | --- |
-| Server-owned | `id`, `title`, `project`, `type`, `revision`, `created`, `created_by`, `created_by_key`, `updated`, `updated_by`, `updated_by_key`, `client` | Written by JoeDocs. `title` changes only through `rename_document` and `type` only through `move_document`. `created_by` and `updated_by` are API key names (the web interface, admin API and CLI write a user's or admin token's name); `client` is the MCP client's name. From 0.6.7, `created_by_key` and `updated_by_key` hold the ID of the API key that created the document and that wrote its latest revision (the public part of its `jd_<id>_<secret>` token, as `joedocs key list` shows it), so a renamed key can still be told apart. A revision written with no API key (the web interface, the admin API, the CLI) removes `updated_by_key`; a document not created by an API key, or created before 0.6.7, has no `created_by_key`. In a multi-file document they are the main file's, like `updated_by`: changing another file leaves them as they were. Existing documents are not rewritten. |
+| Server-owned | `id`, `title`, `project`, `type`, `revision`, `created`, `created_by`, `created_by_key`, `updated`, `updated_by`, `updated_by_key`, `client`, `status_changed`, `status_changed_by` | Written by JoeDocs. `title` changes only through `rename_document` and `type` only through `move_document`. `created_by` and `updated_by` are API key names (the web interface, admin API and CLI write a user's or admin token's name); `client` is the MCP client's name. From 0.6.7, `created_by_key` and `updated_by_key` hold the ID of the API key that created the document and that wrote its latest revision (the public part of its `jd_<id>_<secret>` token, as `joedocs key list` shows it), so a renamed key can still be told apart. A revision written with no API key (the web interface, the admin API, the CLI) removes `updated_by_key`; a document not created by an API key, or created before 0.6.7, has no `created_by_key`. In a multi-file document they are the main file's, like `updated_by`: changing another file leaves them as they were. Existing documents are not rewritten. From 0.7.1, `status_changed` (UTC time) and `status_changed_by` record when the main file's `status` last changed and who changed it (an API key's name, or the signed-in user's): they are written at creation and by every write that changes the status (a front matter change, an update, a restore), whether the [status workflow](configuration.md#the-status-workflow) is on or off, and a write that keeps the status keeps them. A document from before 0.7.1 has neither until its next status change. The database holds them too (`documents.status_changed_at` and `status_changed_by`, migration 14), and `reindex` rebuilds them from the files. |
 | Validated | `status`, `tags`, `aliases` | Can be set, never removed. `status` must be one of `documents.statuses`. Tags are letters, digits, `_`, `-` or `/`. |
 | Custom | anything else | Names of up to 64 letters, digits, `_` or `-`. Values are strings, numbers, booleans or lists of those; `null` and nested objects are rejected (use `remove` to delete a key). From 0.7.0 a key must be on the [key list](#front-matter-keys) for its place, or start with `x_`. |
 
@@ -556,6 +558,7 @@ From 0.6.4, a front matter string value a client writes (and each string in a li
 | 11 | `0011_key_names` (0.6.4) | the names each API key has given up by a rename, so no name is used again, and `target_key_id` on the audit log: the key an admin action (grant, ungrant, rotate, revoke, rename) was done to |
 | 12 | `0012_titles` (0.6.8) | the title index for the top bar's suggestions: `doc_titles`, the titles and aliases (a sub-file's path and aliases) of every search entry, unstemmed, with the same rowids as `doc_fts`, and `doc_title_terms`, its words; filled from the search index, so no reindex runs |
 | 13 | `0013_project_owner` (0.7.0) | `owner_id` on projects: the user who owns the project, a [project field](#project-fields) |
+| 14 | `0014_status_changed` (0.7.1) | `status_changed_at` and `status_changed_by` on documents: when the main file's status last changed and who changed it, as its `status_changed` and `status_changed_by` keys say; empty for a document from before 0.7.1 until its next status change |
 
 The index (documents, files, revisions and search) is rebuilt from the history whenever it was built by a build with another index layout: 0.4.0 changes the layout, so its first `serve` runs `reindex` once.
 

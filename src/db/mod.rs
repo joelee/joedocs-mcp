@@ -89,6 +89,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0011_key_names.sql"),
     include_str!("migrations/0012_titles.sql"),
     include_str!("migrations/0013_project_owner.sql"),
+    include_str!("migrations/0014_status_changed.sql"),
 ];
 
 /// The schema version this build expects.
@@ -622,7 +623,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 13);
+        assert_eq!(SCHEMA_VERSION, 14);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -715,12 +716,44 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         let project = find_project(&conn, "p").unwrap().unwrap();
         assert_eq!(project.owner_id, None);
         // The owner must be a user.
         assert!(set_project_owner(&conn, project.id, Some("no-such-user")).is_err());
         assert_eq!(find_project(&conn, "p").unwrap().unwrap().owner_id, None);
+    }
+
+    #[test]
+    fn a_version_13_database_gains_provenance_columns_left_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..13] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 13).unwrap();
+        tx.execute_batch(
+            "INSERT INTO projects (id, name, key, title, created_at)
+                 VALUES (1, 'joedocs', 'JD', 'JoeDocs', 't');
+             INSERT INTO documents (id, project_id, seq, type, title, path, status, revision,
+                 created_at, created_by, updated_at, updated_by, client, content_sha256)
+                 VALUES ('JD-1', 1, 1, 'plans', 'Plan', 'joedocs/plans/Plan/Plan.md',
+                 'approved', 3, 't', 'laptop', 'u', 'laptop', 'test', x'00');",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 14);
+        let row = get_document(&conn, "JD-1").unwrap().unwrap();
+        assert_eq!((row.status_changed_at, row.status_changed_by), (None, None));
+        assert_eq!((row.status.as_str(), row.revision), ("approved", 3));
     }
 
     #[test]

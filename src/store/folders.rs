@@ -531,12 +531,7 @@ impl Store {
         check_returning(&paths.home, &row, &live, &wanted)?;
 
         let main_path = row.path.clone();
-        row.status = status;
-        row.revision += 1;
-        row.main_revision = row.revision;
-        now.clone_into(&mut row.updated_at);
-        actor.name().clone_into(&mut row.updated_by);
-        actor.client().clone_into(&mut row.client);
+        super::documents::next_main_revision(&mut row, status, &now, actor);
         let (row, fields, journal) = write_revision(
             &tx,
             &paths.home,

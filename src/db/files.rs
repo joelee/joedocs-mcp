@@ -323,6 +323,8 @@ mod tests {
                 archive_reason: None,
                 multifile: true,
                 main_revision: 1,
+                status_changed_at: None,
+                status_changed_by: None,
             },
         )
         .unwrap();
