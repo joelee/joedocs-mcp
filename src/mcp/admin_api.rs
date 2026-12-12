@@ -517,6 +517,8 @@ enum Route {
     FrontMatterGet(Option<String>),
     FrontMatterPut(Option<String>),
     FrontMatterRename(String),
+    FrontMatterCheck,
+    FrontMatterFix,
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -571,6 +573,8 @@ impl Route {
             ["projects", name, "title"] if post => Self::ProjectsTitle((*name).to_owned()),
             ["projects", name, "fields"] if post => Self::ProjectsFields(percent_decode(name)),
             ["front-matter", "keys"] if get => Self::FrontMatterShow,
+            ["front-matter", "check"] if get => Self::FrontMatterCheck,
+            ["front-matter", "fix"] if post => Self::FrontMatterFix,
             ["front-matter"] if get => Self::FrontMatterGet(None),
             ["front-matter"] if put => Self::FrontMatterPut(None),
             ["projects", name, "front-matter"] if get => {
@@ -642,6 +646,8 @@ impl Route {
             Self::FrontMatterGet(_) => "admin:front_matter.get",
             Self::FrontMatterPut(_) => "admin:front_matter.put",
             Self::FrontMatterRename(_) => "admin:front_matter.rename",
+            Self::FrontMatterCheck => "admin:front_matter.check",
+            Self::FrontMatterFix => "admin:front_matter.fix",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",
@@ -758,6 +764,8 @@ async fn route_call(
         Route::FrontMatterGet(project) => front_matter_get(state, call, project).await,
         Route::FrontMatterPut(project) => front_matter_put(state, call, project, body).await,
         Route::FrontMatterRename(project) => front_matter_rename(state, call, project, body).await,
+        Route::FrontMatterCheck => front_matter_check(state, call, uri).await,
+        Route::FrontMatterFix => front_matter_fix(state, call, body).await,
         Route::KeysList => keys_list(state, call).await,
         Route::KeysCreate => keys_create(state, call, body).await,
         Route::KeysGrant(name) => keys_grant(state, call, name, body).await,
@@ -1352,6 +1360,35 @@ async fn front_matter_rename(
         let new = field(&body, "new")?;
         let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
         text(|out| crate::admin::front_matter_rename(store, &actor, (&project, &old, &new), out))
+    })
+    .await
+}
+
+/// `GET /admin/v1/front-matter/check` (with `?project=`): as
+/// `joedocs front-matter check` (JD-128 REQ-08). Changes nothing.
+async fn front_matter_check(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let project = decoded(&uri, "project");
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| {
+            crate::admin::front_matter_check(store, &actor, (project.as_deref(), false), out)
+        })
+    })
+    .await
+}
+
+/// `POST /admin/v1/front-matter/fix` with `{"project": "p"}` (or `{}` for
+/// every project): as `joedocs front-matter check --fix` (JD-128
+/// REQ-08), as the signed-in administrator.
+async fn front_matter_fix(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let project = body
+            .get("project")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| crate::admin::front_matter_check(store, &actor, (project.as_deref(), true), out))
     })
     .await
 }

@@ -152,6 +152,7 @@
 │       ├── project_files.rs A project's own AGENTS.md, ABOUT.md and .joedocs.toml: their revisions from the history, writes and checks (JD-89)
 │       ├── key_files.rs    The server's and projects' key files: writes, revisions, and each project's merged key list (JD-124)
 │       ├── key_rename.rs   Renaming a front matter key across a project in one commit (JD-124)
+│       ├── key_fix.rs      front-matter check and --fix: refused keys renamed x_<key>, one commit per project (JD-128)
 │       ├── project_fields.rs A project's fields: git_origin and agent_profile in its key file, owner in the database (JD-124)
 │       ├── convert_all.rs  Converting every single-file document to multi-file in one commit (JD-124)
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
@@ -179,6 +180,7 @@
     ├── cli.rs              End-to-end tests of the binary
     ├── config_example.rs   config.example.toml matches the schema
     ├── history.rs          History, diff, restore, move, edit, append, archive, check
+    ├── key_fix.rs          front-matter check and --fix: the dry run, the fix, skips, missing keys, all or nothing
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames

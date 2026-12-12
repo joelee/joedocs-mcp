@@ -1541,3 +1541,111 @@ async fn the_fields_route_sets_and_clears_project_fields() -> TestResult<()> {
     );
     server.stop().await
 }
+
+/// JD-128 REQ-08: `GET /admin/v1/front-matter/check` (with `?project=`)
+/// and `POST /admin/v1/front-matter/fix` (with `{"project"?}`) give
+/// `front-matter check` and `--fix`'s output and problem count, audited
+/// as `admin:front_matter.check` and `admin:front_matter.fix`.
+#[tokio::test]
+async fn the_check_and_fix_routes_report_and_fix_key_problems() -> TestResult<()> {
+    // The server's key file lists `colour` while the documents are
+    // written, then leaves it out, so the documents break the key list.
+    let server = start_seeded(true, Config::default(), |store| {
+        let admin = joedocs::store::Actor::new("laptop", "test");
+        let scope = joedocs::store::KeyScope::Server;
+        let with = "version = 1\n[keys.colour]\ndescription = \"A colour\"\n";
+        let written = store.write_key_file(&admin, scope, with, 0, None)?;
+        store.add_project("p", "P", None)?;
+        store.add_project("q", "Q", None)?;
+        for project in ["p", "q"] {
+            store.create(
+                &joedocs::store::Actor::new("laptop", "test"),
+                joedocs::store::NewDocument {
+                    project: project.into(),
+                    doc_type: Some("notes".into()),
+                    title: "One".into(),
+                    content: "Body\n".into(),
+                    front_matter: serde_json::from_value(json!({"colour": "red"}))?,
+                    multifile: true,
+                    ..joedocs::store::NewDocument::default()
+                },
+            )?;
+        }
+        store.write_key_file(&admin, scope, "version = 1\n", written.revision, None)?;
+        Ok(())
+    })
+    .await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let check = server
+        .send("GET", "/admin/v1/front-matter/check?project=p", &auth, "")
+        .await?;
+    assert_eq!(check.status, 200, "{:?}", check.json);
+    assert_eq!(check.json["problems"], 1);
+    let output = check.json["output"].as_str().unwrap_or_default();
+    assert!(
+        output.starts_with("Project p:\n  P-1: \"colour\""),
+        "{output}"
+    );
+    let missing = server
+        .send(
+            "GET",
+            "/admin/v1/front-matter/check?project=nope",
+            &auth,
+            "",
+        )
+        .await?;
+    assert_eq!(missing.status, 404, "{:?}", missing.json);
+    let fixed = server
+        .send(
+            "POST",
+            "/admin/v1/front-matter/fix",
+            &auth,
+            r#"{"project":"p"}"#,
+        )
+        .await?;
+    assert_eq!(fixed.status, 200, "{:?}", fixed.json);
+    assert_eq!(fixed.json["problems"], 0);
+    assert_eq!(
+        fixed.json["output"],
+        "Fixed front matter keys in project p:\n  P-1 revision 2\n"
+    );
+    let all = server
+        .send("POST", "/admin/v1/front-matter/fix", &auth, "{}")
+        .await?;
+    assert_eq!(
+        all.json["output"],
+        "Fixed front matter keys in project q:\n  Q-1 revision 2\n"
+    );
+    let none = server
+        .send("GET", "/admin/v1/front-matter/check", &auth, "")
+        .await?;
+    assert_eq!(none.json["output"], "No front matter key problems.\n");
+    let audit = server.audit()?;
+    let tools: Vec<&str> = audit
+        .iter()
+        .filter(|(tool, _)| tool.starts_with("admin:front_matter."))
+        .map(|(tool, _)| tool.as_str())
+        .collect();
+    assert_eq!(
+        tools,
+        [
+            "admin:front_matter.check",
+            "admin:front_matter.check",
+            "admin:front_matter.fix",
+            "admin:front_matter.fix",
+            "admin:front_matter.check"
+        ]
+    );
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%an%n%B"])
+        .current_dir(server.dir.path().join("vault"))
+        .env("GIT_DIR", server.dir.path().join("state/history.git"))
+        .output()?;
+    let log = String::from_utf8(log.stdout)?;
+    assert!(
+        log.starts_with("laptop\nFix front matter keys in project q"),
+        "{log}"
+    );
+    server.stop().await
+}

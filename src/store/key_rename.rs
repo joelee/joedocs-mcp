@@ -259,7 +259,7 @@ impl Store {
 
 /// Records the `front_matter` revision of each changed document, in
 /// commit `commit_id`.
-fn record(
+pub(super) fn record(
     conn: &db::Connection,
     written: &[Written],
     commit_id: &str,

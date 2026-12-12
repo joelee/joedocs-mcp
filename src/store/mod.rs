@@ -33,6 +33,7 @@ mod folders;
 mod index_file;
 mod journal;
 mod key_files;
+mod key_fix;
 mod key_rename;
 mod linked;
 mod links;
@@ -78,6 +79,7 @@ pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
 pub use key_files::{KeyFileWritten, KeyListView, KeyScope};
+pub use key_fix::{KeyChange, KeyFix, ProjectKeyFix};
 pub use key_rename::{KeyRenamed, KeyRenamedDocument};
 pub use linked::{
     Arrow, Direction, Edge, LinkGraph, LinkKind, Node, Side, Style, Succession, TextLink, Way,

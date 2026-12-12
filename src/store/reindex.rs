@@ -15,6 +15,7 @@ use indexmap::IndexMap;
 use super::admin_files::{TARGET_DOCUMENT, TARGET_FILE, TARGET_REVISION};
 use super::convert_all::{CONVERTED_PATH_TRAILER, CONVERTED_TRAILER};
 use super::documents::{Action, FILE_FROM_TRAILER, FILE_TRAILER, sha256};
+use super::key_fix::KEYS_FIXED_TRAILER;
 use super::key_rename::KEY_RENAMED_TRAILER;
 use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, relink_summary};
 use super::{Error, Store, index_file, lock};
@@ -36,7 +37,7 @@ const TRAILER_PREFIX: &str = "JoeDocs-";
 
 /// The `JoeDocs-` trailers this version reads. No release has written
 /// another, so any other one comes from a newer release (JD-84 REQ-02).
-const KNOWN_TRAILERS: [&str; 14] = [
+const KNOWN_TRAILERS: [&str; 15] = [
     DOCUMENT,
     REVISION,
     ACTION,
@@ -49,6 +50,7 @@ const KNOWN_TRAILERS: [&str; 14] = [
     RELINKED_TRAILER,
     RELINKED_FILE_TRAILER,
     KEY_RENAMED_TRAILER,
+    KEYS_FIXED_TRAILER,
     CONVERTED_TRAILER,
     CONVERTED_PATH_TRAILER,
 ];
@@ -199,7 +201,9 @@ impl Store {
             if commit.trailer(DOCUMENT).is_some() {
                 replay(&mut replays, &commit, &mut created)?;
             } else if commit.trailer(KEY_RENAMED_TRAILER).is_some() {
-                replay_key_renamed(&mut replays, &commit)?;
+                replay_key_change(&mut replays, &commit, KEY_RENAMED_TRAILER)?;
+            } else if commit.trailer(KEYS_FIXED_TRAILER).is_some() {
+                replay_key_change(&mut replays, &commit, KEYS_FIXED_TRAILER)?;
             } else if commit.trailer(CONVERTED_TRAILER).is_some()
                 || commit.trailer(CONVERTED_PATH_TRAILER).is_some()
             {
@@ -640,17 +644,19 @@ fn replay_relinked(
     Ok(claimed)
 }
 
-/// Replays a key rename (JD-124 D-06): the `front_matter` revision of
-/// each document a `JoeDocs-Key-Renamed` trailer names, with the files the
-/// commit changed under its folder. Every changed path must belong to one
-/// of them.
-fn replay_key_renamed(
+/// Replays a key rename (JD-124 D-06) or a key fix (JD-128 D-11): the
+/// `front_matter` revision of each document a `trailer`
+/// (`JoeDocs-Key-Renamed` or `JoeDocs-Keys-Fixed`) names, with the files
+/// the commit changed under its folder. Every changed path must belong to
+/// one of them.
+fn replay_key_change(
     replays: &mut IndexMap<String, Replay>,
     commit: &Logged,
+    trailer: &str,
 ) -> Result<(), Error> {
     let mut claimed = HashSet::new();
     for (key, value) in &commit.trailers {
-        if key != KEY_RENAMED_TRAILER {
+        if key != trailer {
             continue;
         }
         let parsed = value.split_once(' ').and_then(|(id, revision)| {
@@ -660,7 +666,7 @@ fn replay_key_renamed(
         let (id, revision) = parsed.ok_or_else(|| {
             bad(
                 &commit.id,
-                format!("{KEY_RENAMED_TRAILER} {value} is not a document ID and a revision"),
+                format!("{trailer} {value} is not a document ID and a revision"),
             )
         })?;
         let touched = Touched {
@@ -679,7 +685,7 @@ fn replay_key_renamed(
     {
         return Err(bad(
             &commit.id,
-            format!("the commit changes {path}, which no {KEY_RENAMED_TRAILER} document has"),
+            format!("the commit changes {path}, which no {trailer} document has"),
         ));
     }
     Ok(())

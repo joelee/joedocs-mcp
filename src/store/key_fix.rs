@@ -1,0 +1,332 @@
+//! `joedocs front-matter check` and `--fix` (JD-128 REQ-08, D-06, D-11):
+//! every key the key list refuses where it is written (an unknown key, an
+//! old name, or a listed key with a refused value) is renamed `x_<key>`,
+//! keeping its value and place; a file that already has `x_<key>` is
+//! skipped and reported; a missing required key is reported, never
+//! invented. Keys the server writes or validates are never touched.
+//!
+//! The fix writes one history commit per project, each document changed
+//! getting a `front_matter` revision named by a [`KEYS_FIXED_TRAILER`], as
+//! a key rename does. Every file of every project is read and checked
+//! before anything is written, so a file changed by hand refuses the whole
+//! fix and nothing is written.
+
+use std::fmt::Write as _;
+
+use super::documents::{integrity, read_verified};
+use super::file_changes::{FileDraft, verify_all};
+use super::files::read_verified_file;
+use super::key_rename::{KeyRenamedDocument, record};
+use super::project_files::CLIENT;
+use super::relink::{self, Plan};
+use super::{Actor, Error, Store, begin_write};
+use crate::db::{self, Connection, ProjectRow};
+use crate::document::front_matter::{self, Fields};
+use crate::document::keys::{self, KeyList};
+use crate::history::{Commit, History};
+use crate::store::Paths;
+
+/// The trailer naming each document a key fix changed, with its new
+/// revision: `JoeDocs-Keys-Fixed: JD-7 3`.
+pub(super) const KEYS_FIXED_TRAILER: &str = "JoeDocs-Keys-Fixed";
+
+/// What the fix does about one key problem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyChange {
+    /// Renames the key to this `x_` key, keeping its value and place.
+    Rename(String),
+    /// Leaves the key: the file already has this `x_` key.
+    Skip(String),
+    /// A required key the file does not have: reported, never invented.
+    Missing,
+}
+
+/// One key problem in one file, and what the fix does about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyFix {
+    /// The document's ID.
+    pub document_id: String,
+    /// The sub-file, or `None` for the main file.
+    pub file: Option<String>,
+    /// The key at fault.
+    pub key: String,
+    /// The key list's message.
+    pub problem: String,
+    /// What the fix does.
+    pub change: KeyChange,
+}
+
+/// The key problems of one project, and the documents a fix changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectKeyFix {
+    /// The project's name.
+    pub project: String,
+    /// Every problem, in document order, the main file before its files.
+    pub fixes: Vec<KeyFix>,
+    /// The documents the fix changed, with their new revisions; empty for
+    /// a dry run.
+    pub documents: Vec<KeyRenamedDocument>,
+}
+
+/// One project's planned fix.
+struct ProjectPlan {
+    project: String,
+    fixes: Vec<KeyFix>,
+    plans: Vec<Plan>,
+}
+
+/// The commit subject, which is also each revision's summary.
+fn subject(project: &str) -> String {
+    format!("Fix front matter keys in project {project}")
+}
+
+/// The problems of one file's custom keys `before`, what the fix does
+/// about each, and the keys after the fix when it renames any.
+fn plan_file(
+    list: &KeyList,
+    (id, doc_type, file): (&str, &str, Option<&str>),
+    before: &Fields,
+) -> (Vec<KeyFix>, Option<Fields>) {
+    let rules = list.rules_for(doc_type, file);
+    let place = keys::place(doc_type, file);
+    let problems = keys::check_change(&rules, &place, &Fields::new(), before, true, file.is_none());
+    let mut fixes = Vec::new();
+    let mut renames = Vec::new();
+    for problem in problems {
+        let change = if before.contains_key(&problem.key) {
+            let to = format!("{}{}", keys::CUSTOM_PREFIX, problem.key);
+            if before.contains_key(&to) {
+                KeyChange::Skip(to)
+            } else {
+                renames.push(problem.key.clone());
+                KeyChange::Rename(to)
+            }
+        } else {
+            KeyChange::Missing
+        };
+        fixes.push(KeyFix {
+            document_id: id.to_owned(),
+            file: file.map(str::to_owned),
+            key: problem.key,
+            problem: problem.message,
+            change,
+        });
+    }
+    let after = (!renames.is_empty()).then(|| {
+        before
+            .iter()
+            .map(|(key, value)| {
+                let key = if renames.contains(key) {
+                    format!("{}{key}", keys::CUSTOM_PREFIX)
+                } else {
+                    key.clone()
+                };
+                (key, value.clone())
+            })
+            .collect()
+    });
+    (fixes, after)
+}
+
+/// Plans the fix of one project: reads and checks every live document
+/// and file (a file changed by hand refuses it).
+fn plan_project(
+    conn: &Connection,
+    paths: &Paths,
+    list: &KeyList,
+    project: &ProjectRow,
+) -> Result<ProjectPlan, Error> {
+    let mut problems = Vec::new();
+    let mut plans = Vec::new();
+    for row in db::live_documents_in(conn, project.id)? {
+        let text = read_verified(&paths.home, &row)?;
+        let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+        let before = front_matter::extras(&parsed.fields);
+        let place = (row.id.as_str(), row.doc_type.as_str(), None);
+        let (found, after) = plan_file(list, place, &before);
+        problems.extend(found);
+        let main = after.map(|after| (after, parsed.body.to_owned()));
+        let mut files = Vec::new();
+        if row.multifile {
+            let live = db::live_files(conn, &row.id)?;
+            verify_all(&paths.home, &row, &live)?;
+            for file in live {
+                let text = read_verified_file(&paths.home, &row, &file)?;
+                let mut draft = FileDraft::of(&text).ok_or_else(|| integrity(&row))?;
+                let place = (
+                    row.id.as_str(),
+                    row.doc_type.as_str(),
+                    Some(file.path.as_str()),
+                );
+                let (found, after) = plan_file(list, place, &draft.extra);
+                problems.extend(found);
+                if let Some(after) = after {
+                    draft.extra = after;
+                    files.push((file, draft));
+                }
+            }
+        }
+        if main.is_some() || !files.is_empty() {
+            plans.push(Plan { row, main, files });
+        }
+    }
+    Ok(ProjectPlan {
+        project: project.name.clone(),
+        fixes: problems,
+        plans,
+    })
+}
+
+impl Store {
+    /// The projects to check: `project`, or every project by name.
+    fn key_fix_projects(&self, project: Option<&str>) -> Result<Vec<ProjectRow>, Error> {
+        if let Some(name) = project {
+            let row = self
+                .project(name)?
+                .ok_or_else(|| Error::ProjectNotFound(name.to_owned()))?;
+            return Ok(vec![row]);
+        }
+        let mut all = db::list_projects(&self.conn)?;
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(all)
+    }
+
+    /// Plans the fix of `projects`, keeping those with a problem.
+    fn plan_key_fix(&self, projects: &[ProjectRow]) -> Result<Vec<ProjectPlan>, Error> {
+        let mut planned = Vec::new();
+        for project in projects {
+            let list = self.key_list(Some(&project.name))?;
+            let plan = plan_project(&self.conn, &self.paths, &list, project)?;
+            if !plan.fixes.is_empty() {
+                planned.push(plan);
+            }
+        }
+        Ok(planned)
+    }
+
+    /// The front matter key problems of `project` (or every project),
+    /// and what [`Store::fix_front_matter_keys`] would do about each,
+    /// whatever `documents.front_matter_keys` says. Changes nothing.
+    /// Projects without a problem are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], [`Error::Integrity`] for a file
+    /// changed by hand, and storage errors.
+    pub fn check_front_matter_keys(
+        &self,
+        project: Option<&str>,
+    ) -> Result<Vec<ProjectKeyFix>, Error> {
+        let projects = self.key_fix_projects(project)?;
+        Ok(self
+            .plan_key_fix(&projects)?
+            .into_iter()
+            .map(|plan| ProjectKeyFix {
+                project: plan.project,
+                fixes: plan.fixes,
+                documents: Vec::new(),
+            })
+            .collect())
+    }
+
+    /// Fixes the front matter key problems of `project` (or every
+    /// project) as [`Store::check_front_matter_keys`] says, as `actor`:
+    /// one history commit per project with a key to rename. Every file is
+    /// read and checked first, so a refusal changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ProjectNotFound`], [`Error::Integrity`] for a file
+    /// changed by hand, [`Error::Invalid`] when a fix would make a file too
+    /// large, and storage errors.
+    pub fn fix_front_matter_keys(
+        &mut self,
+        actor: &Actor,
+        project: Option<&str>,
+    ) -> Result<Vec<ProjectKeyFix>, Error> {
+        let projects = self.key_fix_projects(project)?;
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        let planned = self.plan_key_fix(&projects)?;
+        let mut done = Vec::with_capacity(planned.len());
+        for plan in planned {
+            let documents = if plan.plans.is_empty() {
+                Vec::new()
+            } else {
+                self.write_key_fix(actor, &plan.project, plan.plans)?
+            };
+            done.push(ProjectKeyFix {
+                project: plan.project,
+                fixes: plan.fixes,
+                documents,
+            });
+        }
+        Ok(done)
+    }
+
+    /// Writes one project's planned fix in one commit.
+    fn write_key_fix(
+        &mut self,
+        actor: &Actor,
+        project: &str,
+        plans: Vec<Plan>,
+    ) -> Result<Vec<KeyRenamedDocument>, Error> {
+        let at = self.clock.now();
+        let now = crate::clock::format_timestamp(at);
+        let Self {
+            paths,
+            settings,
+            conn,
+            history,
+            ..
+        } = self;
+        let tx = conn.transaction()?;
+        let (journal, written) = relink::write_for(
+            &tx,
+            &paths.home,
+            settings,
+            (actor, &now),
+            plans,
+            ("project", "fixing the keys of"),
+        )?;
+        let subject = subject(project);
+        let mut message = format!("{subject}\n\n{CLIENT}: {}\n", actor.client());
+        for item in &written {
+            let _ = writeln!(
+                message,
+                "{KEYS_FIXED_TRAILER}: {} {}",
+                item.row.id, item.row.revision
+            );
+        }
+        let commit_id = commit(history.as_ref(), actor, at, &written, message)?;
+        journal.complete();
+        record(&tx, &written, &commit_id, actor, &subject)?;
+        db::set_history_head(&tx, &commit_id)?;
+        tx.commit()?;
+        Ok(written
+            .into_iter()
+            .map(|w| KeyRenamedDocument {
+                document_id: w.row.id,
+                revision: w.row.revision,
+            })
+            .collect())
+    }
+}
+
+/// Commits the files `written`.
+fn commit(
+    history: &dyn History,
+    actor: &Actor,
+    at: jiff::Timestamp,
+    written: &[relink::Written],
+    message: String,
+) -> Result<String, Error> {
+    Ok(history.commit(&Commit {
+        paths: written
+            .iter()
+            .flat_map(|w| w.vaults.iter().cloned())
+            .collect(),
+        author: actor.name().to_owned(),
+        at,
+        message,
+    })?)
+}

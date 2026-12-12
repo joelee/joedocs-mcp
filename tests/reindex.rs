@@ -737,3 +737,93 @@ fn bad_converted_trailers_are_refused() {
 fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
     report.problems() - report.single_file.len()
 }
+
+/// The store with the key check off, so a test can write keys the list
+/// refuses.
+fn open_unchecked(root: &Path) -> Result<Store, Error> {
+    let paths = paths(root);
+    Store::init(&paths, &git(root))?;
+    let mut config = Config::default();
+    config.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off;
+    Store::open(
+        paths,
+        Settings::from_config(&config),
+        Box::new(git(root)),
+        Arc::new(FixedClock::at(1_793_000_000)),
+    )
+}
+
+/// JD-128 D-11: a key fix is one commit per project with a
+/// `JoeDocs-Keys-Fixed` trailer per document; `reindex` gives each its
+/// `front_matter` revision again, with the multi-file document's files,
+/// and later changes replay on top.
+#[test]
+fn key_fixes_are_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_unchecked(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let single = create_with(&mut store, "Single", json!({"legacy": "a"}), false).unwrap();
+    let folder = create_with(&mut store, "Folder", json!({}), true).unwrap();
+    store
+        .create_file(
+            &actor(),
+            &NewFile {
+                document_id: folder.clone(),
+                file: "items/one".into(),
+                content: "One\n".into(),
+                front_matter: serde_json::from_value(json!({"stray": "c"})).unwrap(),
+                ..NewFile::default()
+            },
+        )
+        .unwrap();
+    add_file(&mut store, &folder, "items/two", "Two\n").unwrap();
+    let fixed = store.fix_front_matter_keys(&actor(), None).unwrap();
+    assert_eq!(fixed.iter().map(|p| p.documents.len()).sum::<usize>(), 2);
+    let revision = store.history(&single, 1, 1).unwrap().document.revision;
+    store
+        .update(&actor(), update(&single, "Later\n", revision))
+        .unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    assert!(
+        before
+            .iter()
+            .any(|l| l.starts_with("revisions") && l.contains("Fix front matter keys in project")),
+        "{before:?}"
+    );
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+}
+
+/// A `JoeDocs-Keys-Fixed` trailer that does not fit the history is
+/// refused by `reindex`, naming the commit.
+#[test]
+fn bad_keys_fixed_trailers_are_refused() {
+    for (message, words) in [
+        (
+            "x\n\nJoeDocs-Keys-Fixed: JD-1 two\n",
+            "JoeDocs-Keys-Fixed JD-1 two is not a document ID and a revision",
+        ),
+        (
+            "x\n\nJoeDocs-Keys-Fixed: JD-3 3\n",
+            "JD-3 is not a live document",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open(dir.path()).unwrap();
+        populate(&mut store).unwrap();
+        let other = paths(dir.path()).home.join("joedocs/plans/Stray.md");
+        fs::write(&other, "stray\n").unwrap();
+        git(dir.path())
+            .commit(&Commit {
+                paths: vec!["joedocs/plans/Stray.md".into()],
+                author: "admin".into(),
+                at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+                message: message.into(),
+            })
+            .unwrap();
+        let error = store.reindex().unwrap_err().to_string();
+        assert!(error.contains(words), "{message}: {error}");
+    }
+}

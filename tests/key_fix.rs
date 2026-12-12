@@ -1,0 +1,365 @@
+//! `Store::check_front_matter_keys` and `Store::fix_front_matter_keys`
+//! (JD-128 REQ-08, D-06, D-11): every key the list refuses where it is
+//! written is renamed `x_<key>` with its value, in one commit per project;
+//! an existing `x_<key>` is skipped and reported; a missing required key
+//! is reported, never invented; a file changed by hand refuses the fix.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use joedocs::Config;
+use joedocs::clock::FixedClock;
+use joedocs::config::FrontMatterKeys;
+use joedocs::document::front_matter::Fields;
+use joedocs::history::{GitCli, History as _, Logged};
+use joedocs::store::{
+    Actor, Error, KeyChange, NewDocument, NewFile, Paths, ProjectKeyFix, Settings, Store,
+};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn paths(root: &Path) -> Paths {
+    Paths {
+        home: root.join("vault"),
+        state_dir: root.join("state"),
+    }
+}
+
+fn git(root: &Path) -> GitCli {
+    let paths = paths(root);
+    GitCli::new(paths.git_dir(), &paths.home)
+}
+
+/// The store, with the key check set to `mode` for its own writes.
+fn open_in(root: &Path, mode: FrontMatterKeys) -> Result<Store, Error> {
+    let paths = paths(root);
+    Store::init(&paths, &git(root))?;
+    let mut config = Config::default();
+    config.documents.front_matter_keys = mode;
+    let mut store = Store::open(
+        paths,
+        Settings::from_config(&config),
+        Box::new(git(root)),
+        Arc::new(FixedClock::at(1_793_000_000)),
+    )?;
+    if store.projects()?.is_empty() {
+        store.add_project("joedocs", "JD", None)?;
+        store.add_project("infra", "IN", None)?;
+        store.add_project("tidy", "TD", None)?;
+    }
+    Ok(store)
+}
+
+fn actor() -> Actor {
+    Actor::new("admin", "cli")
+}
+
+fn fields(value: Value) -> Fields {
+    serde_json::from_value(value).unwrap_or_default()
+}
+
+fn create(
+    store: &mut Store,
+    (project, doc_type): (&str, &str),
+    title: &str,
+    front_matter: Value,
+) -> Result<String, Error> {
+    Ok(store
+        .create(
+            &actor(),
+            NewDocument {
+                project: project.into(),
+                doc_type: Some(doc_type.into()),
+                title: title.into(),
+                content: format!("{title} body\n"),
+                front_matter: fields(front_matter),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?
+        .id)
+}
+
+fn add_file(store: &mut Store, id: &str, file: &str, front_matter: Value) -> Result<(), Error> {
+    store.create_file(
+        &actor(),
+        &NewFile {
+            document_id: id.into(),
+            file: file.into(),
+            content: "File body\n".into(),
+            front_matter: fields(front_matter),
+            ..NewFile::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The fixture, written with the key check off: JD-1 has an unknown key,
+/// an old name and a refused value, around keys that are fine, and a file
+/// with an unknown key; JD-2 has a refused key whose `x_` name is taken;
+/// JD-3 is an issue without its required keys; IN-1 has an unknown key in
+/// another project; TD-1 has nothing wrong.
+fn fixture(store: &mut Store) -> TestResult<()> {
+    let one = create(
+        store,
+        ("joedocs", "plans"),
+        "One",
+        json!({"tags": ["a"], "legacy": "kept", "steps_count": 3,
+               "related_plan": "JD-9", "build_ready": "maybe", "x_mine": 1}),
+    )?;
+    add_file(store, &one, "notes/a", json!({"stray": ["one", "two"]}))?;
+    create(
+        store,
+        ("joedocs", "plans"),
+        "Two",
+        json!({"legacy": "new", "x_legacy": "old"}),
+    )?;
+    create(store, ("joedocs", "issues"), "Three", json!({}))?;
+    create(
+        store,
+        ("infra", "notes"),
+        "Elsewhere",
+        json!({"owner_team": "ops"}),
+    )?;
+    create(store, ("tidy", "notes"), "Fine", json!({"x_ok": true}))?;
+    Ok(())
+}
+
+/// Each fix as one line: `<ID>[ file <path>] <key>: <change>`.
+fn lines(projects: &[ProjectKeyFix]) -> Vec<String> {
+    projects
+        .iter()
+        .flat_map(|project| &project.fixes)
+        .map(|fix| {
+            let place = match &fix.file {
+                Some(file) => format!("{} file {file}", fix.document_id),
+                None => fix.document_id.clone(),
+            };
+            let change = match &fix.change {
+                KeyChange::Rename(to) => format!("rename to {to}"),
+                KeyChange::Skip(taken) => format!("skip, {taken} is taken"),
+                KeyChange::Missing => "missing".to_owned(),
+            };
+            format!("{place} {}: {change}", fix.key)
+        })
+        .collect()
+}
+
+/// The vault's files and the commit count, to show nothing changed.
+fn state(root: &Path) -> TestResult<Vec<String>> {
+    let mut found = Vec::new();
+    let mut stack = vec![paths(root).home];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if path.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push(format!("{} {}", path.display(), fs::read_to_string(&path)?));
+            }
+        }
+    }
+    found.sort();
+    found.push(format!("commits {}", git(root).log()?.len()));
+    Ok(found)
+}
+
+fn trailers(commit: &Logged, key: &str) -> Vec<String> {
+    commit
+        .trailers
+        .iter()
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// The top-level front matter keys of `text`, in order.
+fn keys_of(text: &str) -> Vec<String> {
+    text.lines()
+        .skip(1)
+        .take_while(|line| *line != "---")
+        .filter(|line| !line.starts_with(['-', ' ']))
+        .filter_map(|line| line.split_once(':').map(|(key, _)| key.to_owned()))
+        .collect()
+}
+
+/// The main file's text of document `id`.
+fn main_text(store: &Store, id: &str) -> TestResult<String> {
+    Ok(store.get(id, None)?.markdown)
+}
+
+const EXPECTED: [&str; 7] = [
+    "JD-1 legacy: rename to x_legacy",
+    "JD-1 related_plan: rename to x_related_plan",
+    "JD-1 build_ready: rename to x_build_ready",
+    "JD-1 file notes/a stray: rename to x_stray",
+    "JD-2 legacy: skip, x_legacy is taken",
+    "IN-1 owner_team: rename to x_owner_team",
+    "",
+];
+
+#[test]
+fn the_dry_run_lists_each_problem_and_its_change_and_writes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    fixture(&mut store).unwrap();
+    let before = state(dir.path()).unwrap();
+
+    let all = store.check_front_matter_keys(None).unwrap();
+    let found = lines(&all);
+    for want in EXPECTED.iter().filter(|line| !line.is_empty()) {
+        assert!(found.contains(&(*want).to_owned()), "{want}: {found:#?}");
+    }
+    for key in ["kind", "severity", "repository", "found_in", "reported_by"] {
+        assert!(
+            found.contains(&format!("JD-3 {key}: missing")),
+            "{key}: {found:#?}"
+        );
+    }
+    assert_eq!(found.len(), 6 + 5, "{found:#?}");
+    // Each problem carries the key list's message; projects without a
+    // problem are left out; nothing was written.
+    let jd1 = &all[0].fixes[0];
+    assert!(jd1.problem.contains("not a front matter key"), "{jd1:?}");
+    let names: Vec<&str> = all.iter().map(|p| p.project.as_str()).collect();
+    assert_eq!(names, ["infra", "joedocs"]);
+    assert!(all.iter().all(|p| p.documents.is_empty()));
+    assert_eq!(state(dir.path()).unwrap(), before);
+
+    let one = store.check_front_matter_keys(Some("infra")).unwrap();
+    assert_eq!(lines(&one), ["IN-1 owner_team: rename to x_owner_team"]);
+    assert_eq!(store.check_front_matter_keys(Some("tidy")).unwrap(), []);
+    assert!(matches!(
+        store.check_front_matter_keys(Some("nope")),
+        Err(Error::ProjectNotFound(_))
+    ));
+}
+
+#[test]
+fn the_fix_renames_refused_keys_in_place_in_one_commit_per_project() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    fixture(&mut store).unwrap();
+    let commits = git(dir.path()).log().unwrap().len();
+    let jd2 = main_text(&store, "JD-2").unwrap();
+    let jd1 = main_text(&store, "JD-1").unwrap();
+
+    let fixed = store.fix_front_matter_keys(&actor(), None).unwrap();
+    assert_eq!(
+        lines(&fixed),
+        lines(&store_dry_run_of_fixture().unwrap()),
+        "the fix does what the dry run said"
+    );
+    let log = git(dir.path()).log().unwrap();
+    assert_eq!(log.len(), commits + 2, "one commit per project with a fix");
+    let subjects: Vec<&str> = log[commits..].iter().map(|c| c.subject.as_str()).collect();
+    assert_eq!(
+        subjects,
+        [
+            "Fix front matter keys in project infra",
+            "Fix front matter keys in project joedocs"
+        ]
+    );
+    assert_eq!(trailers(&log[commits], "JoeDocs-Keys-Fixed"), ["IN-1 2"]);
+    assert_eq!(
+        trailers(&log[commits + 1], "JoeDocs-Keys-Fixed"),
+        ["JD-1 3"]
+    );
+    assert_eq!(trailers(&log[commits + 1], "JoeDocs-Client"), ["cli"]);
+    let documents: Vec<(String, u64)> = fixed
+        .iter()
+        .flat_map(|p| &p.documents)
+        .map(|d| (d.document_id.clone(), d.revision))
+        .collect();
+    assert_eq!(documents, [("IN-1".into(), 2), ("JD-1".into(), 3)]);
+
+    // The values and the order are kept; keys that were fine, and the
+    // server's, are untouched.
+    let one = main_text(&store, "JD-1").unwrap();
+    let renamed: Vec<String> = keys_of(&jd1)
+        .into_iter()
+        .map(|key| match key.as_str() {
+            "legacy" | "related_plan" | "build_ready" => format!("x_{key}"),
+            _ => key,
+        })
+        .collect();
+    assert_eq!(keys_of(&one), renamed, "{one}");
+    for line in [
+        "x_legacy: kept",
+        "x_related_plan: JD-9",
+        "x_build_ready: maybe",
+        "status: draft",
+        "title: One",
+    ] {
+        assert!(one.contains(line), "{line}: {one}");
+    }
+    let file = store.get_file("JD-1", "notes/a", None).unwrap().markdown;
+    assert!(file.contains("x_stray:\n- one\n- two\n"), "{file}");
+    // A skipped document is not written.
+    assert_eq!(main_text(&store, "JD-2").unwrap(), jd2);
+    let history = store.history("JD-1", 1, 1).unwrap();
+    assert_eq!(history.revisions[0].action, "front_matter");
+    assert_eq!(
+        history.revisions[0].summary,
+        "Fix front matter keys in project joedocs"
+    );
+
+    // Afterwards only what was skipped or is missing is left.
+    let left = lines(&store.check_front_matter_keys(None).unwrap());
+    assert_eq!(left.len(), 1 + 5, "{left:#?}");
+    assert!(left.contains(&"JD-2 legacy: skip, x_legacy is taken".to_owned()));
+    drop(store);
+    let store = open_in(dir.path(), FrontMatterKeys::Reject).unwrap();
+    let report = store.check().unwrap();
+    assert_eq!(report.key_problems.len(), 6, "{:#?}", report.key_problems);
+    assert!(report.drifted.is_empty(), "{report:?}");
+}
+
+/// The dry run of the fixture, on a store of its own.
+fn store_dry_run_of_fixture() -> TestResult<Vec<ProjectKeyFix>> {
+    let dir = TempDir::new()?;
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off)?;
+    fixture(&mut store)?;
+    Ok(store.check_front_matter_keys(None)?)
+}
+
+#[test]
+fn the_fix_of_one_project_leaves_the_others() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    fixture(&mut store).unwrap();
+    let infra = main_text(&store, "IN-1").unwrap();
+    let commits = git(dir.path()).log().unwrap().len();
+    let fixed = store
+        .fix_front_matter_keys(&actor(), Some("joedocs"))
+        .unwrap();
+    assert_eq!(fixed.len(), 1);
+    assert_eq!(git(dir.path()).log().unwrap().len(), commits + 1);
+    assert_eq!(main_text(&store, "IN-1").unwrap(), infra);
+    // Nothing to fix: no commit.
+    let none = store.fix_front_matter_keys(&actor(), Some("tidy")).unwrap();
+    assert_eq!(none, []);
+    assert_eq!(git(dir.path()).log().unwrap().len(), commits + 1);
+}
+
+#[test]
+fn a_file_changed_by_hand_refuses_the_fix_and_nothing_is_written() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    fixture(&mut store).unwrap();
+    // A file of the last project fixed, so an earlier project's commit
+    // would show if the fix wrote anything before checking every file.
+    let path = paths(dir.path()).home.join("tidy/notes/Fine/Fine.md");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("Fine body", "Edited by hand")).unwrap();
+    let before = state(dir.path()).unwrap();
+    let result = store.fix_front_matter_keys(&actor(), None);
+    assert!(matches!(result, Err(Error::Integrity { .. })), "{result:?}");
+    assert_eq!(state(dir.path()).unwrap(), before);
+}

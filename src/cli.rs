@@ -557,6 +557,19 @@ pub enum FrontMatterCommand {
         #[arg(short = 'p', long)]
         project: String,
     },
+    /// Report the front matter that breaks the key list, in every live
+    /// document and file, and what --fix would change; exit 1 when there
+    /// is any. --fix renames each key the list refuses to `x_<key>`,
+    /// keeping its value, in one history commit per project, and reports
+    /// what it leaves (an `x_<key>` already set, a missing required key).
+    Check {
+        /// Only this project (default: every project).
+        #[arg(short = 'p', long)]
+        project: Option<String>,
+        /// Make the changes.
+        #[arg(long)]
+        fix: bool,
+    },
     /// Print the built-in key list this binary carries.
     Default,
 }
@@ -570,6 +583,8 @@ impl FrontMatterCommand {
             Self::Get { .. } => "front-matter get",
             Self::Put { .. } => "front-matter put",
             Self::Rename { .. } => "front-matter rename",
+            Self::Check { fix: false, .. } => "front-matter check",
+            Self::Check { fix: true, .. } => "front-matter check --fix",
             Self::Default => "front-matter default",
         }
     }

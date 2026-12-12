@@ -993,6 +993,17 @@ fn remote_front_matter(
             let path = format!("{}/rename", file_path(Some(project)));
             remote_text(remote, &Method::POST, &path, Some(&body), out)
         }
+        C::Check {
+            project,
+            fix: false,
+        } => {
+            let path = with_query("front-matter/check", &[("project", project.as_deref())]);
+            remote_text(remote, &Method::GET, &path, None, out)
+        }
+        C::Check { project, fix: true } => {
+            let body = serde_json::json!({"project": project});
+            remote_text(remote, &Method::POST, "front-matter/fix", Some(&body), out)
+        }
         C::Default => admin::front_matter_default(out),
     };
     result.map_err(|e| match e {
