@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 32);
+        assert_eq!(resolved.sources.len(), 56);
     }
 
     #[test]
@@ -720,6 +720,78 @@ mod tests {
             err.to_string().contains("documents.active_statuses"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn workflow_keys_have_overrides_for_the_keys_in_the_defaults() {
+        let env = MapEnv::new()
+            .with("MY_APP__STATUS_WORKFLOW__ENABLED", "true")
+            .with(
+                "MY_APP__STATUS_WORKFLOW__INITIAL",
+                "[\"draft\", \"review\"]",
+            )
+            .with(
+                "MY_APP__STATUS_WORKFLOW__TRANSITIONS__DRAFT",
+                "[\"review\"]",
+            )
+            .with(
+                "MY_APP__STATUS_WORKFLOW__TRANSITIONS__IN-PROGRESS",
+                "[\"review\"]",
+            )
+            .with(
+                "MY_APP__STATUS_WORKFLOW__TYPES__ISSUES__INITIAL",
+                "[\"review\"]",
+            )
+            .with(
+                "MY_APP__STATUS_WORKFLOW__TYPES__REVIEWS__TRANSITIONS__DONE",
+                "[\"review\"]",
+            );
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        let w = &resolved.config.status_workflow;
+        assert!(w.enabled);
+        assert_eq!(w.initial, ["draft", "review"]);
+        assert_eq!(w.transitions["draft"], ["review"]);
+        assert_eq!(w.transitions["in-progress"], ["review"]);
+        assert_eq!(w.types["issues"].initial, ["review"]);
+        assert_eq!(w.types["reviews"].transitions["done"], ["review"]);
+        assert_eq!(
+            resolved.sources["status_workflow.transitions.draft"],
+            Source::Env("MY_APP__STATUS_WORKFLOW__TRANSITIONS__DRAFT".into())
+        );
+        // A status or type absent from the defaults is set in the file.
+        for var in [
+            "MY_APP__STATUS_WORKFLOW__TRANSITIONS__WAITING",
+            "MY_APP__STATUS_WORKFLOW__TYPES__PLANS__INITIAL",
+            "MY_APP__STATUS_WORKFLOW__TYPES__RESEARCH__TRANSITIONS__REVIEW",
+        ] {
+            let env = MapEnv::new().with(var, "[\"draft\"]");
+            let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+            assert!(
+                matches!(err, ConfigError::UnknownOverride { .. }),
+                "{var}: {err}"
+            );
+        }
+        // The file can add a type and statuses of its own.
+        let fs = MemFs::new().with(
+            "config.toml",
+            "[status_workflow.types.plans.transitions]\ndone = [\"draft\"]\n",
+        );
+        let resolved = resolve_with(&MapEnv::new(), &fs).unwrap();
+        assert!(
+            resolved
+                .config
+                .status_workflow
+                .allows("plans", "done", "draft")
+        );
+        assert!(
+            !resolved
+                .config
+                .status_workflow
+                .allows("specs", "done", "draft")
+        );
+        // An unknown key in a type's table is refused.
+        let fs = MemFs::new().with("config.toml", "[status_workflow.types.plans]\nstart = []\n");
+        assert!(resolve_with(&MapEnv::new(), &fs).is_err());
     }
 
     #[test]

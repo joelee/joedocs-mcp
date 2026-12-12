@@ -8,6 +8,7 @@ mod resolve;
 mod save;
 mod show;
 mod validate;
+mod workflow;
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -20,6 +21,7 @@ pub use save::{client_file, set_client_server};
 pub use show::{render_paths, render_show};
 pub use validate::Violation;
 pub(crate) use validate::is_server_url;
+pub use workflow::{StatusWorkflowConfig, TypeWorkflow};
 
 use crate::app_id::AppId;
 use crate::env::Env;
@@ -44,6 +46,8 @@ pub struct Config {
     pub admin: AdminConfig,
     /// This machine as a client of a remote server (`[client]`).
     pub client: ClientConfig,
+    /// The status workflow (`[status_workflow]`, JD-128).
+    pub status_workflow: StatusWorkflowConfig,
 }
 
 /// Logging settings.

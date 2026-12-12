@@ -147,7 +147,48 @@ impl Config {
             "documents.statuses",
             &docs.statuses,
         )?;
-        active_statuses(docs)
+        active_statuses(docs)?;
+        self.validate_status_workflow()
+    }
+
+    /// `[status_workflow]` (JD-128 D-09): its types must be document types
+    /// whether it is on or off; while it is on, every status it names must
+    /// be in `documents.statuses`, and `initial` must not be empty. While
+    /// off, a server with its own statuses can leave the defaults alone.
+    fn validate_status_workflow(&self) -> Result<(), Violation> {
+        let workflow = self
+            .status_workflow
+            .without_unused_defaults(&self.documents.statuses, &self.documents.types);
+        if let Some(doc_type) = workflow
+            .types
+            .keys()
+            .find(|t| !self.documents.types.contains(t))
+        {
+            return Err(Violation::new(
+                "status_workflow.types",
+                format!("\"{doc_type}\" is not one of documents.types"),
+            ));
+        }
+        if !workflow.enabled {
+            return Ok(());
+        }
+        if workflow.initial.is_empty() {
+            return Err(Violation::new(
+                "status_workflow.initial",
+                "must not be empty",
+            ));
+        }
+        match workflow
+            .named_statuses()
+            .into_iter()
+            .find(|(_, _, status)| !self.documents.statuses.iter().any(|s| s == status))
+        {
+            Some((key, path, status)) => Err(Violation::new(
+                key,
+                format!("\"{status}\" (in {path}) is not one of documents.statuses"),
+            )),
+            None => Ok(()),
+        }
     }
 
     /// The rules for `[admin]` and `[client]`.
@@ -609,6 +650,94 @@ mod tests {
         config.documents.statuses = vec!["open".into(), "done".into()];
         config.documents.default_status = "open".into();
         assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn workflow_types_must_be_document_types_even_while_off() {
+        let v = violation(|c| {
+            c.status_workflow
+                .types
+                .insert("memos".into(), super::super::TypeWorkflow::default());
+        });
+        assert_eq!(v.key, "status_workflow.types");
+        assert!(
+            v.message
+                .contains("\"memos\" is not one of documents.types"),
+            "{v}"
+        );
+    }
+
+    #[test]
+    fn while_on_every_workflow_status_must_be_listed() {
+        let on = |edit: &dyn Fn(&mut Config)| {
+            violation(|c| {
+                c.status_workflow.enabled = true;
+                edit(c);
+            })
+        };
+        let v = on(&|c| c.status_workflow.initial = vec!["nope".into()]);
+        assert_eq!(v.key, "status_workflow.initial");
+        assert!(
+            v.message
+                .contains("\"nope\" (in status_workflow.initial) is not one of documents.statuses"),
+            "{v}"
+        );
+        let v = on(&|c| {
+            c.status_workflow
+                .transitions
+                .insert("draft".into(), vec!["nope".into()]);
+        });
+        assert_eq!(v.key, "status_workflow.transitions");
+        assert!(
+            v.message.contains("status_workflow.transitions.draft"),
+            "{v}"
+        );
+        let v = on(&|c| {
+            c.status_workflow
+                .transitions
+                .insert("nope".into(), vec!["draft".into()]);
+        });
+        assert_eq!(v.key, "status_workflow.transitions");
+        let v = on(&|c| {
+            if let Some(issues) = c.status_workflow.types.get_mut("issues") {
+                issues.initial = vec!["nope".into()];
+            }
+        });
+        assert_eq!(v.key, "status_workflow.types");
+        assert!(
+            v.message.contains("status_workflow.types.issues.initial"),
+            "{v}"
+        );
+        let v = on(&|c| c.status_workflow.initial = Vec::new());
+        assert_eq!(v.key, "status_workflow.initial");
+        assert!(v.message.contains("must not be empty"), "{v}");
+        // 0.7.0's statuses lack in-progress: an error only while on, and
+        // only where a listed status names it (approved's entry).
+        let v = on(&|c| c.documents.statuses.retain(|s| s != "in-progress"));
+        assert_eq!(v.key, "status_workflow.transitions");
+        assert!(
+            v.message
+                .contains("\"in-progress\" (in status_workflow.transitions.approved)"),
+            "{v}"
+        );
+        // A server's own types leave the defaults for other types alone.
+        let mut config = Config::default();
+        config.status_workflow.enabled = true;
+        config.documents.types = vec!["home".into(), "plans".into()];
+        config.documents.default_type = "home".into();
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn while_off_only_the_shape_is_checked() {
+        let mut config = Config::default();
+        config.documents.statuses.retain(|s| s != "in-progress");
+        config.documents.active_statuses = vec!["draft".into()];
+        config.status_workflow.initial = Vec::new();
+        assert_eq!(config.validate(), Ok(()));
+        assert!(Config::default().validate().is_ok());
+        config.status_workflow.enabled = true;
+        assert!(config.validate().is_err());
     }
 
     #[test]

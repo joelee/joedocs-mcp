@@ -63,8 +63,37 @@ Run `joedocs config paths` to see the search order and the selected file.
 | `admin.web_current_key_names` | boolean | `false` | `JOEDOCS__ADMIN__WEB_CURRENT_KEY_NAMES` | `true` | Whether the web interface shows a renamed API key's current name where documents and history record an earlier one (0.6.7). On, the Board and its preview, a document's page, the Documents list and History show the current name with the recorded one kept in view: `new-name (recorded as old-name)` on a document's page and History, and the current name with "Recorded as old-name" as its tooltip on the Board, its preview and the Documents list. A name is matched through the key ID that documents written from 0.6.7 record (`created_by_key`, `updated_by_key`), or else through the key's earlier names, but never when a user or admin token has that name, nor for `admin`, the name admin commands record. The key ID counts only for the revision it was written in: after another file of a multi-file document changes, the list pages name that change's writer. Each such page reads the key names once, so a rename shows on the next page. Off, every page shows names as recorded. Stored documents, the history, search and filters always keep the recorded names. |
 | `client.server` | string | `""` | `JOEDOCS__CLIENT__SERVER` | `"https://docs.example.ts.net"` | On a client machine: the server whose admin API `joedocs` uses. When set (or with `--server URL`), `project`, `key`, `archive`, `check`, `reindex`, `status`, `get` and `backup` run on that server after `joedocs login`. Must be `https://`, or `http://` to `localhost`, `127.0.0.1` or `[::1]`. Empty means the local store. |
 | `client.user` | string | `""` | `JOEDOCS__CLIENT__USER` | `"alice"` | On a client machine: the user `joedocs auth login` signs in as, and whose device credential admin commands use (or `--user NAME`). A user name: lower-case letters, digits and `-`. Empty means none chosen. |
+| `status_workflow.enabled` | boolean | `false` | `JOEDOCS__STATUS_WORKFLOW__ENABLED` | `true` | Turn on the [status workflow](#the-status-workflow) (0.7.1). Off, nothing below is checked. |
+| `status_workflow.initial` | array of statuses | `["draft"]` | `JOEDOCS__STATUS_WORKFLOW__INITIAL` | `["draft", "review"]` | The statuses a new document may start in. While enabled it must not be empty. |
+| `status_workflow.transitions.<status>` | array of statuses | see [the defaults](#the-status-workflow) | `JOEDOCS__STATUS_WORKFLOW__TRANSITIONS__<STATUS>` | `["review"]` | The statuses a document in `<status>` may change to. A status with no entry, or an empty list, changes to nothing. |
+| `status_workflow.types.<type>.initial` | array of statuses | `[]`; `reviews`: `["review", "done"]` | `JOEDOCS__STATUS_WORKFLOW__TYPES__<TYPE>__INITIAL` | `["review"]` | A type's own starting statuses; empty uses `status_workflow.initial`. |
+| `status_workflow.types.<type>.transitions.<status>` | array of statuses | see [the defaults](#the-status-workflow) | `JOEDOCS__STATUS_WORKFLOW__TYPES__<TYPE>__TRANSITIONS__<STATUS>` | `["draft", "review"]` | A type's own entry for `<status>`, replacing the global entry for that status only. |
 
 A slug is 1 to 64 characters of `a-z`, `0-9` and `-`, starting with a letter or digit. Lists of slugs must be non-empty and have no duplicates.
+
+### The status workflow
+
+`[status_workflow]` (0.7.1) says which statuses a new document may start in and which statuses each status may change to, for every type and per type. It is off by default.
+
+A type's table replaces only what it lists: its `initial`, when not empty, replaces the global list, and each status it lists under `transitions` replaces the global entry for that status; every other status keeps the global entry. A status that keeps its value is never a change, so it is always allowed. The defaults allow every status change and starting status the bundled agent skills make:
+
+| Status | Global transitions | `issues` | `reviews` | `research` |
+| --- | --- | --- | --- | --- |
+| `draft` | `review`, `approved`, `rejected`, `parked` | `review`, `done`, `rejected`, `superseded`, `parked` | | `approved`, `parked`, `rejected` |
+| `review` | `approved`, `done`, `rejected`, `superseded`, `parked` | `draft`, `done`, `rejected`, `superseded`, `parked` | `done`, `superseded` | |
+| `approved` | `in-progress`, `rejected`, `superseded`, `done` | | | `done`, `parked`, `rejected` |
+| `in-progress` | `review`, `rejected`, `superseded` | | | |
+| `done` | none | `draft`, `review` | `review`, `superseded` | |
+| `rejected` | `draft` | `draft`, `review` | | |
+| `superseded` | none | `draft`, `review` | | |
+| `parked` | `draft`, `review` | `draft`, `review` | | `draft`, `approved` |
+| Starting statuses | `draft` | (global) | `review`, `done` | (global) |
+
+An empty cell means the type uses the global entry.
+
+A config file's tables are merged into the defaults key by key, so a file that sets `[status_workflow.transitions] draft = ["review"]` changes only `draft`'s entry. An environment override works for every key the defaults have: `JOEDOCS__STATUS_WORKFLOW__TRANSITIONS__DRAFT='["review"]'`, `JOEDOCS__STATUS_WORKFLOW__TYPES__ISSUES__INITIAL='["review"]'`. The status in a variable's name is written as the status is, so `in-progress`'s variable is `JOEDOCS__STATUS_WORKFLOW__TRANSITIONS__IN-PROGRESS`: a shell cannot set that name with `export`, but `env`, a systemd unit's `Environment=` and `docker run -e` can. A status or type the defaults do not have (`JOEDOCS__STATUS_WORKFLOW__TYPES__PLANS__INITIAL`) is an unknown override: set it in the config file.
+
+These stop the server at start-up, naming the key: a type under `status_workflow.types` that is not in `documents.types`; and, while the workflow is enabled, an empty `status_workflow.initial`, or a status named anywhere in the workflow that is not in `documents.statuses`. While it is off only the shape is checked. The defaults' entries a server cannot use are left out of these checks, since a file cannot remove them: a type's default table, when the server does not list the type, and a status's default entry, when the server does not list the status. So a server with its own types or statuses starts as before; to turn the workflow on there, change the entries that still name a status it does not list (with 0.7.0's statuses, `approved`'s, which names `in-progress`).
 
 ### Configuration warnings
 

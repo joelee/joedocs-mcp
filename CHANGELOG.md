@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **A status workflow** (JD-128), off by default: `[status_workflow]` with `enabled`, `initial` (the statuses a new document may start in), `transitions` (for each status, the statuses it may change to) and per-type tables under `types`, which replace only the statuses they list. The defaults allow everything the bundled skills do. Overrides work for every key the defaults have (`JOEDOCS__STATUS_WORKFLOW__TRANSITIONS__DRAFT`); a type under `types` that is not a document type, or, while enabled, a status that is not in `documents.statuses`, stops the server. See [the configuration guide](docs/configuration.md#the-status-workflow).
 - **A new status, `in-progress`** (JD-128), between `approved` and `done`, for approved work being done, in `review`'s colours on badges, the filter pills, the Board and the link map.
 - **`documents.active_statuses`** (`JOEDOCS__DOCUMENTS__ACTIVE_STATUSES`, default `["draft", "review", "approved", "in-progress"]`): the statuses the Board lights by default. Its status filter's shortcut now reads **Active only** (was Open only), and the picker's label **Active statuses**. An empty list or an unknown name stops the server, naming the key.
 

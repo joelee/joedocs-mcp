@@ -65,7 +65,8 @@
 │   │   ├── resolve.rs      File selection, layering, override parsing
 │   │   ├── save.rs         Saving client.server for joedocs login (toml_edit)
 │   │   ├── show.rs         config show / config paths output
-│   │   └── validate.rs     Rule checks beyond types (slugs, membership, paths)
+│   │   ├── validate.rs     Rule checks beyond types (slugs, membership, paths)
+│   │   └── workflow.rs     [status_workflow]: starting statuses and transitions, per type
 │   ├── admin.rs            Reports for init, project, key, admin-token, reindex, archive, document, check, get, backup
 │   ├── agents.rs           joedocs agents: the maintenance guide filled in with this installation's facts
 │   ├── agents.md           The guide's template (shipped in the crate)

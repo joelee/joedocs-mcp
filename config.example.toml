@@ -126,3 +126,54 @@ server = ""
 # admin commands use (or pass --user NAME). Passwords and device credentials
 # never go in this file.
 user = ""
+
+[status_workflow]
+# Check every status change against the transitions below (0.7.1): a write
+# from MCP or the web interface that changes a document's status must follow
+# them and give a reason (its summary), and a new document must start in an
+# initial status. Off by default: then nothing is checked.
+enabled = false
+# The statuses a new document may start in.
+initial = ["draft"]
+
+[status_workflow.transitions]
+# For each status, the statuses it may change to. A status with no entry, or
+# an empty list, goes nowhere. While enabled, every status named here must be
+# in documents.statuses.
+approved = ["in-progress", "rejected", "superseded", "done"]
+done = []
+draft = ["review", "approved", "rejected", "parked"]
+in-progress = ["review", "rejected", "superseded"]
+parked = ["draft", "review"]
+rejected = ["draft"]
+review = ["approved", "done", "rejected", "superseded", "parked"]
+superseded = []
+
+# Per-type overrides: a type's initial (when not empty) replaces the global
+# list, and a type's transitions replace the global entry of each status they
+# list; the other statuses keep the global entries.
+[status_workflow.types.issues]
+initial = []
+
+[status_workflow.types.issues.transitions]
+done = ["draft", "review"]
+draft = ["review", "done", "rejected", "superseded", "parked"]
+parked = ["draft", "review"]
+rejected = ["draft", "review"]
+review = ["draft", "done", "rejected", "superseded", "parked"]
+superseded = ["draft", "review"]
+
+[status_workflow.types.research]
+initial = []
+
+[status_workflow.types.research.transitions]
+approved = ["done", "parked", "rejected"]
+draft = ["approved", "parked", "rejected"]
+parked = ["draft", "approved"]
+
+[status_workflow.types.reviews]
+initial = ["review", "done"]
+
+[status_workflow.types.reviews.transitions]
+done = ["review", "superseded"]
+review = ["done", "superseded"]
