@@ -28,6 +28,8 @@ None of the skills except the builder changes the repository, and the builder ne
 
 The skills need JoeDocs 0.7.0 or later. They write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. Against an older server, keep the skills from that release.
 
+JoeDocs 0.7.1 adds an optional status workflow (`[status_workflow]`, off by default): while it is on, every status change must follow the server's transitions and give a reason. The skills give a `summary` with every write that changes a status, and the default transitions allow every status change and starting status they make, so they work with the workflow on or off.
+
 ## How they fit together
 
 ```mermaid

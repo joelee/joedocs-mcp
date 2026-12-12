@@ -123,6 +123,20 @@ by the server's and the project's key files.
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
 
+## Status changes
+
+JoeDocs 0.7.1 can check every status change against a status workflow
+(`[status_workflow]` in the server's configuration, off by default). A status
+change needs a reason while the server's status workflow is on (JoeDocs
+0.7.1): give a `summary` saying why with every write that changes `status`
+(`new_document` aside, which starts it). Without one the write is refused
+with `invalid_argument` and `field: "summary"`, and nothing is written. A
+change the workflow does not allow, or a new document in a status it may not
+start in, is refused with `field: "status"`, and the message lists the
+statuses allowed: tell the user rather than trying another status. Every
+status change below gives a `summary`, so it works with the workflow on or
+off.
+
 ## Caller contract
 
 ```text
@@ -311,8 +325,11 @@ or step), use `edit_document` with an exact replacement, and say in the
 ### Change status, severity or links
 
 `change_document_front_matter` with `expected_revision`, following the
-Statuses table. For example, start work with `{"status": "review"}`, or link a
-plan with `{"related_plans": ["JD-20"]}`. Lists are replaced, not merged, so
+Statuses table, and a `summary` saying what changed and why (Status changes).
+For example, start work with `{"status": "review"}` and
+`summary: "Start work on JD-21"`, reopen with `{"status": "draft"}` and
+`summary: "Reopen JD-21: seen again in 0.4.2"`, or link a plan with
+`{"related_plans": ["JD-20"]}`. Lists are replaced, not merged, so
 send the whole list. Remove a key that no longer applies with `remove`. Then
 append a Log row (or a note) saying what changed and why.
 
@@ -325,7 +342,8 @@ when the user says release X is out:
    links, when the user gives one). If you cannot tell, ask rather than
    close.
 2. `change_document_front_matter` with `{"status": "done", "resolution":
-   "fixed", "fixed_in": "X"}` and `expected_revision`.
+   "fixed", "fixed_in": "X"}`, `expected_revision` and
+   `summary: "Fixed in X"`.
 3. Append a Log row: `Fixed in X` with the plan, PR or commit.
 
 Leave an issue that the release did not fix open, and report it.
@@ -333,7 +351,8 @@ Leave an issue that the release did not fix open, and report it.
 ### Mark a duplicate
 
 Set `{"status": "superseded", "resolution": "duplicate", "duplicate_of":
-"JD-n"}` on the newer or less complete issue, and add the duplicate's ID to
+"JD-n"}`, with `summary: "Duplicate of JD-n"`, on the newer or less complete
+issue, and add the duplicate's ID to
 the other issue's `related_issues`. Append a note to both.
 
 ### List open issues

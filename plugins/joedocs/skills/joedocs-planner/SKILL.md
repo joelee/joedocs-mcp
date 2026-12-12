@@ -157,6 +157,20 @@ by the server's and the project's key files.
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
 
+## Status changes
+
+JoeDocs 0.7.1 can check every status change against a status workflow
+(`[status_workflow]` in the server's configuration, off by default). A status
+change needs a reason while the server's status workflow is on (JoeDocs
+0.7.1): give a `summary` saying why with every write that changes `status`
+(`new_document` aside, which starts it). Without one the write is refused
+with `invalid_argument` and `field: "summary"`, and nothing is written. A
+change the workflow does not allow, or a new document in a status it may not
+start in, is refused with `field: "status"`, and the message lists the
+statuses allowed: tell the user rather than trying another status. Every
+status change below gives a `summary`, so it works with the workflow on or
+off.
+
 ## Request types
 
 Classify the request as exactly one of:
@@ -871,11 +885,13 @@ steps (they are built), and on earlier steps of the same amendment.
 
 **Revising.** While it is `draft` or `review`, change it on the user's word
 with `edit_document` or `update_document` and `file`, set
-`status: review`, and add a change log row.
+`status: review` (with `summary: "Revise amendment NN: <what changed>"`),
+and add a change log row.
 
 **Rejecting.** On the user's word, `change_document_front_matter` with
-`file`, `set: {"status": "rejected"}`, and remove the main file's
-`attention`.
+`file`, `set: {"status": "rejected"}` and
+`summary: "Reject amendment NN: <the user's reason>"`, and remove the main
+file's `attention`.
 
 **Approving.** Only on the user's explicit approval of that amendment: check
 `blocking_decisions` is `0` and the quality check passes, then **one**
@@ -891,9 +907,10 @@ over to the builder (`Plan: JD-31`, `Amendment: NN`).
 `plan_kind: superseding` and `previous_plan: <old ID>`, stating exactly what
 changed and why. When the new plan is approved, set the old plan's front matter
 to `{"status": "superseded", "superseded_by": "<new ID>"}` with
-`change_document_front_matter`, leaving its body unchanged. **Cancelling** a
-plan the user no longer wants: set `status: rejected` the same way, with a
-change log row.
+`change_document_front_matter` and `summary: "Superseded by <new ID>"`,
+leaving its body unchanged. **Cancelling** a plan the user no longer wants:
+set `status: rejected` the same way, with
+`summary: "Cancel the plan: <the user's reason>"` and a change log row.
 
 ## Closing and parking a plan
 
@@ -907,10 +924,11 @@ sign-off, and only then:
 1. If an amendment is still `draft` or `review`, ask whether to reject it
    first; do not close the plan with one open.
 2. For each `approved` amendment, `change_document_front_matter` with `file`,
-   `expected_revision` and `set: {"status": "done"}`.
+   `expected_revision`, `set: {"status": "done"}` and
+   `summary: "Close amendment NN with the plan"`.
 3. On the main file, `change_document_front_matter` with `expected_revision`,
-   `set: {"status": "done", "signed_off_by": "<the user's name, as they give it>", "signed_off_via": "${api_key_name}"}`
-   and `remove: ["attention"]`. JoeDocs 0.6.4 and later fill
+   `set: {"status": "done", "signed_off_by": "<the user's name, as they give it>", "signed_off_via": "${api_key_name}"}`,
+   `remove: ["attention"]` and `summary: "Sign off: implemented"`. JoeDocs 0.6.4 and later fill
    `${api_key_name}` with the name of the key that wrote the sign-off. If
    the front matter the call returns still holds the text
    `${api_key_name}` (an older server stores it as written), remove
@@ -925,9 +943,10 @@ history shows when the plan was closed.
 
 **Parking a plan.** When the user decides to set a `draft` or `review` plan
 aside, to do something more important first and come back to it later, set
-`status: parked` the same way, if the server lists `parked` in its `statuses`
-(`list_projects`); otherwise tell the user it is not available. Resuming sets
-it back to `draft`, and it needs approving again. Never park an `approved`
+`status: parked` the same way, with `summary: "Park the plan: <the user's
+reason>"`, if the server lists `parked` in its `statuses` (`list_projects`);
+otherwise tell the user it is not available. Resuming sets it back to
+`draft`, with `summary: "Resume the plan"`, and it needs approving again. Never park an `approved`
 plan: the builder's approval check would refuse it once resumed. An approved
 plan that waits keeps `approved`, with `implementation_status` `not-started`
 or `blocked`.

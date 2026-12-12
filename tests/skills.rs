@@ -2,10 +2,14 @@
 //! list (JD-124 REQ-14): every key their front matter examples write is on
 //! the list for the place it is written, with a value the list allows; no
 //! skill sends `multifile`; every skill says which `JoeDocs` release it needs.
+//! The status changes and starting statuses the skills make are allowed by
+//! the default status workflow, and the skills that change a status say it
+//! needs a reason while the workflow is on (JD-128 REQ-07).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use joedocs::config::StatusWorkflowConfig;
 use joedocs::document::front_matter::{FILE_SERVER_OWNED, KEY_IDS, is_reserved};
 use joedocs::document::keys::{KeyList, Rules, ValueKind};
 use serde_json::Value;
@@ -384,5 +388,152 @@ fn every_skill_is_listed_and_needs_joedocs_0_7_0() -> TestResult<()> {
     }
     let readme = fs::read_to_string(skills_dir().join("README.md"))?;
     assert!(readme.contains("JoeDocs 0.7.0 or later"));
+    Ok(())
+}
+
+/// The starting statuses each skill gives a new main file: skill, type,
+/// status (JD-128 REQ-07).
+const STARTS: &[(&str, &str, &str)] = &[
+    ("joedocs-code-review", "reviews", "review"),
+    ("joedocs-code-review", "reviews", "done"),
+    ("joedocs-idea-architect", "ideas", "draft"),
+    ("joedocs-issue-log", "issues", "draft"),
+    ("joedocs-planner", "plans", "draft"),
+    ("joedocs-research-coordinator", "research", "draft"),
+];
+
+/// The main-file status changes each skill makes: skill, type, from, to.
+/// The 0.7.0 builder changes no status; the critics, scout and writer
+/// write only their own files, whose statuses the workflow does not check.
+const CHANGES: &[(&str, &str, &str, &str)] = &[
+    // A re-review in place: open while a finding is, done when none is;
+    // a re-review as a new document supersedes the earlier one.
+    ("joedocs-code-review", "reviews", "review", "done"),
+    ("joedocs-code-review", "reviews", "done", "review"),
+    ("joedocs-code-review", "reviews", "review", "superseded"),
+    ("joedocs-code-review", "reviews", "done", "superseded"),
+    // Lifecycle: revised, accepted, parked or rejected on the user's word.
+    ("joedocs-idea-architect", "ideas", "draft", "review"),
+    ("joedocs-idea-architect", "ideas", "draft", "approved"),
+    ("joedocs-idea-architect", "ideas", "review", "approved"),
+    ("joedocs-idea-architect", "ideas", "draft", "parked"),
+    ("joedocs-idea-architect", "ideas", "review", "parked"),
+    ("joedocs-idea-architect", "ideas", "draft", "rejected"),
+    ("joedocs-idea-architect", "ideas", "review", "rejected"),
+    // Statuses: open (draft, review), closed (done, rejected,
+    // superseded), parked; every closed or parked issue can be reopened.
+    ("joedocs-issue-log", "issues", "draft", "review"),
+    ("joedocs-issue-log", "issues", "review", "draft"),
+    ("joedocs-issue-log", "issues", "draft", "done"),
+    ("joedocs-issue-log", "issues", "review", "done"),
+    ("joedocs-issue-log", "issues", "draft", "rejected"),
+    ("joedocs-issue-log", "issues", "review", "rejected"),
+    ("joedocs-issue-log", "issues", "draft", "superseded"),
+    ("joedocs-issue-log", "issues", "review", "superseded"),
+    ("joedocs-issue-log", "issues", "draft", "parked"),
+    ("joedocs-issue-log", "issues", "review", "parked"),
+    ("joedocs-issue-log", "issues", "done", "draft"),
+    ("joedocs-issue-log", "issues", "done", "review"),
+    ("joedocs-issue-log", "issues", "rejected", "draft"),
+    ("joedocs-issue-log", "issues", "rejected", "review"),
+    ("joedocs-issue-log", "issues", "superseded", "draft"),
+    ("joedocs-issue-log", "issues", "superseded", "review"),
+    ("joedocs-issue-log", "issues", "parked", "draft"),
+    ("joedocs-issue-log", "issues", "parked", "review"),
+    // Approving, closing, superseding, cancelling and parking a plan.
+    ("joedocs-planner", "plans", "draft", "approved"),
+    ("joedocs-planner", "plans", "review", "approved"),
+    ("joedocs-planner", "plans", "approved", "done"),
+    ("joedocs-planner", "plans", "approved", "superseded"),
+    ("joedocs-planner", "plans", "draft", "rejected"),
+    ("joedocs-planner", "plans", "review", "rejected"),
+    ("joedocs-planner", "plans", "approved", "rejected"),
+    ("joedocs-planner", "plans", "draft", "parked"),
+    ("joedocs-planner", "plans", "review", "parked"),
+    ("joedocs-planner", "plans", "parked", "draft"),
+    // CP2 approves the plan; CP7 closes; parked or stopped on the user's word.
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "draft",
+        "approved",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "approved",
+        "done",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "draft",
+        "parked",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "approved",
+        "parked",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "draft",
+        "rejected",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "approved",
+        "rejected",
+    ),
+];
+
+/// What a skill that changes a status says about the reason it gives.
+const REASON_NOTE: &str = "while the server's status workflow is on (JoeDocs 0.7.1)";
+
+#[test]
+fn the_default_workflow_allows_every_status_the_skills_set() -> TestResult<()> {
+    let workflow = StatusWorkflowConfig::default();
+    let mut refused = Vec::new();
+    for (name, doc_type, status) in STARTS {
+        if !workflow.initial_for(doc_type).iter().any(|s| s == status) {
+            refused.push(format!("{name}: a new {doc_type} document as {status}"));
+        }
+        let text = skill(name)?;
+        assert!(text.contains(&format!("`{status}`")) || text.contains(&format!("\"{status}\"")));
+    }
+    for (name, doc_type, from, to) in CHANGES {
+        if !workflow.allows(doc_type, from, to) {
+            refused.push(format!("{name}: {doc_type} from {from} to {to}"));
+        }
+        let text = skill(name)?;
+        for status in [from, to] {
+            assert!(
+                text.contains(&format!("`{status}`")) || text.contains(&format!("\"{status}\"")),
+                "{name} does not name {status}"
+            );
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "the defaults refuse:\n{}",
+        refused.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn the_skills_that_change_a_status_give_a_reason() -> TestResult<()> {
+    let mut changers: Vec<&str> = CHANGES.iter().map(|(name, ..)| *name).collect();
+    changers.dedup();
+    for name in changers {
+        let text = collapse_whitespace(&skill(name)?);
+        assert!(
+            text.contains(REASON_NOTE),
+            "{name} does not say a status change needs a summary {REASON_NOTE}"
+        );
+    }
     Ok(())
 }

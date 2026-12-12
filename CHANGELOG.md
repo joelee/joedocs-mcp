@@ -17,6 +17,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - **The default status order** is now `draft`, `review`, `approved`, `in-progress`, `done`, `parked`, `superseded`, `rejected`, which the Board's columns and status filter follow. A server whose `config.toml` lists its own statuses keeps them; add `in-progress` there to use it ([upgrade note](docs/upgrading.md#070-to-071)).
+- **The agent skills give a reason with every status change** (JD-128): the code review, idea architect, issue log, planner and research coordinator skills pass a `summary` with each write that changes a status, and say that JoeDocs 0.7.1 needs one while the status workflow is on. A test checks that the default workflow allows every status change and starting status the skills make. Reinstall the skills to pick this up.
 - **The Board no longer lights `parked` by default:** it lights `documents.active_statuses`. `documents.closed_statuses` and what reads it (the attention light, the counts, `list_projects`) are unchanged.
 
 ### Fixed
