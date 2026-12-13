@@ -13,6 +13,7 @@ use std::fs;
 use indexmap::IndexMap;
 
 use super::admin_files::{TARGET_DOCUMENT, TARGET_FILE, TARGET_REVISION};
+use super::comments::{COMMENT_ACTION_TRAILER, COMMENT_TRAILER};
 use super::convert_all::{CONVERTED_PATH_TRAILER, CONVERTED_TRAILER};
 use super::documents::{Action, FILE_FROM_TRAILER, FILE_TRAILER, STATUS_CHANGED_TRAILER, sha256};
 use super::key_fix::KEYS_FIXED_TRAILER;
@@ -37,7 +38,7 @@ const TRAILER_PREFIX: &str = "JoeDocs-";
 
 /// The `JoeDocs-` trailers this version reads. No release has written
 /// another, so any other one comes from a newer release (JD-84 REQ-02).
-const KNOWN_TRAILERS: [&str; 16] = [
+const KNOWN_TRAILERS: [&str; 18] = [
     DOCUMENT,
     REVISION,
     ACTION,
@@ -54,6 +55,8 @@ const KNOWN_TRAILERS: [&str; 16] = [
     CONVERTED_TRAILER,
     CONVERTED_PATH_TRAILER,
     STATUS_CHANGED_TRAILER,
+    COMMENT_TRAILER,
+    COMMENT_ACTION_TRAILER,
 ];
 
 /// Why `commit` was written by a newer release, if it was: a `JoeDocs-`

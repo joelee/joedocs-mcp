@@ -45,6 +45,9 @@ mod workflow;
 #[path = "provenance_tests.rs"]
 mod provenance;
 
+#[path = "comments_tests.rs"]
+mod comments;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,

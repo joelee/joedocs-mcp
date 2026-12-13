@@ -24,6 +24,7 @@ mod archive;
 mod audit;
 mod backup;
 mod check;
+mod comments;
 mod convert_all;
 mod documents;
 mod editing;
@@ -70,6 +71,10 @@ pub use archive::ArchivedInfo;
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use check::CheckReport;
+pub use comments::{
+    AddedComment, COMMENT_KEYS, COMMENTS_DIR, COMMENTS_PATTERN, CommentId, InvalidCommentId,
+    NewComment,
+};
 pub use convert_all::{ConversionPreview, ConvertedAll, ConvertedDocument};
 pub use documents::{
     Archived, Changed, DocumentInfo, Fetched, ListAcross, ListRequest, Listing, MAX_LIST_LIMIT,
@@ -111,7 +116,7 @@ use crate::AppId;
 use crate::clock::Clock;
 use crate::config::{Config, ConfigError};
 use crate::db::{self, Connection, DbError};
-pub use crate::db::{AdminTokenRow, KeyRow, ProjectRow, Sort};
+pub use crate::db::{AdminTokenRow, CommentRow, KeyRow, ProjectRow, Sort};
 use crate::env::Env;
 use crate::history::{History, HistoryError};
 
@@ -154,6 +159,10 @@ pub enum Error {
     /// Something with this name already exists.
     #[error("{0} already exists")]
     AlreadyExists(String),
+    /// A comment change the actor may not make (JD-137 D-05, D-07):
+    /// refused as `permission_denied`.
+    #[error("{0}")]
+    CommentDenied(String),
     /// A key had this name before: names are never used again (JD-102
     /// D-01). Refused as `already_exists`.
     #[error("API key name {0} was used by a key before; names are never used again")]
@@ -352,6 +361,7 @@ impl Error {
                 | Self::KeyNotFound(_)
                 | Self::UserNotFound(_)
                 | Self::AlreadyExists(_)
+                | Self::CommentDenied(_)
                 | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
                 | Self::ProjectConflict { .. }
@@ -470,6 +480,7 @@ pub struct Actor {
     name: String,
     client: String,
     key_id: Option<String>,
+    user_id: Option<String>,
 }
 
 impl Actor {
@@ -493,6 +504,7 @@ impl Actor {
                 client
             },
             key_id: None,
+            user_id: None,
         }
     }
 
@@ -503,6 +515,21 @@ impl Actor {
     pub fn with_key(mut self, key_id: impl Into<String>) -> Self {
         self.key_id = Some(key_id.into());
         self
+    }
+
+    /// The actor writing as the signed-in user `user_id`, which a comment
+    /// records as `created_by_user`, so only that user can edit it (JD-137
+    /// D-05).
+    #[must_use]
+    pub fn with_user(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+
+    /// The ID of the signed-in user writing, if any.
+    #[must_use]
+    pub fn user_id(&self) -> Option<&str> {
+        self.user_id.as_deref()
     }
 
     /// The ID of the API key writing, if any.

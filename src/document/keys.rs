@@ -451,6 +451,7 @@ fn check_pattern(pattern: &str) -> Result<(), KeyFileError> {
         && pattern.split('/').all(|part| {
             !part.is_empty()
                 && !part.starts_with('.')
+                && !part.starts_with(super::RESERVED_MARK)
                 && !part.chars().any(|c| {
                     c.is_control()
                         || matches!(
@@ -463,7 +464,8 @@ fn check_pattern(pattern: &str) -> Result<(), KeyFileError> {
         Ok(())
     } else {
         fail(format!(
-            "file pattern \"{pattern}\" must be a path inside the document's folder, without .md"
+            "file pattern \"{pattern}\" must be a path inside the document's folder, without .md \
+             (names starting with `~` are reserved for JoeDocs, such as its comments)"
         ))
     }
 }

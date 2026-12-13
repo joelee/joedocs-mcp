@@ -177,6 +177,7 @@ fn fts_title(name: &str, fields: &Fields) -> String {
 pub fn clear_documents(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM doc_fields; DELETE FROM doc_fts; DELETE FROM doc_titles; DELETE FROM revision_files;
+         DELETE FROM comment_fts; DELETE FROM comments;
          DELETE FROM document_files; DELETE FROM revisions; DELETE FROM documents;",
     )
 }

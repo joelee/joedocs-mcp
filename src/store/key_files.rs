@@ -217,7 +217,13 @@ impl Store {
         super::documents::check_member("type", doc_type, &self.settings.types)?;
         let file = file.map(str::trim).filter(|f| !f.is_empty());
         let list = self.key_list(project)?;
-        let (reserved, validated) = if file.is_some() {
+        // Comment files are the server's own (JD-137 D-02): no key may be
+        // written on them, and every key they hold is reserved.
+        let comment =
+            file.is_some_and(|f| keys::pattern_matches(super::comments::COMMENTS_PATTERN, f));
+        let (reserved, validated) = if comment {
+            (super::comments::COMMENT_KEYS.to_vec(), Vec::new())
+        } else if file.is_some() {
             let mut reserved = FILE_SERVER_OWNED.to_vec();
             reserved.extend(KEY_IDS);
             (reserved, vec!["tags", "aliases"])
@@ -235,13 +241,21 @@ impl Store {
             project: project.map(str::to_owned),
             doc_type: doc_type.to_owned(),
             file: file.map(str::to_owned),
-            pattern: file.and_then(|f| list.pattern_for(doc_type, f).map(str::to_owned)),
+            pattern: if comment {
+                Some(super::comments::COMMENTS_PATTERN.to_owned())
+            } else {
+                file.and_then(|f| list.pattern_for(doc_type, f).map(str::to_owned))
+            },
             patterns: list
                 .patterns(doc_type)
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            rules: list.rules_for(doc_type, file),
+            rules: if comment {
+                keys::Rules::default()
+            } else {
+                list.rules_for(doc_type, file)
+            },
             reserved,
             validated,
             mode: self.settings.front_matter_keys,
