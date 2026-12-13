@@ -1649,3 +1649,78 @@ async fn the_check_and_fix_routes_report_and_fix_key_problems() -> TestResult<()
     );
     server.stop().await
 }
+
+/// Projects `p` and `q`, each with one document whose `colour` the server's
+/// key file listed when it was written and leaves out now.
+fn two_projects_to_fix(store: &mut joedocs::store::Store) -> TestResult<()> {
+    let admin = joedocs::store::Actor::new("laptop", "test");
+    let scope = joedocs::store::KeyScope::Server;
+    let with = "version = 1\n[keys.colour]\ndescription = \"A colour\"\n";
+    let written = store.write_key_file(&admin, scope, with, 0, None)?;
+    for (project, key) in [("p", "P"), ("q", "Q")] {
+        store.add_project(project, key, None)?;
+        store.create(
+            &admin,
+            joedocs::store::NewDocument {
+                project: project.into(),
+                doc_type: Some("notes".into()),
+                title: "One".into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(json!({"colour": "red"}))?,
+                multifile: true,
+                ..joedocs::store::NewDocument::default()
+            },
+        )?;
+    }
+    store.write_key_file(&admin, scope, "version = 1\n", written.revision, None)?;
+    Ok(())
+}
+
+/// JD-128 AMD01-REQ-01 (JD-129 MAJ-01): the fix route reads a strict body.
+/// A `project` that is not a string or null, an unknown key, or a body
+/// that is not an object is refused and fixes nothing; a string fixes only
+/// that project and null every project.
+#[tokio::test]
+async fn the_fix_route_refuses_a_body_it_does_not_understand() -> TestResult<()> {
+    let server = start_seeded(true, Config::default(), two_projects_to_fix).await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let path = "/admin/v1/front-matter/fix";
+    for (body, names) in [
+        (r#"{"project":["p"]}"#, "`project`"),
+        (r#"{"project":1}"#, "`project`"),
+        (r#"{"projet":"p"}"#, "`projet`"),
+        ("[]", "object"),
+    ] {
+        let refused = server.send("POST", path, &auth, body).await?;
+        assert_eq!(refused.status, 400, "{body}: {:?}", refused.json);
+        assert_eq!(refused.json["error"]["code"], "invalid_argument", "{body}");
+        let message = refused.json["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains(names), "{body}: {message}");
+    }
+    let check = server
+        .send("GET", "/admin/v1/front-matter/check", &auth, "")
+        .await?;
+    assert_eq!(
+        check.json["problems"], 2,
+        "nothing was fixed: {:?}",
+        check.json
+    );
+    let one = server
+        .send("POST", path, &auth, r#"{"project":"p"}"#)
+        .await?;
+    assert_eq!(
+        one.json["output"],
+        "Fixed front matter keys in project p:\n  P-1 revision 2\n"
+    );
+    let rest = server
+        .send("POST", path, &auth, r#"{"project":null}"#)
+        .await?;
+    assert_eq!(
+        rest.json["output"],
+        "Fixed front matter keys in project q:\n  Q-1 revision 2\n"
+    );
+    server.stop().await
+}

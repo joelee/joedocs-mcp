@@ -1380,13 +1380,31 @@ async fn front_matter_check(state: Arc<ApiState>, call: Call, uri: axum::http::U
 /// `POST /admin/v1/front-matter/fix` with `{"project": "p"}` (or `{}` for
 /// every project): as `joedocs front-matter check --fix` (JD-128
 /// REQ-08), as the signed-in administrator.
+/// The project a fix body names (`{"project": "p"}`), or every project
+/// (`{}` or `{"project": null}`). Anything else is refused, so a
+/// malformed scope never widens the fix (JD-128 AMD01-REQ-01).
+fn fix_scope(body: &Value) -> Result<Option<String>, ApiError> {
+    let bad = |message: &str| ApiError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    let object = body
+        .as_object()
+        .ok_or_else(|| bad("the body must be a JSON object, such as {\"project\": \"p\"}"))?;
+    if let Some(unknown) = object.keys().find(|k| k.as_str() != "project") {
+        return Err(bad(&format!(
+            "`{unknown}` is not a field of this request (only `project`)"
+        )));
+    }
+    match object.get("project") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(project)) => Ok(Some(project.clone())),
+        Some(_) => Err(bad(
+            "`project` must be a project name, or null for every project",
+        )),
+    }
+}
+
 async fn front_matter_fix(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
     authorized(state, call, move |store, _, admin| {
-        let body = body_json(&body)?;
-        let project = body
-            .get("project")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let project = fix_scope(&body_json(&body)?)?;
         let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
         text(|out| crate::admin::front_matter_check(store, &actor, (project.as_deref(), true), out))
     })

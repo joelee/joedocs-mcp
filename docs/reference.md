@@ -196,7 +196,7 @@ Replies to requests with an admin token carry `Deprecation: @1794441600` and `Li
 | `PUT /admin/v1/front-matter`, `PUT /admin/v1/projects/{name}/front-matter` | `front_matter.put` | `{"content", "expected_revision", "summary"?}` | `{"output"}`, as `front-matter put` (0.7.0) |
 | `POST /admin/v1/projects/{name}/front-matter/rename` | `front_matter.rename` | `{"old", "new"}` | `{"output"}`, as `front-matter rename` (0.7.0) |
 | `GET /admin/v1/front-matter/check` | `front_matter.check` | `?project=NAME` (optional) | `{"output", "problems"}`, as `front-matter check` (0.7.1) |
-| `POST /admin/v1/front-matter/fix` | `front_matter.fix` | `{"project"?}` (left out: every project) | `{"output", "problems"}`, as `front-matter check --fix` (0.7.1) |
+| `POST /admin/v1/front-matter/fix` | `front_matter.fix` | `{"project"?}`: a project name, or left out or `null` for every project; any other key, a `project` that is not a string or `null`, or a body that is not an object is refused with `400 invalid_argument`, fixing nothing | `{"output", "problems"}`, as `front-matter check --fix` (0.7.1) |
 | `GET /admin/v1/keys` | `keys.list` | | `{"output"}` |
 | `POST /admin/v1/keys` | `keys.create` | `{"name", "grants": ["project:read"]}` | `{"output"}`, ending with the token |
 | `POST /admin/v1/keys/{name}/grants` | `keys.grant` | `{"grants": [...]}` | `{"output"}` |
