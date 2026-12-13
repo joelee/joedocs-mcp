@@ -40,7 +40,7 @@
     <dl class="facts">
       <dt>Live</dt><dd><a href="/admin/documents?project={{ files.project.name }}">{{ files.project.documents }}</a></dd>
       <dt>Archived</dt><dd><a href="/admin/archive?project={{ files.project.name }}">{{ archived }}</a></dd>
-      <dt>Needs attention</dt><dd><a href="/admin/board?project={{ files.project.name }}&#38;attention=1">{{ attention }}</a></dd>
+      <dt>Needs attention</dt><dd><a href="{{ attention_href }}">{{ attention }}</a></dd>
       {% if let Some(count) = starred %}<dt>Starred</dt><dd><a href="/admin/documents?project={{ files.project.name }}&#38;starred=1">{{ count }}</a></dd>{% endif %}
     </dl>
   </article>

@@ -229,6 +229,8 @@ struct ProjectPage<'a> {
     archived: u64,
     /// Its live documents that need attention (as the Board lights them).
     attention: usize,
+    /// The Board that shows each of them ([`super::board::attention_href`]).
+    attention_href: String,
     /// The signed-in user's starred documents of it; `None` for an admin
     /// token's session, which has no stars.
     starred: Option<u64>,
@@ -430,6 +432,21 @@ pub(crate) fn project(
     project_page(store, state, session, StatusCode::OK, &files, outcome)
 }
 
+/// How many of project `name`'s live documents need attention, and the
+/// Board that shows each of them.
+fn attention_of(
+    store: &Store,
+    state: &WebState,
+    name: &String,
+) -> Result<(usize, String), WebError> {
+    let closed = &state.options.board.closed_statuses;
+    let count = super::board::needing_attention(store, std::slice::from_ref(name), closed)?.len();
+    Ok((
+        count,
+        super::board::attention_href(store, closed, Some(name)),
+    ))
+}
+
 fn project_page(
     store: &Store,
     state: &WebState,
@@ -461,12 +478,7 @@ fn project_page(
         .agents_notice(name)
         .map_err(stored)?
         .map(|n| NoticeView::on_project_page(&n, session));
-    let attention = super::board::needing_attention(
-        store,
-        std::slice::from_ref(name),
-        &state.options.board.closed_statuses,
-    )?
-    .len();
+    let (attention, attention_href) = attention_of(store, state, name)?;
     let starred = session
         .admin
         .user()
@@ -508,6 +520,7 @@ fn project_page(
         files,
         archived,
         attention,
+        attention_href,
         starred,
         keys,
         notice,

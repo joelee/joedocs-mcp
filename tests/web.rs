@@ -10297,7 +10297,9 @@ async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
     assert_eq!(body_rows(&attention), 5, "{attention}");
     assert!(
         attention.contains("<tfoot>")
-            && attention.contains("href=\"/admin/board?attention=1\">View more"),
+            && attention.contains(
+                "href=\"/admin/board?status=draft,review,approved,in-progress,parked&#38;attention=1\">View more"
+            ),
         "{attention}"
     );
     assert_eq!(body_rows(&starred), 5, "{starred}");
@@ -10569,7 +10571,7 @@ async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<
     for link in [
         "<a href=\"/admin/documents?project=joedocs\">3</a>",
         "<a href=\"/admin/archive?project=joedocs\">1</a>",
-        "<a href=\"/admin/board?project=joedocs&#38;attention=1\">1</a>",
+        "<a href=\"/admin/board?project=joedocs&#38;status=draft,review,approved,in-progress,parked&#38;attention=1\">1</a>",
     ] {
         assert!(documents.contains(link), "{link}: {documents}");
     }
@@ -12144,7 +12146,7 @@ async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
     // more are lit outside.
     assert_eq!(panel_ids(&page.body, "ov-attention"), ["AAI-1", "AAI-5"]);
     assert!(
-        !page.body.contains("/admin/board?attention=1"),
+        !page.body.contains("attention=1\">View more"),
         "{}",
         page.body
     );
@@ -12180,7 +12182,7 @@ async fn the_overview_under_all_projects_is_as_before() -> TestResult<()> {
         assert!(page.body.contains(word), "{word}: {}", page.body);
     }
     assert_eq!(panel_ids(&page.body, "ov-attention").len(), 5);
-    assert!(page.body.contains("/admin/board?attention=1"));
+    assert!(page.body.contains("attention=1\">View more"));
     assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2", "ZZO-2"]);
     assert_eq!(panel_ids(&page.body, "ov-viewed"), ["AAI-3", "ZZO-3"]);
     // An admin token's session sees every project too.
@@ -14998,6 +15000,87 @@ async fn a_status_change_from_the_page_conflicts_on_any_change_to_the_document()
         .await?;
     assert_eq!(changed.status, 303, "{}", changed.body);
     assert_eq!(status_outcomes(&server)?, ["conflict", "ok"]);
+    server.stop().await
+}
+
+/// Project `parks` with one parked plan that needs attention, PK-1, and
+/// project `busy` with five draft plans that do.
+fn parked_attention_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.add_project("parks", "PK", None)?;
+    store.add_project("busy", "BU", None)?;
+    let mut make = |project: &str, title: String, status: &str| {
+        store.create(
+            &actor,
+            NewDocument {
+                project: project.into(),
+                doc_type: Some("plans".into()),
+                status: Some(status.into()),
+                title,
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(serde_json::json!({"attention": "Decide"}))
+                    .unwrap_or_default(),
+                ..NewDocument::default()
+            },
+        )
+    };
+    make("parks", "Parked plan".into(), "parked")?;
+    for n in 1..=5 {
+        make("busy", format!("Busy plan {n}"), "draft")?;
+    }
+    Ok(())
+}
+
+/// AMD01-REQ-12 (JD-129 MED-09): the project page's and the Overview's
+/// attention links name every status their count includes, so the Board
+/// they open shows a parked document that needs attention; the Board's
+/// own default still leaves it out.
+#[tokio::test]
+async fn the_attention_links_open_a_board_with_every_counted_document() -> TestResult<()> {
+    let server = start_full(|_| {}, parked_attention_fixture).await?;
+    let cookie = server.login().await?;
+    let counted = "draft,review,approved,in-progress,parked";
+    let page = server.get("/admin/projects/parks", Some(&cookie)).await?;
+    let documents = segment(
+        &page.body,
+        "aria-labelledby=\"documents-heading\"",
+        "</article>",
+    );
+    let link = format!("/admin/board?project=parks&#38;status={counted}&#38;attention=1");
+    assert!(
+        documents.contains(&format!("<a href=\"{link}\">1</a>")),
+        "{documents}"
+    );
+    let board = server
+        .get(&link.replace("&#38;", "&"), Some(&cookie))
+        .await?;
+    assert_eq!(board.status, 200, "{}", board.body);
+    assert_eq!(board_cards(&board.body), ["PK-1"]);
+    let default = server
+        .get("/admin/board?project=parks&attention=1", Some(&cookie))
+        .await?;
+    assert_eq!(
+        board_cards(&default.body),
+        Vec::<String>::new(),
+        "Active only"
+    );
+
+    let overview = server.get("/admin/", Some(&cookie)).await?;
+    let more = format!("/admin/board?status={counted}&#38;attention=1");
+    assert!(
+        overview
+            .body
+            .contains(&format!("<a href=\"{more}\">View more…</a>")),
+        "{}",
+        overview.body
+    );
+    let board = server
+        .get(&more.replace("&#38;", "&"), Some(&cookie))
+        .await?;
+    let mut cards = board_cards(&board.body);
+    cards.sort();
+    assert_eq!(cards, ["BU-1", "BU-2", "BU-3", "BU-4", "BU-5", "PK-1"]);
     server.stop().await
 }
 

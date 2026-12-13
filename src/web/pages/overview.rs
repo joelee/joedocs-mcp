@@ -40,6 +40,8 @@ struct OverviewPage<'a> {
     attention: Vec<(DocumentInfo, String)>,
     /// More need attention than are shown: "View more…".
     attention_more: bool,
+    /// The Board that shows each of them ([`super::board::attention_href`]).
+    attention_href: String,
     /// The signed-in user's starred documents, most recently starred
     /// first, at most [`PANEL_ROWS`]; empty for an admin token's session
     /// (JD-83 Q-04). An empty panel is not shown.
@@ -124,6 +126,8 @@ pub(crate) fn page(
     let mut attention =
         super::board::needing_attention(store, &projects, &state.options.board.closed_statuses)?;
     let attention_more = attention.len() > PANEL_ROWS;
+    let attention_href =
+        super::board::attention_href(store, &state.options.board.closed_statuses, None);
     attention.truncate(PANEL_ROWS);
     let user = session.admin.user();
     let within = scoped.then_some(projects.as_slice());
@@ -165,6 +169,7 @@ pub(crate) fn page(
         audit,
         attention,
         attention_more,
+        attention_href,
         starred,
         starred_more,
         starred_pad,
