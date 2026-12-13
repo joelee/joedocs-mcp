@@ -1089,6 +1089,36 @@ fn renaming_and_moving_a_multi_file_document_moves_its_folder() {
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
+/// JD-128 AMD02-REQ-05 and D-02: a revision's stamp is the main file's at
+/// the latest stamped revision at or before it, so restoring a revision
+/// that kept an earlier stamp (here revision 2, an edit after the creation
+/// stamped it) brings back no custom key, though the status changed since.
+#[test]
+fn restoring_a_stamped_revision_adds_no_custom_key() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    roadmap(&mut store).unwrap();
+    store
+        .create_file(&actor(), &new_file("notes", "Notes\n", None))
+        .unwrap();
+    let edit = [joedocs::store::Replacement {
+        old: "# Roadmap".into(),
+        new: "# Roadmap, edited".into(),
+    }];
+    store.edit(&actor(), "JD-1", &edit, None, None).unwrap();
+    let review = fields(json!({"status": "review"}));
+    store
+        .change_front_matter(&actor(), "JD-1", &review, &[], None)
+        .unwrap();
+    store
+        .restore_version(&actor(), "JD-1", 3, None, None)
+        .unwrap();
+    let main = store.get("JD-1", None).unwrap().markdown;
+    assert!(main.contains("# Roadmap, edited"), "{main}");
+    assert!(main.contains("\nstatus_changed: "), "{main}");
+    assert!(!main.contains("x_status"), "no custom key: {main}");
+}
+
 #[test]
 fn archiving_a_multi_file_document_removes_and_restores_its_folder() {
     let dir = TempDir::new().unwrap();

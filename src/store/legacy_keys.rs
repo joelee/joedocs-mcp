@@ -15,24 +15,37 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use super::Error;
-use crate::db::DocumentRow;
+use super::documents::STATUS_CHANGED_TRAILER;
+use crate::db::{self, Connection, DocumentRow};
 use crate::document::front_matter::{self, Fields};
 use crate::document::keys::{self, Rules};
+use crate::history::History;
 
 /// The approval keys the server stamps in a main file.
 pub(super) const PROVENANCE_KEYS: [&str; 2] = ["status_changed", "status_changed_by"];
 
+/// The approval stamp a main file holds by the server's record: its
+/// `status_changed` and `status_changed_by`, in [`PROVENANCE_KEYS`] order;
+/// `None` where nothing was stamped.
+pub(super) type Stamp = [Option<String>; 2];
+
 /// The legacy keys of a main file whose front matter is `fields`, with
 /// their values, in [`PROVENANCE_KEYS`] order.
 pub(super) fn of_main(row: &DocumentRow, fields: &Fields) -> Vec<(String, Value)> {
-    let columns = [&row.status_changed_at, &row.status_changed_by];
+    let stamp = [row.status_changed_at.clone(), row.status_changed_by.clone()];
+    held_against(&stamp, fields)
+}
+
+/// The legacy keys of a main file `fields` holding `stamp`: each value but
+/// a string equal to a set stamp (JD-128 AMD02-REQ-02).
+fn held_against(stamp: &Stamp, fields: &Fields) -> Vec<(String, Value)> {
     PROVENANCE_KEYS
         .iter()
-        .zip(columns)
+        .zip(stamp)
         .filter_map(|(key, column)| {
             let value = fields.get(*key)?;
-            let stamp = column.is_some() && value.as_str() == column.as_deref();
-            (!stamp).then(|| ((*key).to_owned(), value.clone()))
+            let stamped = column.is_some() && value.as_str() == column.as_deref();
+            (!stamped).then(|| ((*key).to_owned(), value.clone()))
         })
         .collect()
 }
@@ -41,7 +54,16 @@ pub(super) fn of_main(row: &DocumentRow, fields: &Fields) -> Vec<(String, Value)
 /// legacy keys among them, in one pass over the file's keys so each keeps
 /// its place (JD-128 AMD02-REQ-03); and the names of the legacy keys.
 pub(super) fn main_custom_keys(row: &DocumentRow, fields: &Fields) -> (Fields, Vec<String>) {
-    let legacy: Vec<String> = of_main(row, fields).into_iter().map(|(k, _)| k).collect();
+    let stamp = [row.status_changed_at.clone(), row.status_changed_by.clone()];
+    custom_keys(&stamp, fields)
+}
+
+/// [`main_custom_keys`] for a main file holding `stamp`.
+fn custom_keys(stamp: &Stamp, fields: &Fields) -> (Fields, Vec<String>) {
+    let legacy: Vec<String> = held_against(stamp, fields)
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
     let extras = front_matter::extras(fields);
     let custom = fields
         .iter()
@@ -72,6 +94,108 @@ pub(super) fn free_name(rules: &Rules, key: &str, held: &BTreeSet<&str>) -> Opti
                 && rules.get(name).is_none()
                 && rules.replacement(name).is_none()
         })
+}
+
+/// The stamp revision `source` of `row` holds (JD-128 AMD02-D-02): the
+/// main file's two values at the latest revision at or before `source`
+/// whose commit carries `JoeDocs-Status-Changed: <ID>`; none when no such
+/// revision is there. One read of the history of the document's main file
+/// paths.
+pub(super) fn stamp_at(
+    conn: &Connection,
+    history: &dyn History,
+    row: &DocumentRow,
+    source: u64,
+) -> Result<Stamp, Error> {
+    let revisions: Vec<db::RevisionRow> = db::list_revisions(conn, &row.id, 0, row.revision)?
+        .into_iter()
+        .filter(|r| r.revision <= source)
+        .collect();
+    let mut paths: Vec<String> = revisions.iter().map(|r| r.path.clone()).collect();
+    paths.sort();
+    paths.dedup();
+    let stamped: BTreeSet<String> = history
+        .log_paths(&paths)?
+        .into_iter()
+        .filter(|commit| {
+            commit
+                .trailers
+                .iter()
+                .any(|(key, value)| key == STATUS_CHANGED_TRAILER && *value == row.id)
+        })
+        .map(|commit| commit.id)
+        .collect();
+    let Some(at) = revisions.iter().find(|r| stamped.contains(&r.commit_id)) else {
+        return Ok([None, None]);
+    };
+    let bytes = history.show(&at.commit_id, &at.path)?;
+    let text = String::from_utf8(bytes).map_err(|_| super::documents::integrity(row))?;
+    let parsed = front_matter::parse(&text).map_err(|_| super::documents::integrity(row))?;
+    Ok(PROVENANCE_KEYS.map(|key| {
+        parsed
+            .fields
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    }))
+}
+
+/// The custom keys a restore or unarchive brings back from a main file
+/// whose front matter is `fields`, at a revision holding `stamp`
+/// ([`stamp_at`]): each legacy key under its free name, in its place
+/// (JD-128 AMD02-D-02). A stamp is never brought back as a custom key.
+pub(super) fn restored_main(
+    rules: &Rules,
+    fields: &Fields,
+    stamp: &Stamp,
+) -> Result<Fields, Error> {
+    let (custom, legacy) = custom_keys(stamp, fields);
+    renamed(rules, custom, &legacy)
+}
+
+/// The custom keys a restore or unarchive brings back from a sub-file
+/// whose custom keys were `extra`: each legacy key under its free name, in
+/// its place (JD-128 AMD02-D-02).
+pub(super) fn restored_file(rules: &Rules, extra: Fields) -> Result<Fields, Error> {
+    let legacy = of_file(&extra);
+    renamed(rules, extra, &legacy)
+}
+
+/// `keys` with each of `legacy` under its free name ([`free_name`]), in
+/// its place.
+fn renamed(rules: &Rules, keys: Fields, legacy: &[String]) -> Result<Fields, Error> {
+    if legacy.is_empty() {
+        return Ok(keys);
+    }
+    let mut taken: Vec<String> = Vec::new();
+    let mut names = Vec::with_capacity(legacy.len());
+    for key in legacy {
+        let held: BTreeSet<&str> = keys
+            .keys()
+            .map(String::as_str)
+            .chain(taken.iter().map(String::as_str))
+            .collect();
+        let name = free_name(rules, key, &held).ok_or_else(|| {
+            Error::invalid(
+                "front_matter",
+                format!(
+                    "\"{key}\", a custom key from before JoeDocs 0.7.1, has no free \"x_\" name to come back under; rename the keys by hand"
+                ),
+            )
+        })?;
+        taken.push(name.clone());
+        names.push((key, name));
+    }
+    Ok(keys
+        .into_iter()
+        .map(|(key, value)| {
+            let key = names
+                .iter()
+                .find(|(from, _)| **from == key)
+                .map_or(key, |(_, to)| to.clone());
+            (key, value)
+        })
+        .collect())
 }
 
 /// The legacy keys of a sub-file whose custom keys are `extra`, in

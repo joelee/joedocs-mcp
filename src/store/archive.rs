@@ -102,6 +102,8 @@ impl Store {
         let id = parse_id(id)?.to_string();
         let at = self.clock.now();
         let now = format_timestamp(at);
+        let project = db::get_document(&self.conn, &id)?.map(|row| row.project);
+        let list = self.key_list(project.as_deref())?;
         let Self {
             paths,
             settings,
@@ -119,12 +121,9 @@ impl Store {
             ));
         }
         let before = revision_with_content(&tx, &row, row.revision - 1, "document_id")?;
-        let bytes = history.show(&before.commit_id, &before.path)?;
-        let text = String::from_utf8(bytes).map_err(|_| integrity(&row))?;
-        let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
-        let extra = front_matter::extras(&parsed.fields);
+        let (extra, body) = main_then((&tx, history.as_ref()), &row, &before, &list)?;
 
-        let (path, files) = place(&tx, &paths.home, history.as_ref(), &row, &before)?;
+        let (path, files) = place(&tx, &paths.home, history.as_ref(), &row, (&before, &list))?;
         super::folders::check_file_limit(&row, files.len(), settings.max_files)?;
         row.path = path;
         row.revision += 1;
@@ -142,7 +141,7 @@ impl Store {
             settings,
             row,
             &extra,
-            parsed.body,
+            &body,
             Some(&path),
             actor.key_id(),
         )?;
@@ -221,6 +220,24 @@ fn converted_or_warned(changed: Changed, converted: Result<Changed, Error>) -> C
     })
 }
 
+/// The custom keys and body of the main file of `row` at revision
+/// `before`, its legacy keys under their `x_` names, named as `list`
+/// allows (JD-128 AMD02-D-02).
+fn main_then(
+    (tx, history): (&crate::db::Connection, &dyn crate::history::History),
+    row: &crate::db::DocumentRow,
+    before: &crate::db::RevisionRow,
+    list: &crate::document::keys::KeyList,
+) -> Result<(front_matter::Fields, String), Error> {
+    let bytes = history.show(&before.commit_id, &before.path)?;
+    let text = String::from_utf8(bytes).map_err(|_| integrity(row))?;
+    let parsed = front_matter::parse(&text).map_err(|_| integrity(row))?;
+    let stamp = super::legacy_keys::stamp_at(tx, history, row, before.revision)?;
+    let rules = list.rules_for(&row.doc_type, None);
+    let extra = super::legacy_keys::restored_main(&rules, &parsed.fields, &stamp)?;
+    Ok((extra, parsed.body.to_owned()))
+}
+
 /// Where an archived document comes back (as `choose_path` picks it, never
 /// a folder named like one of its returning files), and, for a multi-file
 /// document, the files that come back with it.
@@ -229,10 +246,10 @@ fn place(
     home: &std::path::Path,
     history: &dyn crate::history::History,
     row: &crate::db::DocumentRow,
-    before: &crate::db::RevisionRow,
+    (before, list): (&crate::db::RevisionRow, &crate::document::keys::KeyList),
 ) -> Result<(String, super::folders::FilesThen), Error> {
     let files = if row.multifile {
-        super::folders::files_then(tx, history, row, before)?
+        super::folders::files_then(tx, history, row, before, list)?
     } else {
         std::collections::BTreeMap::new()
     };
