@@ -850,7 +850,10 @@ pub(crate) fn archive(
 /// `revision` shown (JD-128 D-05): a signed-in user's status change, as
 /// `change_document_front_matter` with a summary, so the status workflow's
 /// rules apply and the user is recorded in `status_changed_by` and the
-/// history. `403 user_required` for an admin token's session.
+/// history. `403 user_required` for an admin token's session. Refused
+/// while the workflow is off (`400 invalid_argument`, AMD01-REQ-04), and a
+/// conflict when any file of the document changed since the revision shown
+/// (`409 conflict`, AMD01-REQ-05).
 pub(crate) fn change_status(
     store: &mut Store,
     request: &WebRequest,
@@ -870,16 +873,13 @@ pub(crate) fn change_status(
         )
     })?;
     let status = request.form("status").unwrap_or("").trim();
-    let mut set = crate::document::front_matter::Fields::new();
-    set.insert("status".to_owned(), status.into());
     let changed = store
-        .change_front_matter_with_summary(
+        .change_status_as_shown(
             &actor(session),
             id,
-            &set,
-            &[],
-            Some(revision),
-            Some(request.form("reason").unwrap_or("")),
+            status,
+            revision,
+            request.form("reason").unwrap_or(""),
         )
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
     Ok(super::super::redirect(&link(

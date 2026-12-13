@@ -14897,6 +14897,110 @@ async fn a_status_change_from_the_page_records_the_user_and_the_reason() -> Test
     server.stop().await
 }
 
+/// AMD01-REQ-04 (JD-129 MED-01): with the workflow off, a signed-in
+/// user's valid Change status post is refused as an action this server
+/// does not offer (`400 invalid_argument`, as the page's other refused
+/// actions), and nothing is written.
+#[tokio::test]
+async fn a_status_change_is_refused_while_the_workflow_is_off() -> TestResult<()> {
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|_| {}, status_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/status",
+            &alice,
+            Some(&csrf),
+            &status_change("review", "Ready", "1"),
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("the status workflow is off on this server"),
+        "{}",
+        refused.body
+    );
+    assert!(
+        refused.body.contains("href=\"/admin/documents/JD-1\""),
+        "{}",
+        refused.body
+    );
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: draft"), "{}", source.body);
+    assert!(source.body.contains("revision: 1"), "nothing was written");
+    assert_eq!(status_outcomes(&server)?, ["invalid_argument"]);
+    server.stop().await
+}
+
+/// [`status_fixture`], then the sub-file `builder/log` added (revision 2)
+/// and changed (revision 3): the main file is still at revision 1.
+fn status_fixture_with_log(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewFile, Replacement};
+    status_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.create_file(
+        &actor,
+        &NewFile {
+            document_id: "JD-1".into(),
+            file: "builder/log".into(),
+            content: "Started\n".into(),
+            ..NewFile::default()
+        },
+    )?;
+    let edit = [Replacement {
+        old: "Started".into(),
+        new: "Started; step 1 done".into(),
+    }];
+    store.edit_file(&actor, "JD-1", "builder/log", &edit, Some(2), None)?;
+    Ok(())
+}
+
+/// AMD01-REQ-05 (JD-129 MED-02): the web Change status conflicts when any
+/// file of the document changed since the revision the form showed, a
+/// sub-file included, and writes nothing; the current revision succeeds.
+#[tokio::test]
+async fn a_status_change_from_the_page_conflicts_on_any_change_to_the_document() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| c.status_workflow.enabled = true,
+        status_fixture_with_log,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let path = "/admin/documents/JD-1/status";
+    // A form shown at revision 2: only `builder/log` changed since.
+    let stale = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("approved", "Approve", "2"),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: draft"), "nothing was written");
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    let dialog = segment(&page.body, "<dialog id=\"status-dialog\"", "</dialog>");
+    assert!(dialog.contains("name=\"revision\" value=\"3\""), "{dialog}");
+    let changed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("approved", "Approve", "3"),
+        )
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    assert_eq!(status_outcomes(&server)?, ["conflict", "ok"]);
+    server.stop().await
+}
+
 // --- JD-128 STEP-08: the built mark and the amendment number --------------------
 
 /// Plans for the built mark, BL-1 to BL-8 in this order.

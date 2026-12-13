@@ -628,6 +628,7 @@ impl Store {
             summary: None,
             reason: None,
             relink: options.rewrite_links,
+            whole_document: false,
         };
         let (changed, relinked) = self.revise_with(actor, &request, edit)?;
         Ok(super::Renamed { changed, relinked })
@@ -688,6 +689,55 @@ impl Store {
                 )
             },
         )
+    }
+
+    /// The web interface's Change status (JD-128 D-05): sets the main
+    /// file's `status`, with `reason` as the summary, as
+    /// [`Store::change_front_matter_with_summary`] does, but only while the
+    /// status workflow is on (AMD01-REQ-04), and only while the document is
+    /// still at `expected_revision`: a change to any of its files since
+    /// conflicts (AMD01-REQ-05), where MCP's rule is file-local.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] on `status` while the workflow is off,
+    /// [`Error::Conflict`] when the document changed, and the errors of
+    /// [`Store::change_front_matter_with_summary`].
+    pub fn change_status_as_shown(
+        &mut self,
+        actor: &Actor,
+        id: &str,
+        status: &str,
+        expected_revision: u64,
+        reason: &str,
+    ) -> Result<Changed, Error> {
+        if !self.settings.status_workflow.enabled {
+            return Err(Error::invalid(
+                "status",
+                "the status workflow is off on this server ([status_workflow] enabled = false), so a status cannot be changed here",
+            ));
+        }
+        let mut set = Fields::new();
+        set.insert("status".to_owned(), status.into());
+        let request = Revision {
+            id,
+            expected: Some(expected_revision),
+            action: Action::FrontMatter,
+            reason: tidy_line(Some(reason)),
+            summary: tidy_line(Some(reason)),
+            relink: false,
+            whole_document: true,
+        };
+        self.revise_with(actor, &request, |draft, settings, vars| {
+            let before = draft.clone();
+            apply_front_matter(draft, &set, &[], settings, vars)?;
+            draft.changed_from(
+                &before,
+                "front_matter",
+                "nothing would change; the keys already have these values",
+            )
+        })
+        .map(|(changed, _)| changed)
     }
 
     /// Removes a document from the vault and from listings. The history
@@ -917,6 +967,7 @@ impl Store {
             reason: summary.clone(),
             summary,
             relink: false,
+            whole_document: false,
         };
         self.revise_with(actor, &request, edit)
             .map(|(changed, _)| changed)
@@ -939,6 +990,7 @@ impl Store {
             summary: Some(summary),
             reason,
             relink: false,
+            whole_document: false,
         };
         self.revise_with(actor, &request, edit)
             .map(|(changed, _)| changed)
@@ -973,6 +1025,7 @@ impl Store {
             ref summary,
             ref reason,
             relink,
+            whole_document,
         } = *request;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         // Under the write lock (JD-124 AMD01-REQ-06).
@@ -990,7 +1043,7 @@ impl Store {
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if let Some(expected) = expected {
-            check_expected(&row, expected, action)?;
+            check_revision(&row, expected, action, whole_document)?;
         }
         let text = read_verified(&paths.home, &row)?;
         if row.multifile {
@@ -1109,6 +1162,10 @@ struct Revision<'a> {
     reason: Option<String>,
     /// Rewrite the links to the old title (a rename with `rewrite_links`).
     relink: bool,
+    /// Conflict on a change to any file of the document since `expected`,
+    /// not only to the main file: the web interface's Change status, so a
+    /// user approves only what they saw (JD-128 AMD01-REQ-05).
+    whole_document: bool,
 }
 
 /// Renders `row` with `extra` and `body` (`updated_by_key` set to `key`, the
@@ -1221,6 +1278,25 @@ pub(super) fn main_touch(row: &DocumentRow, change: FileChange) -> Vec<FileTouch
         change,
         from: None,
     }]
+}
+
+/// [`check_expected`], or for a `whole_document` request (the web
+/// interface's Change status) `expected` must be the document's current
+/// revision, whichever file changed since (JD-128 AMD01-REQ-05).
+fn check_revision(
+    row: &DocumentRow,
+    expected: u64,
+    action: Action,
+    whole_document: bool,
+) -> Result<(), Error> {
+    if whole_document && expected != row.revision {
+        return Err(Error::Conflict {
+            id: row.id.clone(),
+            expected,
+            current: row.revision,
+        });
+    }
+    check_expected(row, expected, action)
 }
 
 /// Checks `expected` against `row` for `action`. A change to the content or
