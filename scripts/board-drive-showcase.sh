@@ -9,29 +9,36 @@
 #            project-a, project-b and project-c, the API keys
 #            laptop-claude, laptop-opencode, mac-claude and mac-codex, and
 #            background documents in project-b and project-c, written over
-#            MCP; refused while a serve or another reset of the store runs
-#            (they hold its lock, .local/showcase.lock)
+#            MCP, and user demo, which the play signs in as (its one-time
+#            password is never printed); refused while a serve or another
+#            reset of the store runs (they hold its lock,
+#            .local/showcase.lock)
 #   serve   serve it with scripts/scratch-server.sh on HTTPS port 8444
 #            (--https-port N changes it; --no-tailscale passes through),
 #            with the status workflow on, so every status change the play
 #            makes is checked and gives its reason
-#   (none)   play the feature flow on the served store: an idea becomes a
-#            plan, which goes In Progress, is built from STEP-01 to STEP-05,
-#            waits in Review, gets amendment 01 (built as fixing (01)) and
-#            is signed off, while another agent's plan is drafted and
-#            rejected, each beat
-#            written over MCP by the key named for it; DRIVE_PAUSE_MS sets
-#            the pause between beats (default 3000; 0 waits for a
-#            keystroke, which needs a terminal). Once per reset.
+#   (none)   play the feature flow on the served store, in a browser window
+#            it opens (Chrome; --browser firefox for Firefox) signed in as
+#            demo, on the Board with a 1920 x 1080 page: after a key (start
+#            your recorder first), an idea becomes a plan, which goes In
+#            Progress, is built from STEP-01 to STEP-05, waits in Review,
+#            gets amendment 01 (built as fixing (01)) and is signed off,
+#            while another agent's plan is drafted and rejected, each beat
+#            written over MCP by the key named for it, with a caption next
+#            to its card at each cue; then the last caption holds 4 s, and
+#            a key closes the browser. DRIVE_PAUSE_MS sets the pause
+#            between beats (default 2500; 0 waits for a keystroke, which
+#            needs a terminal). Once per reset.
 #
 # --port N picks the port (default 8770, beside just scratch-server's 8760).
-# Tokens stay in this shell: never printed, never written down. Every
+# Tokens and demo's passwords stay in this shell and the example: never
+# printed, never written down. Every
 # joedocs command uses the showcase config and none of your JOEDOCS_*
 # variables. Bash on Linux and macOS: no GNU-only options, no jq or python.
 set -euo pipefail
 
 usage() {
-    echo "usage: just board-drive-showcase [reset | serve] [--port N] [serve: --https-port N] [serve: --no-tailscale]" >&2
+    echo "usage: just board-drive-showcase [reset | serve] [--port N] [serve: --https-port N] [serve: --no-tailscale] [play: --browser chrome|firefox]" >&2
     exit 64
 }
 
@@ -49,9 +56,11 @@ port=8770
 # scratch-server, which takes 8443.
 https_port=8444
 serve_args=()
+browser=chrome
 while [ $# -gt 0 ]; do
     case "$1" in
         --port) [ $# -ge 2 ] || usage; port="$2"; shift ;;
+        --browser) [ "$command" = play ] && [ $# -ge 2 ] || usage; browser="$2"; shift ;;
         --https-port) [ "$command" = serve ] && [ $# -ge 2 ] || usage; https_port="$2"; shift ;;
         --no-tailscale) [ "$command" = serve ] || usage; serve_args+=("$1") ;;
         *) usage ;;
@@ -59,8 +68,9 @@ while [ $# -gt 0 ]; do
     shift
 done
 case "$port" in '' | *[!0-9]*) fail "--port must be a number, not \"$port\"" ;; esac
+case "$browser" in chrome | firefox) ;; *) fail "--browser must be chrome or firefox, not \"$browser\"" ;; esac
 [ "$port" != 8750 ] || fail "port 8750 is the default server.bind (a real server or the Docker stack); pick another --port"
-pause_ms="${DRIVE_PAUSE_MS:-3000}"
+pause_ms="${DRIVE_PAUSE_MS:-2500}"
 case "$pause_ms" in '' | *[!0-9]*) fail "DRIVE_PAUSE_MS must be a number of milliseconds" ;; esac
 # One spelling for every value (00 is 0), in base 10 so 010 is not octal.
 pause_ms=$((10#$pause_ms))
@@ -102,19 +112,28 @@ if [ "$command" = play ]; then
     printf '%s\n' "$listed" | grep -Eq '^[[:space:]]*"total":[[:space:]]*0[[:space:]]*,?[[:space:]]*$' ||
         fail "project-a already holds the flow; run it again after: just board-drive-showcase reset"
 
-    # With keys driving the run, the terminal goes back as it was however
-    # the script ends (Ctrl-C included).
+    # The start and end keys (and, with DRIVE_PAUSE_MS=0, every beat's)
+    # are one key each on a terminal; the terminal goes back as it was
+    # however the script ends (Ctrl-C included). From a pipe, each is the
+    # next byte.
     trap keys_mode_off EXIT
     trap 'exit 130' INT TERM
-    if [ "$pause_ms" = 0 ]; then
+    if [ -t 0 ]; then
         keys_mode_on
+    elif [ "$pause_ms" = 0 ]; then
+        fail "DRIVE_PAUSE_MS=0 waits for keystrokes, so standard input must be a terminal"
     fi
+    (cd "$root" && cargo build --locked --quiet --example board_drive_showcase)
 
     grants=(project-a:write project-b:write project-c:write)
     laptop_claude="$(token_for laptop-claude "${grants[@]}")"
     laptop_opencode="$(token_for laptop-opencode "${grants[@]}")"
     mac_claude="$(token_for mac-claude "${grants[@]}")"
     mac_codex="$(token_for mac-codex "${grants[@]}")"
+    # A new one-time password for demo, which also clears an authenticator
+    # an earlier play may have set up: the example signs in with it, sets a
+    # password of its own and an authenticator, and keeps both in memory.
+    demo_password="$(jd user reset-totp demo | tail -n 1)"
     logs="$scratch/agents"
     mkdir -p "$logs"
 
@@ -132,8 +151,9 @@ if [ "$command" = play ]; then
         SHOWCASE_UTC_OFFSET="$(date +%z)" \
         SHOWCASE_TOKEN_LAPTOP_CLAUDE="$laptop_claude" SHOWCASE_TOKEN_LAPTOP_OPENCODE="$laptop_opencode" \
         SHOWCASE_TOKEN_MAC_CLAUDE="$mac_claude" SHOWCASE_TOKEN_MAC_CODEX="$mac_codex" \
-        DRIVE_PAUSE_MS="$pause_ms" cargo run --locked --quiet --example board_drive_showcase -- play)
-    unset laptop_claude laptop_opencode mac_claude mac_codex
+        SHOWCASE_DEMO_PASSWORD="$demo_password" \
+        DRIVE_PAUSE_MS="$pause_ms" cargo run --locked --quiet --example board_drive_showcase -- play "$browser")
+    unset laptop_claude laptop_opencode mac_claude mac_codex demo_password
     echo "board-drive-showcase: done; run it again after: just board-drive-showcase reset" >&2
     exit 0
 fi
@@ -188,6 +208,9 @@ if [ "$kept" != kept ]; then
     [ -z "$kept" ] || echo "board-drive-showcase: dev not kept ($kept); a new dev gets a one-time password"
     password="$(jd user create dev | tail -n 1)"
 fi
+# demo, the user the play's browser signs in as: its one-time password is
+# not kept (each play gives it a new one).
+jd user create demo >/dev/null
 jd project add project-a --key PA --title "Project A" >/dev/null
 jd project add project-b --key PB --title "Project B" >/dev/null
 jd project add project-c --key PC --title "Project C" >/dev/null

@@ -3,15 +3,22 @@
 //! on three projects, for recording the README media. Developer tooling:
 //! not published, not part of the server.
 //!
-//! `seed` writes the background documents of a fresh showcase store; `play`
+//! `seed` writes the background documents of a fresh showcase store; `play
+//! [chrome|firefox]` opens a visible browser window through `WebDriver`
+//! (the tests' client, `tests/common/webdriver.rs`), signs in as the user
+//! `demo`, shows the Board with a 1920 x 1080 page, waits for a key, then
 //! runs one feature from idea to done on it, beat by beat, with a pause
-//! after each (`DRIVE_PAUSE_MS`, default 3000; `0` waits for a keystroke).
-//! Each agent is an API key named for its machine and agent, connecting as
-//! that agent's MCP client. The script passes the MCP endpoint in
-//! `SCRATCH_MCP_URL`, the tokens in `SHOWCASE_TOKEN_<KEY>` (for example
-//! `SHOWCASE_TOKEN_MAC_CODEX`), and for `play` the folder of the agents'
-//! logs in `SHOWCASE_LOG_DIR`. The content is the same on every run, so a
-//! fresh store always gets the same document IDs.
+//! after each (`DRIVE_PAUSE_MS`; `0` waits for a keystroke), and a caption
+//! next to its card at each cue (`JoeDocs.caption`). Each agent is an API
+//! key named for its machine and agent, connecting as that agent's MCP
+//! client. The script passes the MCP endpoint in `SCRATCH_MCP_URL`, the
+//! tokens in `SHOWCASE_TOKEN_<KEY>` (for example `SHOWCASE_TOKEN_MAC_CODEX`),
+//! and for `play` the folder of the agents' logs in `SHOWCASE_LOG_DIR` and
+//! `demo`'s one-time password in `SHOWCASE_DEMO_PASSWORD`; the password it
+//! sets and its authenticator secret stay in this program's memory. With
+//! `SHOWCASE_SCREENSHOTS=<dir>` it also saves the page at each cue and at
+//! the end, for checking the captions' places. The content is the same on
+//! every run, so a fresh store always gets the same document IDs.
 //!
 //! `copy-user OLD_DB NEW_DB` carries the user `dev` over a reset: it copies
 //! `dev`'s row of the `users` table from the old store's database into the
@@ -21,16 +28,25 @@
 
 #[path = "common/drive.rs"]
 mod drive;
+#[path = "../tests/common/webdriver.rs"]
+#[expect(
+    dead_code,
+    reason = "the showcase uses part of the tests' WebDriver client"
+)]
+mod webdriver;
 
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use drive::{Client, Pause, Result};
+use webdriver::{Browser, Driver, Session};
 
 /// Plans on the laptop: drafts the plan and closes it on sign-off.
 const LAPTOP_CLAUDE: Agent = Agent {
@@ -85,8 +101,627 @@ async fn main() -> Result<()> {
     let url = std::env::var("SCRATCH_MCP_URL").map_err(|_| "SCRATCH_MCP_URL is not set")?;
     match args.first().map(String::as_str) {
         Some("seed") => seed(&url).await,
-        Some("play") => Play::new(&url).await?.run().await,
-        _ => Err("usage: board_drive_showcase seed|play|copy-user OLD_DB NEW_DB".into()),
+        Some("play") => {
+            let browser = match args.get(1).map(String::as_str) {
+                None | Some("chrome") => Browser::Chrome,
+                Some("firefox") => Browser::Firefox,
+                Some(other) => {
+                    return Err(format!("no browser {other:?}: chrome or firefox").into());
+                }
+            };
+            // Ctrl-C drops the play, which closes the browser and stops its
+            // driver, and ends the program at once: a read of the keyboard
+            // may still be waiting.
+            let played = tokio::select! {
+                played = play(&url, browser) => Some(played),
+                _ = tokio::signal::ctrl_c() => None,
+            };
+            if let Some(played) = played {
+                return played;
+            }
+            say("interrupted; the browser and its driver are closed")?;
+            std::process::exit(130);
+        }
+        _ => Err(
+            "usage: board_drive_showcase seed|play [chrome|firefox]|copy-user OLD_DB NEW_DB".into(),
+        ),
+    }
+}
+
+/// The page the recording shows, in CSS pixels.
+const PAGE: (i64, i64) = (1920, 1080);
+
+/// How long the last caption stays after the last beat.
+const HOLD: Duration = Duration::from_secs(4);
+
+/// The Board the showcase opens: the statuses the flow uses, closed ones
+/// included, and a row per project (D-08).
+const BOARD: &str = "/admin/board?status=draft&status=review&status=approved&status=in-progress&status=done&status=rejected&group=project";
+
+/// One caption: the card it sits next to, the state of that card (a
+/// condition on `c`, the card's element) to wait for before it shows, so
+/// it appears once the Board has caught up, its side, and its words.
+struct Cue {
+    card: &'static str,
+    ready: &'static str,
+    placement: &'static str,
+    text: &'static str,
+}
+
+/// The captions, word for word as JD-134 REQ-04 approved them, in order.
+/// Most sit above their card: PA-1 and PA-2 are in the top row, so a
+/// caption there covers only the column names and the filters, and above
+/// PB-4 it falls in the gap between the rows (touching the edge of PA-2's
+/// glow, in the next column); below a card it would cover the card under it
+/// in its column. The last sits left of PA-2, over the row's empty cells,
+/// because PA-1 is then above PA-2 in the done column. Checked by the
+/// screenshots of a play in Chrome and Firefox.
+const CUES: [Cue; 9] = [
+    Cue {
+        card: "PA-1",
+        ready: "c.dataset.status === 'draft'",
+        placement: "above",
+        text: "An agent drafts an idea and puts it to you. You accept it.",
+    },
+    Cue {
+        card: "PA-2",
+        ready: "c.dataset.status === 'draft'",
+        placement: "above",
+        text: "Another agent, on another machine, plans it. You approve the plan.",
+    },
+    Cue {
+        card: "PB-4",
+        ready: "c.dataset.status === 'draft'",
+        placement: "above",
+        text: "Meanwhile, a third agent drafts a plan in another project.",
+    },
+    Cue {
+        card: "PA-2",
+        ready: "c.dataset.status === 'in-progress'",
+        placement: "above",
+        text: "The builder takes the plan: In Progress, step by step.",
+    },
+    Cue {
+        card: "PA-2",
+        ready: "c.dataset.status === 'review' && c.dataset.building === 'completed'",
+        placement: "above",
+        text: "Built. The plan waits for your review.",
+    },
+    Cue {
+        card: "PA-2",
+        ready: "(c.dataset.attention || '').startsWith('Amendment 01 waiting')",
+        placement: "above",
+        text: "You ask for one more change: amendment 01. You approve it.",
+    },
+    Cue {
+        card: "PA-2",
+        ready: "c.dataset.building === 'fixing'",
+        placement: "above",
+        text: "The builder makes the change: fixing (01).",
+    },
+    Cue {
+        card: "PA-2",
+        ready: "c.dataset.status === 'review' && (c.dataset.attention || '').startsWith('Amendment 01 built')",
+        placement: "above",
+        text: "Built again, after amendment 01. It waits for your sign-off.",
+    },
+    Cue {
+        card: "PA-2",
+        ready: "c.dataset.status === 'done'",
+        placement: "left",
+        text: "You sign it off: the plan and its idea are done. The other plan is rejected.",
+    },
+];
+
+/// What the play tells the browser: show cue `n` (from 1), or end.
+enum Direction {
+    Cue(usize),
+    End,
+}
+
+/// One key on standard input, after `prompt`: the byte read. The script
+/// puts a terminal in non-canonical mode, so one key is one byte, with no
+/// Enter; from a pipe, the next byte.
+async fn key(prompt: &str) -> Result<u8> {
+    writeln!(std::io::stderr(), "board-drive-showcase: {prompt}")?;
+    let (read, byte) = tokio::task::spawn_blocking(|| {
+        let mut byte = [0_u8; 1];
+        std::io::stdin().read(&mut byte).map(|n| (n, byte[0]))
+    })
+    .await??;
+    if read == 0 {
+        return Err("standard input ended while waiting for a key".into());
+    }
+    Ok(byte)
+}
+
+/// A password for `demo`'s first sign-in, from the system's random
+/// source: 48 hex digits, kept in memory only.
+fn new_password() -> Result<String> {
+    let mut bytes = [0_u8; 24];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    let mut password = String::with_capacity(48);
+    for b in bytes {
+        write!(password, "{b:02x}")?;
+    }
+    Ok(password)
+}
+
+/// The play: the browser on the Board, the start key, the flow with its
+/// captions, the end hold, the time it took, and the key that closes the
+/// browser.
+async fn play(url: &str, browser: Browser) -> Result<()> {
+    let base = url
+        .strip_suffix("/mcp")
+        .ok_or("SCRATCH_MCP_URL must end in /mcp")?;
+    let stage = {
+        let initial = std::env::var("SHOWCASE_DEMO_PASSWORD")
+            .map_err(|_| "SHOWCASE_DEMO_PASSWORD is not set")?;
+        Stage::open(browser, base, &initial).await?
+    };
+    let (cues, directions) = unbounded_channel();
+    let mut play = Play::new(url, cues).await?;
+    key("start your recorder, then press a key to play").await?;
+    let started = Instant::now();
+    play.started = started;
+    tokio::try_join!(play.run(), stage.direct(directions))?;
+    let total = started.elapsed();
+    say(&format!(
+        "played in {:.1} s, from the start key to the end of the hold",
+        total.as_secs_f64()
+    ))?;
+    stage.check_in_view().await?;
+    key("press a key to close the browser").await?;
+    Ok(())
+}
+
+/// The browser's window as Hyprland sees it, in its logical pixels.
+struct HyprWindow {
+    address: String,
+    floating: bool,
+    at: (f64, f64),
+    size: (f64, f64),
+    /// The monitor it is on: its place, size and scale.
+    screen: (f64, f64, f64, f64),
+    scale: f64,
+}
+
+/// Runs `hyprctl <what> -j` and reads its JSON.
+fn hyprctl_json(what: &str) -> Option<Value> {
+    let out = std::process::Command::new("hyprctl")
+        .args([what, "-j"])
+        .output()
+        .ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
+/// Runs one `hyprctl dispatch`, in Hyprland's Lua form (0.55 and later)
+/// or, when that is refused, its older form; whether either worked.
+fn hyprctl_dispatch(lua: &str, classic: &[&str]) -> bool {
+    let ok = |args: &[&str]| {
+        std::process::Command::new("hyprctl")
+            .arg("dispatch")
+            .args(args)
+            .output()
+            .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"ok"))
+    };
+    ok(&[lua]) || ok(classic)
+}
+
+/// On Hyprland, the window of the browser that the driver `driver`
+/// started; `None` elsewhere, or when it is not found.
+fn hyprland_window(driver: u32) -> Option<HyprWindow> {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?;
+    let clients = hyprctl_json("clients")?;
+    let window = clients.as_array()?.iter().find(|c| {
+        c["pid"]
+            .as_u64()
+            .and_then(|p| u32::try_from(p).ok())
+            .is_some_and(|p| descends_from(p, driver))
+    })?;
+    let monitors = hyprctl_json("monitors")?;
+    let monitor = monitors
+        .as_array()?
+        .iter()
+        .find(|m| m["id"] == window["monitor"])?;
+    let scale = monitor["scale"].as_f64().filter(|s| *s > 0.0)?;
+    let number = |v: &Value| v.as_f64();
+    Some(HyprWindow {
+        address: window["address"].as_str()?.to_owned(),
+        floating: window["floating"].as_bool() == Some(true),
+        at: (number(&window["at"][0])?, number(&window["at"][1])?),
+        size: (number(&window["size"][0])?, number(&window["size"][1])?),
+        screen: (
+            number(&monitor["x"])?,
+            number(&monitor["y"])?,
+            number(&monitor["width"])? / scale,
+            number(&monitor["height"])? / scale,
+        ),
+        scale,
+    })
+}
+
+impl HyprWindow {
+    /// What is wrong with the window for the recording, if anything: tiled
+    /// (only part of the page shows, whatever size the browser reports), or
+    /// not all on its screen.
+    fn problem(&self) -> Option<String> {
+        if !self.floating {
+            return Some(
+                "Hyprland tiles the browser's window, so only part of the page shows, whatever size the browser reports: focus the window and press Super+T to float it; the showcase then sizes it".to_owned(),
+            );
+        }
+        let (mx, my, mw, mh) = self.screen;
+        let ((x, y), (w, h)) = (self.at, self.size);
+        if w > mw || h > mh {
+            return Some(format!(
+                "the browser's window ({w} x {h}) is larger than the screen ({mw} x {mh}) at this display and text scale, so the page cannot be 1920 x 1080 there; use a larger screen or a smaller scale"
+            ));
+        }
+        if x < mx || y < my || x + w > mx + mw || y + h > my + mh {
+            return Some(format!(
+                "the browser's window ({w} x {h} at {x}, {y}) runs off the screen ({mw} x {mh}): move it so all of it shows (on Hyprland, drag it with Super held)"
+            ));
+        }
+        None
+    }
+
+    /// Asks Hyprland for the window `width` x `height` (its logical
+    /// pixels), centred on its screen: on Hyprland the browser cannot size
+    /// a floating window itself.
+    fn resize(&self, width: i64, height: i64) {
+        let window = format!("address:{}", self.address);
+        hyprctl_dispatch(
+            &format!(
+                "hl.dsp.window.resize({{ x = {width}, y = {height}, relative = false, window = \"{window}\" }})"
+            ),
+            &[
+                "resizewindowpixel",
+                &format!("exact {width} {height},{window}"),
+            ],
+        );
+        hyprctl_dispatch(
+            &format!("hl.dsp.window.center({{ window = \"{window}\" }})"),
+            &["centerwindow"],
+        );
+    }
+}
+
+/// Whether process `pid` is `ancestor` or one of its descendants, by the
+/// parent IDs in `/proc` (Linux, where Hyprland runs).
+fn descends_from(mut pid: u32, ancestor: u32) -> bool {
+    for _ in 0..32 {
+        if pid == ancestor {
+            return true;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some(parent) = stat
+            .rsplit_once(')')
+            .and_then(|(_, rest)| rest.split_whitespace().nth(1))
+            .and_then(|p| p.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        if parent <= 1 {
+            return false;
+        }
+        pid = parent;
+    }
+    false
+}
+
+/// Where the window is, for an error: the page's path and its alert, or
+/// its title. Never a field's value.
+async fn where_now(s: &Session) -> String {
+    s.run(
+        "const alert = document.querySelector('[role=alert], .notice'); return location.pathname + ': ' + (alert ? alert.textContent.trim() : document.title);",
+        &[],
+    )
+    .await
+    .map(|v| v.as_str().unwrap_or_default().to_owned())
+    .unwrap_or_default()
+}
+
+/// The browser window the recording shows, signed in as `demo`, on the
+/// Board. Fields drop in order: the session (and its window), then the
+/// driver.
+struct Stage {
+    session: Session,
+    _driver: Driver,
+    driver_pid: u32,
+    browser: Browser,
+    shots: Option<PathBuf>,
+}
+
+impl Stage {
+    /// Starts the driver, opens a visible window, signs in as `demo`
+    /// through the first sign-in's setup page, opens the Board, and gives
+    /// the page 1920 x 1080 CSS pixels.
+    async fn open(browser: Browser, base: &str, initial: &str) -> Result<Self> {
+        let driver = Driver::start(browser).await?;
+        let session = driver.visible_session(1920, 1200).await?;
+        let stage = Self {
+            session,
+            driver_pid: driver.pid(),
+            _driver: driver,
+            browser,
+            shots: std::env::var_os("SHOWCASE_SCREENSHOTS").map(PathBuf::from),
+        };
+        stage.sign_in(base, initial).await?;
+        stage.session.goto(&format!("{base}{BOARD}")).await?;
+        stage
+            .session
+            .wait_for(
+                "the Board",
+                "return document.readyState === 'complete' && document.documentElement.classList.contains('js') && document.querySelector('[data-board-grid]') !== null;",
+                Duration::from_secs(15),
+            )
+            .await?;
+        stage.fit().await?;
+        say(&format!("the Board, in {browser}: {base}{BOARD}"))?;
+        Ok(stage)
+    }
+
+    /// Signs in as `demo` with its one-time password `initial`, and sets
+    /// a new password and an authenticator, whose secret and codes stay
+    /// here.
+    async fn sign_in(&self, base: &str, initial: &str) -> Result<()> {
+        let s = &self.session;
+        let wait = Duration::from_secs(15);
+        s.goto(&format!("{base}/admin/login")).await?;
+        s.type_into(&s.find("#user").await?, "demo").await?;
+        s.type_into(&s.find("#password").await?, initial).await?;
+        s.click(
+            &s.find("form[action=\"/admin/sign-in\"] button[type=submit]")
+                .await?,
+        )
+        .await?;
+        let secret = match s
+            .wait_across_pages(
+                "the first sign-in's setup page",
+                "const el = document.getElementById('totp-secret'); return el ? el.textContent.trim() : false;",
+                wait,
+            )
+            .await
+        {
+            Ok(secret) => secret,
+            Err(e) => return Err(format!("{e}; the page: {}", where_now(s).await).into()),
+        };
+        let secret = joedocs::totp::base32_decode(secret.as_str().ok_or("no secret text")?)
+            .ok_or("the setup page's secret is not base32")?;
+        let password = new_password()?;
+        s.type_into(&s.find("#password").await?, &password).await?;
+        s.type_into(&s.find("#password-again").await?, &password)
+            .await?;
+        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+        let code = joedocs::totp::code(&secret, joedocs::totp::step_at(now));
+        s.type_into(&s.find("#code").await?, &code).await?;
+        s.click(
+            &s.find("form[action=\"/admin/setup\"] button[type=submit]")
+                .await?,
+        )
+        .await?;
+        if let Err(e) = s
+            .wait_across_pages(
+                "the Overview after the first sign-in",
+                "return location.pathname === '/admin/' && document.documentElement.classList.contains('js');",
+                wait,
+            )
+            .await
+        {
+            return Err(format!("{e}; the page: {}", where_now(s).await).into());
+        }
+        say("signed in as demo")?;
+        Ok(())
+    }
+
+    /// The page's size in CSS pixels and the screen pixels per CSS pixel.
+    async fn page(&self) -> Result<(i64, i64, f64)> {
+        let size = self
+            .session
+            .run("return [innerWidth, innerHeight, devicePixelRatio];", &[])
+            .await?;
+        let at = |i: usize| {
+            size[i]
+                .as_i64()
+                .ok_or_else(|| format!("no page size in {size}"))
+        };
+        Ok((at(0)?, at(1)?, size[2].as_f64().unwrap_or(1.0)))
+    }
+
+    /// Resizes the window until the page is 1920 x 1080 CSS pixels (by
+    /// the difference measured, three times at most), and on Hyprland
+    /// checks that the window floats and is all on the screen: a tiled
+    /// window shows only part of the page, however large the browser
+    /// thinks it is. When the size or the window is wrong, says what to do
+    /// and waits for a key to try again, or `q` to stop (D-05).
+    async fn fit(&self) -> Result<()> {
+        loop {
+            self.resize().await?;
+            let hypr = hyprland_window(self.driver_pid);
+            if let Some(window) = &hypr
+                && window.floating
+            {
+                self.resize_on_hyprland().await?;
+            }
+            let (width, height, ratio) = self.page().await?;
+            let problem = if let Some(problem) =
+                hyprland_window(self.driver_pid).and_then(|window| window.problem())
+            {
+                Some(problem)
+            } else if (width, height) == PAGE {
+                None
+            } else {
+                Some(format!(
+                    "the page is {width} x {height} CSS pixels, not 1920 x 1080: the window manager decides the window's size. Float the window (on Hyprland: focus it and press Super+T) and give it room on the screen"
+                ))
+            };
+            let Some(problem) = problem else {
+                say(&format!(
+                    "the page is 1920 x 1080 CSS pixels ({:.0} x {:.0} on the screen, {ratio:.3} screen pixels per CSS pixel)",
+                    1920.0 * ratio,
+                    1080.0 * ratio
+                ))?;
+                return Ok(());
+            };
+            say(&problem)?;
+            if key("press a key to try again, or q to stop").await? == b'q' {
+                return Err("the page could not be shown at 1920 x 1080".into());
+            }
+        }
+    }
+
+    /// On Hyprland, with the window floating: sets its size through
+    /// Hyprland by the difference between the page's size and 1920 x 1080
+    /// (in screen pixels, then Hyprland's), six times at most, until they
+    /// match; a difference under a pixel moves it by one.
+    async fn resize_on_hyprland(&self) -> Result<()> {
+        for _ in 0..6 {
+            let (width, height, ratio) = self.page().await?;
+            if (width, height) == PAGE {
+                return Ok(());
+            }
+            let Some(window) = hyprland_window(self.driver_pid) else {
+                return Ok(());
+            };
+            let step = |have: f64, page: i64, want: i64| -> i64 {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "page sizes are a few thousand pixels"
+                )]
+                let by = (want - page) as f64 * ratio / window.scale;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a window size, rounded, fits an i64"
+                )]
+                let moved = (have + by).round() as i64;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "a window size, rounded, fits an i64"
+                )]
+                let had = have.round() as i64;
+                if moved == had {
+                    had + (want - page).signum()
+                } else {
+                    moved
+                }
+            };
+            window.resize(
+                step(window.size.0, width, PAGE.0),
+                step(window.size.1, height, PAGE.1),
+            );
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        Ok(())
+    }
+
+    /// Sets the window's outer size by the difference between the page's
+    /// size and 1920 x 1080, three times at most, until they match.
+    async fn resize(&self) -> Result<()> {
+        for _ in 0..3 {
+            let (width, height, _) = self.page().await?;
+            if (width, height) == PAGE {
+                return Ok(());
+            }
+            let Ok((outer_w, outer_h)) = self.session.window_rect().await else {
+                return Ok(());
+            };
+            let want_w = i64::from(outer_w) + PAGE.0 - width;
+            let want_h = i64::from(outer_h) + PAGE.1 - height;
+            let (Ok(want_w), Ok(want_h)) = (u32::try_from(want_w), u32::try_from(want_h)) else {
+                return Ok(());
+            };
+            if self.session.window_size(want_w, want_h).await.is_err() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        Ok(())
+    }
+
+    /// Shows each caption as the play asks, once its card is in the state
+    /// the cue waits for, and hides the last at the end.
+    async fn direct(&self, mut directions: UnboundedReceiver<Direction>) -> Result<()> {
+        while let Some(direction) = directions.recv().await {
+            match direction {
+                Direction::Cue(n) => self.cue(n).await?,
+                Direction::End => {
+                    self.shot("end").await?;
+                    self.session.run("JoeDocs.caption.hide();", &[]).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Cue `n` (from 1): waits up to 5 s for its card, shows its caption,
+    /// and says which cards it covers, if any.
+    async fn cue(&self, n: usize) -> Result<()> {
+        let cue = CUES.get(n - 1).ok_or_else(|| format!("no cue {n}"))?;
+        let ready = format!(
+            "const c = document.getElementById('card-{}'); return !!c && ({});",
+            cue.card, cue.ready
+        );
+        if self
+            .session
+            .wait_for(&format!("cue {n}'s card"), &ready, Duration::from_secs(5))
+            .await
+            .is_err()
+        {
+            say(&format!(
+                "cue {n}: {} was not ready after 5 s; shown anyway",
+                cue.card
+            ))?;
+        }
+        let covered = self
+            .session
+            .run(
+                "JoeDocs.caption.show(arguments[0], { at: '#card-' + arguments[1], placement: arguments[2] });
+                 const b = document.querySelector('.caption').getBoundingClientRect();
+                 return [...document.querySelectorAll('.bcard')].filter((c) => {
+                   const r = c.getBoundingClientRect();
+                   return r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom;
+                 }).map((c) => c.dataset.id);",
+                &[json!(cue.text), json!(cue.card), json!(cue.placement)],
+            )
+            .await?;
+        if covered.as_array().is_some_and(|ids| !ids.is_empty()) {
+            say(&format!("cue {n}'s caption covers {covered}"))?;
+        }
+        self.shot(&format!("cue-{n}")).await
+    }
+
+    /// With `SHOWCASE_SCREENSHOTS`, the page a second after now, as
+    /// `<dir>/<name>-<browser>.png`.
+    async fn shot(&self, name: &str) -> Result<()> {
+        let Some(dir) = &self.shots else {
+            return Ok(());
+        };
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let path = dir.join(format!("{name}-{}.png", self.browser));
+        self.session.screenshot(&path).await?;
+        say(&format!("saved {}", path.display()))
+    }
+
+    /// Says whether every card fits the page with no scrolling (D-08).
+    async fn check_in_view(&self) -> Result<()> {
+        let out = self
+            .session
+            .run(
+                "return [...document.querySelectorAll('.bcard')].filter((c) => {
+                   const r = c.getBoundingClientRect();
+                   return r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth;
+                 }).map((c) => c.dataset.id);",
+                &[],
+            )
+            .await?;
+        if out.as_array().is_some_and(Vec::is_empty) {
+            say("every card is in view, with no scrolling")
+        } else {
+            say(&format!("cards out of view at the end: {out}"))
+        }
     }
 }
 
@@ -288,7 +923,8 @@ const STEPS: [&str; 5] = [
     "Field test build",
 ];
 
-/// One run of the feature flow: the four agents, their logs and the pause.
+/// One run of the feature flow: the four agents, their logs, the pause,
+/// and where its cues go.
 struct Play {
     agents: Vec<(Agent, Client)>,
     logs: PathBuf,
@@ -296,6 +932,7 @@ struct Play {
     started: Instant,
     /// Seconds east of UTC for the logs' time of day.
     offset: i64,
+    cues: UnboundedSender<Direction>,
 }
 
 /// Seconds east of UTC from `SHOWCASE_UTC_OFFSET`, as `date +%z` prints it
@@ -330,7 +967,7 @@ fn utc_offset() -> Result<i64> {
 
 impl Play {
     /// Connects the four agents and empties their logs.
-    async fn new(url: &str) -> Result<Self> {
+    async fn new(url: &str, cues: UnboundedSender<Direction>) -> Result<Self> {
         let logs = PathBuf::from(
             std::env::var("SHOWCASE_LOG_DIR").map_err(|_| "SHOWCASE_LOG_DIR is not set")?,
         );
@@ -345,7 +982,15 @@ impl Play {
             pause: Pause::from_env(),
             started: Instant::now(),
             offset: utc_offset()?,
+            cues,
         })
+    }
+
+    /// Cue `n` (from 1) of [`CUES`], shown as soon as its card is ready.
+    fn cue(&self, n: usize) -> Result<()> {
+        self.cues
+            .send(Direction::Cue(n))
+            .map_err(|_| "the browser stopped taking cues".into())
     }
 
     fn client(&self, agent: Agent) -> Result<&Client> {
@@ -426,6 +1071,10 @@ impl Play {
         self.build(&plan).await?;
         self.amend(&plan).await?;
         self.close(&idea, &plan, &other).await?;
+        tokio::time::sleep(HOLD).await;
+        self.cues
+            .send(Direction::End)
+            .map_err(|_| "the browser stopped taking cues")?;
         for (_, client) in self.agents {
             client.cancel().await?;
         }
@@ -444,6 +1093,7 @@ impl Play {
             )
             .await?;
         self.beat(MAC_CLAUDE, &format!("{idea} idea drafted: {IDEA_TITLE}"))?;
+        self.cue(1)?;
         self.pause
             .wait(&format!("{idea} goes to review, waiting for your decision"))
             .await?;
@@ -492,6 +1142,7 @@ impl Play {
             LAPTOP_CLAUDE,
             &format!("{plan} plan drafted from {idea}: {PLAN_TITLE}"),
         )?;
+        self.cue(2)?;
         self.pause
             .half("laptop-opencode updates the sync API spec")
             .await?;
@@ -535,6 +1186,7 @@ impl Play {
             MAC_CODEX,
             &format!("{other} plan drafted: {OTHER_PLAN_TITLE}"),
         )?;
+        self.cue(3)?;
         self.pause.wait(&format!("you approve {plan}")).await?;
         self.status(
             LAPTOP_CLAUDE,
@@ -592,6 +1244,7 @@ impl Play {
                 STEPS[0]
             ),
         )?;
+        self.cue(4)?;
         self.pause
             .half("laptop-opencode picks up the retry issue")
             .await?;
@@ -652,6 +1305,7 @@ impl Play {
             MAC_CLAUDE,
             &format!("{plan} build complete: in-progress -> review, waiting for your review"),
         )?;
+        self.cue(5)?;
         self.pause.wait("laptop-claude drafts amendment 01").await?;
         Ok(())
     }
@@ -682,6 +1336,7 @@ impl Play {
             LAPTOP_CLAUDE,
             &format!("{plan} amendment 01 drafted: {AMENDMENT_FILE}, waiting for your approval"),
         )?;
+        self.cue(6)?;
         self.pause.wait("you approve amendment 01").await?;
         drive::call(
             self.client(LAPTOP_CLAUDE)?,
@@ -721,6 +1376,7 @@ impl Play {
             MAC_CLAUDE,
             &format!("{plan} amendment 01 started: approved -> in-progress, fixing (01)"),
         )?;
+        self.cue(7)?;
         self.pause.wait("amendment 01 is built").await?;
         self.status(
             MAC_CLAUDE,
@@ -737,6 +1393,7 @@ impl Play {
             MAC_CLAUDE,
             &format!("{plan} amendment 01 built: in-progress -> review, waiting for your sign-off"),
         )?;
+        self.cue(8)?;
         self.pause.wait("you sign it off").await?;
         Ok(())
     }
@@ -763,6 +1420,7 @@ impl Play {
             LAPTOP_CLAUDE,
             &format!("{plan} signed off: review -> done, and {idea} done"),
         )?;
+        self.cue(9)?;
         self.pause.wait(&format!("you reject {other}")).await?;
         self.status(
             MAC_CODEX,

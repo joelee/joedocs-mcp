@@ -1,6 +1,9 @@
 //! A small `WebDriver` client for `tests/browser.rs`: it starts chromedriver
 //! or geckodriver, opens one headless browser session, and sends the
 //! commands the tests need over plain HTTP with `reqwest` and `serde_json`.
+//! The Board showcase (`examples/board_drive_showcase.rs`) includes it too,
+//! by `#[path]`, for a visible window ([`Driver::visible_session`]); the
+//! tests' sessions stay headless.
 //!
 //! The drivers are found through `CHROMEWEBDRIVER` and `GECKOWEBDRIVER`
 //! (directories holding them, as the GitHub runner images set), then on
@@ -19,7 +22,9 @@ use std::time::{Duration, Instant};
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use crate::common::TestResult;
+/// What the client's calls return: the tests' `TestResult`, and usable
+/// from the showcase, which has no `common` module.
+pub type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The key `WebDriver` names an element reference with.
 const ELEMENT: &str = "element-6066-11e4-a52e-4f735466cecf";
@@ -110,6 +115,36 @@ impl Browser {
                 "browserName": "firefox",
                 "moz:firefoxOptions": {
                     "args": ["-headless", "-width=1280", "-height=1000"],
+                },
+            }),
+        }
+    }
+
+    /// The new-session capabilities of a visible window, `width` x `height`
+    /// to start with, for the showcase's recording: no automation bar
+    /// (Chrome), and no offer to save the password it signs in with.
+    fn visible_capabilities(self, width: u32, height: u32) -> Value {
+        match self {
+            Self::Chrome => json!({
+                "browserName": "chrome",
+                "goog:chromeOptions": {
+                    "args": [
+                        format!("--window-size={width},{height}"),
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                    ],
+                    "excludeSwitches": ["enable-automation"],
+                    "prefs": {
+                        "credentials_enable_service": false,
+                        "profile.password_manager_enabled": false,
+                    },
+                },
+            }),
+            Self::Firefox => json!({
+                "browserName": "firefox",
+                "moz:firefoxOptions": {
+                    "args": [format!("-width={width}"), format!("-height={height}")],
+                    "prefs": { "signon.rememberSignons": false },
                 },
             }),
         }
@@ -208,6 +243,18 @@ impl Driver {
         format!("http://127.0.0.1:{}{path}", self.port)
     }
 
+    /// The driver's process ID: the browser it starts is its child.
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the showcase finds its window by it; the tests do not"
+        )
+    )]
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Waits for the driver's `/status` to say it is ready.
     async fn wait_ready(&self) -> TestResult<()> {
         let started = Instant::now();
@@ -228,7 +275,25 @@ impl Driver {
 
     /// Opens a headless browser session.
     pub async fn session(&self) -> TestResult<Session> {
-        let body = json!({ "capabilities": { "alwaysMatch": self.browser.capabilities() } });
+        self.open(self.browser.capabilities()).await
+    }
+
+    /// Opens a browser session in a visible window, `width` x `height` to
+    /// start with (the window manager may give it another size).
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the showcase opens visible windows; the tests do not"
+        )
+    )]
+    pub async fn visible_session(&self, width: u32, height: u32) -> TestResult<Session> {
+        self.open(self.browser.visible_capabilities(width, height))
+            .await
+    }
+
+    async fn open(&self, capabilities: Value) -> TestResult<Session> {
+        let body = json!({ "capabilities": { "alwaysMatch": capabilities } });
         let value = send(&self.http, Method::POST, &self.url("/session"), Some(&body)).await?;
         let id = value["sessionId"]
             .as_str()
@@ -343,6 +408,25 @@ impl Session {
         self.command(Method::POST, "/window/rect", Some(&rect))
             .await?;
         Ok(())
+    }
+
+    /// The window's outer size, as `(width, height)`.
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "the showcase sizes its window; the tests do not read it"
+        )
+    )]
+    pub async fn window_rect(&self) -> TestResult<(u32, u32)> {
+        let rect = self.command(Method::GET, "/window/rect", None).await?;
+        let side = |key: &str| {
+            rect[key]
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| format!("no {key} in the window rect {rect}"))
+        };
+        Ok((side("width")?, side("height")?))
     }
 
     /// The first element matching the CSS selector `css`.
