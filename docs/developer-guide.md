@@ -198,20 +198,22 @@ DRIVE_PAUSE_MS=0 just board-drive-showcase   # also wait for a keystroke before 
 ##### Recording the master and the GIF versions
 
 1. In one terminal: `just board-drive-showcase reset`, then `just board-drive-showcase serve`. In another: `just board-drive-showcase` (or `--browser firefox`), and float the window if asked.
-2. When it waits for the start key, start your screen recorder on the browser's page area only (the 1920 × 1080 CSS pixels below the address bar; on Omarchy, its screen recording with a region; on macOS, Shift-Command-5 with a selection), then press the key in the play's terminal. Stop the recorder after the last caption has gone, then press a key to close the browser.
-3. Keep the recording as the master, scaled to 1920 wide if the screen recorded more pixels, in `.local/showcase/recordings/` (git-ignored) or a folder of your own: `ffmpeg -i recording.mp4 -vf "scale=1920:-2:flags=lanczos" -c:v libx264 -crf 18 master.mp4`. Add `crop=W:H:X:Y,` before `scale` if the recording holds more than the page.
-4. Make the GIF versions at 1920, 1280 and 960 wide, 12 frames a second, each with its own palette, and compare their sizes before choosing one:
+2. When it waits for the start key, start your screen recorder on the browser window, or on its page area only (the 1920 × 1080 CSS pixels below the address bar; on Omarchy, its screen recording with a region; on macOS, Shift-Command-5 with a selection), then press the key in the play's terminal. Stop the recorder after the last caption has gone, then press a key to close the browser.
+3. Keep the recording, as it is, as the master, in `.local/showcase/recordings/` (git-ignored) or a folder of your own; the GIFs are made from it directly. Then find what to cut:
+   - **The crop.** If the recording holds more than the page (the browser's tab and address bars, a window border), find the page's edges in one frame (`ffmpeg -ss 10 -i master.mp4 -frames:v 1 frame.png`): the first row below the address bar's bottom line, and any border column at the sides. The page is 16:9, so its height is about its width × 9 / 16. The master of 2026-12-13 (2278 × 1412, with the bars) is cropped with `crop=2275:1281:1:131`: 131 rows of bars at the top, the window's border in one column at the left and two at the right.
+   - **The trim.** A still stretch before the play or after the last caption has gone shows in `ffmpeg -i master.mp4 -vf "crop=W:H:X:Y,freezedetect=n=0.0005:d=0.3" -an -f null - 2>&1 | grep freeze_`; cut it with `-ss <start>` and `-t <length>` before `-i` in the commands below. Keep the last caption's 4-second hold: it is part of the play. The master of 2026-12-13 needed none (it starts on the first beat and ends as the last caption fades).
+4. Make the GIF versions at 1920 (or the master's width, if less), 1280 and 960 wide, 10 frames a second, 64 colours, each with its own palette, and compare their sizes:
 
    ```bash
    cd .local/showcase/recordings
+   crop=2275:1281:1:131   # the page area of your master (step 3)
    for w in 1920 1280 960; do
-       ffmpeg -y -i master.mp4 -vf "fps=12,scale=$w:-1:flags=lanczos,palettegen=stats_mode=diff" "palette-$w.png"
-       ffmpeg -y -i master.mp4 -i "palette-$w.png" -lavfi "fps=12,scale=$w:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" "board-$w.gif"
+       ffmpeg -y -i master.mp4 -filter_complex "[0:v]crop=$crop,fps=10,scale=$w:-2:flags=lanczos,split[a][b];[a]palettegen=max_colors=64:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" "board-$w.gif"
    done
    ls -l board-*.gif
    ```
 
-   The chosen one becomes `docs/media/board.gif` (not in the crate package); the master and the other versions stay out of the repository.
+   The README shows the 1280-wide version, which must be at most 8 MB (the maintainer's choice, 2026-12-13: 1280 wide, 10 frames a second, 64 colours; from the master of 2026-12-13 it is 6.1 MB, against 11.7 MB at 1920 and 3.8 MB at 960). Look at a few of its frames first (`ffmpeg -ss 20 -i board-1280.gif -frames:v 1 frame.png`): the captions readable, nothing of the browser's bars left. Then copy it to `docs/media/board.gif` (not in the crate package); the master and the other versions stay out of the repository.
 
 ### Vendored browser files
 
