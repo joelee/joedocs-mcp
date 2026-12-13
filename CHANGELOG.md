@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- A caption hook in the web interface's script, `JoeDocs.caption.show(text, options)` and `JoeDocs.caption.hide()`, for scripted demos and, later, tutorials: a caption next to an element or at a place in the window, shown only by code in the page, optionally typed one character at a time. An internal hook, not a stable interface.
+
+### Changed
+
+- The README shows the Board at work: an animation of agents taking an idea through planning, building, an amendment and sign-off.
+
 ## [0.7.1] - 2026-12-13
 
 ### Added

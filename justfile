@@ -171,7 +171,7 @@ scratch-server *args:
 board-drive *args:
     scripts/board-drive.sh {{args}}
 
-# The Board showcase for the README media, on its own store in .local/showcase: three projects, four agents (args: reset, serve, or none to play; --port N; serve also takes --https-port N, --no-tailscale; DRIVE_PAUSE_MS=3000, 0 waits for a keystroke)
+# The Board showcase for the README media, on its own store in .local/showcase: three projects, four agents, played in a browser window it opens as the user demo (args: reset, serve, or none to play; --port N; serve also takes --https-port N, --no-tailscale; play takes --browser chrome|firefox; DRIVE_PAUSE_MS=2500, 0 waits for a keystroke)
 [continue]
 board-drive-showcase *args:
     scripts/board-drive-showcase.sh {{args}}

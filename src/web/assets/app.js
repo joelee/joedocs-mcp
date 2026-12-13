@@ -137,7 +137,279 @@
         : ago.format(Math.round(s / (86400 * 365)), "year");
     }
   };
-  window.JoeDocs = Object.freeze({ fillAgo });
+  // The caption (JD-134): `JoeDocs.caption.show(text, options)` and
+  // `JoeDocs.caption.hide()`, for scripted demos and, later, tutorials. Only
+  // code in the page shows one (no server channel), and its text is always
+  // text, never HTML. One element, made on the first show; nothing runs on
+  // a page that never calls it. While shown it follows its element through
+  // resizes, scrolls and DOM changes (the Board's live update), looking the
+  // selector up again each time; a MutationObserver's callback runs before
+  // a view transition takes its new picture, so the caption moves with the
+  // cards. With `type` (ms a character, JD-136) its text appears one
+  // character at a time, the box laid out at its full size from the start
+  // (the rest of the text kept in it, unseen) and a screen reader given the
+  // whole text once; under reduced motion it shows whole. `show` returns a
+  // promise that resolves once the text is whole, or once a later `show`
+  // or `hide` stops it. A `show` while a caption is shown fades the old
+  // one out first, then shows the new one (JD-136 amendment 02), so the
+  // two are never seen together; a `show` or `hide` during that fade-out
+  // gives the waiting one up. An internal hook, not a stable interface.
+  const caption = (() => {
+    const PLACEMENTS = ["below", "above", "left", "right"];
+    const GAP = 8; // from its element
+    const EDGE = 8; // from the window's edges
+    const BOTTOM = 24; // above the window's bottom, with no place given
+    const FADE = 150; // ms, as .caption's transition in app.css
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    let box = null;
+    let place = {};
+    let removal = 0;
+    let observer = null;
+    // The caption being typed: its next step's timer and its promise's
+    // resolve, or null.
+    let typing = null;
+    // A `show` waiting for the caption shown to fade out: its token, with
+    // the resolve of its promise, or null.
+    let waiting = null;
+
+    // Stops the typing, if any, and resolves its promise.
+    const stopTyping = () => {
+      if (typing) {
+        clearTimeout(typing.timer);
+        const { done } = typing;
+        typing = null;
+        done();
+      }
+    };
+
+    // The options as given, checked: a TypeError for anything else, before
+    // anything changes.
+    const check = (text, options) => {
+      if (typeof text !== "string") {
+        throw new TypeError("JoeDocs.caption.show: the text must be a string");
+      }
+      if (options === undefined || options === null) {
+        return {};
+      }
+      if (typeof options !== "object" || Array.isArray(options)) {
+        throw new TypeError("JoeDocs.caption.show: options must be an object");
+      }
+      const { at, placement, x, y, type } = options;
+      if (at !== undefined) {
+        if (typeof at !== "string") {
+          throw new TypeError("JoeDocs.caption.show: at must be a CSS selector");
+        }
+        try {
+          document.querySelector(at);
+        } catch {
+          throw new TypeError(`JoeDocs.caption.show: "${at}" is not a CSS selector`);
+        }
+      }
+      if (placement !== undefined && !PLACEMENTS.includes(placement)) {
+        throw new TypeError(`JoeDocs.caption.show: placement must be one of ${PLACEMENTS.join(", ")}`);
+      }
+      for (const [name, value] of [["x", x], ["y", y]]) {
+        if (value !== undefined && !(typeof value === "number" && value >= 0 && value <= 1)) {
+          throw new TypeError(`JoeDocs.caption.show: ${name} must be a number from 0 to 1`);
+        }
+      }
+      if (type !== undefined && !(Number.isInteger(type) && type >= 1 && type <= 1000)) {
+        throw new TypeError("JoeDocs.caption.show: type must be a whole number of milliseconds from 1 to 1000");
+      }
+      return { at, placement: placement ?? "below", x, y, type };
+    };
+
+    const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
+
+    // Puts the caption where its options say, inside the window.
+    const position = () => {
+      if (!box || !box.isConnected) {
+        return;
+      }
+      const vw = document.documentElement.clientWidth;
+      const vh = document.documentElement.clientHeight;
+      const { width, height } = box.getBoundingClientRect();
+      const anchor = place.at ? document.querySelector(place.at) : null;
+      let left;
+      let top;
+      if (anchor) {
+        const r = anchor.getBoundingClientRect();
+        const midX = r.left + r.width / 2 - width / 2;
+        const midY = r.top + r.height / 2 - height / 2;
+        [left, top] = {
+          below: [midX, r.bottom + GAP],
+          above: [midX, r.top - GAP - height],
+          left: [r.left - GAP - width, midY],
+          right: [r.right + GAP, midY],
+        }[place.placement];
+      } else if (!place.at && (place.x !== undefined || place.y !== undefined)) {
+        left = (place.x ?? 0.5) * vw - width / 2;
+        top = (place.y ?? 0.5) * vh - height / 2;
+      } else {
+        left = (vw - width) / 2;
+        top = vh - BOTTOM - height;
+      }
+      box.style.left = `${clamp(left, EDGE, vw - EDGE - width)}px`;
+      box.style.top = `${clamp(top, EDGE, vh - EDGE - height)}px`;
+    };
+
+    const follow = () => {
+      if (observer) {
+        return;
+      }
+      window.addEventListener("resize", position);
+      window.addEventListener("scroll", position, { capture: true, passive: true });
+      observer = new MutationObserver((records) => {
+        if (records.some((record) => !box.contains(record.target))) {
+          position();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    };
+
+    const unfollow = () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, { capture: true });
+      observer?.disconnect();
+      observer = null;
+    };
+
+    // Puts the text in the box: whole, or, typed, the whole text for
+    // screen readers and, hidden from them, the letters shown so far and
+    // the rest, kept in the box but unseen so it has its full size at once.
+    // Returns the function that shows the first `n` letters.
+    const fill = (text, typed) => {
+      if (!typed) {
+        box.textContent = text;
+        return null;
+      }
+      const letters = Array.from(text);
+      const spoken = document.createElement("span");
+      spoken.className = "visually-hidden";
+      spoken.textContent = text;
+      const shown = document.createElement("span");
+      shown.setAttribute("aria-hidden", "true");
+      const rest = document.createElement("span");
+      rest.className = "caption-rest";
+      rest.setAttribute("aria-hidden", "true");
+      box.replaceChildren(spoken, shown, rest);
+      return (n) => {
+        shown.textContent = letters.slice(0, n).join("");
+        rest.textContent = letters.slice(n).join("");
+      };
+    };
+
+    // Gives up the `show` waiting for a fade-out, if any, and resolves its
+    // promise.
+    const giveUpWaiting = () => {
+      if (waiting) {
+        const { done } = waiting;
+        waiting = null;
+        done();
+      }
+    };
+
+    // Fades the caption shown out; resolves once its opacity is 0 (at once
+    // when it is not seen), or after twice the fade at the latest.
+    const fadeOut = () => {
+      box.classList.remove("caption-on");
+      // getAnimations brings the style up to date, so the fade has begun.
+      const fades = box
+        .getAnimations()
+        .filter((a) => a instanceof CSSTransition && a.transitionProperty === "opacity")
+        .map((a) => a.finished.catch(() => {}));
+      return Promise.race([
+        Promise.all(fades),
+        new Promise((done) => setTimeout(done, FADE * 2)),
+      ]);
+    };
+
+    // Puts `text` in the caption at its place and fades it in, typed or
+    // whole; returns the promise `show` gives.
+    const put = (text, checked) => {
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "caption";
+        box.setAttribute("role", "status");
+        box.setAttribute("aria-live", "polite");
+      }
+      const fresh = !box.isConnected;
+      if (fresh) {
+        document.body.append(box);
+      }
+      const length = Array.from(text).length;
+      const typed = checked.type !== undefined && !reduced.matches && length > 1;
+      const reveal = fill(text, typed);
+      reveal?.(1);
+      place = checked;
+      position();
+      follow();
+      if (fresh) {
+        // Shown at its place first, then faded in.
+        box.getBoundingClientRect();
+      }
+      box.classList.add("caption-on");
+      if (!reveal) {
+        return Promise.resolve();
+      }
+      // One letter more every `type` ms from the first, counted from the
+      // start so a late timer does not slow it down.
+      return new Promise((done) => {
+        const started = performance.now();
+        typing = { timer: 0, done };
+        const step = () => {
+          const elapsed = performance.now() - started;
+          const n = Math.min(length, 1 + Math.floor(elapsed / checked.type));
+          reveal(n);
+          if (n >= length) {
+            typing = null;
+            done();
+            return;
+          }
+          typing.timer = setTimeout(step, checked.type - (elapsed % checked.type));
+        };
+        typing.timer = setTimeout(step, checked.type);
+      });
+    };
+
+    const show = (text, options) => {
+      const checked = check(text, options);
+      stopTyping();
+      giveUpWaiting();
+      clearTimeout(removal);
+      if (box && box.isConnected && !reduced.matches) {
+        // The old caption goes first; only the latest `show` then appears.
+        return new Promise((done) => {
+          const token = { done };
+          waiting = token;
+          fadeOut().then(() => {
+            if (waiting === token) {
+              waiting = null;
+              put(text, checked).then(done);
+            }
+          });
+        });
+      }
+      return put(text, checked);
+    };
+
+    const hide = () => {
+      stopTyping();
+      giveUpWaiting();
+      if (!box || !box.isConnected) {
+        return;
+      }
+      unfollow();
+      box.classList.remove("caption-on");
+      clearTimeout(removal);
+      const gone = box;
+      removal = setTimeout(() => gone.remove(), reduced.matches ? 0 : FADE);
+    };
+
+    return Object.freeze({ show, hide });
+  })();
+
+  window.JoeDocs = Object.freeze({ ...window.JoeDocs, fillAgo, caption });
   fillAgo(document);
 
   // The print page (JD-84) is always light and its own width: neither

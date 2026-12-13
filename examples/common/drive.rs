@@ -52,9 +52,24 @@ pub async fn call(client: &Client, tool: &str, args: Value) -> Result<Value> {
 
 /// Sets front matter keys on `id`, and removes `remove`.
 pub async fn front(client: &Client, id: &str, set: Value, remove: &[&str]) -> Result<()> {
+    front_with(client, id, set, remove, None).await
+}
+
+/// As [`front`], with `summary` as the revision's summary when given: the
+/// reason a status change needs while the server's status workflow is on.
+pub async fn front_with(
+    client: &Client,
+    id: &str,
+    set: Value,
+    remove: &[&str],
+    summary: Option<&str>,
+) -> Result<()> {
     let mut args = json!({"document_id": id, "set": set});
     if !remove.is_empty() {
         args["remove"] = json!(remove);
+    }
+    if let Some(summary) = summary {
+        args["summary"] = json!(summary);
     }
     call(client, "change_document_front_matter", args).await?;
     Ok(())
