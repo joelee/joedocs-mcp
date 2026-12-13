@@ -1402,9 +1402,40 @@ fn fix_scope(body: &Value) -> Result<Option<String>, ApiError> {
     }
 }
 
+/// The fix route's body, read strictly: one object, only `project`, each
+/// field once (JD-128 AMD02-REQ-01).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixBody {
+    #[serde(default)]
+    project: Option<String>,
+}
+
+/// The project the raw fix body names, or every project for `{}` and
+/// `{"project": null}`. An empty body, a repeated field and every shape
+/// [`fix_scope`] refuses are `400 invalid_argument`, so the scope is
+/// always the one the caller wrote (JD-128 AMD02-REQ-01). Only this route
+/// reads its body this way; the others keep [`body_json`].
+fn fix_body(body: &[u8]) -> Result<Option<String>, ApiError> {
+    let bad = |message: String| ApiError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Err(bad(
+            "the body is empty: send {\"project\": \"p\"} for one project, or {} for every project"
+                .to_owned(),
+        ));
+    }
+    // The shape first, naming the field at fault: a derived struct would
+    // also take a JSON array (`[]`) as an empty object.
+    fix_scope(&body_json(body)?)?;
+    // Then strictly, which refuses a repeated field.
+    serde_json::from_slice::<FixBody>(body)
+        .map(|parsed| parsed.project)
+        .map_err(|error| bad(format!("the body is not one plain object: {error}")))
+}
+
 async fn front_matter_fix(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
     authorized(state, call, move |store, _, admin| {
-        let project = fix_scope(&body_json(&body)?)?;
+        let project = fix_body(&body)?;
         let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
         text(|out| crate::admin::front_matter_check(store, &actor, (project.as_deref(), true), out))
     })

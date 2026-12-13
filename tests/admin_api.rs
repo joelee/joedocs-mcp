@@ -1680,6 +1680,56 @@ fn two_projects_to_fix(store: &mut joedocs::store::Store) -> TestResult<()> {
 /// A `project` that is not a string or null, an unknown key, or a body
 /// that is not an object is refused and fixes nothing; a string fixes only
 /// that project and null every project.
+/// JD-128 AMD02-REQ-01 (JD-129 round 2 MAJ-01): the fix route needs an
+/// explicit body. An empty body and a repeated `project` are refused with
+/// `400 invalid_argument` and fix nothing; `{}` still fixes every project.
+#[tokio::test]
+async fn the_fix_route_needs_one_explicit_body() -> TestResult<()> {
+    let server = start_seeded(true, Config::default(), two_projects_to_fix).await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let path = "/admin/v1/front-matter/fix";
+    for (body, names) in [
+        ("", "empty"),
+        ("  \n", "empty"),
+        (
+            r#"{"project":"p","project":"q"}"#,
+            "duplicate field `project`",
+        ),
+        (
+            r#"{"project":null,"project":"p"}"#,
+            "duplicate field `project`",
+        ),
+    ] {
+        let refused = server.send("POST", path, &auth, body).await?;
+        assert_eq!(refused.status, 400, "{body:?}: {:?}", refused.json);
+        assert_eq!(
+            refused.json["error"]["code"], "invalid_argument",
+            "{body:?}"
+        );
+        let message = refused.json["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(message.contains(names), "{body:?}: {message}");
+    }
+    let check = server
+        .send("GET", "/admin/v1/front-matter/check", &auth, "")
+        .await?;
+    assert_eq!(
+        check.json["problems"], 2,
+        "nothing was fixed: {:?}",
+        check.json
+    );
+    let all = server.send("POST", path, &auth, "{}").await?;
+    assert_eq!(all.status, 200, "{:?}", all.json);
+    assert_eq!(
+        all.json["output"],
+        "Fixed front matter keys in project p:\n  P-1 revision 2\n\
+         Fixed front matter keys in project q:\n  Q-1 revision 2\n"
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_fix_route_refuses_a_body_it_does_not_understand() -> TestResult<()> {
     let server = start_seeded(true, Config::default(), two_projects_to_fix).await?;
