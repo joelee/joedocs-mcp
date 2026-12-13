@@ -16,8 +16,10 @@
 #            with the status workflow on, so every status change the play
 #            makes is checked and gives its reason
 #   (none)   play the feature flow on the served store: an idea becomes a
-#            plan, which is built from STEP-01 to STEP-05 and signed off,
-#            while another agent's plan is drafted and rejected, each beat
+#            plan, which goes In Progress, is built from STEP-01 to STEP-05,
+#            waits in Review, gets amendment 01 (built as fixing (01)) and
+#            is signed off, while another agent's plan is drafted and
+#            rejected, each beat
 #            written over MCP by the key named for it; DRIVE_PAUSE_MS sets
 #            the pause between beats (default 3000; 0 waits for a
 #            keystroke, which needs a terminal). Once per reset.
@@ -116,7 +118,7 @@ if [ "$command" = play ]; then
     logs="$scratch/agents"
     mkdir -p "$logs"
 
-    statuses="status=draft&status=review&status=approved&status=parked&status=done&status=rejected"
+    statuses="status=draft&status=review&status=approved&status=in-progress&status=done&status=rejected"
     echo "The Board, a row per project, closed cards kept in view:"
     echo "  http://127.0.0.1:$port/admin/board?$statuses&group=project"
     echo "Each agent's log, for a terminal of its own:"

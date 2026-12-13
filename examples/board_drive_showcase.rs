@@ -275,6 +275,10 @@ const PLAN_BODY: &str = "# Delivery plan - Offline sync for field notes\n\n> [!a
 const OTHER_PLAN_TITLE: &str = "Delivery plan - Rate limits for the sync API";
 const OTHER_PLAN_BODY: &str = "# Delivery plan - Rate limits for the sync API\n\n> [!abstract] Plan status: `draft`\n> Limit each device to 60 sync requests a minute, with `429` and `Retry-After` above that.\n\n## Steps\n\n| Step | Title |\n|---|---|\n| STEP-01 | Token bucket per device |\n| STEP-02 | `429` replies with `Retry-After` |\n| STEP-03 | Dashboards and alerts |\n";
 
+/// Amendment 01 of plan (2), which `laptop-claude` adds after the build.
+const AMENDMENT_FILE: &str = "amendments/01-retry-on-flaky-network";
+const AMENDMENT_BODY: &str = "# Amendment 01 - Retry on a flaky network\n\n> [!abstract] Amendment status: `draft`\n> The field test found pushes that fail half-way on a weak signal. Retry them with a growing delay, and keep the queue until the server confirms.\n\n## Steps\n\n| Step | Title |\n|---|---|\n| AMD01-01 | Retry failed pushes with backoff |\n";
+
 /// The titles of the five steps of plan (2), for its work log.
 const STEPS: [&str; 5] = [
     "Local queue for edits",
@@ -411,13 +415,16 @@ impl Play {
         Ok(())
     }
 
-    /// The beats B01 to B16, with three background beats by
-    /// `laptop-opencode` after B04, B09 and B12.
+    /// The beats B01 to B20, with three background beats by
+    /// `laptop-opencode` after B04, B09 and B12. Every status change gives
+    /// its reason, as the status workflow the showcase serves with needs,
+    /// and the plan moves as the 0.7.1 builder and planner skills move it.
     async fn run(self) -> Result<()> {
         let idea = self.idea().await?;
         let (plan, other) = self.plan(&idea).await?;
         self.other_plan(&other).await?;
         self.build(&plan).await?;
+        self.amend(&plan).await?;
         self.close(&idea, &plan, &other).await?;
         for (_, client) in self.agents {
             client.cancel().await?;
@@ -563,22 +570,27 @@ impl Play {
         Ok(())
     }
 
-    /// B09 to B14, with background after B09 and B12: the plan is built
-    /// from STEP-01 to STEP-05 and waits for your sign-off.
+    /// B09 to B14, with background after B09 and B12: the plan goes In
+    /// Progress, is built from STEP-01 to STEP-05, and waits in Review.
     async fn build(&self, plan: &str) -> Result<()> {
-        self.front(
+        self.status(
             MAC_CLAUDE,
             plan,
             json!({
+                "status": "in-progress",
                 "implementation_status": "in-progress", "current_step": "STEP-01",
                 "execution_branch": "feature/pa-2-offline-sync-for-field-notes",
             }),
             &[],
+            "Start the build",
         )
         .await?;
         self.beat(
             MAC_CLAUDE,
-            &format!("{plan} build started: STEP-01 {}", STEPS[0]),
+            &format!(
+                "{plan} build started: approved -> in-progress, STEP-01 {}",
+                STEPS[0]
+            ),
         )?;
         self.pause
             .half("laptop-opencode picks up the retry issue")
@@ -625,22 +637,111 @@ impl Play {
         self.pause.wait(&format!("{plan} build completes")).await?;
         self.append(MAC_CLAUDE, plan, "| STEP-05 | completed |\n")
             .await?;
-        self.front(
+        self.status(
             MAC_CLAUDE,
             plan,
-            json!({"implementation_status": "completed", "attention": "Build complete: waiting for your sign-off"}),
+            json!({
+                "status": "review", "implementation_status": "completed",
+                "attention": "Build complete: waiting for your review",
+            }),
             &["current_step"],
+            "Build complete",
         )
         .await?;
         self.beat(
             MAC_CLAUDE,
-            &format!("{plan} build complete, waiting for your sign-off"),
+            &format!("{plan} build complete: in-progress -> review, waiting for your review"),
+        )?;
+        self.pause.wait("laptop-claude drafts amendment 01").await?;
+        Ok(())
+    }
+
+    /// B15 to B18: you ask for one more change. `laptop-claude` drafts
+    /// amendment 01 and you approve it, so the plan goes back to approved;
+    /// `mac-claude` builds it (In Progress, fixing (01)) and the plan waits
+    /// in Review again, built (01).
+    async fn amend(&self, plan: &str) -> Result<()> {
+        drive::call(
+            self.client(LAPTOP_CLAUDE)?,
+            "new_document_file",
+            json!({
+                "document_id": plan, "file": AMENDMENT_FILE, "content": AMENDMENT_BODY,
+                "front_matter": {"status": "draft", "amendment": 1},
+                "summary": "Draft amendment 01",
+            }),
+        )
+        .await?;
+        self.front(
+            LAPTOP_CLAUDE,
+            plan,
+            json!({"attention": "Amendment 01 waiting for your approval"}),
+            &[],
+        )
+        .await?;
+        self.beat(
+            LAPTOP_CLAUDE,
+            &format!("{plan} amendment 01 drafted: {AMENDMENT_FILE}, waiting for your approval"),
+        )?;
+        self.pause.wait("you approve amendment 01").await?;
+        drive::call(
+            self.client(LAPTOP_CLAUDE)?,
+            "change_document_front_matter",
+            json!({
+                "document_id": plan, "file": AMENDMENT_FILE,
+                "set": {"status": "approved", "build_ready": true},
+                "summary": "Amendment 01 approved by you",
+            }),
+        )
+        .await?;
+        self.status(
+            LAPTOP_CLAUDE,
+            plan,
+            json!({"status": "approved"}),
+            &["attention"],
+            "Amendment 01 approved by you",
+        )
+        .await?;
+        self.beat(
+            LAPTOP_CLAUDE,
+            &format!("{plan} amendment 01 approved: review -> approved"),
+        )?;
+        self.pause.wait("mac-claude builds amendment 01").await?;
+        self.status(
+            MAC_CLAUDE,
+            plan,
+            json!({
+                "status": "in-progress", "implementation_status": "fixing",
+                "amendment": 1, "current_step": "AMD01-01",
+            }),
+            &[],
+            "Start amendment 01",
+        )
+        .await?;
+        self.beat(
+            MAC_CLAUDE,
+            &format!("{plan} amendment 01 started: approved -> in-progress, fixing (01)"),
+        )?;
+        self.pause.wait("amendment 01 is built").await?;
+        self.status(
+            MAC_CLAUDE,
+            plan,
+            json!({
+                "status": "review", "implementation_status": "completed",
+                "attention": "Amendment 01 built: waiting for your sign-off",
+            }),
+            &["current_step"],
+            "Amendment 01 built",
+        )
+        .await?;
+        self.beat(
+            MAC_CLAUDE,
+            &format!("{plan} amendment 01 built: in-progress -> review, waiting for your sign-off"),
         )?;
         self.pause.wait("you sign it off").await?;
         Ok(())
     }
 
-    /// B15 and B16: plan (2) and the idea are done; plan (3) is rejected.
+    /// B19 and B20: plan (2) and the idea are done; plan (3) is rejected.
     async fn close(&self, idea: &str, plan: &str, other: &str) -> Result<()> {
         self.status(
             LAPTOP_CLAUDE,
@@ -660,7 +761,7 @@ impl Play {
         .await?;
         self.beat(
             LAPTOP_CLAUDE,
-            &format!("{plan} signed off: approved -> done, and {idea} done"),
+            &format!("{plan} signed off: review -> done, and {idea} done"),
         )?;
         self.pause.wait(&format!("you reject {other}")).await?;
         self.status(
