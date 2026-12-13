@@ -1,6 +1,141 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="14" fill="#2f4fc9"/>
-  <path d="M20 10h17l11 11v31a2 2 0 0 1-2 2H20a2 2 0 0 1-2-2V12a2 2 0 0 1 2-2z" fill="#fff"/>
-  <path d="M37 10v9a2 2 0 0 0 2 2h9z" fill="#c3cdf3"/>
-  <path d="M24 32h16M24 39h16M24 46h10" fill="none" stroke="#2f4fc9" stroke-width="4" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+  <defs>
+    
+    <linearGradient id="pageBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2555D8" />
+      <stop offset="100%" stop-color="#14349A" />
+    </linearGradient>
+
+    
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#00F2FE" />
+      <stop offset="45%" stop-color="#00D2FF" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+
+    
+    <linearGradient id="foldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6EE7B7" />
+      <stop offset="40%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+
+    
+    <linearGradient id="jGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#4CE8FF" />
+      <stop offset="40%" stop-color="#02AFFF" />
+      <stop offset="100%" stop-color="#0077F5" />
+    </linearGradient>
+
+    
+    <linearGradient id="lineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#24DFFF" />
+      <stop offset="100%" stop-color="#00D2FF" />
+    </linearGradient>
+
+    
+    <filter id="softShadow" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="7" stdDeviation="10" flood-color="#081B4E" flood-opacity="0.22" />
+    </filter>
+    
+    <filter id="jShadow" x="-10%" y="-10%" width="130%" height="130%">
+      <feDropShadow dx="-2" dy="5" stdDeviation="6" flood-color="#03163A" flood-opacity="0.32" />
+    </filter>
+
+    <filter id="foldShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="-2" dy="4" stdDeviation="5" flood-color="#051C44" flood-opacity="0.35" />
+    </filter>
+  </defs>
+
+  
+  <rect width="512" height="512" fill="#FFFFFF" />
+
+  
+  <g filter="url(#softShadow)">
+    
+    <path d="M 162 110
+             C 142 110, 137 122, 137 142
+             L 137 366
+             C 137 388, 154 402, 175 402
+             L 340 402
+             C 362 402, 373 388, 373 366
+             L 373 186
+             L 300 110
+             Z" fill="url(#rimGrad)" />
+
+    
+    <path d="M 166 117
+             C 152 117, 144 126, 144 142
+             L 144 362
+             C 144 381, 156 394, 174 394
+             L 338 394
+             C 356 394, 366 381, 366 362
+             L 366 186
+             L 299 117
+             Z" fill="url(#pageBg)" />
+
+    
+    <path d="M 166 117 C 152 117, 144 126, 144 142 L 144 362 C 144 381, 156 394, 174 394 L 338 394 C 356 394, 366 381, 366 362 L 366 186 L 299 117 Z" fill="none" stroke="#FFFFFF" stroke-width="1.5" opacity="0.12" />
+
+    
+    <g filter="url(#foldShadow)">
+      <path d="M 299 111
+               L 373 186
+               C 362 186, 335 186, 318 181
+               C 305 177, 300 165, 300 152
+               C 300 135, 300 115, 299 111 Z" fill="url(#foldGrad)" />
+      
+      <path d="M 299 111 C 300 125, 304 145, 312 162 C 322 178, 345 186, 373 186 C 362 184, 342 177, 330 166 C 315 152, 305 132, 299 111 Z" fill="#A7F3D0" opacity="0.4" />
+    </g>
+
+    
+    <rect x="270" y="218" width="65" height="10" rx="5" fill="url(#lineGrad)" />
+    <rect x="270" y="250" width="65" height="10" rx="5" fill="url(#lineGrad)" />
+    <rect x="270" y="282" width="46" height="10" rx="5" fill="url(#lineGrad)" />
+
+    
+    <path d="M 291 319
+             C 291 327, 284 330, 284 330
+             C 284 330, 291 333, 291 341
+             C 291 333, 298 330, 298 330
+             C 298 330, 291 327, 291 319 Z" fill="url(#lineGrad)" />
+
+    
+    <g filter="url(#jShadow)">
+      
+      <path d="M 188 162
+               C 188 155, 195 152, 203 152
+               L 250 152
+               C 258 152, 263 155, 263 162
+               L 263 176
+               C 263 182, 258 185, 251 185
+               L 237 185
+               L 237 305
+               C 237 343, 214 366, 168 366
+               C 136 366, 108 350, 100 321
+               L 100 314
+               C 100 309, 104 306, 109 306
+               L 134 306
+               C 139 306, 142 309, 142 314
+               L 142 318
+               C 144 335, 155 342, 168 342
+               C 183 342, 194 330, 194 306
+               L 194 185
+               L 188 185
+               C 181 185, 177 181, 177 176
+               Z" fill="url(#jGrad)" />
+      
+      <path d="M 188 162
+               C 188 155, 195 152, 203 152
+               L 250 152
+               C 258 152, 263 155, 263 162
+               L 263 176
+               C 263 182, 258 185, 251 185
+               L 237 185
+               L 237 305
+               C 237 343, 214 366, 168 366
+               C 136 366, 108 350, 100 321
+               L 100 314" fill="none" stroke="#FFFFFF" stroke-width="1.5" opacity="0.25" />
+    </g>
+  </g>
 </svg>

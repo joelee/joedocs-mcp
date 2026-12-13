@@ -118,11 +118,14 @@ pub struct Urls {
     pub filters: &'static str,
     /// `document.js`, loaded only by a document's latest revision.
     pub document: &'static str,
-    /// `favicon.ico`: 16, 32 and 48 pixels, drawn from `favicon.svg`.
+    /// `favicon.ico`: 16, 32 and 48 pixels, from the maintainer's icon set
+    /// (each size drawn for itself, not from `favicon.svg`).
     pub icon: &'static str,
-    /// `favicon.svg`, for browsers that draw it at any size.
+    /// `favicon.svg`, from the same set, for browsers that draw it at any
+    /// size.
     pub icon_svg: &'static str,
-    /// `apple-touch-icon.png`, 180 pixels, for phone home screens.
+    /// `apple-touch-icon.png`, 180 pixels and opaque, from the same set, for
+    /// phone home screens.
     pub touch_icon: &'static str,
 }
 
