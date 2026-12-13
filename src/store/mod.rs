@@ -35,6 +35,7 @@ mod journal;
 mod key_files;
 mod key_fix;
 mod key_rename;
+mod legacy_keys;
 mod linked;
 mod links;
 mod marks;

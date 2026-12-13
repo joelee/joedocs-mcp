@@ -511,6 +511,7 @@ impl Store {
             id: row.id.clone(),
             path: old_vault.clone(),
         })?;
+        super::legacy_keys::refuse_file(&row, &file.path, &draft.extra)?;
         let before = draft.extra.clone();
         edit(
             &mut draft,
@@ -562,6 +563,7 @@ impl Store {
             actor,
             paths: &[&old_vault, &new_vault],
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         if old_vault != new_vault {
@@ -687,6 +689,7 @@ impl Store {
             actor,
             paths: &changed,
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         Ok(WrittenFiles {
@@ -821,6 +824,7 @@ fn plan_writes(
                 id: row.id.clone(),
                 path: vault_path(row, &existing.path),
             })?;
+            super::legacy_keys::refuse_file(row, &existing.path, &draft.extra)?;
             (existing.clone(), draft)
         } else {
             let used = super::files::live_paths(live).chain(new_paths.iter().map(String::as_str));

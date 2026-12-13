@@ -491,6 +491,7 @@ impl Store {
             actor,
             paths: &[&row.path],
             files: &touched,
+            stamped: true,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         Ok(changed)
@@ -711,7 +712,9 @@ impl Store {
         let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
-        read_verified(&paths.home, &row)?;
+        let text = read_verified(&paths.home, &row)?;
+        let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+        super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
         }
@@ -749,6 +752,7 @@ impl Store {
             actor,
             paths: &changed,
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         super::folders::clean_after_move(&paths.home, &row.path, None);
@@ -993,6 +997,7 @@ impl Store {
             super::files::verify_files(&tx, &paths.home, &row)?;
         }
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+        super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         let mut draft = Draft {
             title: row.title.clone(),
             doc_type: row.doc_type.clone(),
@@ -1014,7 +1019,7 @@ impl Store {
         if row.title != old_title || row.doc_type != old_type {
             row.path = moved_path(&tx, &paths.home, &row, &old_path)?;
         }
-        next_main_revision(&mut row, draft.status, &now, actor);
+        let stamped = next_main_revision(&mut row, draft.status, &now, actor);
         let (row, fields, journal, moved) = super::folders::write_main(
             &tx,
             &paths.home,
@@ -1052,6 +1057,7 @@ impl Store {
             actor,
             paths: &changed_paths,
             files: &touched,
+            stamped,
         };
         finish_with(tx, history.as_ref(), journal, &commit, &relinked)?;
         if old_path != row.path {
@@ -1185,6 +1191,11 @@ pub(super) struct Change<'a> {
     /// For a multi-file document, the files the revision changes, recorded
     /// as `JoeDocs-File` trailers and in `revision_files`; empty otherwise.
     pub(super) files: &'a [FileTouch],
+    /// Whether the revision stamps `status_changed` and
+    /// `status_changed_by` (creation, or a status change), recorded as a
+    /// [`STATUS_CHANGED_TRAILER`] so `reindex` takes the stamp only from
+    /// revisions the server stamped (JD-128 AMD01-D-01).
+    pub(super) stamped: bool,
 }
 
 /// One file of a multi-file document changed by a revision.
@@ -1277,6 +1288,7 @@ fn finish_with(
         actor,
         paths,
         files,
+        stamped,
     } = *change;
     let subject = if summary.is_empty() {
         format!("{} {}", action.verb(), row.id)
@@ -1295,6 +1307,9 @@ fn finish_with(
         if let Some(from) = &touch.from {
             let _ = writeln!(message, "{FILE_FROM_TRAILER}: {from}.md");
         }
+    }
+    if stamped {
+        let _ = writeln!(message, "{STATUS_CHANGED_TRAILER}: {}", row.id);
     }
     super::relink::write_trailers(&mut message, relinked);
     let mut changed: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
@@ -1343,6 +1358,10 @@ fn finish_with(
 /// The trailer naming each file a multi-file revision changes.
 pub(super) const FILE_TRAILER: &str = "JoeDocs-File";
 
+/// The trailer naming the document whose approval provenance a commit
+/// stamps: `JoeDocs-Status-Changed: JD-7` (JD-128 AMD01-D-01).
+pub(super) const STATUS_CHANGED_TRAILER: &str = "JoeDocs-Status-Changed";
+
 /// The trailer after a [`FILE_TRAILER`] giving a renamed file's old path.
 pub(super) const FILE_FROM_TRAILER: &str = "JoeDocs-File-From";
 
@@ -1367,9 +1386,16 @@ fn header(row: &DocumentRow) -> Header {
 /// Moves `row` to a new revision of its main file with `status`, written
 /// by `actor` at `now`. A status change stamps approval provenance, the
 /// write's time and who made it, whether the status workflow is on or off
-/// (JD-128 D-04); a write that keeps the status keeps the stamp.
-pub(super) fn next_main_revision(row: &mut DocumentRow, status: String, now: &str, actor: &Actor) {
-    if row.status != status {
+/// (JD-128 D-04); a write that keeps the status keeps the stamp. Returns
+/// whether it stamped, for the commit's [`STATUS_CHANGED_TRAILER`].
+pub(super) fn next_main_revision(
+    row: &mut DocumentRow,
+    status: String,
+    now: &str,
+    actor: &Actor,
+) -> bool {
+    let stamped = row.status != status;
+    if stamped {
         row.status = status;
         row.status_changed_at = Some(now.to_owned());
         row.status_changed_by = Some(actor.name().to_owned());
@@ -1379,6 +1405,7 @@ pub(super) fn next_main_revision(row: &mut DocumentRow, status: String, now: &st
     now.clone_into(&mut row.updated_at);
     actor.name().clone_into(&mut row.updated_by);
     actor.client().clone_into(&mut row.client);
+    stamped
 }
 
 /// Sets `set` (its variables filled for the write `vars`) and removes

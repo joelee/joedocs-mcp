@@ -441,6 +441,7 @@ impl Store {
             actor,
             paths: &[&vault],
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         Ok(Changed {

@@ -519,3 +519,158 @@ fn a_left_out_key_file_is_reported_and_blocks_the_fix() {
             .contains("\nowner_team: ops")
     );
 }
+
+/// Commits JD-1 in project `joedocs` as release 0.7.0 wrote it (no
+/// `JoeDocs-Status-Changed` trailer), its main file holding `main_keys`
+/// and its sub-file `notes` the custom `status_changed` and
+/// `status_changed_by`, then reindexes.
+fn legacy_plan(root: &Path, store: &mut Store, main_keys: &str) -> TestResult<()> {
+    let folder = "joedocs/plans/Legacy";
+    let home = paths(root).home;
+    fs::create_dir_all(home.join(folder))?;
+    let main = format!("{folder}/Legacy.md");
+    let notes = format!("{folder}/notes.md");
+    fs::write(
+        home.join(&main),
+        format!(
+            "---\nid: JD-1\ntitle: Legacy\nproject: joedocs\ntype: plans\nstatus: draft\n\
+             revision: 1\ncreated: \"2026-11-01T00:00:00Z\"\ncreated_by: laptop\n\
+             updated: \"2026-11-01T00:00:00Z\"\nupdated_by: laptop\nclient: claude-code\n\
+             {main_keys}---\nBody\n"
+        ),
+    )?;
+    fs::write(
+        home.join(&notes),
+        "---\ndocument: JD-1\nrevision: 1\nupdated: \"2026-11-01T00:00:00Z\"\n\
+         status_changed: \"2026-10-02\"\nstatus_changed_by: another\nx_kept: 1\n---\nNotes\n",
+    )?;
+    git(root).commit(&joedocs::history::Commit {
+        paths: vec![main, notes],
+        author: "laptop".into(),
+        at: "2026-11-01T00:00:00Z".parse()?,
+        message: "Create JD-1: Legacy\n\nJoeDocs-Document: JD-1\nJoeDocs-Revision: 1\n\
+                  JoeDocs-Action: create\nJoeDocs-Client: claude-code\n\
+                  JoeDocs-File: Legacy.md\nJoeDocs-File: notes.md\n"
+            .into(),
+    })?;
+    store.reindex()?;
+    Ok(())
+}
+
+/// What the fix does about each key, as `file key change`.
+fn changes(planned: &[ProjectKeyFix]) -> Vec<String> {
+    planned
+        .iter()
+        .flat_map(|p| &p.fixes)
+        .map(|f| {
+            format!(
+                "{} {} {:?}",
+                f.file.as_deref().unwrap_or("main"),
+                f.key,
+                f.change
+            )
+        })
+        .collect()
+}
+
+/// JD-128 AMD01-D-02 (JD-129 MAJ-02): the check reports the legacy
+/// `status_changed` and `status_changed_by` of a main file and of a
+/// sub-file, and the fix keeps their values as `x_` keys in place.
+#[test]
+fn legacy_approval_keys_are_reported_and_kept_as_x_keys() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    legacy_plan(
+        dir.path(),
+        &mut store,
+        "status_changed: \"2026-10-01\"\nstatus_changed_by: someone\n",
+    )
+    .unwrap();
+    let planned = store.check_front_matter_keys(Some("joedocs")).unwrap();
+    let renamed = |file: &str, key: &str| format!("{file} {key} Rename(\"x_{key}\")");
+    let wanted = [
+        renamed("main", "status_changed"),
+        renamed("main", "status_changed_by"),
+        renamed("notes", "status_changed"),
+        renamed("notes", "status_changed_by"),
+    ];
+    assert_eq!(changes(&planned)[..4], wanted, "{planned:?}");
+    assert!(
+        planned[0].fixes[0]
+            .problem
+            .contains("from before JoeDocs 0.7.1"),
+        "{planned:?}"
+    );
+
+    let fixed = store
+        .fix_front_matter_keys(&actor(), Some("joedocs"))
+        .unwrap();
+    assert_eq!(fixed[0].documents.len(), 1, "{fixed:?}");
+    let main = store.get("JD-1", None).unwrap().markdown;
+    assert!(!main.contains("\nstatus_changed"), "{main}");
+    assert!(
+        main.contains("x_status_changed: \"2026-10-01\"\nx_status_changed_by: someone\n"),
+        "{main}"
+    );
+    let notes = store.get_file("JD-1", "notes", None).unwrap().markdown;
+    assert!(
+        notes.contains(
+            "x_status_changed: \"2026-10-02\"\nx_status_changed_by: another\nx_kept: 1\n"
+        ),
+        "in place: {notes}"
+    );
+    let again = store.check_front_matter_keys(Some("joedocs")).unwrap();
+    assert!(
+        !changes(&again)
+            .iter()
+            .any(|c| c.contains(" status_changed")),
+        "{again:?}"
+    );
+}
+
+/// JD-128 AMD01-D-02: a main file whose legacy key cannot be renamed (it
+/// already has the `x_` key) is left as it is, since any write to it
+/// would replace that key: its other renames become skips with the reason.
+#[test]
+fn a_legacy_key_that_cannot_be_renamed_leaves_the_main_file_alone() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    legacy_plan(
+        dir.path(),
+        &mut store,
+        "status_changed: \"2026-10-01\"\nstatus_changed_by: someone\n\
+         x_status_changed: taken\n",
+    )
+    .unwrap();
+    let main_before = store.get("JD-1", None).unwrap().markdown;
+    let planned = store.check_front_matter_keys(Some("joedocs")).unwrap();
+    let main: Vec<_> = planned[0]
+        .fixes
+        .iter()
+        .filter(|f| f.file.is_none())
+        .collect();
+    assert_eq!(main.len(), 2, "{planned:?}");
+    assert_eq!(
+        main[0].change,
+        KeyChange::Skip("x_status_changed".into()),
+        "{planned:?}"
+    );
+    assert_eq!(main[0].unusable, None);
+    assert_eq!(
+        main[1].change,
+        KeyChange::Skip("x_status_changed_by".into())
+    );
+    assert!(
+        main[1]
+            .unusable
+            .as_deref()
+            .is_some_and(|why| why.contains("keeps \"status_changed\"")),
+        "{planned:?}"
+    );
+    store
+        .fix_front_matter_keys(&actor(), Some("joedocs"))
+        .unwrap();
+    assert_eq!(store.get("JD-1", None).unwrap().markdown, main_before);
+    let notes = store.get_file("JD-1", "notes", None).unwrap().markdown;
+    assert!(notes.contains("x_status_changed_by: another\n"), "{notes}");
+}

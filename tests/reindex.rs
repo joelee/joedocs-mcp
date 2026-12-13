@@ -827,3 +827,173 @@ fn bad_keys_fixed_trailers_are_refused() {
         assert!(error.contains(words), "{message}: {error}");
     }
 }
+
+/// JD-1, a multi-file plan with the sub-file `notes`, committed as release
+/// 0.7.0 wrote it: no `JoeDocs-Status-Changed` trailer, and custom
+/// `status_changed` and `status_changed_by` keys in both files.
+fn legacy_history(root: &Path) -> TestResult<()> {
+    let folder = "joedocs/plans/Legacy";
+    let home = paths(root).home;
+    fs::create_dir_all(home.join(folder))?;
+    let main = format!("{folder}/Legacy.md");
+    let notes = format!("{folder}/notes.md");
+    fs::write(
+        home.join(&main),
+        "---\nid: JD-1\ntitle: Legacy\nproject: joedocs\ntype: plans\nstatus: draft\n\
+         revision: 1\ncreated: \"2026-11-01T00:00:00Z\"\ncreated_by: laptop\n\
+         updated: \"2026-11-01T00:00:00Z\"\nupdated_by: laptop\nclient: claude-code\n\
+         status_changed: \"2026-10-01\"\nstatus_changed_by: someone\n---\nBody\n",
+    )?;
+    fs::write(
+        home.join(&notes),
+        "---\ndocument: JD-1\nrevision: 1\nupdated: \"2026-11-01T00:00:00Z\"\n\
+         status_changed: \"2026-10-02\"\nstatus_changed_by: another\n---\nNotes\n",
+    )?;
+    git(root).commit(&Commit {
+        paths: vec![main, notes],
+        author: "laptop".into(),
+        at: "2026-11-01T00:00:00Z".parse()?,
+        message: "Create JD-1: Legacy\n\nJoeDocs-Document: JD-1\nJoeDocs-Revision: 1\n\
+                  JoeDocs-Action: create\nJoeDocs-Client: claude-code\n\
+                  JoeDocs-File: Legacy.md\nJoeDocs-File: notes.md\n"
+            .into(),
+    })?;
+    Ok(())
+}
+
+/// The document's approval provenance columns.
+fn stamp_columns(root: &Path, id: &str) -> TestResult<(Option<String>, Option<String>)> {
+    let conn = joedocs::db::open(&paths(root).db())?;
+    Ok(conn.query_row(
+        "SELECT status_changed_at, status_changed_by FROM documents WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
+/// The `JoeDocs-Status-Changed` trailers of each commit, oldest first.
+fn stamp_trailers(root: &Path) -> TestResult<Vec<Vec<String>>> {
+    Ok(git(root)
+        .log()?
+        .into_iter()
+        .map(|commit| {
+            commit
+                .trailers
+                .into_iter()
+                .filter(|(key, _)| key == "JoeDocs-Status-Changed")
+                .map(|(_, value)| value)
+                .collect()
+        })
+        .collect())
+}
+
+/// JD-128 AMD01-REQ-02 (JD-129 MAJ-02): a history from before the stamp
+/// trailer gives no provenance, whatever its files hold; once the fix has
+/// kept the old keys as `x_` keys, a real status change stamps, carries the
+/// trailer, and survives `reindex`.
+#[test]
+fn provenance_comes_only_from_stamped_revisions() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    legacy_history(dir.path()).unwrap();
+    store.reindex().unwrap();
+    assert_eq!(stamp_columns(dir.path(), "JD-1").unwrap(), (None, None));
+
+    let fixed = store
+        .fix_front_matter_keys(&Actor::new("admin", "cli"), None)
+        .unwrap();
+    assert_eq!(fixed[0].documents.len(), 1, "{fixed:?}");
+    let main = store.get("JD-1", None).unwrap().markdown;
+    assert!(!main.contains("\nstatus_changed"), "no stamp: {main}");
+    assert!(
+        main.contains("x_status_changed: \"2026-10-01\"\nx_status_changed_by: someone\n"),
+        "{main}"
+    );
+    let notes = store.get_file("JD-1", "notes", None).unwrap().markdown;
+    assert!(
+        notes.contains("x_status_changed: \"2026-10-02\"\nx_status_changed_by: another\n"),
+        "{notes}"
+    );
+    assert_eq!(stamp_columns(dir.path(), "JD-1").unwrap(), (None, None));
+
+    let status = [("status".to_owned(), json!("review"))]
+        .into_iter()
+        .collect::<Fields>();
+    store
+        .change_front_matter(&actor(), "JD-1", &status, &[], Some(2))
+        .unwrap();
+    let stamp = stamp_columns(dir.path(), "JD-1").unwrap();
+    assert_eq!(stamp.1.as_deref(), Some("laptop"));
+    assert!(stamp.0.is_some());
+    assert_eq!(
+        stamp_trailers(dir.path()).unwrap(),
+        [vec![], vec![], vec!["JD-1".to_owned()]],
+        "only the status change stamps"
+    );
+    let before = snapshot(dir.path()).unwrap();
+    store.reindex().unwrap();
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(stamp_columns(dir.path(), "JD-1").unwrap(), stamp);
+}
+
+/// JD-128 AMD01-D-01: creation and every status change carry
+/// `JoeDocs-Status-Changed` for the document; a write that keeps the status
+/// does not; `reindex` rebuilds the stamp from the latest one.
+#[test]
+fn every_stamp_carries_the_status_changed_trailer() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    store.add_project("joedocs", "JD", None).unwrap();
+    let id = create_with(&mut store, "Stamped", json!({}), true).unwrap();
+    store.update(&actor(), update(&id, "changed\n", 1)).unwrap();
+    let status = [("status".to_owned(), json!("review"))]
+        .into_iter()
+        .collect::<Fields>();
+    store
+        .change_front_matter(&actor(), &id, &status, &[], Some(2))
+        .unwrap();
+    store
+        .restore_version(&actor(), &id, 1, Some(3), None)
+        .unwrap();
+    let mine = vec![id.clone()];
+    assert_eq!(
+        stamp_trailers(dir.path()).unwrap(),
+        [mine.clone(), vec![], mine.clone(), mine],
+        "create, update, status change, restore"
+    );
+    let stamp = stamp_columns(dir.path(), &id).unwrap();
+    let before = snapshot(dir.path()).unwrap();
+    store.reindex().unwrap();
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(stamp_columns(dir.path(), &id).unwrap(), stamp);
+}
+
+/// A `JoeDocs-Status-Changed` trailer that names another document is
+/// refused by `reindex`.
+#[test]
+fn a_stamp_trailer_for_another_document_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    store.add_project("joedocs", "JD", None).unwrap();
+    let id = create_with(&mut store, "Stamped", json!({}), false).unwrap();
+    let path = store.get(&id, None).unwrap().document.path;
+    let file = paths(dir.path()).home.join(&path);
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("revision: 1", "revision: 2")).unwrap();
+    git(dir.path())
+        .commit(&Commit {
+            paths: vec![path],
+            author: "laptop".into(),
+            at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+            message: format!(
+                "Update {id}\n\nJoeDocs-Document: {id}\nJoeDocs-Revision: 2\n\
+                 JoeDocs-Action: update\nJoeDocs-Status-Changed: JD-9\n"
+            ),
+        })
+        .unwrap();
+    let error = store.reindex().unwrap_err().to_string();
+    assert!(
+        error.contains("JoeDocs-Status-Changed names JD-9, not the commit's document"),
+        "{error}"
+    );
+}

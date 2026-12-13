@@ -3,7 +3,9 @@
 //! old name, or a listed key with a refused value) is renamed `x_<key>`,
 //! keeping its value and place; a file that already has `x_<key>`, or an
 //! `x_<key>` that cannot be used, is skipped and reported; a missing
-//! required key, or one the fix renames, is reported, never invented. Keys the server writes or validates are never touched.
+//! required key, or one the fix renames, is reported, never invented. Keys the server writes or validates are never touched, except a legacy
+//! `status_changed` or `status_changed_by` from before 0.7.1 (JD-128
+//! AMD01-D-02), which is renamed `x_<key>` in the same way.
 //!
 //! The fix writes one history commit per project, each document changed
 //! getting a `front_matter` revision named by a [`KEYS_FIXED_TRAILER`], as
@@ -17,6 +19,7 @@ use super::documents::{integrity, read_verified};
 use super::file_changes::{FileDraft, verify_all};
 use super::files::read_verified_file;
 use super::key_rename::{KeyRenamedDocument, record};
+use super::legacy_keys;
 use super::project_files::CLIENT;
 use super::relink::{self, Plan};
 use super::{Actor, Error, Store, begin_write};
@@ -160,14 +163,30 @@ fn unusable(rules: &keys::Rules, to: &str) -> Option<String> {
 /// about each, and the keys after the fix when it renames any. A required
 /// key the fix renames away is reported missing too (JD-128 AMD01-REQ-07),
 /// so the fix never reports a file fixed that the next check refuses.
+///
+/// `legacy` names the file's legacy keys (JD-128 AMD01-D-02), which
+/// `before` holds too: each is a problem first, renamed like any other.
 fn plan_file(
     list: &KeyList,
     (id, doc_type, file): (&str, &str, Option<&str>),
     before: &Fields,
+    legacy: &[String],
 ) -> (Vec<KeyFix>, Option<Fields>) {
     let rules = list.rules_for(doc_type, file);
     let place = keys::place(doc_type, file);
-    let problems = keys::check_change(&rules, &place, &Fields::new(), before, true, file.is_none());
+    let mut problems: Vec<keys::KeyProblem> = legacy
+        .iter()
+        .map(|key| keys::KeyProblem {
+            key: key.clone(),
+            use_key: None,
+            message: legacy_keys::problem(key, file.is_none()),
+        })
+        .collect();
+    problems.extend(
+        keys::check_change(&rules, &place, &Fields::new(), before, true, file.is_none())
+            .into_iter()
+            .filter(|problem| !legacy.contains(&problem.key)),
+    );
     let mut fixes = Vec::new();
     let mut renames = Vec::new();
     let fix = |key: String, problem: String, change, unusable| KeyFix {
@@ -222,7 +241,42 @@ fn plan_file(
             })
             .collect()
     });
+    if file.is_none()
+        && let Some(kept) = fixes
+            .iter()
+            .find(|f| legacy.contains(&f.key) && matches!(f.change, KeyChange::Skip(_)))
+    {
+        let why = format!(
+            "the main file keeps \"{}\" from before JoeDocs 0.7.1, which a write would replace; rename it by hand first",
+            kept.key
+        );
+        return (leave_main(fixes, &why), None);
+    }
     (fixes, after)
+}
+
+/// The fixes of a main file the fix must leave as it is: a legacy key it
+/// cannot rename would be lost by any write to the file. Each rename
+/// becomes a skip saying `why`, and a required key it would have renamed
+/// away is no longer missing.
+fn leave_main(fixes: Vec<KeyFix>, why: &str) -> Vec<KeyFix> {
+    let kept: Vec<String> = fixes
+        .iter()
+        .filter(|f| matches!(f.change, KeyChange::Rename(_)))
+        .map(|f| f.key.clone())
+        .collect();
+    fixes
+        .into_iter()
+        .filter(|f| !(f.change == KeyChange::Missing && kept.contains(&f.key)))
+        .map(|f| match f.change {
+            KeyChange::Rename(to) => KeyFix {
+                change: KeyChange::Skip(to),
+                unusable: Some(why.to_owned()),
+                ..f
+            },
+            _ => f,
+        })
+        .collect()
 }
 
 /// Plans the fix of one project: reads and checks every live document
@@ -238,9 +292,14 @@ fn plan_project(
     for row in db::live_documents_in(conn, project.id)? {
         let text = read_verified(&paths.home, &row)?;
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
-        let before = front_matter::extras(&parsed.fields);
+        let mut before = front_matter::extras(&parsed.fields);
+        let mut legacy = Vec::new();
+        for (key, value) in legacy_keys::of_main(&row, &parsed.fields) {
+            before.insert(key.clone(), value);
+            legacy.push(key);
+        }
         let place = (row.id.as_str(), row.doc_type.as_str(), None);
-        let (found, after) = plan_file(list, place, &before);
+        let (found, after) = plan_file(list, place, &before, &legacy);
         problems.extend(found);
         let main = after.map(|after| (after, parsed.body.to_owned()));
         let mut files = Vec::new();
@@ -255,7 +314,8 @@ fn plan_project(
                     row.doc_type.as_str(),
                     Some(file.path.as_str()),
                 );
-                let (found, after) = plan_file(list, place, &draft.extra);
+                let legacy = legacy_keys::of_file(&draft.extra);
+                let (found, after) = plan_file(list, place, &draft.extra, &legacy);
                 problems.extend(found);
                 if let Some(after) = after {
                     draft.extra = after;

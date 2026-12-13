@@ -9,9 +9,9 @@ use std::sync::Arc;
 use joedocs::Config;
 use joedocs::clock::FixedClock;
 use joedocs::document::front_matter::{Fields, parse};
-use joedocs::history::GitCli;
+use joedocs::history::{Commit, GitCli, History as _};
 use joedocs::store::{
-    Actor, Error, ListRequest, NewDocument, Paths, Settings, Sort, Store, Update,
+    Actor, Error, ListRequest, NewDocument, Paths, Replacement, Settings, Sort, Store, Update,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -223,4 +223,129 @@ fn a_file_edited_behind_the_stores_back_blocks_writes_but_not_reads() {
             .markdown
             .ends_with("---\nv1\n")
     );
+}
+
+/// JD-1, a multi-file plan with the sub-files `notes` and `clean`,
+/// committed as release 0.7.0 wrote it: no `JoeDocs-Status-Changed`
+/// trailer, and custom `status_changed` and `status_changed_by` keys in its
+/// main file and `notes`. Then the index is rebuilt from it.
+fn legacy_store(root: &Path) -> Result<Store, Box<dyn std::error::Error>> {
+    let mut store = open(root)?;
+    let home = root.join("vault");
+    let folder = "joedocs/plans/Legacy";
+    std::fs::create_dir_all(home.join(folder))?;
+    let header = "---\ndocument: JD-1\nrevision: 1\nupdated: \"2026-11-01T00:00:00Z\"\n";
+    let files = [
+        (
+            "Legacy.md",
+            "---\nid: JD-1\ntitle: Legacy\nproject: joedocs\ntype: plans\nstatus: draft\n\
+             revision: 1\ncreated: \"2026-11-01T00:00:00Z\"\ncreated_by: laptop\n\
+             updated: \"2026-11-01T00:00:00Z\"\nupdated_by: laptop\nclient: claude-code\n\
+             status_changed: \"2026-10-01\"\nstatus_changed_by: someone\n---\nBody\n"
+                .to_owned(),
+        ),
+        (
+            "notes.md",
+            format!("{header}status_changed_by: another\n---\nNotes\n"),
+        ),
+        ("clean.md", format!("{header}---\nClean\n")),
+    ];
+    let mut paths = Vec::new();
+    for (name, text) in files {
+        let path = format!("{folder}/{name}");
+        std::fs::write(home.join(&path), text)?;
+        paths.push(path);
+    }
+    let git = GitCli::new(root.join("state/history.git"), &home);
+    git.commit(&Commit {
+        paths,
+        author: "laptop".into(),
+        at: "2026-11-01T00:00:00Z".parse()?,
+        message: "Create JD-1: Legacy\n\nJoeDocs-Document: JD-1\nJoeDocs-Revision: 1\n\
+                  JoeDocs-Action: create\nJoeDocs-Client: claude-code\n\
+                  JoeDocs-File: Legacy.md\nJoeDocs-File: notes.md\nJoeDocs-File: clean.md\n"
+            .into(),
+    })?;
+    store.reindex()?;
+    Ok(store)
+}
+
+/// JD-128 AMD01-D-02 (JD-129 MAJ-02): a write to a file that holds a
+/// legacy `status_changed` or `status_changed_by` is refused on
+/// `front_matter`, naming the key and the fix, and writes nothing; a file
+/// without one can still be written.
+#[test]
+fn a_write_to_a_file_with_a_legacy_key_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let mut store = legacy_store(dir.path()).unwrap();
+    let before = (
+        log(dir.path()).unwrap(),
+        vault_files(&dir.path().join("vault")).unwrap(),
+    );
+    let refused = |error: Error, place: &str, key: &str| match error {
+        Error::Invalid { field, message } => {
+            assert_eq!(field, "front_matter");
+            assert!(
+                message.contains(&format!("{place} holds \"{key}\"")),
+                "{message}"
+            );
+            assert!(
+                message.contains("`joedocs front-matter check --fix`"),
+                "{message}"
+            );
+            assert!(message.contains(&format!("\"x_{key}\"")), "{message}");
+        }
+        other => panic!("{other}"),
+    };
+    let actor = Actor::new("laptop", "claude-code");
+    let main = Update {
+        id: "JD-1".into(),
+        content: "New body\n".into(),
+        expected_revision: 1,
+        ..Update::default()
+    };
+    refused(
+        store.update(&actor, main).unwrap_err(),
+        "JD-1",
+        "status_changed",
+    );
+    let status = fields(&json!({"status": "review"}));
+    refused(
+        store
+            .change_front_matter(&actor, "JD-1", &status, &[], Some(1))
+            .unwrap_err(),
+        "JD-1",
+        "status_changed",
+    );
+    refused(
+        store.archive(&actor, "JD-1", "done").unwrap_err(),
+        "JD-1",
+        "status_changed",
+    );
+    let edit = [Replacement {
+        old: "Notes".into(),
+        new: "More notes".into(),
+    }];
+    refused(
+        store
+            .edit_file(&actor, "JD-1", "notes", &edit, Some(1), None)
+            .unwrap_err(),
+        "JD-1 file notes",
+        "status_changed_by",
+    );
+    assert_eq!(
+        (
+            log(dir.path()).unwrap(),
+            vault_files(&dir.path().join("vault")).unwrap()
+        ),
+        before,
+        "nothing was written"
+    );
+    let edit = [Replacement {
+        old: "Clean".into(),
+        new: "Still clean".into(),
+    }];
+    store
+        .edit_file(&actor, "JD-1", "clean", &edit, Some(1), None)
+        .unwrap();
 }

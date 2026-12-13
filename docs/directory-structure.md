@@ -153,6 +153,7 @@
 │       ├── key_files.rs    The server's and projects' key files: writes, revisions, and each project's merged key list (JD-124)
 │       ├── key_rename.rs   Renaming a front matter key across a project in one commit (JD-124)
 │       ├── key_fix.rs      front-matter check and --fix: refused keys renamed x_<key>, one commit per project (JD-128)
+│       ├── legacy_keys.rs  status_changed keys from before 0.7.1: found, and writes to their files refused (JD-128)
 │       ├── project_fields.rs A project's fields: git_origin and agent_profile in its key file, owner in the database (JD-124)
 │       ├── convert_all.rs  Converting every single-file document to multi-file in one commit (JD-124)
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)

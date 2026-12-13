@@ -284,6 +284,7 @@ fn file_commits_carry_their_files_in_trailers() {
             pair("JoeDocs-Revision", "1"),
             pair("JoeDocs-Action", "create"),
             pair("JoeDocs-File", "Roadmap.md"),
+            pair("JoeDocs-Status-Changed", "JD-1"),
         ]
     );
     assert_eq!(
@@ -292,6 +293,7 @@ fn file_commits_carry_their_files_in_trailers() {
             pair("JoeDocs-Document", "JD-2"),
             pair("JoeDocs-Revision", "1"),
             pair("JoeDocs-Action", "create"),
+            pair("JoeDocs-Status-Changed", "JD-2"),
         ],
         "single-file commits are unchanged"
     );

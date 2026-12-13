@@ -371,9 +371,11 @@ fn restore_live(
             continue;
         };
         let text = read_verified_file(home, row, &file)?;
-        if path == file.path && FileDraft::of(&text).as_ref() == Some(&draft) {
+        let current = FileDraft::of(&text).ok_or_else(|| integrity(row))?;
+        if path == file.path && current == draft {
             continue;
         }
+        super::legacy_keys::refuse_file(row, &file.path, &current.extra)?;
         let from = (path != file.path).then(|| std::mem::replace(&mut file.path, path));
         let rendered = render(row, &row.updated_at, &draft, scope.settings)?;
         save(scope.conn, row, scope.actor, &mut file, &rendered)?;
@@ -442,6 +444,9 @@ impl Store {
             })?;
         check_file_revision(&row, &target, expected_revision)?;
         verify_all(&paths.home, &row, &live)?;
+        let text = read_verified_file(&paths.home, &row, &target)?;
+        let current = FileDraft::of(&text).ok_or_else(|| integrity(&row))?;
+        super::legacy_keys::refuse_file(&row, &target.path, &current.extra)?;
 
         bump(&tx, &mut row, actor, &now)?;
         archive_row(&tx, &row, actor, &mut target)?;
@@ -466,6 +471,7 @@ impl Store {
             actor,
             paths: &[&vault],
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         remove_empty_dirs(&paths.home, &row, &vault);
@@ -510,6 +516,8 @@ impl Store {
         let then = revision_with_content(&tx, &row, version, "version")?;
         let live = db::live_files(&tx, &row.id)?;
         let current = read_verified(&paths.home, &row)?;
+        let parsed = front_matter::parse(&current).map_err(|_| integrity(&row))?;
+        super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         verify_all(&paths.home, &row, &live)?;
         let (status, extra, body) =
             restored_main(history.as_ref(), &row, &then, &current, settings)?;
@@ -531,7 +539,7 @@ impl Store {
         check_returning(&paths.home, &row, &live, &wanted)?;
 
         let main_path = row.path.clone();
-        super::documents::next_main_revision(&mut row, status, &now, actor);
+        let stamped = super::documents::next_main_revision(&mut row, status, &now, actor);
         let (row, fields, journal) = write_revision(
             &tx,
             &paths.home,
@@ -571,6 +579,7 @@ impl Store {
             actor,
             paths: &commit_paths,
             files: &touched,
+            stamped,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         for vault in &removed {

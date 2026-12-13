@@ -181,6 +181,7 @@ impl Store {
             actor,
             paths: &changed_paths,
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         if row.multifile {
