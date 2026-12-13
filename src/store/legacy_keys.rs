@@ -1,18 +1,23 @@
-//! Legacy approval keys (JD-128 AMD01-D-02): before 0.7.1, `status_changed`
-//! and `status_changed_by` were ordinary custom keys. A main file whose
-//! value for either differs from the document's column (none counts as
-//! different), and a sub-file that holds either, holds a legacy key.
+//! Legacy approval keys (JD-128 AMD01-D-02, AMD02-REQ-02): before 0.7.1,
+//! `status_changed` and `status_changed_by` were ordinary custom keys. A
+//! main file holds a legacy key when its value for either is anything but
+//! a string equal to the document's column (a number, a boolean, a list, a
+//! string while the column is empty, or a differing string); a sub-file
+//! that holds either holds a legacy key.
 //!
 //! The server writes the two keys of a main file from its columns, so a
 //! write would drop a legacy value: every write to a file that holds one is
 //! refused, naming the key and `joedocs front-matter check --fix`, which
-//! keeps it as an `x_` key.
+//! keeps it under its free `x_` name ([`free_name`], AMD02-D-01).
+
+use std::collections::BTreeSet;
 
 use serde_json::Value;
 
 use super::Error;
 use crate::db::DocumentRow;
-use crate::document::front_matter::Fields;
+use crate::document::front_matter::{self, Fields};
+use crate::document::keys::{self, Rules};
 
 /// The approval keys the server stamps in a main file.
 pub(super) const PROVENANCE_KEYS: [&str; 2] = ["status_changed", "status_changed_by"];
@@ -26,9 +31,47 @@ pub(super) fn of_main(row: &DocumentRow, fields: &Fields) -> Vec<(String, Value)
         .zip(columns)
         .filter_map(|(key, column)| {
             let value = fields.get(*key)?;
-            (value.as_str() != column.as_deref()).then(|| ((*key).to_owned(), value.clone()))
+            let stamp = column.is_some() && value.as_str() == column.as_deref();
+            (!stamp).then(|| ((*key).to_owned(), value.clone()))
         })
         .collect()
+}
+
+/// The custom keys of a main file whose front matter is `fields`, its
+/// legacy keys among them, in one pass over the file's keys so each keeps
+/// its place (JD-128 AMD02-REQ-03); and the names of the legacy keys.
+pub(super) fn main_custom_keys(row: &DocumentRow, fields: &Fields) -> (Fields, Vec<String>) {
+    let legacy: Vec<String> = of_main(row, fields).into_iter().map(|(k, _)| k).collect();
+    let extras = front_matter::extras(fields);
+    let custom = fields
+        .iter()
+        .filter(|(key, _)| extras.contains_key(*key) || legacy.contains(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    (custom, legacy)
+}
+
+/// The name a legacy key `key` moves to (JD-128 AMD02-D-01): the first of
+/// `x_<key>`, `x_<key>_2`, `x_<key>_3`, ... that `held` does not hold and
+/// that `rules` allow (a key name, not a listed key or an old name). `None`
+/// only when no free name fits a key name: one of the first `held`, listed
+/// and old names plus one is always free, so the search ends there.
+pub(super) fn free_name(rules: &Rules, key: &str, held: &BTreeSet<&str>) -> Option<String> {
+    let bound = held.len() + rules.keys.len() + rules.aliases.len() + 1;
+    (1..=bound)
+        .map(|n| {
+            if n == 1 {
+                format!("{}{key}", keys::CUSTOM_PREFIX)
+            } else {
+                format!("{}{key}_{n}", keys::CUSTOM_PREFIX)
+            }
+        })
+        .take_while(|name| front_matter::is_key_name(name))
+        .find(|name| {
+            !held.contains(name.as_str())
+                && rules.get(name).is_none()
+                && rules.replacement(name).is_none()
+        })
 }
 
 /// The legacy keys of a sub-file whose custom keys are `extra`, in
@@ -75,7 +118,7 @@ fn refuse(place: &str, keys: &[String]) -> Result<(), Error> {
         "front_matter",
         format!(
             "{place} holds \"{key}\", a custom key from before JoeDocs 0.7.1 that the server's approval key would replace; \
-             run `joedocs front-matter check --fix` to keep it as \"x_{key}\", then write again"
+             run `joedocs front-matter check --fix` to keep it as \"x_{key}\" (or the next free \"x_{key}_<n>\"), then write again"
         ),
     ))
 }
@@ -130,6 +173,19 @@ mod tests {
         );
         let odd = fields(json!({"status_changed": 1}));
         assert_eq!(of_main(&row(Some("1"), None), &odd).len(), 1);
+        // JD-128 AMD02-REQ-02: only a string equal to a set column is a
+        // stamp; any other value is legacy, whatever the column.
+        for value in [json!(3), json!(true), json!(["a"]), json!(null)] {
+            let odd = fields(json!({"status_changed": value, "status_changed_by": value}));
+            assert_eq!(of_main(&row(None, None), &odd).len(), 2, "{value}");
+            assert_eq!(
+                of_main(&row(Some("3"), Some("true")), &odd).len(),
+                2,
+                "{value}"
+            );
+        }
+        let differing = fields(json!({"status_changed": "u"}));
+        assert_eq!(of_main(&row(Some("t"), None), &differing).len(), 1);
         assert_eq!(of_main(&row(Some("t"), Some("a")), &Fields::new()), []);
         assert!(refuse_main(&row(Some("t"), Some("a")), &stamped).is_ok());
         let refused = refuse_main(&row(None, None), &stamped).unwrap_err();
@@ -146,6 +202,57 @@ mod tests {
                 .contains("JD-1 holds \"status_changed\""),
             "{refused}"
         );
+    }
+
+    #[test]
+    fn main_custom_keys_keep_their_place() {
+        // In file order (`json!` would sort the keys).
+        let held: Fields = [
+            ("id", json!("JD-1")),
+            ("x_a", json!(1)),
+            ("status_changed", json!(3)),
+            ("tags", json!(["t"])),
+            ("status_changed_by", json!("a")),
+            ("x_b", json!(2)),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+        let (custom, legacy) = main_custom_keys(&row(None, Some("a")), &held);
+        assert_eq!(legacy, ["status_changed"]);
+        let order: Vec<&str> = custom.keys().map(String::as_str).collect();
+        assert_eq!(order, ["x_a", "status_changed", "tags", "x_b"]);
+    }
+
+    #[test]
+    fn a_legacy_key_moves_to_the_first_free_name() {
+        let mut rules = Rules::default();
+        let none = BTreeSet::new();
+        assert_eq!(
+            free_name(&rules, "status_changed", &none).as_deref(),
+            Some("x_status_changed")
+        );
+        let taken = BTreeSet::from(["x_status_changed", "x_status_changed_2"]);
+        assert_eq!(
+            free_name(&rules, "status_changed", &taken).as_deref(),
+            Some("x_status_changed_3")
+        );
+        rules
+            .aliases
+            .insert("x_status_changed_3".into(), "owner".into());
+        assert_eq!(
+            free_name(&rules, "status_changed", &taken).as_deref(),
+            Some("x_status_changed_4"),
+            "an old name is not free"
+        );
+        let long = "k".repeat(front_matter::MAX_KEY_LEN - 2);
+        let first = format!("x_{long}");
+        assert_eq!(
+            free_name(&rules, &long, &none).as_deref(),
+            Some(first.as_str())
+        );
+        let held = BTreeSet::from([first.as_str()]);
+        assert_eq!(free_name(&rules, &long, &held), None, "no name fits");
     }
 
     #[test]

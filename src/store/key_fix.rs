@@ -5,7 +5,8 @@
 //! `x_<key>` that cannot be used, is skipped and reported; a missing
 //! required key, or one the fix renames, is reported, never invented. Keys the server writes or validates are never touched, except a legacy
 //! `status_changed` or `status_changed_by` from before 0.7.1 (JD-128
-//! AMD01-D-02), which is renamed `x_<key>` in the same way.
+//! AMD01-D-02), which is renamed in place to the first free name of
+//! `x_<key>`, `x_<key>_2`, ... (AMD02-D-01), so it is never skipped.
 //!
 //! The fix writes one history commit per project, each document changed
 //! getting a `front_matter` revision named by a [`KEYS_FIXED_TRAILER`], as
@@ -165,7 +166,10 @@ fn unusable(rules: &keys::Rules, to: &str) -> Option<String> {
 /// so the fix never reports a file fixed that the next check refuses.
 ///
 /// `legacy` names the file's legacy keys (JD-128 AMD01-D-02), which
-/// `before` holds too: each is a problem first, renamed like any other.
+/// `before` holds too, each in its place: each is a problem first, renamed
+/// to its free name (AMD02-D-01, [`legacy_keys::free_name`]) even when
+/// `x_<key>` is taken (AMD02-REQ-04). Every rename keeps its key's place
+/// (AMD02-REQ-03).
 fn plan_file(
     list: &KeyList,
     (id, doc_type, file): (&str, &str, Option<&str>),
@@ -188,7 +192,8 @@ fn plan_file(
             .filter(|problem| !legacy.contains(&problem.key)),
     );
     let mut fixes = Vec::new();
-    let mut renames = Vec::new();
+    // Each renamed key and its new name.
+    let mut renames: Vec<(String, String)> = Vec::new();
     let fix = |key: String, problem: String, change, unusable| KeyFix {
         document_id: id.to_owned(),
         file: file.map(str::to_owned),
@@ -202,10 +207,16 @@ fn plan_file(
             fixes.push(fix(problem.key, problem.message, KeyChange::Missing, None));
             continue;
         }
-        let to = format!("{}{}", keys::CUSTOM_PREFIX, problem.key);
-        if before.contains_key(&to) {
-            fixes.push(fix(problem.key, problem.message, KeyChange::Skip(to), None));
-        } else if let Some(why) = unusable(&rules, &to) {
+        let (to, why) = match new_name(&rules, &problem.key, legacy, before, &renames) {
+            Ok(to) => (to, None),
+            Err((to, Some(why))) => (to, Some(why)),
+            Err((to, None)) => {
+                // D-06: the file already has the `x_` key, so the key stays.
+                fixes.push(fix(problem.key, problem.message, KeyChange::Skip(to), None));
+                continue;
+            }
+        };
+        if let Some(why) = why {
             fixes.push(fix(
                 problem.key,
                 problem.message,
@@ -213,7 +224,7 @@ fn plan_file(
                 Some(why),
             ));
         } else {
-            renames.push(problem.key.clone());
+            renames.push((problem.key.clone(), to.clone()));
             let required = rules.get(&problem.key).is_some_and(|rule| rule.required);
             let key = problem.key.clone();
             fixes.push(fix(
@@ -232,11 +243,10 @@ fn plan_file(
         before
             .iter()
             .map(|(key, value)| {
-                let key = if renames.contains(key) {
-                    format!("{}{key}", keys::CUSTOM_PREFIX)
-                } else {
-                    key.clone()
-                };
+                let key = renames
+                    .iter()
+                    .find(|(from, _)| from == key)
+                    .map_or_else(|| key.clone(), |(_, to)| to.clone());
                 (key, value.clone())
             })
             .collect()
@@ -255,10 +265,45 @@ fn plan_file(
     (fixes, after)
 }
 
-/// The fixes of a main file the fix must leave as it is: a legacy key it
-/// cannot rename would be lost by any write to the file. Each rename
-/// becomes a skip saying `why`, and a required key it would have renamed
-/// away is no longer missing.
+/// Where the fix moves `key`, in a file holding `before` and renaming
+/// `renames` so far: `Ok(name)` to rename it, or `Err((name, why))` to skip
+/// it, `why` being `None` when the file already holds `name`. A legacy key
+/// (`legacy`) gets its free name (JD-128 AMD02-D-01); any other key
+/// `x_<key>`, or a skip (D-06).
+fn new_name(
+    rules: &keys::Rules,
+    key: &str,
+    legacy: &[String],
+    before: &Fields,
+    renames: &[(String, String)],
+) -> Result<String, (String, Option<String>)> {
+    let held: std::collections::BTreeSet<&str> = before
+        .keys()
+        .map(String::as_str)
+        .chain(renames.iter().map(|(_, to)| to.as_str()))
+        .collect();
+    let first = format!("{}{key}", keys::CUSTOM_PREFIX);
+    if legacy.iter().any(|k| k == key) {
+        return legacy_keys::free_name(rules, key, &held).ok_or_else(|| {
+            let why =
+                format!("every \"{first}_<n>\" that fits a key name is taken; rename it by hand");
+            (first, Some(why))
+        });
+    }
+    if held.contains(first.as_str()) {
+        return Err((first, None));
+    }
+    match unusable(rules, &first) {
+        Some(why) => Err((first, Some(why))),
+        None => Ok(first),
+    }
+}
+
+/// The fixes of a main file the fix must leave as it is: a legacy key with
+/// no free name ([`legacy_keys::free_name`], which needs every name that
+/// fits a key name to be taken) would be lost by any write to the file.
+/// Each rename becomes a skip saying `why`, and a required key it would
+/// have renamed away is no longer missing.
 fn leave_main(fixes: Vec<KeyFix>, why: &str) -> Vec<KeyFix> {
     let kept: Vec<String> = fixes
         .iter()
@@ -292,12 +337,7 @@ fn plan_project(
     for row in db::live_documents_in(conn, project.id)? {
         let text = read_verified(&paths.home, &row)?;
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
-        let mut before = front_matter::extras(&parsed.fields);
-        let mut legacy = Vec::new();
-        for (key, value) in legacy_keys::of_main(&row, &parsed.fields) {
-            before.insert(key.clone(), value);
-            legacy.push(key);
-        }
+        let (before, legacy) = legacy_keys::main_custom_keys(&row, &parsed.fields);
         let place = (row.id.as_str(), row.doc_type.as_str(), None);
         let (found, after) = plan_file(list, place, &before, &legacy);
         problems.extend(found);

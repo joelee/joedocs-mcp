@@ -230,6 +230,14 @@ fn a_file_edited_behind_the_stores_back_blocks_writes_but_not_reads() {
 /// trailer, and custom `status_changed` and `status_changed_by` keys in its
 /// main file and `notes`. Then the index is rebuilt from it.
 fn legacy_store(root: &Path) -> Result<Store, Box<dyn std::error::Error>> {
+    legacy_store_with(
+        root,
+        "status_changed: \"2026-10-01\"\nstatus_changed_by: someone\n",
+    )
+}
+
+/// [`legacy_store`], with `main_keys` as the main file's last keys.
+fn legacy_store_with(root: &Path, main_keys: &str) -> Result<Store, Box<dyn std::error::Error>> {
     let mut store = open(root)?;
     let home = root.join("vault");
     let folder = "joedocs/plans/Legacy";
@@ -238,11 +246,12 @@ fn legacy_store(root: &Path) -> Result<Store, Box<dyn std::error::Error>> {
     let files = [
         (
             "Legacy.md",
-            "---\nid: JD-1\ntitle: Legacy\nproject: joedocs\ntype: plans\nstatus: draft\n\
-             revision: 1\ncreated: \"2026-11-01T00:00:00Z\"\ncreated_by: laptop\n\
-             updated: \"2026-11-01T00:00:00Z\"\nupdated_by: laptop\nclient: claude-code\n\
-             status_changed: \"2026-10-01\"\nstatus_changed_by: someone\n---\nBody\n"
-                .to_owned(),
+            format!(
+                "---\nid: JD-1\ntitle: Legacy\nproject: joedocs\ntype: plans\nstatus: draft\n\
+                 revision: 1\ncreated: \"2026-11-01T00:00:00Z\"\ncreated_by: laptop\n\
+                 updated: \"2026-11-01T00:00:00Z\"\nupdated_by: laptop\nclient: claude-code\n\
+                 {main_keys}---\nBody\n"
+            ),
         ),
         (
             "notes.md",
@@ -348,4 +357,39 @@ fn a_write_to_a_file_with_a_legacy_key_is_refused() {
     store
         .edit_file(&actor, "JD-1", "clean", &edit, Some(1), None)
         .unwrap();
+}
+
+/// JD-128 AMD02-REQ-02 (JD-129 round 2 MAJ-02): a main file's
+/// `status_changed` or `status_changed_by` from release 0.7.0 that is a
+/// number, a boolean or a list is a legacy key too: the server never stamps
+/// one, so a write is refused rather than dropping it, and writes nothing.
+#[test]
+fn a_legacy_key_that_is_not_a_string_refuses_a_write() {
+    for (keys, key) in [
+        ("status_changed: 3\n", "status_changed"),
+        ("status_changed_by: false\n", "status_changed_by"),
+        ("status_changed:\n- a\n", "status_changed"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = legacy_store_with(dir.path(), keys).unwrap();
+        let before = log(dir.path()).unwrap();
+        let actor = Actor::new("laptop", "claude-code");
+        let main = Update {
+            id: "JD-1".into(),
+            content: "New body\n".into(),
+            expected_revision: 1,
+            ..Update::default()
+        };
+        match store.update(&actor, main).unwrap_err() {
+            Error::Invalid { field, message } => {
+                assert_eq!(field, "front_matter", "{keys}");
+                assert!(
+                    message.contains(&format!("JD-1 holds \"{key}\"")),
+                    "{message}"
+                );
+            }
+            other => panic!("{keys}: {other}"),
+        }
+        assert_eq!(log(dir.path()).unwrap(), before, "{keys}: nothing written");
+    }
 }

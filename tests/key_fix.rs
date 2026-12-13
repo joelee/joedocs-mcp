@@ -628,11 +628,12 @@ fn legacy_approval_keys_are_reported_and_kept_as_x_keys() {
     );
 }
 
-/// JD-128 AMD01-D-02: a main file whose legacy key cannot be renamed (it
-/// already has the `x_` key) is left as it is, since any write to it
-/// would replace that key: its other renames become skips with the reason.
+/// JD-128 AMD02-REQ-04 (JD-129 round 2 R2-MED-02), was AMD01-D-02's skip:
+/// a main file whose legacy key's `x_` name is taken moves it to the next
+/// free name (AMD02-D-01), `x_status_changed_2`, shown in the dry run.
+/// Both values survive, and the next ordinary edit succeeds.
 #[test]
-fn a_legacy_key_that_cannot_be_renamed_leaves_the_main_file_alone() {
+fn a_legacy_key_whose_x_name_is_taken_moves_to_the_next_free_name() {
     let dir = TempDir::new().unwrap();
     let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
     legacy_plan(
@@ -642,7 +643,6 @@ fn a_legacy_key_that_cannot_be_renamed_leaves_the_main_file_alone() {
          x_status_changed: taken\n",
     )
     .unwrap();
-    let main_before = store.get("JD-1", None).unwrap().markdown;
     let planned = store.check_front_matter_keys(Some("joedocs")).unwrap();
     let main: Vec<_> = planned[0]
         .fixes
@@ -652,25 +652,101 @@ fn a_legacy_key_that_cannot_be_renamed_leaves_the_main_file_alone() {
     assert_eq!(main.len(), 2, "{planned:?}");
     assert_eq!(
         main[0].change,
-        KeyChange::Skip("x_status_changed".into()),
+        KeyChange::Rename("x_status_changed_2".into()),
         "{planned:?}"
     );
-    assert_eq!(main[0].unusable, None);
     assert_eq!(
         main[1].change,
-        KeyChange::Skip("x_status_changed_by".into())
+        KeyChange::Rename("x_status_changed_by".into())
     );
-    assert!(
-        main[1]
-            .unusable
-            .as_deref()
-            .is_some_and(|why| why.contains("keeps \"status_changed\"")),
-        "{planned:?}"
-    );
+    assert!(main.iter().all(|f| f.unusable.is_none()), "{planned:?}");
     store
         .fix_front_matter_keys(&actor(), Some("joedocs"))
         .unwrap();
-    assert_eq!(store.get("JD-1", None).unwrap().markdown, main_before);
+    let fixed = store.get("JD-1", None).unwrap().markdown;
+    assert!(
+        fixed.contains(
+            "x_status_changed_2: \"2026-10-01\"\nx_status_changed_by: someone\n\
+             x_status_changed: taken\n"
+        ),
+        "both kept, in place: {fixed}"
+    );
     let notes = store.get_file("JD-1", "notes", None).unwrap().markdown;
     assert!(notes.contains("x_status_changed_by: another\n"), "{notes}");
+    let set = fields(json!({"x_next": 1}));
+    store
+        .change_front_matter(&actor(), "JD-1", &set, &[], None)
+        .unwrap();
+    let next = store.get("JD-1", None).unwrap().markdown;
+    assert!(
+        next.contains("x_status_changed_2: \"2026-10-01\"\n"),
+        "{next}"
+    );
+    assert!(next.contains("x_status_changed: taken\n"), "{next}");
+}
+
+/// JD-128 AMD02-REQ-02 (JD-129 round 2 MAJ-02): an unstamped main file's
+/// `status_changed` or `status_changed_by` that is a number, a boolean or a
+/// list is a legacy key too. A write is refused; the fix keeps it, type and
+/// value, as an `x_` key; then the next edit succeeds.
+#[test]
+fn a_legacy_value_of_any_type_is_refused_and_kept() {
+    for (keys, kept) in [
+        ("status_changed: 3\n", "x_status_changed: 3\n"),
+        ("status_changed_by: true\n", "x_status_changed_by: true\n"),
+        (
+            "status_changed:\n- a\n- 2\n",
+            "x_status_changed:\n- a\n- 2\n",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+        legacy_plan(dir.path(), &mut store, keys).unwrap();
+        let set = fields(json!({"x_next": 1}));
+        let refused = store
+            .change_front_matter(&actor(), "JD-1", &set, &[], None)
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                Error::Invalid {
+                    field: "front_matter",
+                    ..
+                }
+            ),
+            "{keys}: {refused}"
+        );
+        store
+            .fix_front_matter_keys(&actor(), Some("joedocs"))
+            .unwrap();
+        let fixed = store.get("JD-1", None).unwrap().markdown;
+        assert!(fixed.contains(kept), "{keys}: {fixed}");
+        store
+            .change_front_matter(&actor(), "JD-1", &set, &[], None)
+            .unwrap();
+        let next = store.get("JD-1", None).unwrap().markdown;
+        assert!(next.contains(kept), "{keys}: {next}");
+    }
+}
+
+/// JD-128 AMD02-REQ-03 (JD-129 round 2 R2-LOW-01): a legacy key between two
+/// custom keys keeps its place when the fix renames it.
+#[test]
+fn a_renamed_legacy_key_keeps_its_place() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    legacy_plan(
+        dir.path(),
+        &mut store,
+        "x_first: 1\nstatus_changed: \"2026-10-01\"\nx_last: 2\n",
+    )
+    .unwrap();
+    store
+        .fix_front_matter_keys(&actor(), Some("joedocs"))
+        .unwrap();
+    let fixed = store.get("JD-1", None).unwrap().markdown;
+    assert!(
+        fixed.contains("x_first: 1\nx_status_changed: \"2026-10-01\"\nx_last: 2\n"),
+        "{fixed}"
+    );
 }
