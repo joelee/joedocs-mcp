@@ -3,7 +3,7 @@
 
 use super::super::*;
 use super::{Fixture, actor, fixture, git_for, new_doc, read};
-use crate::document::front_matter;
+use crate::document::front_matter::{self, Fields};
 
 /// A multi-file plan titled `title`; returns its ID.
 fn plan(fx: &mut Fixture, title: &str) -> String {
@@ -320,4 +320,149 @@ fn the_key_list_describes_comment_files_and_a_key_file_cannot() {
         matches!(&refused, Err(Error::Invalid { message, .. }) if message.contains('~')),
         "{refused:?}"
     );
+}
+
+/// JD-1 "Plan" with a sub-file `notes` (revision 2) and two comments, the
+/// second a reply; returns the comment files' bytes.
+fn commented(fx: &mut Fixture) -> Vec<Vec<u8>> {
+    let id = plan(fx, "Plan");
+    fx.store
+        .create_file(
+            &actor(),
+            &NewFile {
+                document_id: id.clone(),
+                file: "notes".into(),
+                content: "Notes\n".into(),
+                ..NewFile::default()
+            },
+        )
+        .unwrap();
+    fx.store
+        .add_comment(&keyed(), &comment(&id, "First."))
+        .unwrap();
+    fx.store
+        .add_comment(
+            &keyed(),
+            &NewComment {
+                reply_to: Some("JD-1-1"),
+                ..comment(&id, "A reply.")
+            },
+        )
+        .unwrap();
+    comment_bytes(fx, "joedocs/plans/Plan")
+}
+
+fn comment_bytes(fx: &Fixture, folder: &str) -> Vec<Vec<u8>> {
+    (1..=2)
+        .map(|n| fs::read(fx.paths.home.join(format!("{folder}/~comments/{n}.md"))).unwrap())
+        .collect()
+}
+
+fn clean(fx: &Fixture) {
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0, "{report:?}");
+}
+
+#[test]
+fn renaming_and_moving_carry_the_comments_in_their_one_commit() {
+    let mut fx = fixture();
+    let before = commented(&mut fx);
+    clean(&fx);
+    fx.store.rename(&actor(), "JD-1", "Renamed", None).unwrap();
+    assert_eq!(comment_bytes(&fx, "joedocs/plans/Renamed"), before);
+    assert!(!fx.paths.home.join("joedocs/plans/Plan").exists());
+    let log = git_for(&fx.paths).log().unwrap();
+    let changes = &log.last().unwrap().changes;
+    for n in [1, 2] {
+        for path in [
+            format!("joedocs/plans/Plan/~comments/{n}.md"),
+            format!("joedocs/plans/Renamed/~comments/{n}.md"),
+        ] {
+            assert!(
+                changes.iter().any(|(_, p)| *p == path),
+                "{path}: {changes:?}"
+            );
+        }
+    }
+    clean(&fx);
+    fx.store
+        .move_document(&actor(), "JD-1", "ideas", None)
+        .unwrap();
+    assert_eq!(comment_bytes(&fx, "joedocs/ideas/Renamed"), before);
+    clean(&fx);
+    fx.store.rename(&actor(), "JD-1", "renamed", None).unwrap();
+    assert_eq!(comment_bytes(&fx, "joedocs/ideas/renamed"), before);
+    clean(&fx);
+    assert_eq!(fx.store.comments_of("JD-1").unwrap().len(), 2);
+}
+
+#[test]
+fn archiving_takes_the_comments_out_and_unarchiving_brings_them_back() {
+    let mut fx = fixture();
+    let before = commented(&mut fx);
+    fx.store.archive(&actor(), "JD-1", "done").unwrap();
+    assert!(!fx.paths.home.join("joedocs/plans/Plan").exists());
+    assert_eq!(fx.store.comments_of("JD-1").unwrap().len(), 2);
+    clean(&fx);
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    assert_eq!(comment_bytes(&fx, "joedocs/plans/Plan"), before);
+    clean(&fx);
+    let refused = fx.store.add_comment(&keyed(), &comment("JD-1", "Third."));
+    assert_eq!(refused.unwrap().number, 3);
+}
+
+#[test]
+fn an_unarchived_document_in_another_folder_takes_its_comments_there() {
+    let mut fx = fixture();
+    let before = commented(&mut fx);
+    fx.store.archive(&actor(), "JD-1", "done").unwrap();
+    plan(&mut fx, "Plan");
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    assert_eq!(comment_bytes(&fx, "joedocs/plans/Plan (JD-1)"), before);
+    clean(&fx);
+}
+
+#[test]
+fn restores_leave_the_comments_as_they_are() {
+    let mut fx = fixture();
+    let before = commented(&mut fx);
+    fx.store
+        .update_file(
+            &actor(),
+            "JD-1",
+            "notes",
+            "Notes v2\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    fx.store
+        .restore_version(&actor(), "JD-1", 1, None, None)
+        .unwrap();
+    assert_eq!(comment_bytes(&fx, "joedocs/plans/Plan"), before);
+    clean(&fx);
+    fx.store.restore_file(&actor(), "JD-1", "notes", 2).unwrap();
+    assert_eq!(comment_bytes(&fx, "joedocs/plans/Plan"), before);
+    clean(&fx);
+}
+
+#[test]
+fn check_knows_comment_files_and_reports_one_changed_or_gone() {
+    let mut fx = fixture();
+    commented(&mut fx);
+    clean(&fx);
+    let one = "joedocs/plans/Plan/~comments/1.md";
+    let two = "joedocs/plans/Plan/~comments/2.md";
+    fs::write(fx.paths.home.join(one), "---\nid: JD-1-1\n---\nChanged.\n").unwrap();
+    fs::remove_file(fx.paths.home.join(two)).unwrap();
+    let report = fx.store.check().unwrap();
+    assert_eq!(
+        report.drifted,
+        [
+            ("JD-1".to_owned(), one.to_owned()),
+            ("JD-1".to_owned(), two.to_owned())
+        ]
+    );
+    assert_eq!(report.unknown_files, Vec::<String>::new());
 }

@@ -127,6 +127,8 @@ struct Replay {
     /// for it). The two columns come from there, never from a revision the
     /// server did not stamp (JD-128 AMD01-D-01).
     stamp: Option<(String, String)>,
+    /// Its comments (JD-137).
+    comments: super::comment_replay::Comments,
 }
 
 /// One sub-file, as replayed so far.
@@ -156,6 +158,8 @@ struct Rebuilt {
     body: String,
     files: Vec<RebuiltFile>,
     changes: Vec<RevisionFileRow>,
+    comments: Vec<super::comment_replay::RebuiltComment>,
+    last_comment: u64,
 }
 
 /// A sub-file ready to insert, with its search entries when live.
@@ -203,12 +207,15 @@ impl Store {
         let mut report = Reindexed::default();
         let mut replays: IndexMap<String, Replay> = IndexMap::new();
         let mut created = 0;
+        let mut comments_added = 0;
         for commit in history.log()? {
             if let Some(why) = newer_history(&commit) {
                 return Err(bad(&commit.id, why));
             }
             if commit.trailer(DOCUMENT).is_some() {
                 replay(&mut replays, &commit, &mut created)?;
+            } else if commit.trailer(COMMENT_TRAILER).is_some() {
+                replay_comment(&mut replays, &commit, &mut comments_added)?;
             } else if commit.trailer(KEY_RENAMED_TRAILER).is_some() {
                 replay_key_change(&mut replays, &commit, KEY_RENAMED_TRAILER)?;
             } else if commit.trailer(KEYS_FIXED_TRAILER).is_some() {
@@ -230,10 +237,25 @@ impl Store {
         db::clear_documents(&tx)?;
         let mut files = Vec::new();
         let mut changes = Vec::new();
+        let mut comments = Vec::new();
+        let mut last_comments = Vec::new();
         for mut document in documents {
             files.append(&mut document.files);
             changes.append(&mut document.changes);
+            comments.append(&mut document.comments);
+            last_comments.push((document.row.id.clone(), document.last_comment));
             insert(&tx, document, &mut report)?;
+        }
+        // In the order the live store added them, so they get its IDs.
+        comments.sort_by_key(|comment| comment.order);
+        for comment in comments {
+            let id = db::insert_comment(&tx, &comment.row)?;
+            if let Some(body) = &comment.body {
+                db::index_comment(&tx, id, body)?;
+            }
+        }
+        for (id, last) in last_comments {
+            db::set_last_comment_seq(&tx, &id, last)?;
         }
         // In the order the live store created them, so they get its IDs.
         files.sort_by_key(|file| file.order);
@@ -258,6 +280,33 @@ impl Store {
         report.drifted = drifted(conn, &paths.home)?;
         Ok(report)
     }
+}
+
+/// Adds one comment commit (JD-137 D-03) to its document's replay, which
+/// must be live and multi-file. `added` counts the comments added so far.
+fn replay_comment(
+    replays: &mut IndexMap<String, Replay>,
+    commit: &Logged,
+    added: &mut usize,
+) -> Result<(), Error> {
+    let (comment, action) = super::comment_replay::named(commit)?;
+    let id = comment.document().to_string();
+    let doc = replays
+        .get_mut(&id)
+        .filter(|doc| doc.multifile && doc.archived.is_none())
+        .ok_or_else(|| {
+            bad(
+                &commit.id,
+                format!("{comment} is a comment of {id}, which is not a live multi-file document"),
+            )
+        })?;
+    let main = doc
+        .revisions
+        .last()
+        .map(|r| r.path.clone())
+        .unwrap_or_default();
+    let folder = main.rsplit_once('/').map_or("", |(folder, _)| folder);
+    super::comment_replay::replay(&mut doc.comments, commit, (&comment, action), folder, added)
 }
 
 /// Adds one commit to its document's replay. `created` counts the sub-files
@@ -1014,6 +1063,12 @@ fn replay_files(
     if let Some(old) = &old_folder {
         move_with_folder(doc, commit, old, folder, &mut named)?;
     }
+    super::comment_replay::claim(
+        &mut doc.comments,
+        commit,
+        (old_folder.as_deref(), folder),
+        &mut named,
+    );
     if let Some((_, path)) = commit
         .changes
         .iter()
@@ -1180,7 +1235,10 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         gone,
         changes,
         stamp,
+        comments,
     } = replay;
+    let last_comment = comments.last;
+    let comments = super::comment_replay::rebuild(history, id, comments, archived.is_some())?;
     let (Some((commit, path)), Some(last)) = (content, revisions.last()) else {
         let commit = revisions.first().map_or("(none)", |r| r.commit_id.as_str());
         return Err(bad(commit, format!("{id} has no revision with content")));
@@ -1254,6 +1312,8 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         body,
         files,
         changes,
+        comments,
+        last_comment,
     })
 }
 
@@ -1375,6 +1435,11 @@ pub(super) fn drifted(
             for file in db::live_files(conn, &row.id)? {
                 let path = super::files::vault_path(&row, &file.path);
                 if !same(&path, &file.content_sha256) {
+                    drifted.push((row.id.clone(), path));
+                }
+            }
+            for (comment, path) in super::comments::live_comments(conn, &row)? {
+                if !same(&path, &comment.content_sha256) {
                     drifted.push((row.id.clone(), path));
                 }
             }

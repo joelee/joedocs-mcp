@@ -24,6 +24,7 @@ mod archive;
 mod audit;
 mod backup;
 mod check;
+mod comment_replay;
 mod comments;
 mod convert_all;
 mod documents;

@@ -121,6 +121,7 @@ impl Store {
             ));
         }
         let before = revision_with_content(&tx, &row, row.revision - 1, "document_id")?;
+        let archived = row.clone();
         let (extra, body) = main_then((&tx, history.as_ref()), &row, &before, &list)?;
 
         let (path, files) = place(&tx, &paths.home, history.as_ref(), &row, (&before, &list))?;
@@ -158,6 +159,7 @@ impl Store {
             actor,
         };
         super::folders::add_files(&scope, files.into_values().collect(), &mut pending)?;
+        super::comments::bring_back(&scope, history.as_ref(), &archived, &mut pending)?;
         let super::folders::Pending {
             journal,
             touched,

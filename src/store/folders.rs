@@ -89,6 +89,12 @@ pub(super) fn write_main(
         moved.push(format!("{old_folder}/{}.md", file.path));
         moved.push(format!("{new_folder}/{}.md", file.path));
     }
+    // Comments move with the folder, in the same commit (JD-137 D-12).
+    for (comment, _) in super::comments::live_comments(conn, &row)? {
+        let name = format!("{}/{}.md", super::comments::COMMENTS_DIR, comment.number);
+        moved.push(format!("{old_folder}/{name}"));
+        moved.push(format!("{new_folder}/{name}"));
+    }
     if old_folder.eq_ignore_ascii_case(&new_folder) {
         super::vault::refuse_occupied(home, &old_folder, &new_folder)?;
         let mut journal = Journal::default();
@@ -228,6 +234,13 @@ pub(super) fn archive_files(
             change: FileChange::Removed,
             from: None,
         });
+        paths.push(vault);
+    }
+    // Comments leave the vault with the document, and its search, and
+    // keep their rows for `archive restore` (JD-137 D-12).
+    for (comment, vault) in super::comments::live_comments(conn, row)? {
+        db::unindex_comment(conn, comment.id)?;
+        journal.remove(&home.join(&vault))?;
         paths.push(vault);
     }
     Ok(paths)

@@ -97,6 +97,9 @@ impl Store {
                     }
                     known.insert(super::files::vault_path(&row, &file.path));
                 }
+                for (_, path) in super::comments::live_comments(&self.conn, &row)? {
+                    known.insert(path);
+                }
             }
             known.insert(row.path);
         }

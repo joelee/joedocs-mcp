@@ -768,6 +768,7 @@ impl Store {
         super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
+            super::comments::verify_comments(&tx, &paths.home, &row)?;
         }
 
         row.revision += 1;

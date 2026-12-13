@@ -11,13 +11,14 @@
 use std::fmt;
 use std::str::FromStr;
 
-use super::documents::{live_row, parse_id, sha256};
+use super::documents::{integrity, live_row, parse_id, sha256};
 use super::journal::Journal;
 use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, CommentRow, DocumentRow};
 use crate::document::DocumentId;
+use crate::document::front_matter;
 use crate::document::front_matter::Fields;
-use crate::history::Commit;
+use crate::history::{Commit, History};
 
 /// The folder of a document's comments, inside its own folder.
 pub const COMMENTS_DIR: &str = "~comments";
@@ -323,6 +324,81 @@ fn new_fields(
     }
     fields.insert("client".into(), actor.client().into());
     fields
+}
+
+/// The live comments of `row`, each with its vault path.
+pub(super) fn live_comments(
+    conn: &db::Connection,
+    row: &DocumentRow,
+) -> Result<Vec<(CommentRow, String)>, Error> {
+    Ok(db::document_comments(conn, &row.id)?
+        .into_iter()
+        .filter(|comment| comment.removed_at.is_none())
+        .map(|comment| {
+            let path = comment_path(row, comment.number);
+            (comment, path)
+        })
+        .collect())
+}
+
+/// Refuses to go on when a live comment file of `row` is not the one the
+/// index recorded: changed, removed or unreadable outside the server.
+pub(super) fn verify_comments(
+    conn: &db::Connection,
+    home: &std::path::Path,
+    row: &DocumentRow,
+) -> Result<(), Error> {
+    for (comment, path) in live_comments(conn, row)? {
+        match std::fs::read(home.join(&path)) {
+            Ok(bytes) if sha256(&bytes) == comment.content_sha256 => {}
+            _ => {
+                return Err(Error::Integrity {
+                    id: row.id.clone(),
+                    path,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Brings back the live comments of `then`, the document as archived,
+/// into the folder of the restored document, `scope.row`, as they were
+/// when it was archived (JD-137 D-12): writes each through the pending
+/// journal, adds its path to the pending paths, and puts its text back in
+/// the search index.
+pub(super) fn bring_back(
+    scope: &super::folders::Scope<'_>,
+    history: &dyn History,
+    then: &DocumentRow,
+    pending: &mut super::folders::Pending,
+) -> Result<(), Error> {
+    let (conn, home, now) = (scope.conn, scope.home, scope.row);
+    let super::folders::Pending { journal, paths, .. } = pending;
+    let comments = live_comments(conn, then)?;
+    if comments.is_empty() {
+        return Ok(());
+    }
+    let archive =
+        db::get_revision(conn, &then.id, then.revision)?.ok_or_else(|| integrity(then))?;
+    let before = format!("{}^", archive.commit_id);
+    for (comment, old) in comments {
+        let bytes = history.show(&before, &old)?;
+        if sha256(&bytes) != comment.content_sha256 {
+            return Err(Error::Integrity {
+                id: then.id.clone(),
+                path: old,
+            });
+        }
+        let text = String::from_utf8(bytes).map_err(|_| integrity(then))?;
+        let parsed = front_matter::parse(&text).map_err(|_| integrity(then))?;
+        let new = comment_path(now, comment.number);
+        super::vault::refuse_unknown(home, &new)?;
+        journal.write(&home.join(&new), text.as_bytes())?;
+        db::index_comment(conn, comment.id, parsed.body)?;
+        paths.push(new);
+    }
+    Ok(())
 }
 
 /// The vault path of comment `number` of `row`.
