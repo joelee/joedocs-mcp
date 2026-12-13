@@ -1125,3 +1125,26 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
   .lm-open, .lm-pop-list a { display: inline-block; min-height: 44px; line-height: 44px; }
   .lm-pop-close { min-width: 44px; min-height: 44px; }
 }
+
+/* --- Caption (JD-134) -------------------------------------------------- */
+
+/* JoeDocs.caption (app.js): one caption next to an element or at a place
+   in the window, shown only by code in the page. Above the page and the
+   Board (and its view transitions, by its own name), below dialogs and
+   popovers, which sit in the top layer. It never takes the pointer. Its
+   place is set through the CSSOM; text on the surface is a pair in PAIRS. */
+.caption {
+  position: fixed; left: 0; top: 0; z-index: 50;
+  box-sizing: border-box; width: max-content; max-width: min(36rem, calc(100vw - 2rem));
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface); color: var(--text);
+  border: 2px solid var(--accent); border-radius: var(--radius-lg); box-shadow: var(--shadow);
+  font-size: var(--text-lg); line-height: 1.4; overflow-wrap: break-word;
+  pointer-events: none; user-select: none;
+  opacity: 0; transition: opacity 150ms ease;
+  view-transition-name: joedocs-caption;
+}
+.caption.caption-on { opacity: 1; }
+@media (prefers-reduced-motion: reduce) {
+  .caption { transition: none; }
+}

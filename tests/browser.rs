@@ -1592,3 +1592,544 @@ async fn firefox_a_dialog_the_server_opens_keeps_the_scroll() -> TestResult<()> 
     )
     .await
 }
+
+// --- JD-134 STEP-03: the caption hook (`JoeDocs.caption`) ----------------------
+
+/// The caption's box, its text and its attributes, or `null` without one:
+/// `{ left, top, right, bottom, width, height, text, bold, role, live,
+/// count, vw, vh }`, the window's size as the hook measures it.
+const CAPTION: &str = r"
+const all = document.querySelectorAll('.caption');
+const c = all[0];
+if (!c) { return null; }
+const r = c.getBoundingClientRect();
+return { left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+         width: r.width, height: r.height, text: c.textContent,
+         bold: c.querySelector('b') !== null, role: c.getAttribute('role'),
+         live: c.getAttribute('aria-live'), count: all.length,
+         vw: document.documentElement.clientWidth,
+         vh: document.documentElement.clientHeight };
+";
+
+/// A number field of a [`CAPTION`] or rectangle result.
+fn field(value: &Value, key: &str) -> TestResult<f64> {
+    value[key]
+        .as_f64()
+        .ok_or_else(|| format!("no number {key} in {value}").into())
+}
+
+/// Fails unless `got` is within `within` of `want`.
+fn near(what: &str, got: f64, want: f64, within: f64) -> TestResult<()> {
+    ensure((got - want).abs() <= within, || {
+        format!("{what} is {got}, not {want} (within {within})")
+    })
+}
+
+/// Fails unless the caption in `c` is inside the window, 8 px from its
+/// edges (half a pixel for rounding).
+fn inside(c: &Value) -> TestResult<()> {
+    let (vw, vh) = (field(c, "vw")?, field(c, "vh")?);
+    ensure(
+        field(c, "left")? >= 7.5
+            && field(c, "top")? >= 7.5
+            && field(c, "right")? <= vw - 7.5
+            && field(c, "bottom")? <= vh - 7.5,
+        || format!("the caption is not 8 px inside the {vw} x {vh} window: {c}"),
+    )
+}
+
+/// Puts a button of 200 x 100 px at (500, 400) on the page, counting its
+/// clicks in `window.targetClicks`, and gives it focus.
+const TARGET: &str = r"
+const t = document.createElement('button');
+t.type = 'button'; t.id = 'caption-target'; t.textContent = 'Target';
+Object.assign(t.style, { position: 'fixed', left: '500px', top: '400px',
+  width: '200px', height: '100px', margin: '0' });
+window.targetClicks = 0;
+t.addEventListener('click', () => { window.targetClicks += 1; });
+document.body.append(t);
+t.focus();
+const r = t.getBoundingClientRect();
+return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+";
+
+/// `JoeDocs.caption.show(arguments[0], arguments[1])`, then [`CAPTION`].
+fn show_then_caption() -> String {
+    format!("JoeDocs.caption.show(arguments[0], arguments[1]); {CAPTION}")
+}
+
+/// `show` with `at` and each `placement` puts the caption on that side of
+/// its element, 8 px away and centred on it, inside the window; the text
+/// is plain text; it is one `role="status"` polite element; it takes no
+/// focus, and a click on it reaches the element under it.
+async fn the_caption_sits_beside_its_element(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let s = &page.session;
+    let t = s.run(TARGET, &[]).await?;
+    let (left, top, right, bottom) = (
+        field(&t, "left")?,
+        field(&t, "top")?,
+        field(&t, "right")?,
+        field(&t, "bottom")?,
+    );
+    let (cx, cy) = (f64::midpoint(left, right), f64::midpoint(top, bottom));
+    let text = "Beside it: <b>x</b> & more";
+    for placement in ["below", "above", "left", "right"] {
+        let c = s
+            .run(
+                &show_then_caption(),
+                &[
+                    json!(text),
+                    json!({ "at": "#caption-target", "placement": placement }),
+                ],
+            )
+            .await?;
+        let mid_x = f64::midpoint(field(&c, "left")?, field(&c, "right")?);
+        let mid_y = f64::midpoint(field(&c, "top")?, field(&c, "bottom")?);
+        match placement {
+            "below" => {
+                near(
+                    "below: the caption's top",
+                    field(&c, "top")?,
+                    bottom + 8.0,
+                    1.0,
+                )?;
+                near("below: the caption's centre", mid_x, cx, 1.0)?;
+            }
+            "above" => {
+                near(
+                    "above: the caption's bottom",
+                    field(&c, "bottom")?,
+                    top - 8.0,
+                    1.0,
+                )?;
+                near("above: the caption's centre", mid_x, cx, 1.0)?;
+            }
+            "left" => {
+                near(
+                    "left: the caption's right",
+                    field(&c, "right")?,
+                    left - 8.0,
+                    1.0,
+                )?;
+                near("left: the caption's middle", mid_y, cy, 1.0)?;
+            }
+            _ => {
+                near(
+                    "right: the caption's left",
+                    field(&c, "left")?,
+                    right + 8.0,
+                    1.0,
+                )?;
+                near("right: the caption's middle", mid_y, cy, 1.0)?;
+            }
+        }
+        inside(&c)?;
+        ensure(
+            c["text"] == json!(text) && c["bold"] == json!(false),
+            || format!("the caption's text is not the plain text given: {c}"),
+        )?;
+        ensure(
+            c["role"] == json!("status") && c["live"] == json!("polite") && c["count"] == json!(1),
+            || format!("not one role=status, aria-live=polite caption: {c}"),
+        )?;
+    }
+    let focus = s
+        .run(
+            "return document.activeElement && document.activeElement.id;",
+            &[],
+        )
+        .await?;
+    ensure(focus == json!("caption-target"), || {
+        format!("showing the caption moved focus to {focus}")
+    })?;
+    // Over the button's middle, a click on the caption is the button's.
+    let vw = page
+        .number("return document.documentElement.clientWidth;")
+        .await?;
+    let vh = page
+        .number("return document.documentElement.clientHeight;")
+        .await?;
+    s.run(
+        &show_then_caption(),
+        &[json!("Over"), json!({ "x": cx / vw, "y": cy / vh })],
+    )
+    .await?;
+    s.pointer_click(&s.find(".caption").await?).await?;
+    let clicks = s.run("return window.targetClicks;", &[]).await?;
+    ensure(clicks == json!(1), || {
+        format!("a click on the caption over the button gave the button {clicks} clicks, not 1")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_caption_sits_beside_its_element() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-beside",
+        the_caption_sits_beside_its_element,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_caption_sits_beside_its_element() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-beside",
+        the_caption_sits_beside_its_element,
+    )
+    .await
+}
+
+/// `x` and `y` put the caption's centre at those fractions of the
+/// window, kept 8 px inside it; with no place, or an `at` that matches
+/// nothing, it sits at the bottom centre, 24 px above the bottom.
+async fn the_caption_sits_at_a_place_in_the_window(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let s = &page.session;
+    let c = s
+        .run(
+            &show_then_caption(),
+            &[json!("A quarter in"), json!({ "x": 0.25, "y": 0.3 })],
+        )
+        .await?;
+    let (vw, vh) = (field(&c, "vw")?, field(&c, "vh")?);
+    near(
+        "the caption's centre x",
+        f64::midpoint(field(&c, "left")?, field(&c, "right")?),
+        vw * 0.25,
+        2.0,
+    )?;
+    near(
+        "the caption's centre y",
+        f64::midpoint(field(&c, "top")?, field(&c, "bottom")?),
+        vh * 0.3,
+        2.0,
+    )?;
+    let c = s
+        .run(
+            &show_then_caption(),
+            &[json!("Top left"), json!({ "x": 0, "y": 0 })],
+        )
+        .await?;
+    near("x 0: the caption's left", field(&c, "left")?, 8.0, 0.5)?;
+    near("y 0: the caption's top", field(&c, "top")?, 8.0, 0.5)?;
+    let c = s
+        .run(
+            &show_then_caption(),
+            &[json!("Bottom right"), json!({ "x": 1, "y": 1 })],
+        )
+        .await?;
+    near(
+        "x 1: the caption's right",
+        field(&c, "right")?,
+        vw - 8.0,
+        0.5,
+    )?;
+    near(
+        "y 1: the caption's bottom",
+        field(&c, "bottom")?,
+        vh - 8.0,
+        0.5,
+    )?;
+    for options in [json!(null), json!({}), json!({ "at": "#no-such-element" })] {
+        let c = s
+            .run(
+                &show_then_caption(),
+                &[json!("At the bottom"), options.clone()],
+            )
+            .await?;
+        near(
+            &format!("{options}: the caption's centre x"),
+            f64::midpoint(field(&c, "left")?, field(&c, "right")?),
+            vw / 2.0,
+            2.0,
+        )?;
+        near(
+            &format!("{options}: the caption's bottom"),
+            field(&c, "bottom")?,
+            vh - 24.0,
+            1.0,
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_caption_sits_at_a_place_in_the_window() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-place",
+        the_caption_sits_at_a_place_in_the_window,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_caption_sits_at_a_place_in_the_window() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-place",
+        the_caption_sits_at_a_place_in_the_window,
+    )
+    .await
+}
+
+/// `show(arguments[0], arguments[1])`, returning the error's name, or
+/// `"none"` when it throws nothing.
+const SHOW_ERROR: &str = r"
+try { JoeDocs.caption.show(arguments[0], arguments[1]); return 'none'; }
+catch (e) { return e.name; }
+";
+
+/// A bad option throws a `TypeError` and leaves the caption shown as it
+/// was; `hide` removes it, and a second `hide` does nothing.
+async fn the_caption_refuses_bad_options_and_hides(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let s = &page.session;
+    let kept = s
+        .run(
+            &show_then_caption(),
+            &[json!("Kept"), json!({ "x": 0.5, "y": 0.5 })],
+        )
+        .await?;
+    for options in [
+        json!({ "placement": "middle" }),
+        json!({ "x": 1.5 }),
+        json!({ "y": -0.1 }),
+        json!({ "x": "0.5" }),
+        json!({ "at": "#(" }),
+        json!({ "at": 7 }),
+        json!("below"),
+    ] {
+        let error = s
+            .run(SHOW_ERROR, &[json!("Changed"), options.clone()])
+            .await?;
+        ensure(error == json!("TypeError"), || {
+            format!("show with {options} threw {error}, not a TypeError")
+        })?;
+        let now = s.run(CAPTION, &[]).await?;
+        ensure(now == kept, || {
+            format!("show with {options} changed the caption from {kept} to {now}")
+        })?;
+    }
+    let error = s.run(SHOW_ERROR, &[json!(42), json!({})]).await?;
+    ensure(error == json!("TypeError"), || {
+        format!("show with a number for its text threw {error}, not a TypeError")
+    })?;
+    s.run("JoeDocs.caption.hide();", &[]).await?;
+    s.wait_for(
+        "hide to remove the caption",
+        "return document.querySelector('.caption') === null;",
+        WAIT,
+    )
+    .await?;
+    let again = s
+        .run(
+            "try { JoeDocs.caption.hide(); return document.querySelectorAll('.caption').length; } catch (e) { return e.name; }",
+            &[],
+        )
+        .await?;
+    ensure(again == json!(0), || format!("a second hide gave {again}"))
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_caption_refuses_bad_options_and_hides() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-options",
+        the_caption_refuses_bad_options_and_hides,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_caption_refuses_bad_options_and_hides() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-options",
+        the_caption_refuses_bad_options_and_hides,
+    )
+    .await
+}
+
+/// A script that is true once the caption sits 8 px below card
+/// `arguments[0]`, centred on it, and gives both boxes.
+const CAPTION_UNDER_CARD: &str = r"
+const card = document.getElementById('card-' + arguments[0]);
+const c = document.querySelector('.caption');
+if (!card || !c) { return false; }
+const r = card.getBoundingClientRect();
+const b = c.getBoundingClientRect();
+const ok = Math.abs(b.top - (r.bottom + 8)) <= 1
+  && Math.abs((b.left + b.right) / 2 - (r.left + r.right) / 2) <= 1;
+return ok && { card: r.left, status: card.dataset.status };
+";
+
+/// On the Board, a caption anchored to a card follows it when a live
+/// update moves the card to another column.
+async fn the_caption_follows_its_card_across_a_live_update(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Moving card", "# Moving\n")
+        .await?;
+    page.goto("/admin/board").await?;
+    let s = &page.session;
+    s.wait_for(
+        "the card on the Board",
+        &format!("return document.getElementById('card-{id}') !== null;"),
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "JoeDocs.caption.show('Here', { at: '#card-' + arguments[0], placement: 'below' });",
+        &[json!(id)],
+    )
+    .await?;
+    let before = s.run(CAPTION_UNDER_CARD, &[json!(id)]).await?;
+    ensure(before["status"] == json!("draft"), || {
+        format!("the caption is not under the draft card: {before}")
+    })?;
+    page.server
+        .mcp(
+            "change_document_front_matter",
+            json!({ "document_id": id, "set": { "status": "review" } }),
+        )
+        .await?;
+    let script = format!(
+        "const at = (() => {{ {CAPTION_UNDER_CARD} }})(); return at && at.status === 'review' && at;"
+    );
+    let started = Instant::now();
+    let after = loop {
+        let value = s.run(&script, &[json!(id)]).await?;
+        if value.is_object() {
+            break value;
+        }
+        if started.elapsed() > WAIT {
+            let card = s.run(CAPTION, &[]).await?;
+            return Err(
+                format!("the caption did not follow the card to review; caption {card}").into(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    ensure(
+        field(&after, "card")? > field(&before, "card")? + 50.0,
+        || format!("the card did not move to another column: {before} then {after}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_caption_follows_its_card_across_a_live_update() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-live",
+        the_caption_follows_its_card_across_a_live_update,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_caption_follows_its_card_across_a_live_update() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-live",
+        the_caption_follows_its_card_across_a_live_update,
+    )
+    .await
+}
+
+/// The contrast of the caption's text on its background, in the theme
+/// `arguments[0]` (`light` or `dark`).
+const CAPTION_CONTRAST: &str = r"
+document.documentElement.dataset.theme = arguments[0];
+const c = document.querySelector('.caption');
+const style = getComputedStyle(c);
+const rgb = (text) => {
+  const n = text.match(/[\d.]+/g).map(Number);
+  return text.startsWith('color(') ? n.slice(0, 3).map((v) => v * 255) : n.slice(0, 3);
+};
+const lum = (text) => {
+  const [r, g, b] = rgb(text).map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const [a, b] = [lum(style.color), lum(style.backgroundColor)];
+return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+";
+
+/// In a 390 px window (Firefox: its narrowest headless window, 500 px) a
+/// long caption wraps and stays inside it, and its text has at least
+/// 4.5:1 contrast in the light and dark themes.
+async fn the_caption_fits_a_narrow_window_in_both_themes(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.window_size(390, 800).await?;
+    page.goto("/admin/").await?;
+    let text = "Another agent, on another machine, plans it. You approve the plan, and a third agent drafts a plan in another project meanwhile.";
+    let c = s
+        .run(&show_then_caption(), &[json!(text), json!(null)])
+        .await?;
+    // Headless Firefox keeps its window at least 500 px wide, so there the
+    // narrowest window it gives is checked; Chrome gets 390 px.
+    let firefox = s
+        .run("return navigator.userAgent.includes('Firefox');", &[])
+        .await?
+        == json!(true);
+    let narrowest = if firefox { 500.0 } else { 390.0 };
+    ensure(field(&c, "vw")? <= narrowest, || {
+        format!("the window is not {narrowest} px or narrower: {c}")
+    })?;
+    inside(&c)?;
+    let line = page
+        .number(
+            "return parseFloat(getComputedStyle(document.querySelector('.caption')).lineHeight);",
+        )
+        .await?;
+    ensure(field(&c, "height")? > 2.0 * line, || {
+        format!("the long caption did not wrap over several lines ({line} px each): {c}")
+    })?;
+    for theme in ["light", "dark"] {
+        let ratio = s
+            .run(CAPTION_CONTRAST, &[json!(theme)])
+            .await?
+            .as_f64()
+            .ok_or_else(|| format!("no contrast ratio in the {theme} theme"))?;
+        ensure(ratio >= 4.5, || {
+            format!("the caption's contrast in the {theme} theme is {ratio:.2}:1, under 4.5:1")
+        })?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_caption_fits_a_narrow_window_in_both_themes() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-narrow",
+        the_caption_fits_a_narrow_window_in_both_themes,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_caption_fits_a_narrow_window_in_both_themes() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-narrow",
+        the_caption_fits_a_narrow_window_in_both_themes,
+    )
+    .await
+}

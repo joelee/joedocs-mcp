@@ -137,7 +137,155 @@
         : ago.format(Math.round(s / (86400 * 365)), "year");
     }
   };
-  window.JoeDocs = Object.freeze({ fillAgo });
+  // The caption (JD-134): `JoeDocs.caption.show(text, options)` and
+  // `JoeDocs.caption.hide()`, for scripted demos and, later, tutorials. Only
+  // code in the page shows one (no server channel), and its text is always
+  // text, never HTML. One element, made on the first show; nothing runs on
+  // a page that never calls it. While shown it follows its element through
+  // resizes, scrolls and DOM changes (the Board's live update), looking the
+  // selector up again each time; a MutationObserver's callback runs before
+  // a view transition takes its new picture, so the caption moves with the
+  // cards. An internal hook, not a stable interface.
+  const caption = (() => {
+    const PLACEMENTS = ["below", "above", "left", "right"];
+    const GAP = 8; // from its element
+    const EDGE = 8; // from the window's edges
+    const BOTTOM = 24; // above the window's bottom, with no place given
+    const FADE = 150; // ms, as .caption's transition in app.css
+    const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+    let box = null;
+    let place = {};
+    let removal = 0;
+    let observer = null;
+
+    // The options as given, checked: a TypeError for anything else, before
+    // anything changes.
+    const check = (text, options) => {
+      if (typeof text !== "string") {
+        throw new TypeError("JoeDocs.caption.show: the text must be a string");
+      }
+      if (options === undefined || options === null) {
+        return {};
+      }
+      if (typeof options !== "object" || Array.isArray(options)) {
+        throw new TypeError("JoeDocs.caption.show: options must be an object");
+      }
+      const { at, placement, x, y } = options;
+      if (at !== undefined) {
+        if (typeof at !== "string") {
+          throw new TypeError("JoeDocs.caption.show: at must be a CSS selector");
+        }
+        try {
+          document.querySelector(at);
+        } catch {
+          throw new TypeError(`JoeDocs.caption.show: "${at}" is not a CSS selector`);
+        }
+      }
+      if (placement !== undefined && !PLACEMENTS.includes(placement)) {
+        throw new TypeError(`JoeDocs.caption.show: placement must be one of ${PLACEMENTS.join(", ")}`);
+      }
+      for (const [name, value] of [["x", x], ["y", y]]) {
+        if (value !== undefined && !(typeof value === "number" && value >= 0 && value <= 1)) {
+          throw new TypeError(`JoeDocs.caption.show: ${name} must be a number from 0 to 1`);
+        }
+      }
+      return { at, placement: placement ?? "below", x, y };
+    };
+
+    const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
+
+    // Puts the caption where its options say, inside the window.
+    const position = () => {
+      if (!box || !box.isConnected) {
+        return;
+      }
+      const vw = document.documentElement.clientWidth;
+      const vh = document.documentElement.clientHeight;
+      const { width, height } = box.getBoundingClientRect();
+      const anchor = place.at ? document.querySelector(place.at) : null;
+      let left;
+      let top;
+      if (anchor) {
+        const r = anchor.getBoundingClientRect();
+        const midX = r.left + r.width / 2 - width / 2;
+        const midY = r.top + r.height / 2 - height / 2;
+        [left, top] = {
+          below: [midX, r.bottom + GAP],
+          above: [midX, r.top - GAP - height],
+          left: [r.left - GAP - width, midY],
+          right: [r.right + GAP, midY],
+        }[place.placement];
+      } else if (!place.at && (place.x !== undefined || place.y !== undefined)) {
+        left = (place.x ?? 0.5) * vw - width / 2;
+        top = (place.y ?? 0.5) * vh - height / 2;
+      } else {
+        left = (vw - width) / 2;
+        top = vh - BOTTOM - height;
+      }
+      box.style.left = `${clamp(left, EDGE, vw - EDGE - width)}px`;
+      box.style.top = `${clamp(top, EDGE, vh - EDGE - height)}px`;
+    };
+
+    const follow = () => {
+      if (observer) {
+        return;
+      }
+      window.addEventListener("resize", position);
+      window.addEventListener("scroll", position, { capture: true, passive: true });
+      observer = new MutationObserver((records) => {
+        if (records.some((record) => !box.contains(record.target))) {
+          position();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    };
+
+    const unfollow = () => {
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, { capture: true });
+      observer?.disconnect();
+      observer = null;
+    };
+
+    const show = (text, options) => {
+      const checked = check(text, options);
+      clearTimeout(removal);
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "caption";
+        box.setAttribute("role", "status");
+        box.setAttribute("aria-live", "polite");
+      }
+      const fresh = !box.isConnected;
+      if (fresh) {
+        document.body.append(box);
+      }
+      box.textContent = text;
+      place = checked;
+      position();
+      follow();
+      if (fresh) {
+        // Shown at its place first, then faded in.
+        box.getBoundingClientRect();
+      }
+      box.classList.add("caption-on");
+    };
+
+    const hide = () => {
+      if (!box || !box.isConnected) {
+        return;
+      }
+      unfollow();
+      box.classList.remove("caption-on");
+      clearTimeout(removal);
+      const gone = box;
+      removal = setTimeout(() => gone.remove(), reduced.matches ? 0 : FADE);
+    };
+
+    return Object.freeze({ show, hide });
+  })();
+
+  window.JoeDocs = Object.freeze({ ...window.JoeDocs, fillAgo, caption });
   fillAgo(document);
 
   // The print page (JD-84) is always light and its own width: neither
