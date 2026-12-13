@@ -102,15 +102,7 @@ The admin web interface lives in `src/web/`, with its Askama templates in `templ
 - **Dialogs** open with invoker commands (`commandfor` and `command="show-modal"`) and close with a `formmethod="dialog"` button, so they work without JavaScript.
 - **Routes.** A new route is added to `Route` in `src/web/mod.rs` with its audit tool (the matching admin API operation), and to the route table in that module's documentation; a test requests every route in the table and checks its audit row. Every route but the sign-in page needs a session by default.
 - **Static files** are served under `/admin/assets/<hash>/<name>`; the hash changes with the content, so browsers never keep an old copy.
-- **Icons.** `src/web/assets/favicon.svg` is the source; `favicon.ico` (16, 32 and 48 pixels) and `apple-touch-icon.png` (180 pixels, square corners, because phones round them) are drawn from it with `rsvg-convert` (librsvg) and ImageMagick, which are needed only to redraw them, not to build. After changing the SVG:
-
-  ```bash
-  cd src/web/assets && t=$(mktemp -d)
-  for n in 16 32 48; do rsvg-convert -w $n -h $n favicon.svg -o $t/$n.png; done
-  magick $t/16.png $t/32.png $t/48.png favicon.ico
-  sed 's/ rx="14"//' favicon.svg > $t/square.svg
-  rsvg-convert -w 180 -h 180 $t/square.svg -o $t/touch.png && magick $t/touch.png -strip apple-touch-icon.png
-  ```
+- **Icons.** The icons are the maintainer's JoeDocs icon set (0.7.1), copied in as they are and replaced together, never redrawn here: `src/web/assets/favicon.svg` (a 512 × 512 view box, for browsers that draw an SVG at any size), `favicon.ico` (16, 32 and 48 pixels, each drawn for its size) and `apple-touch-icon.png` (180 × 180, opaque, square corners, because phones round them). To change the icon, replace all three from a new set and update the comments on `Urls` in `src/web/assets.rs`; the hashed URLs change with the bytes. The set's Android icons, `android-chrome-192x192.png` and `android-chrome-512x512.png`, are kept in `assets/android/` at the repository root, outside `/src` so they are neither in the published crate (`Cargo.toml`'s `include`) nor in the binary, and are not served: they wait for a web app manifest, the backlog item JD-22 `items/web-app-manifest`. The set's 16 and 32 pixel PNGs (the ICO holds those sizes) and its `site.webmanifest` are not copied.
 - **Trying it.** `just scratch-server` (see [Scratch server](#scratch-server)). By hand: `JOEDOCS__ADMIN__ENABLED=true JOEDOCS__ADMIN__WEB_UI=true cargo run -- serve` with a scratch `JOEDOCS__STORAGE__HOME` and `JOEDOCS__STORAGE__STATE_DIR`, a user from `cargo run -- user create dev` on the same store (its one-time password is the last line), then `http://127.0.0.1:8750/admin/`, where the first sign-in sets up TOTP.
 
 ### Scratch server

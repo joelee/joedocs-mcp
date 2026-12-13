@@ -248,6 +248,7 @@ Not yet placed:
 - More agent skills: decision records, a session journal and a gardener.
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).
+- Installing the web interface as an app on Android, with a web app manifest and the icon set's Android icons.
 - A customisable Overview, with panels each user can show or hide and drag into place: parked until usability testing with people.
 - From the design plan's "Later" list: per-type templates, documents as MCP resources, embedding search, attachments, secret scanning on write.
 
