@@ -1089,6 +1089,89 @@ fn renaming_and_moving_a_multi_file_document_moves_its_folder() {
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
+/// JD-128 AMD02-REQ-06 (JD-129 round 2 R2-MED-03): in every key list
+/// mode, a sub-file write that sets `status_changed` or
+/// `status_changed_by` is refused on `front_matter`, naming the key, and
+/// writes nothing, so a file made on 0.7.1 never holds a legacy key. A
+/// main file refuses them as server keys, as before.
+#[test]
+fn a_sub_file_cannot_set_the_approval_keys_in_any_key_list_mode() {
+    use joedocs::config::FrontMatterKeys;
+    for mode in [
+        FrontMatterKeys::Reject,
+        FrontMatterKeys::Warn,
+        FrontMatterKeys::Off,
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut config = Config::default();
+        config.documents.front_matter_keys = mode;
+        let mut store = open_with(dir.path(), Settings::from_config(&config)).unwrap();
+        roadmap_with_files(&mut store).unwrap();
+        let before = git(dir.path()).log().unwrap().len();
+        for key in ["status_changed", "status_changed_by"] {
+            let set = fields(json!({key: "2026-12-01T00:00:00Z"}));
+            let mut new = new_file("extra", "x\n", None);
+            new.front_matter = set.clone();
+            let several = joedocs::store::WriteFiles {
+                document_id: "JD-1".into(),
+                files: vec![write("notes", "n\n", json!({key: "x"}))],
+                expected_revision: None,
+                summary: None,
+            };
+            let refusals = [
+                ("new file", store.create_file(&actor(), &new).unwrap_err()),
+                (
+                    "update",
+                    store
+                        .update_file(&actor(), "JD-1", "notes", "n\n", &set, None, None)
+                        .unwrap_err(),
+                ),
+                (
+                    "front matter",
+                    store
+                        .change_file_front_matter(&actor(), "JD-1", "notes", &set, &[], None)
+                        .unwrap_err(),
+                ),
+                (
+                    "several",
+                    store.write_files(&actor(), &several).unwrap_err(),
+                ),
+            ];
+            for (path, refused) in refusals {
+                match refused {
+                    Error::Invalid { field, message } => {
+                        assert_eq!(field, "front_matter", "{mode:?} {path} {key}: {message}");
+                        assert!(
+                            message.contains(&format!("\"{key}\" is the server's approval key")),
+                            "{mode:?} {path}: {message}"
+                        );
+                    }
+                    other => panic!("{mode:?} {path} {key}: {other}"),
+                }
+            }
+        }
+        assert_eq!(
+            git(dir.path()).log().unwrap().len(),
+            before,
+            "{mode:?}: nothing written"
+        );
+        let main = fields(json!({"status_changed": "x"}));
+        let refused = store
+            .change_front_matter(&actor(), "JD-1", &main, &[], None)
+            .unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                Error::Invalid {
+                    field: "front_matter",
+                    ..
+                }
+            ),
+            "{mode:?}: {refused}"
+        );
+    }
+}
+
 /// JD-128 AMD02-REQ-05 and D-02: a revision's stamp is the main file's at
 /// the latest stamped revision at or before it, so restoring a revision
 /// that kept an earlier stamp (here revision 2, an edit after the creation

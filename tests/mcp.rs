@@ -352,6 +352,80 @@ async fn every_tool_round_trips() {
     server.stop().await.unwrap();
 }
 
+/// JD-128 AMD02-REQ-06 (JD-129 round 2 R2-MED-03): every MCP tool that
+/// writes a sub-file's front matter refuses `status_changed` and
+/// `status_changed_by` on `front_matter`, naming the key, and writes
+/// nothing; the store's tests cover the warn and off key list modes.
+#[tokio::test]
+async fn a_sub_file_cannot_set_the_approval_keys() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    ok(
+        &client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": "Roadmap",
+               "content": "# Roadmap\n"}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &client,
+        "new_document_file",
+        json!({"document_id": "JD-1", "file": "notes", "content": "Notes\n"}),
+    )
+    .await
+    .unwrap();
+    for key in ["status_changed", "status_changed_by"] {
+        let set = json!({key: "2026-12-01T00:00:00Z"});
+        let calls = [
+            (
+                "new_document_file",
+                json!({"document_id": "JD-1", "file": "extra", "content": "x\n",
+                       "front_matter": set}),
+            ),
+            (
+                "write_document_files",
+                json!({"document_id": "JD-1", "files": [
+                    {"file": "notes", "content": "n\n", "front_matter": set}]}),
+            ),
+            (
+                "update_document",
+                json!({"document_id": "JD-1", "file": "notes", "content": "n\n",
+                       "front_matter": set, "expected_revision": 2}),
+            ),
+            (
+                "change_document_front_matter",
+                json!({"document_id": "JD-1", "file": "notes", "set": set}),
+            ),
+        ];
+        for (tool, args) in calls {
+            let refused = error(&client, tool, args).await.unwrap();
+            assert_eq!(refused["code"], "invalid_argument", "{tool}: {refused}");
+            assert_eq!(refused["field"], "front_matter", "{tool}: {refused}");
+            assert!(
+                refused["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(&format!("\"{key}\" is the server's approval key")),
+                "{tool}: {refused}"
+            );
+        }
+    }
+    let history = ok(
+        &client,
+        "get_document_history",
+        json!({"document_id": "JD-1"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        history["document"]["revision"], 2,
+        "nothing written: {history}"
+    );
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn multi_file_documents_round_trip() {
     let server = start().await.unwrap();

@@ -208,6 +208,24 @@ pub(super) fn of_file(extra: &Fields) -> Vec<String> {
         .collect()
 }
 
+/// Refuses client input `set` for a sub-file that sets either approval
+/// key, in every key list mode (JD-128 AMD02-REQ-06): only a main file
+/// holds them, written by the server, so a sub-file made on 0.7.1 never
+/// holds a legacy key. Removing one is not input to refuse here: a
+/// sub-file that holds one is refused by [`refuse_file`]. `at` starts the
+/// message, naming the file among several (or is empty).
+pub(super) fn refuse_file_input(set: &Fields, at: &str) -> Result<(), Error> {
+    let Some(key) = PROVENANCE_KEYS.iter().find(|key| set.contains_key(**key)) else {
+        return Ok(());
+    };
+    Err(Error::invalid(
+        "front_matter",
+        format!(
+            "{at}\"{key}\" is the server's approval key, which only a document's main file holds; a sub-file cannot set it (use \"x_{key}\" for a key of your own)"
+        ),
+    ))
+}
+
 /// Why the fix renames the legacy key `key`, for its report.
 pub(super) fn problem(key: &str, main: bool) -> String {
     if main {

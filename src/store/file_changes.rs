@@ -100,6 +100,7 @@ impl FileDraft {
         field: &'static str,
         vars: &WriteContext<'_>,
     ) -> Result<(), Error> {
+        super::legacy_keys::refuse_file_input(set, "")?;
         front_matter::apply_file(&mut self.extra, &variables::fill(set, vars)?, remove)
             .map_err(|e| Error::invalid(field, e.0))
     }
@@ -843,6 +844,7 @@ fn plan_writes(
             (new_row(row, &path), draft)
         };
         let before = (file.id != 0).then(|| draft.clone());
+        super::legacy_keys::refuse_file_input(&entry.front_matter, &format!("file {n}: "))?;
         let set = variables::fill(&entry.front_matter, vars).map_err(|e| match e {
             Error::Invalid { message, .. } => entry_error(message),
             other => other,
