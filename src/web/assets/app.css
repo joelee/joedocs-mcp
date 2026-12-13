@@ -1132,19 +1132,25 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
    in the window, shown only by code in the page. Above the page and the
    Board (and its view transitions, by its own name), below dialogs and
    popovers, which sit in the top layer. It never takes the pointer. Its
-   place is set through the CSSOM; text on the surface is a pair in PAIRS. */
+   place is set through the CSSOM; text on the surface is a pair in PAIRS.
+   Its border is a pale tint of the accent, with a soft glow of the accent
+   outside it, to draw the eye (JD-136). */
 .caption {
   position: fixed; left: 0; top: 0; z-index: 50;
   box-sizing: border-box; width: max-content; max-width: min(36rem, calc(100vw - 2rem));
   padding: var(--space-3) var(--space-4);
   background: var(--surface); color: var(--text);
-  border: 2px solid var(--accent); border-radius: var(--radius-lg); box-shadow: var(--shadow);
+  border: 2px solid color-mix(in srgb, var(--accent) 50%, white); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow), 0 0 14px 3px color-mix(in srgb, var(--accent) 35%, transparent);
   font-size: var(--text-lg); line-height: 1.4; overflow-wrap: break-word;
   pointer-events: none; user-select: none;
   opacity: 0; transition: opacity 150ms ease;
   view-transition-name: joedocs-caption;
 }
 .caption.caption-on { opacity: 1; }
+/* A typed caption's letters not yet shown: kept, so the box has its full
+   size from the start, but unseen. */
+.caption-rest { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) {
   .caption { transition: none; }
 }

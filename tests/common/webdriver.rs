@@ -278,6 +278,25 @@ impl Driver {
         self.open(self.browser.capabilities()).await
     }
 
+    /// Opens a headless browser session that prefers reduced motion:
+    /// Chrome emulates it (`--force-prefers-reduced-motion`) and Firefox
+    /// takes it from its `ui.prefersReducedMotion` preference.
+    pub async fn reduced_motion_session(&self) -> TestResult<Session> {
+        let mut capabilities = self.browser.capabilities();
+        match self.browser {
+            Browser::Chrome => {
+                if let Some(args) = capabilities["goog:chromeOptions"]["args"].as_array_mut() {
+                    args.push(json!("--force-prefers-reduced-motion"));
+                }
+            }
+            Browser::Firefox => {
+                capabilities["moz:firefoxOptions"]["prefs"] =
+                    json!({ "ui.prefersReducedMotion": 1 });
+            }
+        }
+        self.open(capabilities).await
+    }
+
     /// Opens a browser session in a visible window, `width` x `height` to
     /// start with (the window manager may give it another size).
     #[cfg_attr(

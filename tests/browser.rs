@@ -231,10 +231,16 @@ struct Page {
 }
 
 impl Page {
-    async fn open(browser: Browser, env: &[(&str, &str)]) -> TestResult<Self> {
+    /// A signed-in browser on a fresh server with `env`; with `reduced`,
+    /// one that prefers reduced motion.
+    async fn open(browser: Browser, env: &[(&str, &str)], reduced: bool) -> TestResult<Self> {
         let server = Server::start(env).await?;
         let driver = Driver::start(browser).await?;
-        let session = driver.session().await?;
+        let session = if reduced {
+            driver.reduced_motion_session().await?
+        } else {
+            driver.session().await?
+        };
         session.window_size(1280, 1000).await?;
         let page = Self {
             session,
@@ -314,7 +320,19 @@ async fn in_browser_with(
     env: &[(&str, &str)],
     body: impl AsyncFnOnce(&Page) -> TestResult<()>,
 ) -> TestResult<()> {
-    let page = Page::open(browser, env)
+    in_browser_motion(browser, test, env, false, body).await
+}
+
+/// As [`in_browser_with`]; with `reduced`, in a browser that prefers
+/// reduced motion.
+async fn in_browser_motion(
+    browser: Browser,
+    test: &str,
+    env: &[(&str, &str)],
+    reduced: bool,
+    body: impl AsyncFnOnce(&Page) -> TestResult<()>,
+) -> TestResult<()> {
+    let page = Page::open(browser, env, reduced)
         .await
         .map_err(|e| format!("{browser}: could not open the page: {e}"))?;
     let Err(error) = body(&page).await else {
@@ -1906,6 +1924,10 @@ async fn the_caption_refuses_bad_options_and_hides(page: &Page) -> TestResult<()
         json!({ "at": "#(" }),
         json!({ "at": 7 }),
         json!("below"),
+        json!({ "type": 0 }),
+        json!({ "type": 1001 }),
+        json!({ "type": 1.5 }),
+        json!({ "type": "30" }),
     ] {
         let error = s
             .run(SHOW_ERROR, &[json!("Changed"), options.clone()])
@@ -2130,6 +2152,451 @@ async fn firefox_the_caption_fits_a_narrow_window_in_both_themes() -> TestResult
         Browser::Firefox,
         "caption-narrow",
         the_caption_fits_a_narrow_window_in_both_themes,
+    )
+    .await
+}
+
+// --- JD-136 STEP-03: typed captions and the lighter border --------------------
+
+/// Helpers for the typed-caption scripts, put before each: `shown()`, the
+/// caption's text a sighted reader sees (its visible text nodes); `spoken()`,
+/// what a screen reader is given (its text outside `aria-hidden`); `box()`,
+/// its place and size; `sleep(ms)`.
+const TYPED_HELPERS: &str = r"
+const caption = () => document.querySelector('.caption');
+const texts = (keep) => {
+  const c = caption();
+  if (!c) { return null; }
+  let out = '';
+  const walk = document.createTreeWalker(c, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    if (keep(walk.currentNode.parentElement)) { out += walk.currentNode.data; }
+  }
+  return out;
+};
+const shown = () => texts((el) => getComputedStyle(el).visibility === 'visible'
+  && !el.closest('.visually-hidden') && !el.closest('[hidden]'));
+const spoken = () => texts((el) => !el.closest('[aria-hidden=true]'));
+const box = () => { const r = caption().getBoundingClientRect();
+  return [r.left, r.top, r.width, r.height]; };
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+";
+
+/// Shows `arguments[0]` typed at `arguments[1]` ms a character, and
+/// samples it every frame until `show`'s promise resolves:
+/// `{ text, samples: [[ms, shown, box]], spokenAtStart, resolved,
+/// shownAtResolve }`, times from the call.
+const TYPED_SAMPLES: &str = r"
+return (async () => {
+  const [text, ms] = arguments;
+  const t0 = performance.now();
+  let resolved = null;
+  const typing = JoeDocs.caption.show(text, { type: ms });
+  const spokenAtStart = spoken();
+  const samples = [[0, shown(), box()]];
+  typing.then(() => { resolved = [performance.now() - t0, shown()]; });
+  while (resolved === null && performance.now() - t0 < 10000) {
+    await new Promise((done) => requestAnimationFrame(done));
+    samples.push([performance.now() - t0, shown(), box()]);
+  }
+  return { text, samples, spokenAtStart, resolved: resolved && resolved[0],
+           shownAtResolve: resolved && resolved[1] };
+})();
+";
+
+/// `show` with `type` types the text a character at a time at that speed:
+/// each frame shows a longer start of it, it is whole after about
+/// `type` x its length, the box keeps its size and place throughout, the
+/// screen reader is given the whole text from the start, and the promise
+/// resolves once the text is whole.
+async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let text = "An agent drafts an idea and puts it to you.";
+    let ms = 30.0;
+    let out = page
+        .session
+        .run(
+            &format!("{TYPED_HELPERS}{TYPED_SAMPLES}"),
+            &[json!(text), json!(30)],
+        )
+        .await?;
+    ensure(out["spokenAtStart"] == json!(text), || {
+        format!("a screen reader is not given the whole text at the start: {out}")
+    })?;
+    let samples = out["samples"]
+        .as_array()
+        .ok_or_else(|| format!("no samples in {out}"))?;
+    let first_box = &samples[0][2];
+    let mut last_len = 0;
+    let mut lengths = Vec::new();
+    let mut whole_at = None;
+    for sample in samples {
+        let shown = sample[1].as_str().unwrap_or_default();
+        ensure(text.starts_with(shown), || {
+            format!("{shown:?} is not the start of the text")
+        })?;
+        ensure(shown.len() >= last_len, || {
+            format!("the shown text got shorter: {shown:?}")
+        })?;
+        last_len = shown.len();
+        if !lengths.contains(&last_len) {
+            lengths.push(last_len);
+        }
+        for (i, (got, want)) in sample[2]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .zip(first_box.as_array().into_iter().flatten())
+            .enumerate()
+        {
+            let (got, want) = (got.as_f64().unwrap_or(-1.0), want.as_f64().unwrap_or(-2.0));
+            ensure((got - want).abs() <= 0.5, || {
+                format!(
+                    "the caption's box moved or grew while typing (field {i}: {want} then {got}): {sample}"
+                )
+            })?;
+        }
+        if shown == text && whole_at.is_none() {
+            whole_at = sample[0].as_f64();
+        }
+    }
+    ensure(samples[0][1].as_str().is_some_and(|s| s.len() <= 1), || {
+        format!(
+            "the caption did not start with at most one character: {}",
+            samples[0]
+        )
+    })?;
+    ensure(lengths.len() * 2 >= text.len(), || {
+        format!("the text did not grow a character at a time: lengths {lengths:?}")
+    })?;
+    let whole_at = whole_at.ok_or_else(|| format!("the text was never whole: {out}"))?;
+    #[expect(clippy::cast_precision_loss, reason = "a short text's length")]
+    let typing = ms * text.len() as f64;
+    ensure(
+        whole_at >= 0.8 * typing && whole_at <= typing + 400.0,
+        || format!("the text was whole after {whole_at:.0} ms, not about {typing:.0} ms"),
+    )?;
+    let resolved = field(&out, "resolved")?;
+    ensure(out["shownAtResolve"] == json!(text), || {
+        format!("the promise resolved before the text was whole: {out}")
+    })?;
+    ensure(
+        resolved >= whole_at - 20.0 && resolved <= whole_at + 200.0,
+        || format!("the promise resolved at {resolved:.0} ms, the text whole at {whole_at:.0} ms"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_typed_caption_appears_a_character_at_a_time() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-typed",
+        a_typed_caption_appears_a_character_at_a_time,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_typed_caption_appears_a_character_at_a_time() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-typed",
+        a_typed_caption_appears_a_character_at_a_time,
+    )
+    .await
+}
+
+/// Without `type`, `show` returns a promise that resolves at once, with
+/// the whole text shown from the call.
+const UNTYPED: &str = r"
+return (async () => {
+  const t0 = performance.now();
+  const shownNow = JoeDocs.caption.show('Whole at once', {});
+  const whole = shown() === 'Whole at once';
+  // By its then: in Firefox the script's Promise is not the page's.
+  const promise = typeof shownNow?.then === 'function';
+  await shownNow;
+  return { whole, promise, after: performance.now() - t0 };
+})();
+";
+
+/// `show` without `type` shows the whole text at once, and its promise
+/// resolves at once.
+async fn an_untyped_caption_resolves_at_once(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let out = page
+        .session
+        .run(&format!("{TYPED_HELPERS}{UNTYPED}"), &[])
+        .await?;
+    ensure(
+        out["whole"] == json!(true) && out["promise"] == json!(true),
+        || format!("show without type did not show the whole text and return a promise: {out}"),
+    )?;
+    ensure(field(&out, "after")? < 100.0, || {
+        format!("show's promise without type did not resolve at once: {out}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_untyped_caption_resolves_at_once() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-untyped",
+        an_untyped_caption_resolves_at_once,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_untyped_caption_resolves_at_once() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-untyped",
+        an_untyped_caption_resolves_at_once,
+    )
+    .await
+}
+
+/// A `show` while a caption types replaces it, and a `hide` while it types
+/// removes it, and neither leaves the typing running.
+const INTERRUPTED: &str = r"
+return (async () => {
+  const first = 'The first caption, typed slowly enough to be cut off.';
+  const typing = JoeDocs.caption.show(first, { type: 30 });
+  await sleep(300);
+  const partial = shown();
+  JoeDocs.caption.show('Second', {});
+  const right = [shown(), spoken()];
+  await sleep(600);
+  const later = [shown(), spoken()];
+  const settled = await Promise.race([typing.then(() => true), sleep(100).then(() => false)]);
+  JoeDocs.caption.show(first, { type: 30 });
+  await sleep(300);
+  JoeDocs.caption.hide();
+  await sleep(400);
+  const gone = caption() === null;
+  await sleep(1200);
+  const stillGone = caption() === null;
+  return { first, partial, right, later, settled, gone, stillGone };
+})();
+";
+
+/// A second `show` during typing replaces the caption with no letters of
+/// the first left, and `hide` during typing removes it for good; the
+/// first's promise settles.
+async fn a_typed_caption_stops_on_show_or_hide(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let out = page
+        .session
+        .run(&format!("{TYPED_HELPERS}{INTERRUPTED}"), &[])
+        .await?;
+    let first = out["first"].as_str().unwrap_or_default();
+    let partial = out["partial"].as_str().unwrap_or_default();
+    ensure(
+        !partial.is_empty() && partial.len() < first.len() && first.starts_with(partial),
+        || format!("the first caption was not part-typed after 300 ms: {out}"),
+    )?;
+    ensure(
+        out["right"] == json!(["Second", "Second"]) && out["later"] == json!(["Second", "Second"]),
+        || format!("the second show did not replace the typing for good: {out}"),
+    )?;
+    ensure(out["settled"] == json!(true), || {
+        format!("the replaced caption's promise did not settle: {out}")
+    })?;
+    ensure(
+        out["gone"] == json!(true) && out["stillGone"] == json!(true),
+        || format!("hide during typing did not remove the caption for good: {out}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_typed_caption_stops_on_show_or_hide() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-interrupted",
+        a_typed_caption_stops_on_show_or_hide,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_typed_caption_stops_on_show_or_hide() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-interrupted",
+        a_typed_caption_stops_on_show_or_hide,
+    )
+    .await
+}
+
+/// Under `prefers-reduced-motion: reduce`, a typed caption shows its whole
+/// text at once, and its promise resolves at once.
+const REDUCED: &str = r"
+return (async () => {
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const t0 = performance.now();
+  const typing = JoeDocs.caption.show('No typing here', { type: 50 });
+  const whole = shown() === 'No typing here';
+  const promise = typeof typing?.then === 'function';
+  await typing;
+  return { reduce, whole, promise, after: performance.now() - t0 };
+})();
+";
+
+async fn a_typed_caption_is_whole_under_reduced_motion(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let out = page
+        .session
+        .run(&format!("{TYPED_HELPERS}{REDUCED}"), &[])
+        .await?;
+    ensure(out["reduce"] == json!(true), || {
+        format!("the browser does not prefer reduced motion: {out}")
+    })?;
+    ensure(
+        out["whole"] == json!(true) && out["promise"] == json!(true),
+        || format!("under reduced motion the caption was typed, or show gave no promise: {out}"),
+    )?;
+    ensure(field(&out, "after")? < 100.0, || {
+        format!("under reduced motion the promise did not resolve at once: {out}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_typed_caption_is_whole_under_reduced_motion() -> TestResult<()> {
+    in_browser_motion(
+        Browser::Chrome,
+        "caption-reduced",
+        &[],
+        true,
+        a_typed_caption_is_whole_under_reduced_motion,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_typed_caption_is_whole_under_reduced_motion() -> TestResult<()> {
+    in_browser_motion(
+        Browser::Firefox,
+        "caption-reduced",
+        &[],
+        true,
+        a_typed_caption_is_whole_under_reduced_motion,
+    )
+    .await
+}
+
+/// In the theme `arguments[0]`: the caption's border width, the relative
+/// luminance of its border and of the accent, and its box shadow's layers
+/// as `[r, g, b, alpha, blur, spread]` (colours 0 to 255), with the
+/// accent's colour.
+const CAPTION_BORDER: &str = r"
+document.documentElement.dataset.theme = arguments[0];
+JoeDocs.caption.show('Border', {});
+const c = document.querySelector('.caption');
+const style = getComputedStyle(c);
+const probe = document.createElement('span');
+probe.style.color = 'var(--accent)';
+document.body.append(probe);
+const accent = getComputedStyle(probe).color;
+probe.remove();
+const parse = (text) => {
+  const n = text.match(/-?[\d.]+/g).map(Number);
+  const srgb = text.startsWith('color(');
+  const rgb = srgb ? n.slice(0, 3).map((v) => v * 255) : n.slice(0, 3);
+  return [...rgb, n.length > 3 ? n[3] : 1];
+};
+const lum = (text) => {
+  const [r, g, b] = parse(text).slice(0, 3).map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+// Top-level commas split the layers; a layer is its colour, then lengths.
+const layers = [];
+let depth = 0, start = 0;
+const shadow = style.boxShadow;
+for (let i = 0; i <= shadow.length; i += 1) {
+  const ch = shadow[i];
+  if (ch === '(') { depth += 1; } else if (ch === ')') { depth -= 1; }
+  if ((ch === ',' && depth === 0) || i === shadow.length) {
+    const layer = shadow.slice(start, i).trim();
+    const colour = layer.match(/^(rgba?\([^)]*\)|color\([^)]*\))/);
+    const lengths = layer.slice(colour ? colour[0].length : 0).match(/-?[\d.]+px/g) || [];
+    const px = lengths.map((l) => parseFloat(l));
+    layers.push([...(colour ? parse(colour[0]) : [0, 0, 0, 0]), px[2] || 0, px[3] || 0]);
+    start = i + 1;
+  }
+}
+JoeDocs.caption.hide();
+return { width: style.borderTopWidth, border: lum(style.borderTopColor), accent: lum(accent),
+         accentRgb: parse(accent).slice(0, 3), layers, shadow };
+";
+
+/// The caption's border is a lighter tint of the accent, 2 px, with a soft
+/// glow of the accent outside it, in the light and dark themes.
+async fn the_caption_has_a_lighter_border_and_a_glow(page: &Page) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    for theme in ["light", "dark"] {
+        let out = page.session.run(CAPTION_BORDER, &[json!(theme)]).await?;
+        ensure(out["width"] == json!("2px"), || {
+            format!("{theme}: the border is not 2 px: {out}")
+        })?;
+        ensure(field(&out, "border")? > field(&out, "accent")?, || {
+            format!("{theme}: the border is not lighter than the accent: {out}")
+        })?;
+        let accent: Vec<f64> = out["accentRgb"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_f64)
+            .collect();
+        let glow = out["layers"].as_array().into_iter().flatten().any(|layer| {
+            let l: Vec<f64> = layer
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_f64)
+                .collect();
+            l.len() == 6
+                && accent.len() == 3
+                && (0..3).all(|i| (l[i] - accent[i]).abs() <= 3.0)
+                && (0.2..=0.5).contains(&l[3])
+                && (l[4] > 0.0 || l[5] > 0.0)
+        });
+        ensure(glow, || {
+            format!("{theme}: no glow of the accent at about 35% outside the border: {out}")
+        })?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_caption_has_a_lighter_border_and_a_glow() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "caption-border",
+        the_caption_has_a_lighter_border_and_a_glow,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_caption_has_a_lighter_border_and_a_glow() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "caption-border",
+        the_caption_has_a_lighter_border_and_a_glow,
     )
     .await
 }

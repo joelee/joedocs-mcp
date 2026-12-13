@@ -145,7 +145,12 @@
   // resizes, scrolls and DOM changes (the Board's live update), looking the
   // selector up again each time; a MutationObserver's callback runs before
   // a view transition takes its new picture, so the caption moves with the
-  // cards. An internal hook, not a stable interface.
+  // cards. With `type` (ms a character, JD-136) its text appears one
+  // character at a time, the box laid out at its full size from the start
+  // (the rest of the text kept in it, unseen) and a screen reader given the
+  // whole text once; under reduced motion it shows whole. `show` returns a
+  // promise that resolves once the text is whole, or once a later `show`
+  // or `hide` stops it. An internal hook, not a stable interface.
   const caption = (() => {
     const PLACEMENTS = ["below", "above", "left", "right"];
     const GAP = 8; // from its element
@@ -157,6 +162,19 @@
     let place = {};
     let removal = 0;
     let observer = null;
+    // The caption being typed: its next step's timer and its promise's
+    // resolve, or null.
+    let typing = null;
+
+    // Stops the typing, if any, and resolves its promise.
+    const stopTyping = () => {
+      if (typing) {
+        clearTimeout(typing.timer);
+        const { done } = typing;
+        typing = null;
+        done();
+      }
+    };
 
     // The options as given, checked: a TypeError for anything else, before
     // anything changes.
@@ -170,7 +188,7 @@
       if (typeof options !== "object" || Array.isArray(options)) {
         throw new TypeError("JoeDocs.caption.show: options must be an object");
       }
-      const { at, placement, x, y } = options;
+      const { at, placement, x, y, type } = options;
       if (at !== undefined) {
         if (typeof at !== "string") {
           throw new TypeError("JoeDocs.caption.show: at must be a CSS selector");
@@ -189,7 +207,10 @@
           throw new TypeError(`JoeDocs.caption.show: ${name} must be a number from 0 to 1`);
         }
       }
-      return { at, placement: placement ?? "below", x, y };
+      if (type !== undefined && !(Number.isInteger(type) && type >= 1 && type <= 1000)) {
+        throw new TypeError("JoeDocs.caption.show: type must be a whole number of milliseconds from 1 to 1000");
+      }
+      return { at, placement: placement ?? "below", x, y, type };
     };
 
     const clamp = (value, low, high) => Math.max(low, Math.min(value, Math.max(low, high)));
@@ -247,8 +268,34 @@
       observer = null;
     };
 
+    // Puts the text in the box: whole, or, typed, the whole text for
+    // screen readers and, hidden from them, the letters shown so far and
+    // the rest, kept in the box but unseen so it has its full size at once.
+    // Returns the function that shows the first `n` letters.
+    const fill = (text, typed) => {
+      if (!typed) {
+        box.textContent = text;
+        return null;
+      }
+      const letters = Array.from(text);
+      const spoken = document.createElement("span");
+      spoken.className = "visually-hidden";
+      spoken.textContent = text;
+      const shown = document.createElement("span");
+      shown.setAttribute("aria-hidden", "true");
+      const rest = document.createElement("span");
+      rest.className = "caption-rest";
+      rest.setAttribute("aria-hidden", "true");
+      box.replaceChildren(spoken, shown, rest);
+      return (n) => {
+        shown.textContent = letters.slice(0, n).join("");
+        rest.textContent = letters.slice(n).join("");
+      };
+    };
+
     const show = (text, options) => {
       const checked = check(text, options);
+      stopTyping();
       clearTimeout(removal);
       if (!box) {
         box = document.createElement("div");
@@ -260,7 +307,10 @@
       if (fresh) {
         document.body.append(box);
       }
-      box.textContent = text;
+      const length = Array.from(text).length;
+      const typed = checked.type !== undefined && !reduced.matches && length > 1;
+      const reveal = fill(text, typed);
+      reveal?.(1);
       place = checked;
       position();
       follow();
@@ -269,9 +319,31 @@
         box.getBoundingClientRect();
       }
       box.classList.add("caption-on");
+      if (!reveal) {
+        return Promise.resolve();
+      }
+      // One letter more every `type` ms from the first, counted from the
+      // start so a late timer does not slow it down.
+      return new Promise((done) => {
+        const started = performance.now();
+        typing = { timer: 0, done };
+        const step = () => {
+          const elapsed = performance.now() - started;
+          const n = Math.min(length, 1 + Math.floor(elapsed / checked.type));
+          reveal(n);
+          if (n >= length) {
+            typing = null;
+            done();
+            return;
+          }
+          typing.timer = setTimeout(step, checked.type - (elapsed % checked.type));
+        };
+        typing.timer = setTimeout(step, checked.type);
+      });
     };
 
     const hide = () => {
+      stopTyping();
       if (!box || !box.isConnected) {
         return;
       }
