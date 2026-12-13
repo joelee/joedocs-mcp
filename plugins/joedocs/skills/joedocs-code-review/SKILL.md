@@ -125,7 +125,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -140,6 +140,20 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+
+## Status changes
+
+JoeDocs 0.7.1 can check every status change against a status workflow
+(`[status_workflow]` in the server's configuration, off by default). A status
+change needs a reason while the server's status workflow is on (JoeDocs
+0.7.1): give a `summary` saying why with every write that changes `status`
+(`new_document` aside, which starts it). Without one the write is refused
+with `invalid_argument` and `field: "summary"`, and nothing is written. A
+change the workflow does not allow, or a new document in a status it may not
+start in, is refused with `field: "status"`, and the message lists the
+statuses allowed: tell the user rather than trying another status. Every
+status change below gives a `summary`, so it works with the workflow on or
+off.
 
 ## Caller contract
 
@@ -642,7 +656,8 @@ attention key), because `update_document` cannot remove a key.
 2. In Hand-off, list every earlier finding with its disposition and evidence.
 3. Then mark the earlier review with `change_document_front_matter`
    (`expected_revision` set to the revision you read):
-   `set: {"status": "superseded", "superseded_by": "<new ID>"}`. Its body
+   `set: {"status": "superseded", "superseded_by": "<new ID>"}` and
+   `summary: "Superseded by <new ID>"`. Its body
    stays as written. If it already has exactly these values, JoeDocs refuses
    the call with `invalid_argument` because nothing would change; skip it.
 

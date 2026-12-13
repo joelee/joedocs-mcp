@@ -5,7 +5,7 @@ use rusqlite::{Connection, params, params_from_iter};
 use serde_json::Value;
 
 use super::DocumentRow;
-use super::documents::{SELECT_COLUMNS, from_row};
+use super::documents::{ROW_COLUMNS, SELECT_COLUMNS, from_row};
 use super::files::FileRow;
 use crate::document::front_matter::Fields;
 use crate::search::{Condition, flatten};
@@ -299,9 +299,9 @@ pub fn search_documents(
         .query_map(params_from_iter(&params), |row| {
             Ok(SearchRow {
                 document: from_row(row)?,
-                score: row.get(20)?,
-                snippet: row.get(21)?,
-                file: row.get(22)?,
+                score: row.get(ROW_COLUMNS)?,
+                snippet: row.get(ROW_COLUMNS + 1)?,
+                file: row.get(ROW_COLUMNS + 2)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

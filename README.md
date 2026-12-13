@@ -90,7 +90,8 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 - **Safe concurrent editing.** Updates carry the revision they were based on, so an agent on one machine never silently overwrites an agent on another. Small changes use exact search-and-replace edits instead of resending the whole document.
 - **Search.** Full-text search with phrases, exclusions, prefixes and `OR`, ranked with titles first, plus filters on any front matter key (`{"tags": {"contains": "security"}, "status": "approved"}`), in one project or across all of them.
 - **Multi-file documents.** Every document is a folder of files under one ID, such as a roadmap and its backlog items, each with its own front matter, searched and filtered on its own, and changed by different agents without conflicts between files.
-- **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. Administrators extend it per server or project with a TOML key file, and rename a key across a project in one commit. Keys starting with `x_` are always yours.
+- **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. Administrators extend it per server or project with a TOML key file, rename a key across a project in one commit, and fix the keys a list refuses with `joedocs front-matter check --fix`. Keys starting with `x_` are always yours.
+- **A status workflow** (optional). The statuses each type may start in and change to, set in the configuration, bind agents and people alike: every change gives a reason, kept in the history, and the server stamps who changed a status and when. Signed-in users change a status from the document's page.
 - **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and each document's page has a map of the documents it is linked with. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
 
@@ -127,7 +128,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.0 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.1 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -143,7 +144,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.0
+  joeworks/joedocs:0.7.1
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -228,13 +229,12 @@ web_ui = true
 joedocs user create alice   # prints a one-time password for alice's first sign-in
 ```
 
-Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. Document content is read-only in the browser; the changes it offers are the admin commands'.
+Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. Document content is read-only in the browser; the changes it offers are the admin commands' and, while the status workflow is on, a document's status.
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, eleven have shipped, from 0.6.0 to 0.7.0. The latest three brought official front matter keys, every document multi-file and project fields for agents (0.7.0), a map of each document's links and post-quantum key exchange for the command line (0.6.9), and search suggestions as you type (0.6.8). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, twelve have shipped, from 0.6.0 to 0.7.1. The latest three brought a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1), official front matter keys, every document multi-file and project fields for agents (0.7.0), and a map of each document's links and post-quantum key exchange for the command line (0.6.9). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.7.1, a status workflow:** users change a document's status from its page, with a reason, within the status transitions the configuration allows (off by default), which bind agents' MCP writes too; with server-stamped status changes.
 - **0.7.2, comments and links:** comments on documents by users and agents, never edited, with a Comments tab and replies; quick links to documents, revisions and comments, such as `((JD-88r2))`, in rendered text; and links from other documents' text on the link map.
 - **0.7.3, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project, building on project owners. Writers own their MCP keys, within the projects they are granted. With ways to stop hand edits of the vault, so every change is in the history.
 - **0.7.x:** filters such as `type:plans` in the search text.
@@ -248,6 +248,7 @@ Not yet placed:
 - More agent skills: decision records, a session journal and a gardener.
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).
+- Installing the web interface as an app on Android, with a web app manifest and the icon set's Android icons.
 - A customisable Overview, with panels each user can show or hide and drag into place: parked until usability testing with people.
 - From the design plan's "Later" list: per-type templates, documents as MCP resources, embedding search, attachments, secret scanning on write.
 

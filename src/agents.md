@@ -42,7 +42,7 @@ These change the store or what clients can do. Explain what you intend and why, 
 - `joedocs reindex` (rebuilds the index from the history; safe, but takes the write lock).
 - `joedocs archive restore DOCUMENT_ID`.
 - `joedocs document convert` (`--all` backs the store up first), `document move-file` and `document restore-file` (multi-file documents).
-- `joedocs front-matter put` (a key file: changes which front matter keys every agent's writes may set) and `front-matter rename` (renames a key in every document of a project, in one commit).
+- `joedocs front-matter put` (a key file: changes which front matter keys every agent's writes may set) and `front-matter rename` (renames a key in every document of a project, in one commit). `front-matter check` lists the front matter that breaks the key list, and `front-matter check --fix` renames each refused key to `x_<key>`, one commit per project; run `check` first to see what it would do.
 - `joedocs project set` (a project's fields, which agents read with `get_project`).
 - `joedocs project add`, `joedocs key create`, `key grant`, `key ungrant`, `key rotate` and `key revoke`. A rotated or revoked key stops working at once, on every machine that uses it, and an ungranted project is out of reach on the key's next request.
 - `joedocs backup --restore`, which needs empty target directories and a stopped service.

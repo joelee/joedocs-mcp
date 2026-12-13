@@ -66,6 +66,7 @@
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
 //! | `POST /admin/projects/{name}/front-matter` | `admin:projects.front_matter` |
 //! | `POST /admin/projects/{name}/front-matter/rename` | `admin:front_matter.rename` |
+//! | `POST /admin/projects/{name}/front-matter/fix` | `admin:front_matter.fix` |
 //! | `GET /admin/front-matter` | `admin:front_matter.get` |
 //! | `POST /admin/front-matter` | `admin:front_matter.put` |
 //! | `GET /admin/keys` | `admin:keys.list` |
@@ -84,6 +85,7 @@
 //! | `POST /admin/documents/{id}/move-file` | `admin:document.move_file` |
 //! | `POST /admin/documents/{id}/restore-file` | `admin:document.restore_file` |
 //! | `POST /admin/documents/{id}/archive` | `admin:document.archive` |
+//! | `POST /admin/documents/{id}/status` | `admin:documents.status` |
 //! | `GET /admin/maintenance` | `admin:web.maintenance_page` |
 //! | `POST /admin/maintenance/check` | `admin:check` |
 //! | `POST /admin/maintenance/reindex` | `admin:reindex` |
@@ -155,6 +157,9 @@ pub struct WebOptions {
 pub struct BoardOptions {
     /// The closed statuses in effect (`DocumentsConfig::closed_statuses`).
     pub closed_statuses: Vec<String>,
+    /// The active statuses in effect (`DocumentsConfig::active_statuses`):
+    /// the Board's default status filter (JD-128 REQ-14).
+    pub active_statuses: Vec<String>,
     /// `admin.board_refresh_ms`.
     pub refresh_ms: u32,
     /// `admin.board_preview_ms`.
@@ -323,6 +328,9 @@ pub(crate) enum Route {
     /// `POST /admin/projects/{name}/front-matter/rename`: renames a key
     /// in the project's documents (JD-124 REQ-08).
     ProjectKeyRename(String),
+    /// `POST /admin/projects/{name}/front-matter/fix`: renames the keys
+    /// the list refuses to `x_<key>` (JD-128 REQ-08).
+    ProjectKeyFix(String),
     /// `GET /admin/front-matter`: the server key file and the built-in
     /// list (JD-124 D-09).
     FrontMatter,
@@ -345,6 +353,9 @@ pub(crate) enum Route {
     /// succeeds, as a star is private to its user.
     Star(String),
     DocumentArchive(String),
+    /// `POST /admin/documents/{id}/status` (JD-128 D-05): a signed-in
+    /// user's Change status, while the status workflow is on.
+    DocumentStatus(String),
     FileMove(String),
     FileRestore(String),
     Maintenance,
@@ -454,6 +465,7 @@ impl Route {
                     "convert" => Self::DocumentConvert(id),
                     "star" => Self::Star(id),
                     "archive" => Self::DocumentArchive(id),
+                    "status" => Self::DocumentStatus(id),
                     "move-file" => Self::FileMove(id),
                     "restore-file" => Self::FileRestore(id),
                     _ => Self::Unknown,
@@ -493,6 +505,7 @@ impl Route {
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
+            (["front-matter", "fix"], _, true) => Self::ProjectKeyFix(name),
             _ => Self::Unknown,
         }
     }
@@ -555,6 +568,7 @@ impl Route {
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
             Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
             Self::ProjectKeyRename(_) => "admin:front_matter.rename",
+            Self::ProjectKeyFix(_) => "admin:front_matter.fix",
             Self::FrontMatter => "admin:front_matter.get",
             Self::FrontMatterWrite => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",
@@ -572,6 +586,7 @@ impl Route {
             Self::DocumentConvert(_) => "admin:document.convert",
             Self::Star(_) => "admin:web.star",
             Self::DocumentArchive(_) => "admin:document.archive",
+            Self::DocumentStatus(_) => "admin:documents.status",
             Self::FileMove(_) => "admin:document.move_file",
             Self::FileRestore(_) => "admin:document.restore_file",
             Self::Maintenance => "admin:web.maintenance_page",

@@ -57,7 +57,8 @@ pub(super) fn converted_row(
     row: &DocumentRow,
 ) -> Result<DocumentRow, Error> {
     let text = read_verified(home, row)?;
-    front_matter::parse(&text).map_err(|_| integrity(row))?;
+    let parsed = front_matter::parse(&text).map_err(|_| integrity(row))?;
+    super::legacy_keys::refuse_main(row, &parsed.fields)?;
     let mut future = row.clone();
     future.path = choose_path(
         conn,
@@ -95,6 +96,7 @@ pub(super) fn convert_locked(
     }
     let text = read_verified(&paths.home, &row)?;
     let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+    super::legacy_keys::refuse_main(&row, &parsed.fields)?;
     let extra = front_matter::extras(&parsed.fields);
     let old_path = row.path.clone();
     row.path = choose_path(
@@ -138,6 +140,7 @@ pub(super) fn convert_locked(
         actor,
         paths: &[&old_path, &row.path],
         files: &touched,
+        stamped: false,
     };
     finish(tx, history, journal, &commit)?;
     clean_after_move(&paths.home, &old_path, Some(&row.path));
@@ -265,6 +268,7 @@ impl Store {
         let old_vault = vault_path(&source, &moving.path);
         let text = read_verified_file(&paths.home, &source, &moving)?;
         let draft = FileDraft::of(&text).ok_or_else(|| integrity(&source))?;
+        super::legacy_keys::refuse_file(&source, &moving.path, &draft.extra)?;
 
         bump(&tx, &mut source, actor, &now)?;
         bump(&tx, &mut target, actor, &now)?;
@@ -372,6 +376,7 @@ impl Store {
             actor,
             paths: &[&old_vault, &new_vault],
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         if old_vault != new_vault {
@@ -455,12 +460,14 @@ fn plan_restore(
     }
     let (target, from, change) = if let Some(file) = current {
         let text = read_verified_file(home, row, &file)?;
-        if file.path == path_then && FileDraft::of(&text).as_ref() == Some(&draft) {
+        let current = FileDraft::of(&text).ok_or_else(|| integrity(row))?;
+        if file.path == path_then && current == draft {
             return Err(Error::invalid(
                 "version",
                 format!("{path_then} is already as it was at revision {version}"),
             ));
         }
+        super::legacy_keys::refuse_file(row, &file.path, &current.extra)?;
         let from = (file.path != path_then).then(|| file.path.clone());
         // Renamed back: nothing may be at that path, unless it is this very
         // file under another case on a case-insensitive filesystem.

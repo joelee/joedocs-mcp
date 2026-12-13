@@ -104,12 +104,12 @@ struct Panel {
     projects: Group,
     types: Group,
     statuses: Group,
-    /// The statuses lit by default (the open ones), comma-separated.
+    /// The statuses lit by default (the active ones), comma-separated.
     status_default: String,
     /// How many filters differ from their defaults: the header line's
     /// chips (Clear all shows from two, JD-71 amendment 03).
     active: usize,
-    /// The lit statuses are the default, so Open only would do nothing.
+    /// The lit statuses are the default, so Active only would do nothing.
     statuses_at_default: bool,
     /// Every status is lit, so All would do nothing.
     statuses_all_lit: bool,
@@ -202,7 +202,9 @@ struct Card {
     updated_by: Author,
     /// The `attention` reason, when the card is lit.
     attention: Option<String>,
-    /// For an approved plan being built: its state and current step.
+    /// For a plan being built (approved, or in progress under the 0.7.1
+    /// workflow), its state and current step; for a built plan in
+    /// review, its finished state (JD-128 D-16).
     building: Option<Building>,
     /// The key of the row the card sits in.
     row: String,
@@ -256,7 +258,7 @@ pub(crate) fn page(
     let projects = chosen("project", &project_names, &|_| true);
     let types = chosen("type", &settings.types, &|_| true);
     let statuses = chosen("status", &settings.statuses, &|s| {
-        !board.closed_statuses.iter().any(|c| c == s)
+        board.active_statuses.iter().any(|a| a == s)
     });
     let view = View::of(request);
     let mut grid = grid(
@@ -280,7 +282,7 @@ pub(crate) fn page(
     let status_default: Vec<String> = settings
         .statuses
         .iter()
-        .filter(|s| !board.closed_statuses.iter().any(|c| c == *s))
+        .filter(|s| board.active_statuses.contains(s))
         .cloned()
         .collect();
     let panel = Panel {
@@ -585,7 +587,7 @@ fn grid(
         .map_err(|e| WebError::from_store(&e))?
         .unwrap_or_default();
     let lit = attention(store, projects)?;
-    let building = building(store, projects)?;
+    let building = building(store, projects, statuses)?;
     let mut found = Vec::new();
     for project in projects {
         let listing = store
@@ -623,9 +625,10 @@ fn grid(
         if view.starred_only && !starred {
             continue;
         }
-        let built = (d.status == "approved")
-            .then(|| building.get(&d.id).cloned())
-            .flatten();
+        let built = building
+            .get(&d.id)
+            .filter(|build| build.shows_on(&d.status))
+            .cloned();
         cards.push(card(d, reason, built, starred, view.group, names));
     }
     sort_cards(&mut cards, view);
@@ -739,6 +742,16 @@ fn matching(
 ) -> Result<Vec<String>, WebError> {
     let mut filters = Map::new();
     filters.insert(key.to_owned(), condition);
+    matching_all(store, projects, doc_type, &filters)
+}
+
+/// [`matching`] with every condition of `filters`.
+fn matching_all(
+    store: &Store,
+    projects: &[String],
+    doc_type: Option<&str>,
+    filters: &Map<String, Value>,
+) -> Result<Vec<String>, WebError> {
     let mut ids = Vec::new();
     let mut start = 1;
     loop {
@@ -773,6 +786,26 @@ fn matching(
 /// [`REASON_CHARS`], and a status not in `closed`. Oldest last update
 /// first: the longest waiting (JD-88 AMD01-REQ-04). The Overview's panel
 /// reads it.
+/// The Board address that shows every document counted as needing
+/// attention in `project` (or in every project shown): Only needing
+/// attention, with every status not in `closed`, so a parked document's
+/// card is there too (JD-128 AMD01-REQ-12); the Board's own default is
+/// the active statuses.
+pub(crate) fn attention_href(store: &Store, closed: &[String], project: Option<&str>) -> String {
+    // Each name encoded, the list joined with plain commas, as the Board's
+    // own addresses write it.
+    let counted: Vec<String> = store
+        .settings()
+        .statuses
+        .iter()
+        .filter(|s| !closed.contains(s))
+        .map(|s| form_urlencoded::byte_serialize(s.as_bytes()).collect())
+        .collect();
+    let base = super::link("/admin/board", &[("project", project)]);
+    let join = if base.contains('?') { '&' } else { '?' };
+    format!("{base}{join}status={}&attention=1", counted.join(","))
+}
+
 pub(crate) fn needing_attention(
     store: &Store,
     projects: &[String],
@@ -814,11 +847,19 @@ fn attention(store: &Store, projects: &[String]) -> Result<HashMap<String, Strin
 /// A plan's build, as its builder records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Building {
-    /// `implementation_status`: one of [`BUILDING_STATES`].
+    /// `implementation_status`: one of [`BUILDING_STATES`] or
+    /// [`BUILT_STATES`].
     state: String,
     /// `current_step` when it is a string, cut to [`STEP_CHARS`].
     step: Option<String>,
+    /// The main file's `amendment`, the amendment being or last built
+    /// (JD-128 D-20).
+    amendment: Option<u64>,
 }
+
+/// The `implementation_status` values of a plan whose build has finished:
+/// marked 🏗️ built while the plan is in `review` (JD-128 D-16).
+const BUILT_STATES: [&str; 2] = ["completed", "in-review"];
 
 /// The `implementation_status` values of a plan being built: building its
 /// steps, stopped on a blocker, paused for the user, or building an
@@ -826,23 +867,93 @@ struct Building {
 const BUILDING_STATES: [&str; 4] = ["in-progress", "blocked", "waiting-for-user", "fixing"];
 
 impl Building {
-    /// How the mark names a state other than plain building.
-    fn phrase(&self) -> Option<&'static str> {
+    /// Whether the build is over: the built mark, not the building one.
+    fn built(&self) -> bool {
+        BUILT_STATES.contains(&self.state.as_str())
+    }
+
+    /// Whether a card in `status` shows the mark: see [`shows_on`].
+    fn shows_on(&self, status: &str) -> bool {
+        shows_on(&self.state, status)
+    }
+
+    /// The amendment as the marks write it, two digits: `01`.
+    fn amendment_text(&self) -> Option<String> {
+        self.amendment.map(|n| format!("{n:02}"))
+    }
+
+    /// How the building mark names a state other than plain building;
+    /// fixing names its amendment, `fixing (02)`.
+    fn phrase(&self) -> Option<String> {
         match self.state.as_str() {
-            "blocked" => Some("blocked"),
-            "waiting-for-user" => Some("waiting for you"),
-            "fixing" => Some("fixing"),
+            "blocked" => Some("blocked".to_owned()),
+            "waiting-for-user" => Some("waiting for you".to_owned()),
+            "fixing" => Some(match self.amendment_text() {
+                Some(n) => format!("fixing ({n})"),
+                None => "fixing".to_owned(),
+            }),
             _ => None,
         }
     }
+
+    /// The built mark's accessible name and title.
+    fn built_label(&self) -> String {
+        match self.amendment_text() {
+            Some(n) => format!("Built, after amendment {n}"),
+            None => "Built".to_owned(),
+        }
+    }
+
+    /// The built mark's text beside 🏗️: `built`, or `built (01)`.
+    fn built_text(&self) -> String {
+        match self.amendment_text() {
+            Some(n) => format!("built ({n})"),
+            None => "built".to_owned(),
+        }
+    }
+}
+
+/// Whether a plan in `status` whose `implementation_status` is `state`
+/// shows a mark: the built mark in `review`; the building mark while
+/// `approved` or, as the 0.7.1 builder sets it, `in-progress`.
+fn shows_on(state: &str, status: &str) -> bool {
+    if BUILT_STATES.contains(&state) {
+        status == "review"
+    } else {
+        matches!(status, "approved" | "in-progress")
+    }
+}
+
+/// The searches [`building`] makes for a Board showing `statuses`: each
+/// `implementation_status` value with the statuses among them whose cards
+/// can show its mark. A state no shown status can mark is not searched, so
+/// a finished plan (`done`, built) is never read (JD-128 AMD01-REQ-11).
+fn building_searches(statuses: &[String]) -> Vec<(&'static str, Vec<String>)> {
+    BUILDING_STATES
+        .iter()
+        .chain(&BUILT_STATES)
+        .filter_map(|state| {
+            let shown: Vec<String> = statuses
+                .iter()
+                .filter(|status| shows_on(state, status))
+                .cloned()
+                .collect();
+            (!shown.is_empty()).then_some((*state, shown))
+        })
+        .collect()
 }
 
 /// The longest `current_step` a card shows, in characters.
 const STEP_CHARS: usize = 24;
 
-/// Plans whose builder has started and not finished, with their state and
-/// current step.
-fn building(store: &Store, projects: &[String]) -> Result<HashMap<String, Building>, WebError> {
+/// Plans whose builder has started, with their state, current step and
+/// amendment: one search per state, of the plans in a shown status whose
+/// card can carry its mark ([`building_searches`]).
+fn building(
+    store: &Store,
+    projects: &[String],
+    statuses: &[String],
+) -> Result<HashMap<String, Building>, WebError> {
     if projects.is_empty() {
         return Ok(HashMap::new());
     }
@@ -852,27 +963,28 @@ fn building(store: &Store, projects: &[String]) -> Result<HashMap<String, Buildi
     if !store.settings().types.iter().any(|t| t == "plans") {
         return Ok(found);
     }
-    for state in BUILDING_STATES {
-        for id in matching(
-            store,
-            projects,
-            Some("plans"),
-            "implementation_status",
-            json!(state),
-        )? {
-            let step = store
+    for (state, shown) in building_searches(statuses) {
+        let mut filters = Map::new();
+        filters.insert("implementation_status".to_owned(), json!(state));
+        filters.insert("status".to_owned(), json!({ "in": shown }));
+        for id in matching_all(store, projects, Some("plans"), &filters)? {
+            let front = store
                 .get(&id, None)
                 .ok()
-                .and_then(|fetched| split_front_matter(&fetched.markdown).0)
-                .and_then(|front| {
-                    let step = front.get("current_step")?.as_str()?.trim().to_owned();
-                    (!step.is_empty()).then(|| step.chars().take(STEP_CHARS).collect())
-                });
+                .and_then(|fetched| split_front_matter(&fetched.markdown).0);
+            let step = front.as_ref().and_then(|front| {
+                let step = front.get("current_step")?.as_str()?.trim().to_owned();
+                (!step.is_empty()).then(|| step.chars().take(STEP_CHARS).collect())
+            });
+            let amendment = front
+                .as_ref()
+                .and_then(|front| front.get("amendment")?.as_u64());
             found.insert(
                 id,
                 Building {
                     state: state.to_owned(),
                     step,
+                    amendment,
                 },
             );
         }
@@ -923,6 +1035,50 @@ mod tests {
         let (text, cut) = opening_text(&"a".repeat(PREVIEW_CHARS + 5));
         assert_eq!(text[0].chars().count(), PREVIEW_CHARS);
         assert!(cut);
+    }
+
+    /// AMD01-REQ-11 (JD-129 MED-08): the build-mark searches name only
+    /// the shown statuses a mark can show on, so the default Board never
+    /// reads a `done` plan, built or not, and reads built plans only in
+    /// `review`.
+    #[test]
+    fn the_build_mark_searches_only_the_statuses_that_can_show_it() {
+        let list = |names: &[&str]| names.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let default = list(&["draft", "review", "approved", "in-progress"]);
+        let searched = building_searches(&default);
+        let building = list(&["approved", "in-progress"]);
+        let review = list(&["review"]);
+        assert_eq!(
+            searched,
+            [
+                ("in-progress", building.clone()),
+                ("blocked", building.clone()),
+                ("waiting-for-user", building.clone()),
+                ("fixing", building),
+                ("completed", review.clone()),
+                ("in-review", review),
+            ]
+        );
+        assert!(
+            searched
+                .iter()
+                .all(|(_, statuses)| !statuses.iter().any(|s| s == "done")),
+            "{searched:?}"
+        );
+        // A Board of finished work makes no search at all.
+        assert_eq!(
+            building_searches(&list(&["done", "rejected", "parked"])),
+            []
+        );
+        // Only `review` shown: only the built states are looked up.
+        let only_review = building_searches(&list(&["review"]));
+        assert_eq!(
+            only_review
+                .iter()
+                .map(|(state, _)| *state)
+                .collect::<Vec<_>>(),
+            ["completed", "in-review"]
+        );
     }
 
     #[test]

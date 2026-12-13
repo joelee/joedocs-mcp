@@ -2,10 +2,14 @@
 //! list (JD-124 REQ-14): every key their front matter examples write is on
 //! the list for the place it is written, with a value the list allows; no
 //! skill sends `multifile`; every skill says which `JoeDocs` release it needs.
+//! The status changes and starting statuses the skills make are allowed by
+//! the default status workflow, and the skills that change a status say it
+//! needs a reason while the workflow is on (JD-128 REQ-07).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use joedocs::config::StatusWorkflowConfig;
 use joedocs::document::front_matter::{FILE_SERVER_OWNED, KEY_IDS, is_reserved};
 use joedocs::document::keys::{KeyList, Rules, ValueKind};
 use serde_json::Value;
@@ -140,7 +144,228 @@ fn line_problems(rules: &Rules, main: bool, place: &str, line: &str) -> Vec<Stri
     if matches!(rule.value, Some(ValueKind::List | ValueKind::Ids)) && !is_placeholder(value) {
         problems.push(format!("{place}: {key} is a list, not {value}"));
     }
+    // A number written as a letter (`N`, `NN`) stands for one.
+    let number_letter = !value.is_empty() && value.chars().all(|c| c.is_ascii_uppercase());
+    if rule.value == Some(ValueKind::Number)
+        && !is_placeholder(value)
+        && !number_letter
+        && value.parse::<f64>().is_err()
+    {
+        problems.push(format!("{place}: {key} is a number, not {value}"));
+    }
     problems
+}
+
+/// The front matter objects the skills give inline, in their prose (JD-127):
+/// the skill, the object as it appears (whitespace collapsed, with enough
+/// text before it to make it unique), and where it is written.
+const INLINE: &[(&str, &str, Place)] = &[
+    // The plan's status through its build (JD-128 REQ-16).
+    (
+        "joedocs-builder",
+        r#"set: {"status": "in-progress", "implementation_status": "in-progress"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-builder",
+        r#"set: {"status": "in-progress", "implementation_status": "fixing", "amendment": 2}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-builder",
+        r#"set: {"status": "review", "implementation_status": "completed"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "approved"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-code-review",
+        r#"set: {"status": "superseded", "superseded_by": "<new ID>"}"#,
+        ("reviews", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"start work with `{"status": "review"}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"`{"related_plans": ["JD-20"]}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"`{"status": "done", "resolution": "fixed", "fixed_in": "X"}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-issue-log",
+        r#"Set `{"status": "superseded", "resolution": "duplicate", "duplicate_of": "JD-n"}`"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"target_version": "<version>"}"#,
+        ("issues", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"front_matter: {"role": "builder"}"#,
+        ("plans", Some("builder/steps")),
+    ),
+    (
+        "joedocs-planner",
+        r#"front_matter: {"status": "approved", "build_ready": true, "approved_by": "<the user's name, as they give it>"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"reviews": [<every review ID recorded so far, plus the new ones>], "implementation_status": "in-review"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "rejected"}"#,
+        ("plans", Some("amendments/01-fixes")),
+    ),
+    (
+        "joedocs-planner",
+        r#"front_matter: {"status": "approved", "build_ready": true, "approved_by": "<the user's name>"}"#,
+        ("plans", Some("amendments/01-fixes")),
+    ),
+    (
+        "joedocs-planner",
+        r#"to `{"status": "superseded", "superseded_by": "<new ID>"}`"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "done"}`"#,
+        ("plans", Some("amendments/01-fixes")),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "done", "signed_off_by":"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-research-coordinator",
+        r#"set: {"status": "approved", "approved_by": "<the user's name>"}"#,
+        ("research", Some("brief")),
+    ),
+    (
+        "joedocs-research-scout",
+        r#"`{"skill": "joedocs-research-scout","#,
+        ("research", Some("notes/RQ-01")),
+    ),
+    (
+        "joedocs-research-writer",
+        r#"`{"skill": "joedocs-research-writer","#,
+        ("research", Some("responses/R1")),
+    ),
+];
+
+/// `text` with every run of whitespace made one space.
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The top-level `"key": value` pairs of the JSON-like object that starts
+/// at the first `{` of `text`, as example lines (`key: value`). A string
+/// value loses its quotes unless it is a placeholder (`<...>`, `${...}`);
+/// other values (numbers, booleans, lists, placeholders) are kept as
+/// written.
+fn inline_lines(text: &str) -> Vec<String> {
+    let Some(start) = text.find('{') else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut item = String::new();
+    for c in text[start..].chars() {
+        if in_string {
+            in_string = c != '"';
+            item.push(c);
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                item.push(c);
+            }
+            '{' | '[' => {
+                depth += 1;
+                if depth > 1 {
+                    item.push(c);
+                }
+            }
+            '}' | ']' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    lines.extend(pair_line(&item));
+                    break;
+                }
+                item.push(c);
+            }
+            ',' if depth == 1 => {
+                lines.extend(pair_line(&item));
+                item.clear();
+            }
+            _ => item.push(c),
+        }
+    }
+    lines
+}
+
+/// One `"key": value` item as an example line.
+fn pair_line(item: &str) -> Option<String> {
+    let (key, value) = item.split_once(':')?;
+    let key = key.trim().trim_matches('"');
+    let value = value.trim();
+    let shown = match value.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        Some(inner) if !inner.starts_with(['<', '$']) => inner,
+        _ => value,
+    };
+    Some(format!("{key}: {shown}"))
+}
+
+#[test]
+fn the_skills_inline_front_matter_uses_the_key_list() -> TestResult<()> {
+    let list = KeyList::built_in()?;
+    let mut problems = Vec::new();
+    for (name, _) in PLACES {
+        let text = collapse_whitespace(&skill(name)?);
+        let listed: Vec<&(&str, &str, Place)> =
+            INLINE.iter().filter(|(skill, ..)| skill == name).collect();
+        let mut starts = Vec::new();
+        for (_, marker, (doc_type, file)) in &listed {
+            let found: Vec<usize> = text.match_indices(marker).map(|(at, _)| at).collect();
+            assert_eq!(found.len(), 1, "{name}: {marker} must occur once");
+            let at = found[0];
+            starts.extend(text[at..].find('{').map(|brace| at + brace));
+            let rules = list.rules_for(doc_type, *file);
+            let place = format!("{name} {doc_type} {}", file.unwrap_or("main file"));
+            for line in inline_lines(&text[at..]) {
+                problems.extend(line_problems(&rules, file.is_none(), &place, &line));
+            }
+        }
+        for pattern in ["front_matter: {", "set: {"] {
+            for (at, _) in text.match_indices(pattern) {
+                let brace = at + pattern.len() - 1;
+                assert!(
+                    starts.contains(&brace),
+                    "{name}: name the place of `{}` in INLINE",
+                    &text[at..text.len().min(at + 60)]
+                );
+            }
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    Ok(())
 }
 
 #[test]
@@ -168,7 +393,7 @@ fn the_skills_front_matter_examples_use_the_key_list() -> TestResult<()> {
 }
 
 #[test]
-fn every_skill_is_listed_and_needs_joedocs_0_7_0() -> TestResult<()> {
+fn every_skill_is_listed_and_needs_joedocs_0_7_1() -> TestResult<()> {
     let mut found = Vec::new();
     for entry in fs::read_dir(skills_dir())? {
         let path = entry?.path();
@@ -182,8 +407,8 @@ fn every_skill_is_listed_and_needs_joedocs_0_7_0() -> TestResult<()> {
     for name in &found {
         let text = skill(name)?;
         assert!(
-            text.contains("needs JoeDocs 0.7.0 or later"),
-            "{name} does not say it needs JoeDocs 0.7.0 or later"
+            text.contains("needs JoeDocs 0.7.1 or later"),
+            "{name} does not say it needs JoeDocs 0.7.1 or later"
         );
         assert!(
             text.contains("list_front_matter_keys"),
@@ -192,6 +417,160 @@ fn every_skill_is_listed_and_needs_joedocs_0_7_0() -> TestResult<()> {
         assert!(!text.contains("multifile"), "{name} still sends multifile");
     }
     let readme = fs::read_to_string(skills_dir().join("README.md"))?;
-    assert!(readme.contains("JoeDocs 0.7.0 or later"));
+    assert!(readme.contains("JoeDocs 0.7.1 or later"));
+    Ok(())
+}
+
+/// The starting statuses each skill gives a new main file: skill, type,
+/// status (JD-128 REQ-07).
+const STARTS: &[(&str, &str, &str)] = &[
+    ("joedocs-code-review", "reviews", "review"),
+    ("joedocs-code-review", "reviews", "done"),
+    ("joedocs-idea-architect", "ideas", "draft"),
+    ("joedocs-issue-log", "issues", "draft"),
+    ("joedocs-planner", "plans", "draft"),
+    ("joedocs-research-coordinator", "research", "draft"),
+];
+
+/// The main-file status changes each skill makes: skill, type, from, to.
+/// The critics, scout and writer write only their own files, whose
+/// statuses the workflow does not check.
+const CHANGES: &[(&str, &str, &str, &str)] = &[
+    // A re-review in place: open while a finding is, done when none is;
+    // a re-review as a new document supersedes the earlier one.
+    ("joedocs-code-review", "reviews", "review", "done"),
+    ("joedocs-code-review", "reviews", "done", "review"),
+    ("joedocs-code-review", "reviews", "review", "superseded"),
+    ("joedocs-code-review", "reviews", "done", "superseded"),
+    // Lifecycle: revised, accepted, parked or rejected on the user's word.
+    ("joedocs-idea-architect", "ideas", "draft", "review"),
+    ("joedocs-idea-architect", "ideas", "draft", "approved"),
+    ("joedocs-idea-architect", "ideas", "review", "approved"),
+    ("joedocs-idea-architect", "ideas", "draft", "parked"),
+    ("joedocs-idea-architect", "ideas", "review", "parked"),
+    ("joedocs-idea-architect", "ideas", "draft", "rejected"),
+    ("joedocs-idea-architect", "ideas", "review", "rejected"),
+    // Statuses: open (draft, review), closed (done, rejected,
+    // superseded), parked; every closed or parked issue can be reopened.
+    ("joedocs-issue-log", "issues", "draft", "review"),
+    ("joedocs-issue-log", "issues", "review", "draft"),
+    ("joedocs-issue-log", "issues", "draft", "done"),
+    ("joedocs-issue-log", "issues", "review", "done"),
+    ("joedocs-issue-log", "issues", "draft", "rejected"),
+    ("joedocs-issue-log", "issues", "review", "rejected"),
+    ("joedocs-issue-log", "issues", "draft", "superseded"),
+    ("joedocs-issue-log", "issues", "review", "superseded"),
+    ("joedocs-issue-log", "issues", "draft", "parked"),
+    ("joedocs-issue-log", "issues", "review", "parked"),
+    ("joedocs-issue-log", "issues", "done", "draft"),
+    ("joedocs-issue-log", "issues", "done", "review"),
+    ("joedocs-issue-log", "issues", "rejected", "draft"),
+    ("joedocs-issue-log", "issues", "rejected", "review"),
+    ("joedocs-issue-log", "issues", "superseded", "draft"),
+    ("joedocs-issue-log", "issues", "superseded", "review"),
+    ("joedocs-issue-log", "issues", "parked", "draft"),
+    ("joedocs-issue-log", "issues", "parked", "review"),
+    // The plan's status through its build, on a server with `in-progress`
+    // (JD-128 REQ-16): the builder starts a build or an amendment, and
+    // finishes it; the planner approves an amendment, and signs off.
+    ("joedocs-builder", "plans", "approved", "in-progress"),
+    ("joedocs-builder", "plans", "in-progress", "review"),
+    ("joedocs-planner", "plans", "review", "approved"),
+    ("joedocs-planner", "plans", "review", "done"),
+    // Approving, closing, superseding, cancelling and parking a plan.
+    ("joedocs-planner", "plans", "draft", "approved"),
+    ("joedocs-planner", "plans", "review", "approved"),
+    ("joedocs-planner", "plans", "approved", "done"),
+    ("joedocs-planner", "plans", "approved", "superseded"),
+    ("joedocs-planner", "plans", "draft", "rejected"),
+    ("joedocs-planner", "plans", "review", "rejected"),
+    ("joedocs-planner", "plans", "approved", "rejected"),
+    ("joedocs-planner", "plans", "draft", "parked"),
+    ("joedocs-planner", "plans", "review", "parked"),
+    ("joedocs-planner", "plans", "parked", "draft"),
+    // CP2 approves the plan; CP7 closes; parked or stopped on the user's word.
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "draft",
+        "approved",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "approved",
+        "done",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "draft",
+        "parked",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "approved",
+        "parked",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "draft",
+        "rejected",
+    ),
+    (
+        "joedocs-research-coordinator",
+        "research",
+        "approved",
+        "rejected",
+    ),
+];
+
+/// What a skill that changes a status says about the reason it gives.
+const REASON_NOTE: &str = "while the server's status workflow is on (JoeDocs 0.7.1)";
+
+#[test]
+fn the_default_workflow_allows_every_status_the_skills_set() -> TestResult<()> {
+    let workflow = StatusWorkflowConfig::default();
+    let mut refused = Vec::new();
+    for (name, doc_type, status) in STARTS {
+        if !workflow.initial_for(doc_type).iter().any(|s| s == status) {
+            refused.push(format!("{name}: a new {doc_type} document as {status}"));
+        }
+        let text = skill(name)?;
+        assert!(text.contains(&format!("`{status}`")) || text.contains(&format!("\"{status}\"")));
+    }
+    for (name, doc_type, from, to) in CHANGES {
+        if !workflow.allows(doc_type, from, to) {
+            refused.push(format!("{name}: {doc_type} from {from} to {to}"));
+        }
+        let text = skill(name)?;
+        for status in [from, to] {
+            assert!(
+                text.contains(&format!("`{status}`")) || text.contains(&format!("\"{status}\"")),
+                "{name} does not name {status}"
+            );
+        }
+    }
+    assert!(
+        refused.is_empty(),
+        "the defaults refuse:\n{}",
+        refused.join("\n")
+    );
+    Ok(())
+}
+
+#[test]
+fn the_skills_that_change_a_status_give_a_reason() -> TestResult<()> {
+    let mut changers: Vec<&str> = CHANGES.iter().map(|(name, ..)| *name).collect();
+    changers.dedup();
+    for name in changers {
+        let text = collapse_whitespace(&skill(name)?);
+        assert!(
+            text.contains(REASON_NOTE),
+            "{name} does not say a status change needs a summary {REASON_NOTE}"
+        );
+    }
     Ok(())
 }

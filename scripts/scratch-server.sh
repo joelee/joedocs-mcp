@@ -198,6 +198,14 @@ if $first_run; then
     seed
 fi
 
+# The status workflow (0.7.1), on request: added after the seeding, which
+# writes statuses the workflow would refuse, so it applies to this serve.
+case "${SCRATCH_STATUS_WORKFLOW:-}" in
+    '' | off) ;;
+    on) printf '\n[status_workflow]\nenabled = true\n' >>"$config" ;;
+    *) fail "SCRATCH_STATUS_WORKFLOW must be on or off, not \"$SCRATCH_STATUS_WORKFLOW\"" ;;
+esac
+
 if [ -n "$tailscale" ]; then
     if ! out="$("$tailscale" serve --bg --https="$https_port" "http://127.0.0.1:$port" 2>&1)"; then
         echo "$out" >&2

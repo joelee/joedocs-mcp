@@ -1051,6 +1051,14 @@ mod tests {
     }
 
     #[test]
+    fn the_provenance_keys_cannot_be_listed() {
+        for name in ["status_changed", "status_changed_by"] {
+            let text = format!("version = 1\n[keys.{name}]\ndescription = \"d\"");
+            assert!(error(&text).contains("reserves"), "{name}");
+        }
+    }
+
+    #[test]
     fn a_sub_file_may_list_status_and_title() {
         let f = file(
             "version = 1\n[types.plans.files.\"amendments/*\".keys.status]\ndescription = \"s\"\n\
@@ -1315,6 +1323,23 @@ mod tests {
             "source_ideas": ["JD-1"], "plan_kind": "initial", "sources": ["https://x"],
             "related": ["JD-7", "src/lib.rs"], "target_version": "0.7.0"});
         assert_eq!(problems("plans", None, json!({}), fine, false), NONE);
+    }
+
+    #[test]
+    fn a_plans_main_file_has_a_numeric_amendment_key() {
+        let found = problems("plans", None, json!({}), json!({"amendment": "01"}), false);
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0]
+                .message
+                .starts_with("\"amendment\" must be a number"),
+            "{}",
+            found[0].message
+        );
+        assert_eq!(
+            problems("plans", None, json!({}), json!({"amendment": 2}), false),
+            NONE
+        );
     }
 
     #[test]

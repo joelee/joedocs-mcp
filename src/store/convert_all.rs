@@ -266,11 +266,22 @@ fn prepare(
 ) -> Result<Result<(front_matter::Fields, String, String), &'static str>, Error> {
     let parsed = read_verified(home, row).and_then(|text| {
         front_matter::parse(&text)
-            .map(|parsed| (front_matter::extras(&parsed.fields), parsed.body.to_owned()))
+            .map(|parsed| {
+                (
+                    super::legacy_keys::of_main(row, &parsed.fields).is_empty(),
+                    front_matter::extras(&parsed.fields),
+                    parsed.body.to_owned(),
+                )
+            })
             .map_err(|_| integrity(row))
     });
     let (extra, body) = match parsed {
-        Ok(parsed) => parsed,
+        Ok((false, _, _)) => {
+            return Ok(Err(
+                "it holds a key from before JoeDocs 0.7.1: run `joedocs front-matter check --fix` first",
+            ));
+        }
+        Ok((true, extra, body)) => (extra, body),
         Err(Error::Integrity { .. }) => return Ok(Err("its file was changed by hand")),
         Err(error) => return Err(error),
     };

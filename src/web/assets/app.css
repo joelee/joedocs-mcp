@@ -421,7 +421,7 @@ section { margin-bottom: var(--space-8); }
 .badge-warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .badge-bad { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .badge-status-draft { background: var(--surface-2); }
-.badge-status-review { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+.badge-status-review, .badge-status-in-progress { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
 .badge-status-approved, .badge-status-done { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 .badge-status-rejected, .badge-status-superseded { background: var(--bad-soft); color: var(--bad); border-color: transparent; }
 .badge-status-parked { background: var(--accent-soft); color: var(--accent); border: 1px dashed var(--accent); }
@@ -507,7 +507,14 @@ dialog {
   padding: var(--space-6); max-width: min(32rem, calc(100vw - 2rem));
 }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+/* A dialog the server sends open (a refused form's, or Fix front matter
+   keys) sits at the page's end until app.js makes it modal; pinned to the
+   viewport, its autofocus never scrolls the page there (JD-128 AMD05). */
+dialog[open]:not(:modal) { position: fixed; inset: 0; margin: auto; }
 dialog.wide { width: 100%; max-width: min(48rem, calc(100vw - 2rem)); }
+/* A long dry run scrolls inside its dialog, keeping its actions in view
+   (JD-128 REQ-08). */
+.fix-list { max-height: 50vh; overflow-y: auto; }
 textarea.key-file { width: 100%; font-family: var(--mono); font-size: var(--text-sm); resize: vertical; }
 dialog h2 { margin-top: 0; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-2); }
@@ -851,7 +858,7 @@ main:has(.board-page) { max-width: none; }
 .pill:has(input:checked)::before { content: "\2713"; content: "\2713" / ""; font-size: 0.85em; }
 /* Status pills take the colours of the status badges and Board columns. */
 .pill.st-draft:has(input:checked) { background: var(--surface-2); border-color: var(--muted); color: var(--text); }
-.pill.st-review:has(input:checked) { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
+.pill.st-review:has(input:checked), .pill.st-in-progress:has(input:checked) { background: var(--warn-soft); border-color: var(--warn); color: var(--warn); }
 .pill.st-approved:has(input:checked), .pill.st-done:has(input:checked) { background: var(--ok-soft); border-color: var(--ok); color: var(--ok); }
 .pill.st-rejected:has(input:checked), .pill.st-superseded:has(input:checked) { background: var(--bad-soft); border-color: var(--bad); color: var(--bad); }
 .pill.st-parked:has(input:checked) { border-style: dashed; }
@@ -958,7 +965,7 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .board-folded-count { font-size: var(--text-sm); color: var(--muted); font-variant-numeric: tabular-nums; }
 .board-cell { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); background: var(--surface-2); border-radius: var(--radius-lg); min-height: 2.75rem; }
 /* Each cell takes its status colour, as the status badges do. */
-.board-cell-review { background: var(--warn-soft); }
+.board-cell-review, .board-cell-in-progress { background: var(--warn-soft); }
 .board-cell-approved, .board-cell-done { background: var(--ok-soft); }
 .board-cell-rejected, .board-cell-superseded { background: var(--bad-soft); }
 .board-cell-parked { background: var(--accent-soft); }
@@ -1091,7 +1098,7 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .lm-edge-text { stroke-dasharray: 6 4; }
 .lm-arrowhead { fill: var(--muted); }
 .lm-status { stroke: var(--surface); stroke-width: 1; fill: var(--muted); }
-.lm-status-review { fill: var(--warn); }
+.lm-status-review, .lm-status-in-progress { fill: var(--warn); }
 .lm-status-approved, .lm-status-done { fill: var(--ok); }
 .lm-status-rejected, .lm-status-superseded { fill: var(--bad); }
 .lm-status-parked { fill: var(--accent); }

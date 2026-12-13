@@ -269,6 +269,7 @@ fn new_file_text(
     max_document_bytes: u64,
 ) -> Result<String, Error> {
     let mut extra = Fields::new();
+    super::legacy_keys::refuse_file_input(&request.front_matter, "")?;
     front_matter::apply_file(
         &mut extra,
         &variables::fill(&request.front_matter, vars)?,
@@ -441,6 +442,7 @@ impl Store {
             actor,
             paths: &[&vault],
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         Ok(Changed {

@@ -100,6 +100,7 @@ impl FileDraft {
         field: &'static str,
         vars: &WriteContext<'_>,
     ) -> Result<(), Error> {
+        super::legacy_keys::refuse_file_input(set, "")?;
         front_matter::apply_file(&mut self.extra, &variables::fill(set, vars)?, remove)
             .map_err(|e| Error::invalid(field, e.0))
     }
@@ -389,6 +390,32 @@ impl Store {
         remove: &[String],
         expected_revision: Option<u64>,
     ) -> Result<Changed, Error> {
+        self.change_file_front_matter_with_summary(
+            actor,
+            (id, file),
+            set,
+            remove,
+            expected_revision,
+            None,
+        )
+    }
+
+    /// [`Store::change_file_front_matter`] with a summary for the history.
+    /// A sub-file's `status` is a custom key: the status workflow does not
+    /// check it (JD-128 REQ-02).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::change_file_front_matter`].
+    pub fn change_file_front_matter_with_summary(
+        &mut self,
+        actor: &Actor,
+        (id, file): (&str, &str),
+        set: &Fields,
+        remove: &[String],
+        expected_revision: Option<u64>,
+        summary: Option<&str>,
+    ) -> Result<Changed, Error> {
         if set.is_empty() && remove.is_empty() {
             return Err(Error::invalid(
                 "front_matter",
@@ -400,7 +427,7 @@ impl Store {
             file,
             expected: expected_revision,
             action: Action::FrontMatter,
-            summary: None,
+            summary: tidy_line(summary),
             new_file: None,
         };
         self.revise_file(actor, &edit, |draft, vars| {
@@ -485,6 +512,7 @@ impl Store {
             id: row.id.clone(),
             path: old_vault.clone(),
         })?;
+        super::legacy_keys::refuse_file(&row, &file.path, &draft.extra)?;
         let before = draft.extra.clone();
         edit(
             &mut draft,
@@ -536,6 +564,7 @@ impl Store {
             actor,
             paths: &[&old_vault, &new_vault],
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         if old_vault != new_vault {
@@ -661,6 +690,7 @@ impl Store {
             actor,
             paths: &changed,
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         Ok(WrittenFiles {
@@ -795,6 +825,7 @@ fn plan_writes(
                 id: row.id.clone(),
                 path: vault_path(row, &existing.path),
             })?;
+            super::legacy_keys::refuse_file(row, &existing.path, &draft.extra)?;
             (existing.clone(), draft)
         } else {
             let used = super::files::live_paths(live).chain(new_paths.iter().map(String::as_str));
@@ -813,6 +844,7 @@ fn plan_writes(
             (new_row(row, &path), draft)
         };
         let before = (file.id != 0).then(|| draft.clone());
+        super::legacy_keys::refuse_file_input(&entry.front_matter, &format!("file {n}: "))?;
         let set = variables::fill(&entry.front_matter, vars).map_err(|e| match e {
             Error::Invalid { message, .. } => entry_error(message),
             other => other,

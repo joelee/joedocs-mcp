@@ -110,7 +110,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 

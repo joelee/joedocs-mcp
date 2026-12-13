@@ -612,6 +612,11 @@ pub struct ChangeFrontMatterParams {
     /// omit for the main file.
     #[serde(default)]
     pub file: Option<String>,
+    /// One-line description of the change, for the history. While the
+    /// server's status workflow is on, a change to the main file's status
+    /// needs it: the reason for the change.
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 /// Arguments of `archive_document_file`.
@@ -1930,20 +1935,21 @@ impl JoeDocsServer {
                 let set = params.set.unwrap_or_default();
                 let remove = params.remove.unwrap_or_default();
                 let changed = match sub_file(store, &params.document_id, params.file.as_deref())? {
-                    Some(file) => store.change_file_front_matter(
+                    Some(file) => store.change_file_front_matter_with_summary(
                         actor,
-                        &params.document_id,
-                        &file,
+                        (&params.document_id, &file),
                         &set,
                         &remove,
                         params.expected_revision,
+                        params.summary.as_deref(),
                     )?,
-                    None => store.change_front_matter(
+                    None => store.change_front_matter_with_summary(
                         actor,
                         &params.document_id,
                         &set,
                         &remove,
                         params.expected_revision,
+                        params.summary.as_deref(),
                     )?,
                 };
                 Ok(changed.into())

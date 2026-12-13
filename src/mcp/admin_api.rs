@@ -517,6 +517,8 @@ enum Route {
     FrontMatterGet(Option<String>),
     FrontMatterPut(Option<String>),
     FrontMatterRename(String),
+    FrontMatterCheck,
+    FrontMatterFix,
     KeysList,
     KeysCreate,
     KeysGrant(String),
@@ -571,6 +573,8 @@ impl Route {
             ["projects", name, "title"] if post => Self::ProjectsTitle((*name).to_owned()),
             ["projects", name, "fields"] if post => Self::ProjectsFields(percent_decode(name)),
             ["front-matter", "keys"] if get => Self::FrontMatterShow,
+            ["front-matter", "check"] if get => Self::FrontMatterCheck,
+            ["front-matter", "fix"] if post => Self::FrontMatterFix,
             ["front-matter"] if get => Self::FrontMatterGet(None),
             ["front-matter"] if put => Self::FrontMatterPut(None),
             ["projects", name, "front-matter"] if get => {
@@ -642,6 +646,8 @@ impl Route {
             Self::FrontMatterGet(_) => "admin:front_matter.get",
             Self::FrontMatterPut(_) => "admin:front_matter.put",
             Self::FrontMatterRename(_) => "admin:front_matter.rename",
+            Self::FrontMatterCheck => "admin:front_matter.check",
+            Self::FrontMatterFix => "admin:front_matter.fix",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
             Self::KeysGrant(_) => "admin:keys.grant",
@@ -758,6 +764,8 @@ async fn route_call(
         Route::FrontMatterGet(project) => front_matter_get(state, call, project).await,
         Route::FrontMatterPut(project) => front_matter_put(state, call, project, body).await,
         Route::FrontMatterRename(project) => front_matter_rename(state, call, project, body).await,
+        Route::FrontMatterCheck => front_matter_check(state, call, uri).await,
+        Route::FrontMatterFix => front_matter_fix(state, call, body).await,
         Route::KeysList => keys_list(state, call).await,
         Route::KeysCreate => keys_create(state, call, body).await,
         Route::KeysGrant(name) => keys_grant(state, call, name, body).await,
@@ -1352,6 +1360,84 @@ async fn front_matter_rename(
         let new = field(&body, "new")?;
         let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
         text(|out| crate::admin::front_matter_rename(store, &actor, (&project, &old, &new), out))
+    })
+    .await
+}
+
+/// `GET /admin/v1/front-matter/check` (with `?project=`): as
+/// `joedocs front-matter check` (JD-128 REQ-08). Changes nothing.
+async fn front_matter_check(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let project = decoded(&uri, "project");
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| {
+            crate::admin::front_matter_check(store, &actor, (project.as_deref(), false), out)
+        })
+    })
+    .await
+}
+
+/// `POST /admin/v1/front-matter/fix` with `{"project": "p"}` (or `{}` for
+/// every project): as `joedocs front-matter check --fix` (JD-128
+/// REQ-08), as the signed-in administrator.
+/// The project a fix body names (`{"project": "p"}`), or every project
+/// (`{}` or `{"project": null}`). Anything else is refused, so a
+/// malformed scope never widens the fix (JD-128 AMD01-REQ-01).
+fn fix_scope(body: &Value) -> Result<Option<String>, ApiError> {
+    let bad = |message: &str| ApiError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    let object = body
+        .as_object()
+        .ok_or_else(|| bad("the body must be a JSON object, such as {\"project\": \"p\"}"))?;
+    if let Some(unknown) = object.keys().find(|k| k.as_str() != "project") {
+        return Err(bad(&format!(
+            "`{unknown}` is not a field of this request (only `project`)"
+        )));
+    }
+    match object.get("project") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(project)) => Ok(Some(project.clone())),
+        Some(_) => Err(bad(
+            "`project` must be a project name, or null for every project",
+        )),
+    }
+}
+
+/// The fix route's body, read strictly: one object, only `project`, each
+/// field once (JD-128 AMD02-REQ-01).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixBody {
+    #[serde(default)]
+    project: Option<String>,
+}
+
+/// The project the raw fix body names, or every project for `{}` and
+/// `{"project": null}`. An empty body, a repeated field and every shape
+/// [`fix_scope`] refuses are `400 invalid_argument`, so the scope is
+/// always the one the caller wrote (JD-128 AMD02-REQ-01). Only this route
+/// reads its body this way; the others keep [`body_json`].
+fn fix_body(body: &[u8]) -> Result<Option<String>, ApiError> {
+    let bad = |message: String| ApiError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Err(bad(
+            "the body is empty: send {\"project\": \"p\"} for one project, or {} for every project"
+                .to_owned(),
+        ));
+    }
+    // The shape first, naming the field at fault: a derived struct would
+    // also take a JSON array (`[]`) as an empty object.
+    fix_scope(&body_json(body)?)?;
+    // Then strictly, which refuses a repeated field.
+    serde_json::from_slice::<FixBody>(body)
+        .map(|parsed| parsed.project)
+        .map_err(|error| bad(format!("the body is not one plain object: {error}")))
+}
+
+async fn front_matter_fix(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let project = fix_body(&body)?;
+        let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
+        text(|out| crate::admin::front_matter_check(store, &actor, (project.as_deref(), true), out))
     })
     .await
 }

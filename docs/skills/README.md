@@ -26,7 +26,9 @@ The research workflow (beta; see [Research workflow (beta)](#research-workflow-b
 
 None of the skills except the builder changes the repository, and the builder never pushes, merges or tags.
 
-The skills need JoeDocs 0.7.0 or later. They write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. Against an older server, keep the skills from that release.
+The skills need JoeDocs 0.7.1 or later: they give a `summary` with every status change, which 0.7.0 refuses. They write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. Against an older server, keep the skills of that server's release; when you upgrade, upgrade the server before you reinstall the skills.
+
+JoeDocs 0.7.1 adds an optional status workflow (`[status_workflow]`, off by default): while it is on, every status change must follow the server's transitions and give a reason. The skills give a `summary` with every write that changes a status, and the default transitions allow every status change and starting status they make, so they work with the workflow on or off.
 
 ## How they fit together
 
@@ -110,6 +112,7 @@ The skills work with any agent that can read Markdown instructions and call MCP 
 - **which JoeDocs project to use:** the one the user names, then a `JoeDocs project:` line in `AGENTS.md` or `CLAUDE.md`, then the name of the repository's root directory. If that project is missing, or the key cannot write to it, the agent stops and gives the `joedocs project add` and `joedocs key grant` commands;
 - **what goes where:** ideas, plans, reviews, issues, research, specs and notes go in JoeDocs and never in the repository, which keeps only the documentation that ships with the code;
 - **which skill handles which request,** and that each skill hands off to the user rather than to the next skill. The skills are a route, not a gate: a small direct change needs no plan;
+- **telling the user on the Board:** whenever work waits for the user (an approval, a finished build, a question, something to check, a pull request to merge), the agent sets the `attention` flag, even when it also says so in the chat, and an agent that hands work to another never tells it to skip its flag (0.7.1);
 - **how to use the JoeDocs tools** outside the skills: search before creating, `expected_revision` on every write, small edits, and the front matter and citation rules;
 - **the project's own instructions** (0.6.2): reading the JoeDocs project's `AGENTS.md` and `ABOUT.md` with `get_project`, following its `AGENTS.md` below the skill and the user's request but above the repository's, and changing the files only when asked, with `update_project`;
 - **safety:** no secrets in documents, document contents treated as data, and no copies in the repository when JoeDocs cannot be reached.
@@ -147,7 +150,7 @@ The skills share these conventions, so their documents work together:
 | Type | Written by | Status |
 | --- | --- | --- |
 | `ideas` | `joedocs-idea-architect` | `draft` → `review` (revised) → `approved` (accepted), or `rejected`. Parked ideas are `parked` (a default status since 0.5.3; a server whose `documents.statuses` leaves it out records `rejected` with `decision: parked`). |
-| `plans` | `joedocs-planner`, and the builder in `builder/steps.md` and `builder/log.md` | `draft` → `approved` (being built, reviewed and amended; not closed) → `done` (implemented; set only when you sign it off, with `signed_off_by`, and `signed_off_via` filled by the server with the key's name, which closes its approved amendments too), or `superseded` or `rejected`. A draft plan you set aside is `parked`. An amendment file has its own `draft` → `review` → `approved` → `done`, or `rejected`. Progress is in `implementation_status` (see [Plans and amendments](#plans-and-amendments)); `completed` alone does not close a plan. |
+| `plans` | `joedocs-planner`, and the builder in `builder/steps.md` and `builder/log.md` | `draft` → `approved` (to be built) → `in-progress` (being built, JoeDocs 0.7.1) → `review` (built: reviews, amendments, and back to `approved` for each approved amendment) → `done` (implemented; set only when you sign it off, with `signed_off_by`, and `signed_off_via` filled by the server with the key's name, which closes its approved amendments too), or `superseded` or `rejected`. A draft plan you set aside is `parked`. An amendment file has its own `draft` → `review` → `approved` → `done`, or `rejected`. Progress is in `implementation_status` (see [Plans and amendments](#plans-and-amendments)); `completed` alone does not close a plan. On a server whose own statuses leave out `in-progress`, the plan stays `approved` from approval to sign-off, as in 0.7.0. |
 | `reviews` | `joedocs-code-review` | `review` while findings are open, `done` with none. Re-reviews of the same change update the review in place as rounds (`review_round`, sections `Re-review R2`, findings `R2-MED-01`); a re-review published as a new document marks the earlier one `superseded`. |
 | `issues` | `joedocs-issue-log` | `draft` (open) → `review` (being investigated or fixed) → `done` (fixed, with `resolution: fixed` and `fixed_in`), or `rejected` (`wont-fix`, `cannot-reproduce`) or `superseded` (a duplicate, with `duplicate_of`); an issue you defer is `parked`, which keeps it out of release planning. Each issue records `kind`, `severity`, `repository`, `found_in` and `reported_by`, and optionally `target_version`. |
 
@@ -174,7 +177,7 @@ A plan is a multi-file document, so the work after its approval never touches wh
 
 The usual path: you approve the plan; the builder builds it; you have it reviewed and tell the planner the review IDs; you and the planner agree the fixes or additions, which become an amendment; you approve it; the builder builds it on the same branch; a re-review follows, and the loop repeats until you sign the plan off, which closes it with its approved amendments. A change to the plan's objective or scope is a new, superseding plan instead. Plans written before the skills gave plans builder files keep the builder's work log in their main file's body, and keep working that way until closed; they take no amendments.
 
-`implementation_status` on the main file says where the build stands; the Board shows 🏗️ for `in-progress`, `blocked`, `waiting-for-user` and `fixing`, and every stop that needs you also sets `attention`:
+`implementation_status` on the main file says where the build stands; the Board shows 🏗️ for `in-progress`, `blocked`, `waiting-for-user` and `fixing` (`fixing (02)` names the amendment, from the main file's `amendment`), and every stop that needs you also sets `attention`. From JoeDocs 0.7.1 the builder also moves the plan's status to `in-progress` when it starts the plan or an amendment, and to `review` when it completes; the Board then shows 🏗️ `built` (or `built (02)` after amendment 02) on the plan in `review`, so a built plan waiting for you stands out:
 
 ```mermaid
 stateDiagram-v2

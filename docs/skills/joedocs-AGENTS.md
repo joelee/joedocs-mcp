@@ -2,7 +2,7 @@
 
 This project keeps its working documents (ideas, plans, reviews, issues, research, specs and notes) in JoeDocs, a documentation server that agents reach over MCP. These instructions say which JoeDocs project belongs to this repository, what goes in JoeDocs rather than in the repository, which skill handles which request, and how to use the JoeDocs tools safely.
 
-They assume that the JoeDocs MCP server (0.7.0 or later) is connected under the name `joedocs` (tools `mcp__joedocs__*`), and that the JoeDocs skills are installed: `joedocs-idea-architect`, `joedocs-planner`, `joedocs-builder`, `joedocs-code-review` and `joedocs-issue-log`. Where this repository's own `AGENTS.md` or `CLAUDE.md` says something different, follow that instead.
+They assume that the JoeDocs MCP server (0.7.1 or later) is connected under the name `joedocs` (tools `mcp__joedocs__*`), and that the JoeDocs skills are installed: `joedocs-idea-architect`, `joedocs-planner`, `joedocs-builder`, `joedocs-code-review` and `joedocs-issue-log`. Where this repository's own `AGENTS.md` or `CLAUDE.md` says something different, follow that instead.
 
 ## 1. The JoeDocs project
 
@@ -73,9 +73,17 @@ When a request matches a skill, load that skill and follow it. A skill's rules a
 
 The usual path is: idea, accepted by the user; plan, approved by the user; build; review. Fixes found in the review of a build, and additions the user wants before its release, go back to the planner as an **amendment** of that plan, approved by the user on its own and built on the same branch; then a re-review. Issues found elsewhere go to the planner as new plans. Each skill does one step and then hands off with the next action. Do not start the next skill yourself. Name the next step for the user, for example: *"Plan JD-12 next with `/joedocs-planner plan JD-12`."*
 
-Approval belongs to the user. Accept an idea, approve a plan or an amendment, or mark a plan `done`, only when the user says so. A plan's `approved` means approved and being built, reviewed and amended, and is not closed; `done` means implemented and closed, with its approved amendments, and is set only on the user's explicit sign-off, never because the build finished (`implementation_status: completed`). What the user approved never changes afterwards: an amendment adds work beside it. `parked`, when the server has it, is work the user has set aside to come back to later: an idea, a draft plan or an open issue, and only on the user's decision.
+Approval belongs to the user. Accept an idea, approve a plan or an amendment, or mark a plan `done`, only when the user says so. A plan's `approved` means approved and being built, reviewed and amended (from JoeDocs 0.7.1, `in-progress` while it is built and `review` once built, waiting for you), and none of these is closed; `done` means implemented and closed, with its approved amendments, and is set only on the user's explicit sign-off, never because the build finished (`implementation_status: completed`). What the user approved never changes afterwards: an amendment adds work beside it. `parked`, when the server has it, is work the user has set aside to come back to later: an idea, a draft plan or an open issue, and only on the user's decision.
 
-The `attention` front matter key holds a short reason that a document needs the user now (a decision, an approval, a review, a sign-off). The Board lights such cards. Set it only when the user is needed, and remove it (`change_document_front_matter` with `remove`) as soon as they have answered; never leave it set as a reminder.
+The `attention` front matter key holds a short reason that a document needs the user now. The Board lights such cards, and many users follow the work there rather than in the chat. Whenever work stops to wait for the user, set it on the main file of the document the Board shows, in the same session, even when you also say so in the chat:
+
+- a plan, amendment or idea waiting for approval;
+- a build or amendment finished, waiting for review or sign-off;
+- a question or a blocker;
+- something to check by hand, such as a test server;
+- a pull request waiting to be merged.
+
+Say in it what is waiting and what to do. Remove it (`change_document_front_matter` with `remove`) as soon as the user has answered; never leave it set as a reminder. An agent that hands work to another (a builder, a reviewer, a critic) never tells it to skip its flag; when it takes over that agent's hand-back, it sets the flag itself.
 
 Research (beta) has its own path: the user talks to `joedocs-research-coordinator`, which writes the brief and plan, dispatches `joedocs-research-scout` and `joedocs-research-writer`, has `joedocs-research-critic` check and critique the report, and stops for the user's approval at each checkpoint. Never run the scout or writer yourself; send the user to the coordinator.
 

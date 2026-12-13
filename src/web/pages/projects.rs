@@ -3,7 +3,10 @@
 //! `joedocs project add`. And each project's own page (JD-89): its details
 //! and keys, its `AGENTS.md` and `ABOUT.md` with their history and diffs,
 //! the `AGENTS.md` notice and its Reviewed action, and its Actions menu
-//! (its document list, and its title).
+//! (its document list, and its title; its fields and key file; renaming a
+//! key; and fixing the keys the list refuses, JD-128 REQ-08).
+
+use std::fmt::Write as _;
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -14,8 +17,8 @@ use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
 use crate::store::{
-    AgentsNotice, FieldChange, KeyScope, ProjectFields, ProjectFieldsChange, ProjectFile,
-    ProjectFiles, STARRED, Store,
+    AgentsNotice, FieldChange, KeyChange, KeyScope, PreviewedKeyFix, ProjectFields,
+    ProjectFieldsChange, ProjectFile, ProjectFiles, ProjectKeyFix, STARRED, Store,
 };
 
 /// One project in the table.
@@ -226,6 +229,8 @@ struct ProjectPage<'a> {
     archived: u64,
     /// Its live documents that need attention (as the Board lights them).
     attention: usize,
+    /// The Board that shows each of them ([`super::board::attention_href`]).
+    attention_href: String,
     /// The signed-in user's starred documents of it; `None` for an admin
     /// token's session, which has no stars.
     starred: Option<u64>,
@@ -253,6 +258,8 @@ struct ProjectPage<'a> {
     fields_value: ProjectFields,
     /// The users who can own the project: live ones, by name.
     owners: Vec<String>,
+    /// The Fix front matter keys dialog's dry run, when it is asked for.
+    fix: Option<FixView>,
     /// Which dialog opens with the page, after a refusal.
     open: Option<Dialog>,
 }
@@ -264,6 +271,88 @@ enum Dialog {
     Keys,
     Rename,
     Fields,
+    Fix,
+}
+
+/// One key problem in the Fix front matter keys dialog.
+struct FixRow {
+    id: String,
+    file: Option<String>,
+    key: String,
+    problem: String,
+    /// The `x_` key it is renamed to.
+    rename_to: Option<String>,
+    /// The `x_` key that is already set, so it is skipped.
+    taken: Option<String>,
+    /// Why the `x_` key cannot be used, so it is skipped (AMD01-REQ-08).
+    unusable: Option<String>,
+}
+
+/// The Fix front matter keys dialog: the dry run, or why it failed.
+#[derive(Default)]
+struct FixView {
+    rows: Vec<FixRow>,
+    renames: usize,
+    skips: usize,
+    missing: usize,
+    /// The key files left out of the project's key list: while there is
+    /// any, the fix is not offered (JD-128 AMD01-REQ-10).
+    left_out: Vec<String>,
+    /// The preview's [`crate::store::key_fix_digest`], which the
+    /// confirmation posts so it applies only this fix (AMD01-REQ-09).
+    digest: String,
+    /// Set when a confirmation found the fix changed since its preview.
+    changed: Option<String>,
+    error: Option<String>,
+}
+
+impl FixView {
+    /// The dry run of one project (`found` holds it, or nothing).
+    fn of(found: &[ProjectKeyFix]) -> Self {
+        let mut view = Self {
+            digest: crate::store::key_fix_digest(found),
+            left_out: found
+                .iter()
+                .flat_map(|project| project.left_out.iter().cloned())
+                .collect(),
+            ..Self::default()
+        };
+        for fix in found.iter().flat_map(|project| &project.fixes) {
+            let (rename_to, taken) = match &fix.change {
+                KeyChange::Rename(to) => {
+                    view.renames += 1;
+                    (Some(to.clone()), None)
+                }
+                KeyChange::Skip(taken) => {
+                    view.skips += 1;
+                    (None, fix.unusable.is_none().then(|| taken.clone()))
+                }
+                KeyChange::Missing => {
+                    view.missing += 1;
+                    (None, None)
+                }
+            };
+            view.rows.push(FixRow {
+                id: fix.document_id.clone(),
+                file: fix.file.clone(),
+                key: fix.key.clone(),
+                problem: fix.problem.clone(),
+                rename_to,
+                taken,
+                unusable: fix.unusable.clone(),
+            });
+        }
+        view
+    }
+
+    /// `N problem(s)`.
+    fn noun(&self) -> &'static str {
+        if self.rows.len() == 1 {
+            "problem"
+        } else {
+            "problems"
+        }
+    }
 }
 
 /// What a form leaves on the Project page: its outcome, and after a
@@ -280,6 +369,8 @@ struct Outcome {
     rename: Option<(String, String)>,
     /// The values the fields dialog holds, after a refusal.
     fields: Option<ProjectFields>,
+    /// The Fix front matter keys dialog's content.
+    fix: Option<FixView>,
     open: Option<Dialog>,
 }
 
@@ -314,16 +405,46 @@ pub(crate) fn project(
         ))
     } else if let Some(count) = request.query("renamed") {
         renamed_message(count, request.query("old"), request.query("new"))
+    } else if let Some(fixed) = request.query("keys_fixed") {
+        fixed_message(fixed, request.query("more"), request.query("left"))
     } else {
         request
             .query("reviewed")
             .map(|_| "Marked AGENTS.md reviewed.".to_owned())
     };
+    // The dry run is read only when the dialog is asked for: it reads
+    // every file of the project.
+    let fix = (request.query("fix") == Some("keys")).then(|| {
+        store.check_front_matter_keys(Some(name)).map_or_else(
+            |e| FixView {
+                error: Some(fix_refusal(&e).message),
+                ..FixView::default()
+            },
+            |found| FixView::of(&found),
+        )
+    });
     let outcome = Outcome {
         message,
+        open: fix.is_some().then_some(Dialog::Fix),
+        fix,
         ..Outcome::default()
     };
     project_page(store, state, session, StatusCode::OK, &files, outcome)
+}
+
+/// How many of project `name`'s live documents need attention, and the
+/// Board that shows each of them.
+fn attention_of(
+    store: &Store,
+    state: &WebState,
+    name: &String,
+) -> Result<(usize, String), WebError> {
+    let closed = &state.options.board.closed_statuses;
+    let count = super::board::needing_attention(store, std::slice::from_ref(name), closed)?.len();
+    Ok((
+        count,
+        super::board::attention_href(store, closed, Some(name)),
+    ))
 }
 
 fn project_page(
@@ -357,12 +478,7 @@ fn project_page(
         .agents_notice(name)
         .map_err(stored)?
         .map(|n| NoticeView::on_project_page(&n, session));
-    let attention = super::board::needing_attention(
-        store,
-        std::slice::from_ref(name),
-        &state.options.board.closed_statuses,
-    )?
-    .len();
+    let (attention, attention_href) = attention_of(store, state, name)?;
     let starred = session
         .admin
         .user()
@@ -404,6 +520,7 @@ fn project_page(
         files,
         archived,
         attention,
+        attention_href,
         starred,
         keys,
         notice,
@@ -424,6 +541,7 @@ fn project_page(
         fields_value: outcome.fields.unwrap_or_else(|| fields.clone()),
         fields,
         owners,
+        fix: outcome.fix,
         open: outcome.open,
     };
     let response = render(status, &page);
@@ -584,6 +702,156 @@ fn renamed_message(count: &str, old: Option<&str>, new: Option<&str>) -> Option<
     let (old, new) = (key_name(old?)?, key_name(new?)?);
     let noun = if count == 1 { "document" } else { "documents" };
     Some(format!("Renamed {old} to {new} in {count} {noun}."))
+}
+
+/// The most documents the message after a key fix names; the rest are
+/// counted.
+const FIXED_NAMED: usize = 20;
+
+/// The message after a key fix, from the redirect's query: `keys_fixed`
+/// holds `ID.revision` pairs, `more` how many documents it leaves out,
+/// `left` the problems left. Only IDs and numbers are shown, so a crafted
+/// link cannot put other text on the page.
+fn fixed_message(fixed: &str, more: Option<&str>, left: Option<&str>) -> Option<String> {
+    let mut named = Vec::new();
+    // `none` when no key was renamed (only skips or missing keys).
+    for pair in fixed.split(',').filter(|pair| *pair != "none") {
+        let (id, revision) = pair.rsplit_once('.')?;
+        let id = id.parse::<crate::document::DocumentId>().ok()?;
+        let revision = revision.parse::<u64>().ok()?;
+        named.push(format!("{id} revision {revision}"));
+    }
+    let more = more.map_or(Some(0), |more| more.parse::<u64>().ok())?;
+    let left = left.map_or(Some(0), |left| left.parse::<u64>().ok())?;
+    let mut text = if named.is_empty() {
+        "No front matter key was renamed.".to_owned()
+    } else {
+        format!("Fixed front matter keys: {}", named.join(", "))
+    };
+    if more > 0 {
+        let _ = write!(text, " and {more} more");
+    }
+    if !named.is_empty() {
+        text.push('.');
+    }
+    match left {
+        0 => {}
+        1 => text.push_str(" 1 problem is left: see Fix front matter keys in the Actions menu."),
+        n => {
+            let _ = write!(
+                text,
+                " {n} problems are left: see Fix front matter keys in the Actions menu."
+            );
+        }
+    }
+    Some(text)
+}
+
+/// What the page says when a confirmed fix is no longer the one previewed.
+const FIX_CHANGED: &str = "The fix changed since you opened it. Check it again.";
+
+/// The refusal of a key check or fix: a file changed by hand is named,
+/// with what to do, rather than reported as an internal error, since it
+/// is the one refusal a person can resolve.
+fn fix_refusal(error: &crate::store::Error) -> WebError {
+    if let crate::store::Error::Integrity { .. } = error {
+        return WebError::new(
+            StatusCode::CONFLICT,
+            "integrity",
+            format!(
+                "{error}. Nothing was changed: resolve it on the server (`joedocs check` lists it), then fix the keys."
+            ),
+        );
+    }
+    WebError::from_store(error)
+}
+
+/// `POST /admin/projects/{name}/front-matter/fix`: as `joedocs
+/// front-matter check --fix -p NAME` (JD-128 REQ-08), as the signed-in
+/// user. A refusal shows the page with the dialog open and what was wrong.
+pub(crate) fn fix_keys(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    // Only the fix the user saw: a confirmation without the preview's
+    // digest, or with an older one, writes nothing (AMD01-REQ-09).
+    let digest = request.form("digest").unwrap_or("");
+    let fixed = store
+        .fix_previewed_front_matter_keys(&super::actor(session), Some(name), digest)
+        .map_err(|e| fix_refusal(&e));
+    match fixed {
+        Ok(PreviewedKeyFix::Changed(now)) => {
+            let refused = WebError::new(StatusCode::CONFLICT, "conflict", FIX_CHANGED);
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let outcome = Outcome {
+                fix: Some(FixView {
+                    changed: Some(FIX_CHANGED.to_owned()),
+                    ..FixView::of(&now)
+                }),
+                open: Some(Dialog::Fix),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+        Ok(PreviewedKeyFix::Fixed(fixed)) => {
+            let documents: Vec<String> = fixed
+                .iter()
+                .flat_map(|project| &project.documents)
+                .map(|d| format!("{}.{}", d.document_id, d.revision))
+                .collect();
+            let left = fixed
+                .iter()
+                .flat_map(|project| &project.fixes)
+                .filter(|fix| !matches!(fix.change, KeyChange::Rename(_)))
+                .count()
+                + fixed
+                    .iter()
+                    .map(|project| project.left_out.len())
+                    .sum::<usize>();
+            let more = documents.len().saturating_sub(FIXED_NAMED);
+            let named = if documents.is_empty() {
+                "none".to_owned()
+            } else {
+                documents
+                    .iter()
+                    .take(FIXED_NAMED)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let (more, left) = (more.to_string(), left.to_string());
+            Ok(redirect(&link(
+                &format!("/admin/projects/{name}"),
+                &[
+                    ("keys_fixed", Some(&named)),
+                    ("more", (more != "0").then_some(more.as_str())),
+                    ("left", (left != "0").then_some(left.as_str())),
+                ],
+            )))
+        }
+        Err(refused) if refused.status == StatusCode::NOT_FOUND => Err(refused),
+        Err(refused) => {
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let outcome = Outcome {
+                fix: Some(FixView {
+                    error: Some(refused.message.clone()),
+                    ..FixView::default()
+                }),
+                open: Some(Dialog::Fix),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+    }
 }
 
 /// `key` when it is a plain key name: letters, digits, `_` and `-`.

@@ -58,7 +58,7 @@ test and build commands still go through your normal permission settings.
 
 | Thing | Where | How you change it |
 | --- | --- | --- |
-| The plan and its approval | The plan's main file (JoeDocs, type `plans`) | Never, apart from the builder keys and `attention` (`change_document_front_matter`) |
+| The plan and its approval | The plan's main file (JoeDocs, type `plans`) | Never, apart from the builder keys, `attention` and the moves in The plan's status (`change_document_front_matter`) |
 | Amendments and their approvals | `amendments/NN-<slug>` files of the plan | Never |
 | The work log | `builder/steps.md` and `builder/log.md` of the plan (an older plan: between its work log markers) | `edit_document` (and `append_to_document`) with `file` |
 | The implementation and its tests | The repository, on the feature branch | Edit, then `git add -- <paths>` and `git commit` |
@@ -114,21 +114,64 @@ Every stop that sets `blocked` or `waiting-for-user` also sets `attention`
 and tells the user the same in chat. On the user's answer, go back to
 `in-progress` (or `fixing` during an amendment) and remove `attention`.
 
+## The plan's status
+
+JoeDocs 0.7.1 adds the status `in-progress`. On a server that lists it among
+its `statuses` (`list_projects`), the plan's `status` follows its build, and
+you move it, each time in the same `change_document_front_matter` call as the
+builder keys and with a `summary` (see Status changes):
+
+- **Starting the plan's build** (Feature branch, New execution):
+  `approved` to `in-progress`, with
+  `set: {"status": "in-progress", "implementation_status": "in-progress"}`
+  (and the other builder keys) and `summary: "Start the build"`.
+- **Starting amendment NN's build** (Feature branch, An amendment):
+  `approved` to `in-progress`, and `amendment` set to its number, a number
+  (`2` for `amendments/02-...`), with
+  `set: {"status": "in-progress", "implementation_status": "fixing", "amendment": 2}`
+  (and the other builder keys) and `summary: "Start amendment 02"`.
+- **Stops** (`blocked`, `waiting-for-user`) and their answers leave it
+  `in-progress`.
+- **Finishing the plan's build or an amendment's**: `in-progress` to
+  `review`, with
+  `set: {"status": "review", "implementation_status": "completed"}`
+  (and `execution_completed_at`) and `summary: "Build complete"` (an
+  amendment: `"Amendment 02 built"`).
+
+You start a build from `approved` and resume one in `in-progress`; a build
+started before 0.7.1, still `approved` with `implementation_status`
+`in-progress`, `blocked` or `waiting-for-user`, moves to `in-progress` when
+you resume it (`summary: "Resume the build"`). Every other status change is
+the planner's, on the user's word: it moves a built plan from `review` back
+to `approved` when the user approves an amendment, and to `done` at sign-off.
+`amendment` (on the main file; separate from an amendment file's own
+`amendment` key) names the amendment being or last built, and the Board
+shows it on the plan's card (`fixing (02)`, then `built (02)`), so leave it
+when the amendment is built.
+
+**On a server without `in-progress`** (a server whose own statuses leave it
+out), keep 0.7.0's behaviour: the plan stays `approved`
+through its build and after, and you never change `status`. Set `amendment`
+only when `list_front_matter_keys` lists it for the plans main file (JoeDocs
+0.7.1). An older plan (Plan layouts) stays `approved` through its build too.
+
 ## Boundaries
 
-- Execute only a plan whose `status` is `approved`, with `build_ready: true`,
+- Execute only a plan whose `status` is `approved` (or `in-progress`, to
+  resume; see The plan's status), with `build_ready: true`,
   `blocking_decisions: 0`, and a provable approval revision (see Validation).
 - One plan and one feature branch per invocation.
 - **In the plan**, change only the builder front matter keys of the main file
   (`implementation_status`, `builder_model`, `execution_branch`,
   `current_step`, `execution_started_at`, `execution_updated_at`,
-  `execution_completed_at`), its `attention` key (see The attention key), and
+  `execution_completed_at`, and `amendment`), its `attention` key (see The
+  attention key), its `status` only as The plan's status says, and
   the work log (`builder/steps.md` and `builder/log.md`; for an older
   plan, the text between `<!-- BUILDER_WORK_LOG_START -->` and
   `<!-- BUILDER_WORK_LOG_END -->`). Never change the main file's body or an
   amendment file: the objective, scope, requirements, steps, acceptance
   criteria, risks, change log and any other planner-owned text. Never change
-  `status`, `reviews`, or `implementation_status: in-review` (the planner's).
+  `reviews`, or `implementation_status: in-review` (the planner's).
 - Never change other JoeDocs documents: ideas and reviews are read-only, as
   are other plans. Never create, archive, rename, move or restore documents.
 - **Every JoeDocs write passes `expected_revision`.** On `conflict`, stop: read
@@ -204,7 +247,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -219,6 +262,19 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+
+## Status changes
+
+JoeDocs 0.7.1 can check every status change against a status workflow
+(`[status_workflow]` in the server's configuration, off by default). A status
+change needs a reason while the server's status workflow is on (JoeDocs
+0.7.1): give a `summary` saying why with every write that changes `status`.
+Without one the write is refused with `invalid_argument` and
+`field: "summary"`, and nothing is written. A change the workflow does not
+allow is refused with `field: "status"`, and the message lists the statuses
+allowed: stop and tell the user rather than trying another status. Every
+status change in this skill gives a `summary`, so it works with the workflow
+on or off.
 
 ## Invocation
 
@@ -238,7 +294,7 @@ give none:
    `AGENTS.md` or `CLAUDE.md`, the project the user names, or a project
    matching the repository name; ask if unclear).
 2. `search_documents` with `type: "plans"` and
-   `filters: {"status": "approved", "build_ready": true, "implementation_status": {"in": ["not-started", "in-progress", "blocked", "waiting-for-user", "fixing"]}}`
+   `filters: {"status": {"in": ["approved", "in-progress"]}, "build_ready": true, "implementation_status": {"in": ["not-started", "in-progress", "blocked", "waiting-for-user", "fixing"]}}`
    for plans to build or resume. For amendments, plans whose
    `implementation_status` is `completed` or `in-review`, then
    `list_document_files` and the `amendments/` files with `status: approved`
@@ -263,7 +319,8 @@ it is given, commit that step through the normal continuation gate first.
 Before creating a branch or changing anything, `get_document` the plan, read it
 in full, and check:
 
-**Plan state.** Type `plans`; `status: approved`; `build_ready: true`;
+**Plan state.** Type `plans`; `status: approved`, or `in-progress` when you
+resume a build (The plan's status); `build_ready: true`;
 `blocking_decisions: 0`; the requirement, step and acceptance criteria counts
 match the body; every step exists once and the dependencies form a complete,
 acyclic order; no step has a placeholder, `Unresolved command` or open
@@ -276,9 +333,26 @@ order, with the step status table present.
 `status: approved`, `build_ready: true`, `blocking_decisions: 0`, its counts
 match its body, its steps `AMDNN-01`, ... exist once in an acyclic order, and
 none of them changes or removes a plan step or requirement (they only add).
-The plan's own build must be finished: `implementation_status` is
-`completed` or `in-review`, and no other amendment's section in
-`builder/steps.md` has a step that is not `completed`.
+Then check the plan by whether amendment NN's build has begun:
+
+- **First start** (`builder/steps.md` has no `## Amendment NN` section yet):
+  the plan's own build must be finished: `implementation_status` is
+  `completed` or `in-review`, and no other amendment's section in
+  `builder/steps.md` has a step that is not `completed`. The plan's `status`
+  is `approved` (the planner moves a built plan back from `review` when the
+  user approves the amendment).
+- **Resume** (the section exists): `implementation_status` is `fixing`,
+  `waiting-for-user` or `blocked`; the main file's `amendment` equals NN; the
+  amendment is still approved, with its approval revision proven (Approval
+  revision, below); `builder/steps.md` has its `## Amendment NN` section and
+  no other amendment's section has a step that is not `completed`; the
+  current branch is `execution_branch`; the commits since the amendment's
+  baseline are its recorded step commits (Commits since the baseline,
+  below); and the repository is in one of the two Resume states (Feature
+  branch). The plan's `status` is `in-progress`,
+  or `approved` on a server without `in-progress`. Never take a resumed
+  amendment's `fixing` for an unfinished plan build, nor ask for `completed`
+  again.
 
 **Approval revision.** For a **plan with builder files**, file by file,
 because the builder files and amendments change after the plan's approval:
@@ -298,9 +372,17 @@ delivery plan`), so match a summary by how it ends.
    - a builder front matter key;
    - the `attention` key (the planner and you set and remove it);
    - `reviews`, or `implementation_status: in-review` (the planner records
-     reviews); or
+     reviews);
+   - `status`, when its old and new values are each `approved`,
+     `in-progress` or `review` (you and the planner move a plan among them,
+     The plan's status), and `amendment`;
+   - `status_changed` or `status_changed_by`, which JoeDocs 0.7.1 writes
+     with every status change; or
    - a server key that changes on every write (`revision`, `updated`,
      `updated_by`, `client`).
+
+   Any other `status` (such as `done`, `rejected` or `superseded`) is a
+   change after approval: stop.
 2. **The amendment**, when you build one. `get_document_history` with
    `file: <amendment file>` and find the revision whose summary ends with
    `: Approve amendment NN`; confirm with
@@ -328,16 +410,28 @@ repository, and only in a state described under Gates. A plan running on a
 branch that does not exist here may be running on another machine: stop and
 ask.
 
-**Baseline freshness.** The plan's `baseline_commit` is the code the planner
-inspected. `git merge-base --is-ancestor <baseline_commit> HEAD` must succeed,
-and `git diff --name-only <baseline_commit> HEAD` must be empty. If files
-changed since the baseline, list them and stop: the plan may be stale. Proceed
-only if the user explicitly confirms those changes do not affect the plan, and
-record that as a deviation in the work log. If the plan records
-`baseline_clean: false`, the uncommitted paths it lists must now be committed,
-and those must be the only paths that differ. For an amendment, the same
-checks use the amendment's own `baseline_commit` (the code when it was
-drafted, after the plan's build), not the plan's.
+**Baseline freshness**, at a plan's new execution and an amendment's first
+start only. The plan's `baseline_commit` is the code the planner inspected.
+`git merge-base --is-ancestor <baseline_commit> HEAD` must succeed, and
+`git diff --name-only <baseline_commit> HEAD` must be empty. If files changed
+since the baseline, list them and stop: the plan may be stale. Proceed only if
+the user explicitly confirms those changes do not affect the plan, and record
+that as a deviation in the work log. If the plan records
+`baseline_clean: false`, the uncommitted paths it lists must now be
+committed, and those must be the only paths that differ. For an amendment,
+the same checks use the amendment's own `baseline_commit` (the code when it
+was drafted, after the plan's build), not the plan's.
+
+**Commits since the baseline**, on every resume instead (a plan's build, or
+an amendment's, already begun, so its own step commits follow the
+baseline). `git merge-base --is-ancestor <baseline_commit> HEAD` must
+succeed, and every commit `git rev-list <baseline_commit>..HEAD` lists must
+be a step commit whose full hash the work log records: in `builder/log.md`,
+for this plan's steps and its built amendments' (an older plan: its work
+log), and for an amendment, its own steps. The baseline is the plan's for a
+plan's build and the amendment's for an amendment's. Any other commit (a
+merge, a rebase, a commit by hand, another plan's) stops the build: list it
+and ask. Never skip this check, nor run baseline freshness in its place.
 
 **Instructions and prerequisites.** Read the applicable `AGENTS.md` and the
 contribution, architecture, testing, security, migration and release
@@ -347,7 +441,9 @@ the result would change scope, behaviour, acceptance, security, data or order.
 
 ## Gates
 
-**Clean gate**, before a new execution and before each step:
+**Clean gate**, before a new execution, at an amendment's first start, and
+before each step begins: on a resume, only in the clean-between-steps state
+(a resume at a staged checkpoint passes the checkpoint gate instead):
 
 1. `git rev-parse --is-inside-work-tree` and `git rev-parse --show-toplevel`.
 2. `git status --porcelain=v1 --untracked-files=all` prints nothing.
@@ -396,17 +492,24 @@ the result is empty or unclear.
 3. With `change_document_front_matter`, set `implementation_status:
    in-progress`, `execution_branch`, `current_step: STEP-01` (or the first
    ready step), `execution_started_at`, `execution_updated_at`, and
-   `builder_model` when known.
+   `builder_model` when known; on a server with `in-progress`, also
+   `status: in-progress`, with `summary: "Start the build"` (The plan's
+   status).
 4. Add a start event to the execution log.
 
-**Resume** in exactly one of two states:
+**Resume**, a plan's or an amendment's, once its validation passes (with
+the commits since the baseline in place of baseline freshness), goes
+straight to exactly one of two states, which the repository shows; never run
+the other state's gate, nor the New execution or first-start steps:
 
-1. **Clean between steps:** the earlier steps are committed and recorded, the
-   tree and index are clean, the branch is `execution_branch`, and the next
-   step's dependencies are complete. Begin the recorded `current_step`.
-2. **Staged checkpoint:** the current step is `in-progress` with verified,
-   staged work and the checkpoint gate passes. Commit it only on an explicit
-   continue.
+1. **Clean between steps:** the tree and index are empty, so the clean gate
+   applies and passes; the earlier steps are committed and recorded, the
+   branch is `execution_branch`, and the next step's dependencies are
+   complete. Begin the recorded `current_step`.
+2. **Staged checkpoint:** the index holds a step's work, so the checkpoint
+   gate applies (not the clean gate): the current step is `in-progress` with
+   verified, staged work and the checkpoint gate passes. Commit it only on an
+   explicit continue.
 
 Any other state (unstaged, partly staged, untracked, mixed steps, unexplained)
 is invalid: stop without touching it. A requested starting step is allowed only
@@ -415,20 +518,27 @@ when every dependency and earlier required step is recorded complete.
 **An amendment** is built on the plan's `execution_branch`, never a new
 branch: the plan's build is already on it.
 
-1. Pass the clean gate and validation (including the amendment's), on
-   `execution_branch`.
+1. Pass the clean gate and validation (including the amendment's first-start
+   checks and baseline freshness), on `execution_branch`.
 2. Add the amendment's section to `builder/steps.md` with
    `append_to_document` and `file: "builder/steps.md"`: a heading
    `## Amendment NN - <title>` and the same table as `## Plan`, one
    `not-started` row per `AMDNN-` step.
 3. With `change_document_front_matter`, set `implementation_status: fixing`,
-   `current_step: AMDNN-01` (or the first ready step) and
-   `execution_updated_at`, and remove `execution_completed_at`.
+   `current_step: AMDNN-01` (or the first ready step),
+   `execution_updated_at` and `amendment: N`, and remove
+   `execution_completed_at`; on a server with `in-progress`, also
+   `status: in-progress`, with `summary: "Start amendment NN"` (The plan's
+   status).
 4. Add a start event to the execution log naming the amendment and its
    approval revision.
 
 Each amendment step then runs as a plan step does. Resume an amendment the
-same two ways as a plan.
+same two ways as a plan (Resume, above), once its resume validation
+(Validation of the approved plan) passes. Steps 1 to 4 run only at its first
+start: on a resume, never run their clean gate (a staged checkpoint is not
+clean), baseline freshness, the `builder/steps.md` section, the front matter
+or the start event again.
 
 ## Step transaction
 
@@ -540,8 +650,9 @@ commit.
    this was the last of the plan or of the amendment, set
    `implementation_status: completed`, `execution_completed_at`, and remove
    `current_step` (`change_document_front_matter` with
-   `remove: ["current_step"]`), fill the completion summary, and give the
-   completion hand-off.
+   `remove: ["current_step"]`); on a server with `in-progress`, also
+   `status: review`, with `summary: "Build complete"` (The plan's status).
+   Then fill the completion summary, and give the completion hand-off.
 
 ## The attention key
 
@@ -649,15 +760,16 @@ Execution is complete only when every non-skipped step (of the plan, or of
 the amendment) is recorded complete with one reachable commit, in order;
 skipped steps have recorded user approval; every requirement maps to
 evidence; every required check has a current passing result; coverage meets
-the threshold when measurable; the plan still has `status: approved`; the
-work log and builder keys are final (`implementation_status: completed`,
+the threshold when measurable; the plan's `status` is `review` (on a server
+without `in-progress`, still `approved`); the work log and builder keys are
+final (`implementation_status: completed`,
 `attention: "Build complete: review, then your sign-off"`); and the tree is
-clean. Then stop: no merge, push, tag, release, status change or ticked
-acceptance criteria.
+clean. Then stop: no merge, push, tag, release, other status change or
+ticked acceptance criteria.
 
 ```text
 Build complete
-Plan: JD-31 "Delivery plan - <outcome>" (status approved, revision <n>)
+Plan: JD-31 "Delivery plan - <outcome>" (status review | approved, revision <n>)
 Built: the plan | amendment 01 (<title>)
 Implementation status: completed, awaiting independent review
 Branch: feature/jd-31-<slug>
@@ -669,7 +781,7 @@ Step commits:
 Verification: <commands and results>
 Coverage: <percentage and command | not measurable, why>
 Working tree: clean
-Next: review the branch (a re-review, after an amendment), e.g. with joedocs-code-review (plan JD-31), then tell joedocs-planner the review IDs, or sign the plan off; it stays `approved` until you do
+Next: review the branch (a re-review, after an amendment), e.g. with joedocs-code-review (plan JD-31), then tell joedocs-planner the review IDs, or sign the plan off; it stays `review` (`approved` on a server without `in-progress`) until you do
 ```
 
 Blocked:

@@ -7604,11 +7604,11 @@ async fn the_board_shows_open_documents_by_status_and_type() -> TestResult<()> {
         home.header("content-security-policy"),
         "the Board keeps the default policy"
     );
-    // Columns: every status but the closed ones, in documents.statuses
+    // Columns: the active statuses (JD-128 REQ-14), in documents.statuses
     // order; rows: types with cards, in documents.types order.
     assert_eq!(
         data_values(&page.body, "column"),
-        ["draft", "review", "approved", "parked"]
+        ["draft", "review", "approved", "in-progress"]
     );
     assert_eq!(
         data_values(&page.body, "row-key"),
@@ -7687,6 +7687,102 @@ async fn the_board_shows_open_documents_by_status_and_type() -> TestResult<()> {
         .await?;
     assert!(!board_cards(&folded.body).contains(&"AL-1".to_owned()));
     assert!(folded.body.contains("data-lit=\"1\""));
+    server.stop().await
+}
+
+/// JD-128 REQ-13 and REQ-14: the Board lights the active statuses by
+/// default (draft, review, approved, in-progress): a document `in-progress`
+/// shows in its column, one `parked` only when asked for.
+#[tokio::test]
+async fn the_board_lights_the_active_statuses_by_default() -> TestResult<()> {
+    let server = start_full(
+        |_| {},
+        |store| {
+            board_fixture(store)?;
+            board_doc(
+                store,
+                ("alpha", "plans", "in-progress"),
+                "Plan in progress",
+                serde_json::json!({}),
+            )?;
+            board_doc(
+                store,
+                ("alpha", "plans", "parked"),
+                "Parked plan",
+                serde_json::json!({}),
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(
+        data_values(&page.body, "column"),
+        ["draft", "review", "approved", "in-progress"]
+    );
+    assert!(
+        page.body
+            .contains("<span class=\"badge badge-status-in-progress\">in-progress</span>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("class=\"board-cell board-cell-in-progress\""),
+        "{}",
+        page.body
+    );
+    let shown = |body: &str, title: &str| body.contains(&format!(">{title}</a>"));
+    assert!(shown(&page.body, "Plan in progress"), "{}", page.body);
+    assert!(!shown(&page.body, "Parked plan"), "parked is not active");
+    // The status pills list in-progress in documents.statuses order, lit.
+    let draft = page
+        .body
+        .find("id=\"bf-status-draft\"")
+        .ok_or("draft pill")?;
+    let approved = page
+        .body
+        .find("id=\"bf-status-approved\"")
+        .ok_or("approved pill")?;
+    let in_progress = page
+        .body
+        .find("id=\"bf-status-in-progress\"")
+        .ok_or("in-progress pill")?;
+    let done = page.body.find("id=\"bf-status-done\"").ok_or("done pill")?;
+    assert!(draft < approved && approved < in_progress && in_progress < done);
+    assert!(
+        page.body
+            .contains("value=\"in-progress\" checked id=\"bf-status-in-progress\""),
+        "{}",
+        page.body
+    );
+    let parked = server
+        .get("/admin/board?status=parked", Some(&cookie))
+        .await?;
+    assert!(shown(&parked.body, "Parked plan"), "{}", parked.body);
+    server.stop().await
+}
+
+/// JD-128 REQ-13: `in-progress` takes `review`'s colours wherever a status
+/// has its own: badges, the filter pills, the Board's cells and the link
+/// map's marks.
+#[tokio::test]
+async fn in_progress_takes_the_review_colours() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let (_, path) = asset_link(&page.body, "app.css").ok_or("app.css not linked")?;
+    let css = server.get(&path, None).await?.body;
+    for rule in [
+        ".badge-status-review, .badge-status-in-progress {",
+        ".pill.st-review:has(input:checked), .pill.st-in-progress:has(input:checked) {",
+        ".board-cell-review, .board-cell-in-progress {",
+        ".lm-status-review, .lm-status-in-progress {",
+    ] {
+        assert!(css.contains(rule), "{rule}");
+    }
     server.stop().await
 }
 
@@ -7947,8 +8043,8 @@ async fn the_board_filter_panel_has_a_header_line_pills_and_a_picker() -> TestRe
     let all = find(body, "data-pills-all").ok_or("no All pill")?;
     assert_eq!(all.get("aria-pressed"), Some("true"));
     assert!(body.contains("class=\"pill st-review\""));
-    assert!(body.contains("data-filter-default=\"draft,review,approved,parked\""));
-    assert!(body.contains(">Open only<"));
+    assert!(body.contains("data-filter-default=\"draft,review,approved,in-progress\""));
+    assert!(body.contains(">Active only<"));
     // The attention switch.
     assert!(body.contains("role=\"switch\" name=\"attention\" value=\"1\""));
     // Filters in force: the count, Clear all, the All pill released, and
@@ -8000,11 +8096,12 @@ async fn status_shortcuts_and_clear_all_show_only_when_they_do_something() -> Te
     let body = &bare.body;
     assert!(
         hidden(body, "data-pills-default")?,
-        "Open only at the default"
+        "Active only at the default"
     );
     assert!(!hidden(body, "data-pills-every")?);
     assert!(!hidden(body, "data-pills-tools")?);
-    let every = get("status=draft,review,approved,parked,done,rejected,superseded").await?;
+    let every =
+        get("status=draft,review,approved,in-progress,done,parked,superseded,rejected").await?;
     assert!(!hidden(&every.body, "data-pills-default")?);
     assert!(
         hidden(&every.body, "data-pills-every")?,
@@ -8026,12 +8123,13 @@ async fn status_shortcuts_and_clear_all_show_only_when_they_do_something() -> Te
 }
 
 #[tokio::test]
-async fn status_shortcuts_hide_when_nothing_is_closed() -> TestResult<()> {
-    // An empty list falls back to the default, so a list naming no known
-    // status is what closes nothing: every status is then the default, and
-    // Open only and All would both do nothing.
+async fn status_shortcuts_hide_when_every_status_is_active() -> TestResult<()> {
+    // Every status active: every status is then the default, and Active
+    // only and All would both do nothing (JD-128 REQ-14; was
+    // `status_shortcuts_hide_when_nothing_is_closed`, when the default was
+    // every status not closed).
     let server = start_full(
-        |config| config.documents.closed_statuses = vec!["no-such-status".to_owned()],
+        |config| config.documents.active_statuses = config.documents.statuses.clone(),
         board_fixture,
     )
     .await?;
@@ -9359,23 +9457,28 @@ async fn start_with_two_users() -> TestResult<(Server, String, String)> {
 async fn start_with_two_users_on(
     fill: fn(&mut Store) -> TestResult<()>,
 ) -> TestResult<(Server, String, String)> {
+    start_with_two_users_configured(|_| {}, fill).await
+}
+
+/// [`start_with_two_users_on`] with `edit` applied to the configuration.
+async fn start_with_two_users_configured(
+    edit: impl FnOnce(&mut Config),
+    fill: fn(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String, String)> {
     let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let keep = Arc::clone(&initial);
-    let server = start_full(
-        |_| {},
-        move |store| {
-            fill(store)?;
-            for name in ["alice", "bob"] {
-                let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
-                let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
-                store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
-                if let Ok(mut slot) = keep.lock() {
-                    slot.push(password.expose_secret().to_owned());
-                }
+    let server = start_full(edit, move |store| {
+        fill(store)?;
+        for name in ["alice", "bob"] {
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
+            if let Ok(mut slot) = keep.lock() {
+                slot.push(password.expose_secret().to_owned());
             }
-            Ok(())
-        },
-    )
+        }
+        Ok(())
+    })
     .await?;
     let passwords = initial.lock().map(|p| p.clone()).unwrap_or_default();
     let [alice, bob]: [String; 2] = passwords.try_into().map_err(|_| "two passwords")?;
@@ -10194,7 +10297,9 @@ async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
     assert_eq!(body_rows(&attention), 5, "{attention}");
     assert!(
         attention.contains("<tfoot>")
-            && attention.contains("href=\"/admin/board?attention=1\">View more"),
+            && attention.contains(
+                "href=\"/admin/board?status=draft,review,approved,in-progress,parked&#38;attention=1\">View more"
+            ),
         "{attention}"
     );
     assert_eq!(body_rows(&starred), 5, "{starred}");
@@ -10466,7 +10571,7 @@ async fn the_project_page_shows_its_details_files_and_documents() -> TestResult<
     for link in [
         "<a href=\"/admin/documents?project=joedocs\">3</a>",
         "<a href=\"/admin/archive?project=joedocs\">1</a>",
-        "<a href=\"/admin/board?project=joedocs&#38;attention=1\">1</a>",
+        "<a href=\"/admin/board?project=joedocs&#38;status=draft,review,approved,in-progress,parked&#38;attention=1\">1</a>",
     ] {
         assert!(documents.contains(link), "{link}: {documents}");
     }
@@ -10864,7 +10969,7 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 23, "every dialog is checked");
+    assert_eq!(dialogs, 25, "every dialog is checked");
     Ok(())
 }
 
@@ -12041,7 +12146,7 @@ async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
     // more are lit outside.
     assert_eq!(panel_ids(&page.body, "ov-attention"), ["AAI-1", "AAI-5"]);
     assert!(
-        !page.body.contains("/admin/board?attention=1"),
+        !page.body.contains("attention=1\">View more"),
         "{}",
         page.body
     );
@@ -12077,7 +12182,7 @@ async fn the_overview_under_all_projects_is_as_before() -> TestResult<()> {
         assert!(page.body.contains(word), "{word}: {}", page.body);
     }
     assert_eq!(panel_ids(&page.body, "ov-attention").len(), 5);
-    assert!(page.body.contains("/admin/board?attention=1"));
+    assert!(page.body.contains("attention=1\">View more"));
     assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2", "ZZO-2"]);
     assert_eq!(panel_ids(&page.body, "ov-viewed"), ["AAI-3", "ZZO-3"]);
     // An admin token's session sees every project too.
@@ -14250,6 +14355,78 @@ async fn a_restore_left_single_file_shows_a_warning() -> TestResult<()> {
     server.stop().await
 }
 
+/// JD-126: the restore's warning shows only while the document is still
+/// single-file. Once it is converted, revisiting the restore's address
+/// (`done=unarchived-single`, from the browser's history) shows neither the
+/// warning nor its rename-and-convert instruction.
+#[tokio::test]
+async fn a_stale_restore_address_shows_no_warning_after_conversion() -> TestResult<()> {
+    let server = start_full(|_| {}, blocked_restore_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let archive = server.get("/admin/archive", Some(&cookie)).await?;
+    let at = archive.body.find("Blocked").ok_or("no Blocked")?;
+    let before = &archive.body[..at];
+    let start = before.rfind("data-archived=\"").ok_or("no row")? + 15;
+    let end = start + before[start..].find('"').ok_or("no end")?;
+    let blocked = before[start..end].to_owned();
+    let restored = server
+        .post_form(
+            &format!("/admin/archive/{blocked}/restore"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    let address = restored.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(
+        address,
+        format!("/admin/documents/{blocked}?done=unarchived-single")
+    );
+
+    // The multi-file "Blocked", created two after the restored one, holds
+    // its folder name: archiving it lets the conversion through.
+    let number: u64 = blocked.trim_start_matches("JD-").parse()?;
+    let taker = format!("JD-{}", number + 2);
+    let taker_page = server
+        .get(&format!("/admin/documents/{taker}"), Some(&cookie))
+        .await?;
+    assert!(
+        taker_page.body.contains("<title>Blocked"),
+        "{}",
+        taker_page.body
+    );
+    let archived = server
+        .post_form(
+            &format!("/admin/documents/{taker}/archive"),
+            &cookie,
+            Some(&csrf),
+            &[("reason", "make room")],
+        )
+        .await?;
+    assert_eq!(archived.status, 303, "{}", archived.body);
+    let converted = server
+        .post_form(
+            &format!("/admin/documents/{blocked}/convert"),
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(converted.status, 303, "{}", converted.body);
+
+    let stale = server.get(&address, Some(&cookie)).await?;
+    assert_eq!(stale.status, 200, "{}", stale.body);
+    assert!(
+        !stale.body.contains("notice warn")
+            && !stale.body.contains("as a single-file document")
+            && !stale.body.contains("joedocs document convert --all"),
+        "{}",
+        stale.body
+    );
+    server.stop().await
+}
+
 /// [`project_fixture`] with two plans carrying the custom key `x_plans`.
 fn rename_fixture(store: &mut Store) -> TestResult<()> {
     use joedocs::store::{Actor, NewDocument};
@@ -14478,5 +14655,921 @@ async fn the_project_page_sets_the_project_fields() -> TestResult<()> {
         .map(|(_, _, outcome)| outcome)
         .collect();
     assert_eq!(outcomes, ["invalid_argument", "ok", "ok", "forbidden"]);
+    server.stop().await
+}
+
+// --- JD-128 STEP-07: Change status on the document page ------------------------
+
+/// Project `joedocs` with a draft plan, JD-1.
+fn status_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("plans".into()),
+            title: "Rollout plan".into(),
+            content: "# Rollout\n".into(),
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The Change status dialog's options, in order.
+fn status_options(body: &str) -> Vec<String> {
+    select_options(body, "status-to")
+        .into_iter()
+        .map(|(value, _, _)| value)
+        .collect()
+}
+
+#[tokio::test]
+async fn change_status_is_offered_to_a_signed_in_user_while_the_workflow_is_on() -> TestResult<()> {
+    // Off: no action, even for a user.
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|_| {}, status_fixture).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("Archive document"), "{}", page.body);
+    assert!(!page.body.contains("status-dialog"), "{}", page.body);
+    server.stop().await?;
+
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|c| c.status_workflow.enabled = true, status_fixture)
+            .await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(
+        page.body
+            .contains("role=\"menuitem\" commandfor=\"status-dialog\" command=\"show-modal\""),
+        "{}",
+        page.body
+    );
+    let dialog = segment(&page.body, "<dialog id=\"status-dialog\"", "</dialog>");
+    assert!(
+        dialog.contains("action=\"/admin/documents/JD-1/status\""),
+        "{dialog}"
+    );
+    assert!(dialog.contains("name=\"revision\" value=\"1\""), "{dialog}");
+    assert!(
+        dialog.contains("<input id=\"status-reason\" name=\"reason\" required"),
+        "{dialog}"
+    );
+    // Only the statuses a draft plan may go to.
+    assert_eq!(
+        status_options(dialog),
+        ["review", "approved", "rejected", "parked"]
+    );
+    // An admin token's session sees no action.
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("status-dialog"), "{}", page.body);
+    server.stop().await
+}
+
+/// A server with the status workflow on, `alice` signed in, and her
+/// session's CSRF token.
+async fn status_server() -> TestResult<(Server, String, String)> {
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|c| c.status_workflow.enabled = true, status_fixture)
+            .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    Ok((server, alice, csrf))
+}
+
+/// The Change status form's fields.
+fn status_change<'a>(
+    status: &'a str,
+    reason: &'a str,
+    revision: &'a str,
+) -> [(&'a str, &'a str); 3] {
+    [
+        ("status", status),
+        ("reason", reason),
+        ("revision", revision),
+    ]
+}
+
+/// The outcomes of the audited Change status requests, in order.
+fn status_outcomes(server: &Server) -> TestResult<Vec<String>> {
+    Ok(server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:documents.status")
+        .map(|(_, _, outcome)| outcome)
+        .collect())
+}
+
+#[tokio::test]
+async fn a_status_change_from_the_page_needs_a_user_a_reason_and_an_allowed_status()
+-> TestResult<()> {
+    let (server, alice, csrf) = status_server().await?;
+    let path = "/admin/documents/JD-1/status";
+    let forged = server
+        .post_form(path, &alice, None, &status_change("review", "Ready", "1"))
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let refused = server
+        .post_form(
+            path,
+            &token,
+            Some(&token_csrf),
+            &status_change("review", "Ready", "1"),
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("signed-in user"), "{}", refused.body);
+    let no_reason = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("review", " ", "1"),
+        )
+        .await?;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    assert!(
+        no_reason.body.contains("needs a reason"),
+        "{}",
+        no_reason.body
+    );
+    assert!(
+        no_reason.body.contains("href=\"/admin/documents/JD-1\""),
+        "{}",
+        no_reason.body
+    );
+    let disallowed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("done", "Skip", "1"),
+        )
+        .await?;
+    assert_eq!(disallowed.status, 400, "{}", disallowed.body);
+    assert!(
+        disallowed
+            .body
+            .contains("review, approved, rejected, parked"),
+        "{}",
+        disallowed.body
+    );
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(page.body.contains("revision 1"), "nothing was written");
+    assert_eq!(
+        status_outcomes(&server)?,
+        [
+            "forbidden",
+            "user_required",
+            "invalid_argument",
+            "invalid_argument"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_status_change_from_the_page_records_the_user_and_the_reason() -> TestResult<()> {
+    let (server, alice, csrf) = status_server().await?;
+    let path = "/admin/documents/JD-1/status";
+    let changed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("review", "Ready for review", "1"),
+        )
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    assert_eq!(
+        changed.header("location"),
+        Some("/admin/documents/JD-1?done=status")
+    );
+    // The page now shown is revision 2: a form from revision 1 is stale.
+    let stale = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("approved", "Approve", "1"),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let page = server
+        .get("/admin/documents/JD-1?done=status", Some(&alice))
+        .await?;
+    assert!(
+        page.body
+            .contains("Changed the status of JD-1 to review; it is now at revision 2."),
+        "{}",
+        page.body
+    );
+    // Not offered on an older revision.
+    let old = server
+        .get("/admin/documents/JD-1?version=1", Some(&alice))
+        .await?;
+    assert_eq!(old.status, 200, "{}", old.body);
+    assert!(!old.body.contains("status-dialog"), "{}", old.body);
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: review"), "{}", source.body);
+    assert!(
+        source.body.contains("status_changed_by: alice"),
+        "{}",
+        source.body
+    );
+    let history = server
+        .get("/admin/documents/JD-1/history", Some(&alice))
+        .await?;
+    assert!(
+        history.body.contains("Ready for review"),
+        "{}",
+        history.body
+    );
+    assert!(history.body.contains("alice"), "{}", history.body);
+    assert_eq!(status_outcomes(&server)?, ["ok", "conflict"]);
+    server.stop().await
+}
+
+/// AMD01-REQ-04 (JD-129 MED-01): with the workflow off, a signed-in
+/// user's valid Change status post is refused as an action this server
+/// does not offer (`400 invalid_argument`, as the page's other refused
+/// actions), and nothing is written.
+#[tokio::test]
+async fn a_status_change_is_refused_while_the_workflow_is_off() -> TestResult<()> {
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|_| {}, status_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/status",
+            &alice,
+            Some(&csrf),
+            &status_change("review", "Ready", "1"),
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("the status workflow is off on this server"),
+        "{}",
+        refused.body
+    );
+    assert!(
+        refused.body.contains("href=\"/admin/documents/JD-1\""),
+        "{}",
+        refused.body
+    );
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: draft"), "{}", source.body);
+    assert!(source.body.contains("revision: 1"), "nothing was written");
+    assert_eq!(status_outcomes(&server)?, ["invalid_argument"]);
+    server.stop().await
+}
+
+/// [`status_fixture`], then the sub-file `builder/log` added (revision 2)
+/// and changed (revision 3): the main file is still at revision 1.
+fn status_fixture_with_log(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewFile, Replacement};
+    status_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.create_file(
+        &actor,
+        &NewFile {
+            document_id: "JD-1".into(),
+            file: "builder/log".into(),
+            content: "Started\n".into(),
+            ..NewFile::default()
+        },
+    )?;
+    let edit = [Replacement {
+        old: "Started".into(),
+        new: "Started; step 1 done".into(),
+    }];
+    store.edit_file(&actor, "JD-1", "builder/log", &edit, Some(2), None)?;
+    Ok(())
+}
+
+/// AMD01-REQ-05 (JD-129 MED-02): the web Change status conflicts when any
+/// file of the document changed since the revision the form showed, a
+/// sub-file included, and writes nothing; the current revision succeeds.
+#[tokio::test]
+async fn a_status_change_from_the_page_conflicts_on_any_change_to_the_document() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| c.status_workflow.enabled = true,
+        status_fixture_with_log,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let path = "/admin/documents/JD-1/status";
+    // A form shown at revision 2: only `builder/log` changed since.
+    let stale = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("approved", "Approve", "2"),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: draft"), "nothing was written");
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    let dialog = segment(&page.body, "<dialog id=\"status-dialog\"", "</dialog>");
+    assert!(dialog.contains("name=\"revision\" value=\"3\""), "{dialog}");
+    let changed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("approved", "Approve", "3"),
+        )
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    assert_eq!(status_outcomes(&server)?, ["conflict", "ok"]);
+    server.stop().await
+}
+
+/// Project `parks` with one parked plan that needs attention, PK-1, and
+/// project `busy` with five draft plans that do.
+fn parked_attention_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.add_project("parks", "PK", None)?;
+    store.add_project("busy", "BU", None)?;
+    let mut make = |project: &str, title: String, status: &str| {
+        store.create(
+            &actor,
+            NewDocument {
+                project: project.into(),
+                doc_type: Some("plans".into()),
+                status: Some(status.into()),
+                title,
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(serde_json::json!({"attention": "Decide"}))
+                    .unwrap_or_default(),
+                ..NewDocument::default()
+            },
+        )
+    };
+    make("parks", "Parked plan".into(), "parked")?;
+    for n in 1..=5 {
+        make("busy", format!("Busy plan {n}"), "draft")?;
+    }
+    Ok(())
+}
+
+/// AMD01-REQ-12 (JD-129 MED-09): the project page's and the Overview's
+/// attention links name every status their count includes, so the Board
+/// they open shows a parked document that needs attention; the Board's
+/// own default still leaves it out.
+#[tokio::test]
+async fn the_attention_links_open_a_board_with_every_counted_document() -> TestResult<()> {
+    let server = start_full(|_| {}, parked_attention_fixture).await?;
+    let cookie = server.login().await?;
+    let counted = "draft,review,approved,in-progress,parked";
+    let page = server.get("/admin/projects/parks", Some(&cookie)).await?;
+    let documents = segment(
+        &page.body,
+        "aria-labelledby=\"documents-heading\"",
+        "</article>",
+    );
+    let link = format!("/admin/board?project=parks&#38;status={counted}&#38;attention=1");
+    assert!(
+        documents.contains(&format!("<a href=\"{link}\">1</a>")),
+        "{documents}"
+    );
+    let board = server
+        .get(&link.replace("&#38;", "&"), Some(&cookie))
+        .await?;
+    assert_eq!(board.status, 200, "{}", board.body);
+    assert_eq!(board_cards(&board.body), ["PK-1"]);
+    let default = server
+        .get("/admin/board?project=parks&attention=1", Some(&cookie))
+        .await?;
+    assert_eq!(
+        board_cards(&default.body),
+        Vec::<String>::new(),
+        "Active only"
+    );
+
+    let overview = server.get("/admin/", Some(&cookie)).await?;
+    let more = format!("/admin/board?status={counted}&#38;attention=1");
+    assert!(
+        overview
+            .body
+            .contains(&format!("<a href=\"{more}\">View more…</a>")),
+        "{}",
+        overview.body
+    );
+    let board = server
+        .get(&more.replace("&#38;", "&"), Some(&cookie))
+        .await?;
+    let mut cards = board_cards(&board.body);
+    cards.sort();
+    assert_eq!(cards, ["BU-1", "BU-2", "BU-3", "BU-4", "BU-5", "PK-1"]);
+    server.stop().await
+}
+
+// --- JD-128 STEP-08: the built mark and the amendment number --------------------
+
+/// Plans for the built mark, BL-1 to BL-8 in this order.
+fn board_built_fixture(store: &mut Store) -> TestResult<()> {
+    use serde_json::json;
+    store.add_project("build", "BL", Some("Build"))?;
+    for (status, title, fields) in [
+        (
+            "review",
+            "Built",
+            json!({"implementation_status": "completed"}),
+        ),
+        (
+            "review",
+            "Built after 01",
+            json!({"implementation_status": "completed", "amendment": 1}),
+        ),
+        (
+            "review",
+            "In review",
+            json!({"implementation_status": "in-review"}),
+        ),
+        (
+            "review",
+            "Fresh",
+            json!({"implementation_status": "not-started"}),
+        ),
+        ("review", "No build", json!({})),
+        (
+            "in-progress",
+            "Fixing 02",
+            json!({"implementation_status": "fixing", "amendment": 2, "current_step": "AMD02-STEP-01"}),
+        ),
+        (
+            "in-progress",
+            "Building",
+            json!({"implementation_status": "in-progress", "current_step": "STEP-03"}),
+        ),
+        (
+            "approved",
+            "Built, approved",
+            json!({"implementation_status": "completed"}),
+        ),
+    ] {
+        board_doc(store, ("build", "plans", status), title, fields)?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_board_marks_built_plans_in_review_with_their_amendment() -> TestResult<()> {
+    let server = start_full(|_| {}, board_built_fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/board", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for (id, state, label, title, text) in [
+        ("BL-1", "completed", "Built", "Built", "built"),
+        (
+            "BL-2",
+            "completed",
+            "Built, after amendment 01",
+            "Built, after amendment 01",
+            "built (01)",
+        ),
+        ("BL-3", "in-review", "Built", "Built", "built"),
+    ] {
+        let card = board_card(&page.body, id);
+        for part in [
+            format!("data-building=\"{state}\""),
+            format!("aria-label=\"{label}\""),
+            format!("title=\"{title}\""),
+            format!("<span class=\"bcard-step\">{text}</span>"),
+            "&#127959;&#65039;".to_owned(),
+        ] {
+            assert!(card.contains(&part), "{id}: {part}: {card}");
+        }
+    }
+    // A plan in review with no build, or one not started, has no mark;
+    // nor has a built plan that is not in review.
+    for id in ["BL-4", "BL-5", "BL-8"] {
+        let card = board_card(&page.body, id);
+        assert!(
+            !card.is_empty() && !card.contains("data-building") && !card.contains("bcard-build"),
+            "{id}: {card}"
+        );
+    }
+    // A plan being built is in-progress under the 0.7.1 workflow; the
+    // fixing mark names its amendment.
+    let fixing = board_card(&page.body, "BL-6");
+    for part in [
+        "data-building=\"fixing\"",
+        "aria-label=\"Being built, fixing (02), AMD02-STEP-01\"",
+        "title=\"Being built (fixing (02)): AMD02-STEP-01\"",
+    ] {
+        assert!(fixing.contains(part), "{part}: {fixing}");
+    }
+    let building = board_card(&page.body, "BL-7");
+    assert!(
+        building.contains("aria-label=\"Being built, STEP-03\""),
+        "{building}"
+    );
+    Ok(())
+}
+
+// --- JD-128 STEP-12: Fix front matter keys on the project page -----------------
+
+/// A project with keys the list refuses, written with the check off: KF-1
+/// has `legacy` and `colour`, KF-2 `legacy` beside a taken `x_legacy`.
+fn key_fix_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("fixes", "KF", Some("Fixes"))?;
+    for (title, front_matter) in [
+        (
+            "Fix one",
+            serde_json::json!({"legacy": "a", "colour": "red"}),
+        ),
+        (
+            "Fix two",
+            serde_json::json!({"legacy": "b", "x_legacy": "c"}),
+        ),
+    ] {
+        store.create(
+            &Actor::new("laptop-key", "claude-code"),
+            NewDocument {
+                project: "fixes".into(),
+                doc_type: Some("notes".into()),
+                title: title.into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(front_matter)?,
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// JD-128 REQ-08: the project page's Fix front matter keys opens a dialog
+/// with the dry run; confirming fixes and names the revisions; the page
+/// says what is left.
+#[tokio::test]
+async fn the_project_page_fixes_front_matter_keys() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        key_fix_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/projects/fixes", Some(&cookie)).await?;
+    assert!(
+        page.body.contains(
+            "<a role=\"menuitem\" href=\"/admin/projects/fixes?fix=keys\">Fix front matter keys</a>"
+        ),
+        "{}",
+        page.body
+    );
+    // The dialog is sent open only when asked for, with the dry run.
+    let closed = segment(&page.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        !closed.contains(" open") && !closed.contains("KF-1"),
+        "{closed}"
+    );
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    assert_eq!(asked.status, 200);
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    for part in [
+        " open>",
+        "<a href=\"/admin/documents/KF-1\">KF-1</a>",
+        "<code>legacy</code>",
+        "Rename to <code>x_legacy</code>",
+        "Rename to <code>x_colour</code>",
+        "Skip: <code>x_legacy</code> is already set",
+        "3 problems: 2 to fix, 1 skipped, 0 to add by hand.",
+        "<button type=\"submit\" autofocus>Fix 2 keys</button>",
+        "action=\"/admin/projects/fixes/front-matter/fix\"",
+    ] {
+        assert!(dialog.contains(part), "{part}: {dialog}");
+    }
+    let path = "/admin/projects/fixes/front-matter/fix";
+    let forged = server.post_form(path, &cookie, None, &[]).await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let digest = asked.field("digest").ok_or("no digest")?;
+    let fixed = server
+        .post_form(path, &cookie, Some(&csrf), &[("digest", &digest)])
+        .await?;
+    assert_eq!(fixed.status, 303, "{}", fixed.body);
+    let location = fixed.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(location, "/admin/projects/fixes?keys_fixed=KF-1.2&left=1");
+    let after = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        after.body.contains(
+            "Fixed front matter keys: KF-1 revision 2. 1 problem is left: see Fix front matter keys in the Actions menu."
+        ),
+        "{}",
+        after.body
+    );
+    let odd = server
+        .get(
+            "/admin/projects/fixes?keys_fixed=%3Cb%3E.2&left=1",
+            Some(&cookie),
+        )
+        .await?;
+    assert!(
+        !odd.body.contains("Fixed front matter keys"),
+        "only IDs and numbers are shown"
+    );
+    // What is left: the skip alone, and no fix button.
+    let left = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&left.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        dialog.contains("1 problem: 0 to fix, 1 skipped") && !dialog.contains("type=\"submit\""),
+        "{dialog}"
+    );
+    let outcomes: Vec<String> = server
+        .audit()?
+        .into_iter()
+        .filter(|(tool, _, _)| tool == "admin:front_matter.fix")
+        .map(|(_, _, outcome)| outcome)
+        .collect();
+    assert_eq!(outcomes, ["forbidden", "ok"]);
+    server.stop().await
+}
+
+/// A file changed by hand refuses the fix: the dialog comes back open with
+/// what was wrong, and nothing is written.
+#[tokio::test]
+async fn a_refused_key_fix_shows_what_was_wrong_in_the_dialog() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        key_fix_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let file = server
+        .dir
+        .path()
+        .join("vault/fixes/notes/Fix two/Fix two.md");
+    let text = std::fs::read_to_string(&file)?;
+    std::fs::write(&file, text.replace("Body", "Edited by hand"))?;
+    let refused = server
+        .post_form(
+            "/admin/projects/fixes/front-matter/fix",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_ne!(refused.status, 303, "{}", refused.body);
+    let dialog = segment(
+        &refused.body,
+        "<dialog id=\"project-fix-keys\"",
+        "</dialog>",
+    );
+    assert!(
+        dialog.contains(" open>") && dialog.contains("outside JoeDocs"),
+        "{dialog}"
+    );
+    let one = std::fs::read_to_string(
+        server
+            .dir
+            .path()
+            .join("vault/fixes/notes/Fix one/Fix one.md"),
+    )?;
+    assert!(one.contains("legacy: a"), "{one}");
+    server.stop().await
+}
+
+/// An issue valid but for its `severity`, with a key too long to take
+/// `x_`, written with the check off (JD-128 AMD01-REQ-07 and REQ-08).
+fn unfixable_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("fixes", "KF", Some("Fixes"))?;
+    let mut front_matter = serde_json::json!({
+        "kind": "bug", "severity": "huge", "repository": "o/r",
+        "found_in": "0.7.0", "reported_by": "user"
+    });
+    front_matter["k".repeat(64)] = serde_json::json!(1);
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "fixes".into(),
+            doc_type: Some("issues".into()),
+            title: "Huge".into(),
+            content: "Body\n".into(),
+            front_matter: serde_json::from_value(front_matter)?,
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// JD-128 AMD01-REQ-07 and REQ-08: the project page's dry run shows a
+/// required key the fix renames away as one to add by hand, and an `x_`
+/// name too long to use as a skip with the reason; after the fix the page
+/// says both are left.
+#[tokio::test]
+async fn the_project_page_shows_what_the_fix_leaves() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        unfixable_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    for part in [
+        "Rename to <code>x_severity</code>",
+        "is required for an issues document</td><td>Add it by hand",
+        "would not be a key name (up to 64 letters, digits, &#39;_&#39; or &#39;-&#39;); rename it by hand",
+        "3 problems: 1 to fix, 1 skipped, 1 to add by hand.",
+    ] {
+        assert!(dialog.contains(part), "{part}: {dialog}");
+    }
+    let digest = asked.field("digest").ok_or("no digest")?;
+    let fixed = server
+        .post_form(
+            "/admin/projects/fixes/front-matter/fix",
+            &cookie,
+            Some(&csrf),
+            &[("digest", &digest)],
+        )
+        .await?;
+    let location = fixed.header("location").ok_or("no location")?.to_owned();
+    let after = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        after.body.contains(
+            "Fixed front matter keys: KF-1 revision 2. 2 problems are left: see Fix front matter keys in the Actions menu."
+        ),
+        "{location}: {}",
+        segment(&after.body, "<main", "</h1>")
+    );
+    server.stop().await
+}
+
+/// A document whose `owner_team` a server key file lists, and that file
+/// committed as an older release could have written it, so it is left out
+/// of the key list (JD-128 AMD01-REQ-10).
+fn left_out_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::history::History as _;
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("fixes", "KF", Some("Fixes"))?;
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "fixes".into(),
+            doc_type: Some("notes".into()),
+            title: "Team".into(),
+            content: "Body\n".into(),
+            front_matter: serde_json::from_value(serde_json::json!({"owner_team": "ops"}))?,
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    let paths = store.paths().clone();
+    std::fs::write(
+        paths.home.join(".joedocs.toml"),
+        "version = 1\n[keys.owner_team]\ndescription = \"The team\"\n\
+         [keys.status_changed]\ndescription = \"When\"\n",
+    )?;
+    GitCli::new(paths.git_dir(), &paths.home).commit(&joedocs::history::Commit {
+        paths: vec![".joedocs.toml".into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100)?,
+        message: "Update .joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+    })?;
+    store.reindex()?;
+    Ok(())
+}
+
+/// JD-128 AMD01-REQ-10: the project page's preview names a left-out key
+/// file and offers no fix; a posted fix writes nothing.
+#[tokio::test]
+async fn the_project_page_offers_no_fix_while_a_key_file_is_left_out() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        left_out_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        dialog.contains("<li><code>.joedocs.toml: left out of the key list: ")
+            && dialog.contains("Fix or rewrite the key file first.")
+            && !dialog.contains("type=\"submit\"")
+            && !dialog.contains("owner_team"),
+        "{dialog}"
+    );
+    let file = server.dir.path().join("vault/fixes/notes/Team/Team.md");
+    let text = std::fs::read_to_string(&file)?;
+    // The dialog offers no fix, so a post has no preview to confirm.
+    let fixed = server
+        .post_form(
+            "/admin/projects/fixes/front-matter/fix",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(fixed.status, 409, "{}", fixed.body);
+    assert_eq!(std::fs::read_to_string(&file)?, text);
+    server.stop().await
+}
+
+/// JD-128 AMD01-REQ-09 (JD-129 MED-06): the confirmation applies only the
+/// fix its preview showed. After a key file changes what the fix does, the
+/// old preview's confirmation writes nothing and shows the fix as it is
+/// now, with a message; confirming that applies it.
+#[tokio::test]
+async fn the_fix_confirms_only_the_preview_it_showed() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        key_fix_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let preview = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let old = preview.field("digest").ok_or("no digest")?;
+    assert_eq!(old.len(), 64, "{old}");
+    // The project's key file now lists `legacy`, so the fix no longer
+    // renames it.
+    let written = server
+        .post_form(
+            "/admin/projects/fixes/front-matter",
+            &cookie,
+            Some(&csrf),
+            &[
+                (
+                    "content",
+                    "version = 1\n[keys.legacy]\ndescription = \"Kept\"\n",
+                ),
+                ("expected_revision", "0"),
+            ],
+        )
+        .await?;
+    assert_eq!(written.status, 303, "{}", written.body);
+    let one = server
+        .dir
+        .path()
+        .join("vault/fixes/notes/Fix one/Fix one.md");
+    let text = std::fs::read_to_string(&one)?;
+    let path = "/admin/projects/fixes/front-matter/fix";
+    let stale = server
+        .post_form(path, &cookie, Some(&csrf), &[("digest", &old)])
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert_eq!(std::fs::read_to_string(&one)?, text, "nothing was written");
+    let dialog = segment(&stale.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        dialog.contains(" open>")
+            && dialog.contains("The fix changed since you opened it. Check it again.")
+            && dialog.contains("Rename to <code>x_colour</code>")
+            && !dialog.contains("Rename to <code>x_legacy</code>"),
+        "{dialog}"
+    );
+    let fresh = stale.field("digest").ok_or("no fresh digest")?;
+    assert_ne!(fresh, old);
+    let fixed = server
+        .post_form(path, &cookie, Some(&csrf), &[("digest", &fresh)])
+        .await?;
+    assert_eq!(
+        fixed.header("location"),
+        Some("/admin/projects/fixes?keys_fixed=KF-1.2"),
+        "{}",
+        fixed.body
+    );
+    let after = std::fs::read_to_string(&one)?;
+    assert!(
+        after.contains("x_colour: red") && after.contains("\nlegacy: a"),
+        "{after}"
+    );
     server.stop().await
 }

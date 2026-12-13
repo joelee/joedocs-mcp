@@ -134,6 +134,7 @@ pub(super) fn plan(
                     let text = read_verified(home, &plan.row)?;
                     let parsed = front_matter::parse(&text).map_err(|_| integrity(&plan.row))?;
                     if let Some(body) = rewrite(parsed.body, new_title, &mut links_here)? {
+                        super::legacy_keys::refuse_main(&plan.row, &parsed.fields)?;
                         plan.main = Some((front_matter::extras(&parsed.fields), body));
                     }
                 }
@@ -144,6 +145,7 @@ pub(super) fn plan(
                     let text = read_verified_file(home, &plan.row, file)?;
                     let mut draft = FileDraft::of(&text).ok_or_else(|| integrity(&plan.row))?;
                     if let Some(body) = rewrite(&draft.body, new_title, &mut links_here)? {
+                        super::legacy_keys::refuse_file(&plan.row, &file.path, &draft.extra)?;
                         draft.body = body;
                         plan.files.push((file.clone(), draft));
                     }

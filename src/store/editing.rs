@@ -4,7 +4,7 @@
 use super::documents::{
     Action, Changed, integrity, live_row, parse_id, revision_with_content, tidy_line,
 };
-use super::{Actor, Error, Store};
+use super::{Actor, Error, Store, legacy_keys};
 use crate::document::front_matter;
 
 /// Most replacements in one `edit`.
@@ -148,10 +148,12 @@ impl Store {
                 format!("{version} is already the latest revision"),
             ));
         }
+        let list = self.key_list(Some(&row.project))?;
         if row.multifile {
             let summary = tidy_line(summary);
-            return self.restore_folder(actor, id, version, expected_revision, summary);
+            return self.restore_folder(actor, (id, version), expected_revision, summary, &list);
         }
+        let reason = tidy_line(summary);
         let revision = revision_with_content(&self.conn, &row, version, "version")?;
         let text = self.committed_text(&row, &revision)?;
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
@@ -160,15 +162,18 @@ impl Store {
             .get("status")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned);
-        let mut extra = front_matter::extras(&parsed.fields);
+        // Legacy keys come back under their `x_` names (JD-128 AMD02-D-02).
+        let stamp = legacy_keys::stamp_at(&self.conn, self.history.as_ref(), &row, version)?;
+        let rules = list.rules_for(&row.doc_type, None);
+        let mut extra = legacy_keys::restored_main(&rules, &parsed.fields, &stamp)?;
         let body = parsed.body.to_owned();
-        let summary = tidy_line(summary).unwrap_or_else(|| format!("revision {version}"));
-        self.revise(
+        let summary = reason
+            .clone()
+            .unwrap_or_else(|| format!("revision {version}"));
+        self.revise_restoring(
             actor,
-            id,
-            expected_revision,
-            Action::Restore,
-            Some(summary),
+            (id, expected_revision),
+            (summary, reason),
             move |draft, settings, _| {
                 match draft.extra.get("aliases") {
                     Some(aliases) => {

@@ -13,6 +13,7 @@
 ├── docker/entrypoint.sh    The image's entrypoint: init, the first user and its sign-in banner, then serve
 ├── compose.yaml            Local server; data bind-mounted from .local/data (git-ignored)
 ├── .dockerignore           Sends only Cargo.toml, Cargo.lock, src/, templates/, dist/linux/ and docker/ to the build
+├── assets/android/         The icon set's Android icons (192 and 512 pixels), kept for a web app manifest: not served, not in the crate
 ├── CHANGELOG.md            Keep a Changelog
 ├── Cargo.toml              Manifest, MSRV, lint levels
 ├── Cargo.lock              Committed; CI uses --locked
@@ -65,7 +66,8 @@
 │   │   ├── resolve.rs      File selection, layering, override parsing
 │   │   ├── save.rs         Saving client.server for joedocs login (toml_edit)
 │   │   ├── show.rs         config show / config paths output
-│   │   └── validate.rs     Rule checks beyond types (slugs, membership, paths)
+│   │   ├── validate.rs     Rule checks beyond types (slugs, membership, paths)
+│   │   └── workflow.rs     [status_workflow]: starting statuses and transitions, per type
 │   ├── admin.rs            Reports for init, project, key, admin-token, reindex, archive, document, check, get, backup
 │   ├── agents.rs           joedocs agents: the maintenance guide filled in with this installation's facts
 │   ├── agents.md           The guide's template (shipped in the crate)
@@ -114,7 +116,7 @@
 │   │   ├── mod.rs          Routes and their audit tools, request checks, rendering, security headers
 │   │   ├── session.rs      Session cookie, CSRF token, same-origin and HTTPS rules
 │   │   ├── assets.rs       Static files and the generated themes.css under content-hashed paths
-│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg and the .ico and touch .png drawn from it; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
+│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg, favicon.ico and apple-touch-icon.png, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
@@ -151,6 +153,8 @@
 │       ├── project_files.rs A project's own AGENTS.md, ABOUT.md and .joedocs.toml: their revisions from the history, writes and checks (JD-89)
 │       ├── key_files.rs    The server's and projects' key files: writes, revisions, and each project's merged key list (JD-124)
 │       ├── key_rename.rs   Renaming a front matter key across a project in one commit (JD-124)
+│       ├── key_fix.rs      front-matter check and --fix: refused keys renamed x_<key>, one commit per project (JD-128)
+│       ├── legacy_keys.rs  status_changed keys from before 0.7.1: found, and writes to their files refused (JD-128)
 │       ├── project_fields.rs A project's fields: git_origin and agent_profile in its key file, owner in the database (JD-124)
 │       ├── convert_all.rs  Converting every single-file document to multi-file in one commit (JD-124)
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
@@ -178,6 +182,7 @@
     ├── cli.rs              End-to-end tests of the binary
     ├── config_example.rs   config.example.toml matches the schema
     ├── history.rs          History, diff, restore, move, edit, append, archive, check
+    ├── key_fix.rs          front-matter check and --fix: the dry run, the fix, skips, missing keys, all or nothing
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames

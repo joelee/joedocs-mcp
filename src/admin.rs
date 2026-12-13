@@ -15,7 +15,9 @@ use crate::cli::{
     ProjectCommand, UserCommand,
 };
 use crate::db::{AdminTokenRow, KeyRow};
-use crate::store::{self, Actor, CheckReport, InitOutcome, Paths, Reindexed, Store};
+use crate::store::{
+    self, Actor, CheckReport, InitOutcome, KeyChange, KeyFix, Paths, Reindexed, Store,
+};
 
 /// The author recorded for changes made with admin commands.
 pub const ADMIN_AUTHOR: &str = "admin";
@@ -1188,6 +1190,10 @@ pub fn front_matter(
             let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
             front_matter_rename(store, &actor, (project, old, new), out)
         }
+        FrontMatterCommand::Check { project, fix } => {
+            let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+            front_matter_check(store, &actor, (project.as_deref(), *fix), out)
+        }
         FrontMatterCommand::Default => front_matter_default(out),
     }
 }
@@ -1385,6 +1391,155 @@ pub fn front_matter_rename(
             "  {} revision {}",
             document.document_id, document.revision
         )?;
+    }
+    Ok(())
+}
+
+/// What `--fix` does about one key problem, as `check` prints it.
+fn planned_change(fix: &KeyFix) -> String {
+    match &fix.change {
+        KeyChange::Rename(to) => format!("--fix renames {} to {to}", fix.key),
+        KeyChange::Skip(_) if fix.unusable.is_some() => {
+            format!(
+                "--fix skips it: {}",
+                fix.unusable.as_deref().unwrap_or_default()
+            )
+        }
+        KeyChange::Skip(taken) => {
+            format!("--fix skips it: {taken} is already set; rename or remove one by hand")
+        }
+        KeyChange::Missing => "--fix leaves it: add the key by hand".to_owned(),
+    }
+}
+
+/// Why `--fix` left one key problem, or `None` when it fixed it.
+fn left_reason(fix: &KeyFix) -> Option<String> {
+    match &fix.change {
+        KeyChange::Rename(_) => None,
+        KeyChange::Skip(_) if fix.unusable.is_some() => fix.unusable.clone(),
+        KeyChange::Skip(taken) => Some(format!(
+            "{taken} is already set; rename or remove one by hand"
+        )),
+        KeyChange::Missing => Some("add the key by hand".to_owned()),
+    }
+}
+
+/// Where a key problem is: `JD-1` or `JD-1 file notes/a`.
+fn fix_place(fix: &KeyFix) -> String {
+    match &fix.file {
+        Some(file) => format!("{} file {file}", fix.document_id),
+        None => fix.document_id.clone(),
+    }
+}
+
+/// `front-matter check [--fix]` (JD-128 REQ-08): without `fix`, prints
+/// each key problem of `project` (or every project) and the change
+/// `--fix` would make; with `fix`, makes those changes as `actor` and
+/// prints each document's new revision, then what it left.
+///
+/// # Errors
+///
+/// Returns [`Error::Problems`] with the problems found (or left after a
+/// fix), store errors and [`Error::Output`].
+pub fn front_matter_check(
+    store: &mut Store,
+    actor: &Actor,
+    (project, fix): (Option<&str>, bool),
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    if fix {
+        return front_matter_fix(store, actor, project, out);
+    }
+    let found = store.check_front_matter_keys(project)?;
+    let (mut total, mut renames, mut skips, mut missing, mut files) = (0, 0, 0, 0, 0);
+    for project in &found {
+        writeln!(out, "Project {}:", project.project)?;
+        for why in &project.left_out {
+            writeln!(out, "  {why}")?;
+            writeln!(out, "    {LEFT_OUT_FIX}")?;
+            total += 1;
+            files += 1;
+        }
+        for fix in &project.fixes {
+            writeln!(out, "  {}: {}", fix_place(fix), fix.problem)?;
+            writeln!(out, "    {}", planned_change(fix))?;
+            total += 1;
+            match fix.change {
+                KeyChange::Rename(_) => renames += 1,
+                KeyChange::Skip(_) => skips += 1,
+                KeyChange::Missing => missing += 1,
+            }
+        }
+    }
+    if total == 0 {
+        writeln!(out, "No front matter key problems.")?;
+        return Ok(());
+    }
+    let noun = if total == 1 { "problem" } else { "problems" };
+    let files = match files {
+        0 => String::new(),
+        1 => ", 1 key file left out".to_owned(),
+        n => format!(", {n} key files left out"),
+    };
+    // The same command with `--fix`, so the hint keeps the run's scope
+    // (JD-128 AMD01-REQ-06), whether it ran here, with `--server` or
+    // through the admin API.
+    writeln!(
+        out,
+        "{total} {noun}: {renames} to fix, {skips} skipped, {missing} to add by hand{files}. \
+         Run the same command again with `--fix` to fix them."
+    )?;
+    Err(Error::Problems(total))
+}
+
+/// What `--fix` does about a project whose key list leaves out a key file.
+const LEFT_OUT_FIX: &str =
+    "--fix leaves this project unchanged until the key file merges again; fix or rewrite it first";
+
+/// `front-matter check --fix`: makes the changes as `actor`, prints each
+/// document's new revision, then what it left.
+fn front_matter_fix(
+    store: &mut Store,
+    actor: &Actor,
+    project: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let fixed = store.fix_front_matter_keys(actor, project)?;
+    let mut left = Vec::new();
+    for project in &fixed {
+        if !project.documents.is_empty() {
+            writeln!(
+                out,
+                "Fixed front matter keys in project {}:",
+                project.project
+            )?;
+            for document in &project.documents {
+                writeln!(
+                    out,
+                    "  {} revision {}",
+                    document.document_id, document.revision
+                )?;
+            }
+        }
+        left.extend(project.left_out.iter().map(|why| {
+            format!(
+                "  project {}: {why} (nothing in the project was changed; fix the key file first)",
+                project.project
+            )
+        }));
+        left.extend(project.fixes.iter().filter_map(|fix| {
+            left_reason(fix).map(|why| format!("  {}: {} ({why})", fix_place(fix), fix.problem))
+        }));
+    }
+    if fixed.is_empty() {
+        writeln!(out, "No front matter key problems.")?;
+    }
+    if !left.is_empty() {
+        writeln!(out, "Not fixed:")?;
+        for line in &left {
+            writeln!(out, "{line}")?;
+        }
+        return Err(Error::Problems(left.len()));
     }
     Ok(())
 }

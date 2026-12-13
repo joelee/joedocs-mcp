@@ -311,6 +311,7 @@ pub(crate) fn page(
             projects::front_matter(store, state, request, session, name)
         }
         Route::ProjectKeyRename(name) => projects::rename_key(store, state, request, session, name),
+        Route::ProjectKeyFix(name) => projects::fix_keys(store, state, request, session, name),
         Route::FrontMatter => front_matter::page(store, request, session),
         Route::FrontMatterWrite => front_matter::write(store, request, session),
         Route::KeysList => keys::list(store, request, session),
@@ -328,6 +329,7 @@ pub(crate) fn page(
         Route::DocumentConvert(id) => document::convert(store, session, id),
         Route::Star(id) => document::star(store, request, session, id),
         Route::DocumentArchive(id) => document::archive(store, request, session, id),
+        Route::DocumentStatus(id) => document::change_status(store, request, session, id),
         Route::FileMove(id) => document::move_file(store, request, session, id),
         Route::FileRestore(id) => document::restore_file(store, request, session, id),
         Route::Maintenance => maintenance::page(store, session),

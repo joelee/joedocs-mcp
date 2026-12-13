@@ -186,6 +186,9 @@ impl Store {
             let place = (row.id.as_str(), row.doc_type.as_str(), None);
             let main = checked(&list, place, &main_before, (old, new))?
                 .map(|after| (after, parsed.body.to_owned()));
+            if main.is_some() {
+                super::legacy_keys::refuse_main(&row, &parsed.fields)?;
+            }
             let mut files = Vec::new();
             if row.multifile {
                 let live = db::live_files(&tx, &row.id)?;
@@ -199,6 +202,7 @@ impl Store {
                         Some(file.path.as_str()),
                     );
                     if let Some(after) = checked(&list, place, &draft.extra, (old, new))? {
+                        super::legacy_keys::refuse_file(&row, &file.path, &after)?;
                         draft.extra = after;
                         files.push((file, draft));
                     }
@@ -259,7 +263,7 @@ impl Store {
 
 /// Records the `front_matter` revision of each changed document, in
 /// commit `commit_id`.
-fn record(
+pub(super) fn record(
     conn: &db::Connection,
     written: &[Written],
     commit_id: &str,

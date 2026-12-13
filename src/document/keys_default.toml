@@ -51,6 +51,7 @@ implementation_status = { description = "Build progress (read by the Board)", va
 builder_model = { description = "The model that built the plan" }
 execution_branch = { description = "The branch the plan is built on" }
 current_step = { description = "The step being built (read by the Board)" }
+amendment = { description = "The amendment being or last built; the builder sets it (read by the Board)", value = "number" }
 execution_started_at = { description = "When the build started, a UTC time" }
 execution_updated_at = { description = "When the build last changed, a UTC time" }
 execution_completed_at = { description = "When the build finished, a UTC time" }
@@ -211,6 +212,7 @@ complete = { description = "Whether the critique is complete", value = "boolean"
 skill = { description = "The skill that wrote the file" }
 skill_model = { description = "The model the skill ran as" }
 task = { description = "The task, T-NNN" }
+round = { description = "The critique round", value = "number" }
 critiques = { description = "The critique files this response answers", value = "list" }
 report_revision_before = { description = "The report revision before the response", value = "number" }
 report_revision_after = { description = "The report revision after the response", value = "number" }

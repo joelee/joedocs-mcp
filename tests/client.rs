@@ -736,6 +736,21 @@ fn front_matter_steps() -> Vec<Vec<&'static str>> {
         ],
         vec!["front-matter", "rename", "x_lead", "x_who", "-p", "nope"],
     ]
+    .into_iter()
+    .chain(front_matter_check_steps())
+    .collect()
+}
+
+/// The `front-matter check` steps (JD-128 REQ-08).
+fn front_matter_check_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["front-matter", "check"],
+        vec!["front-matter", "check", "-p", "joedocs"],
+        vec!["front-matter", "check", "-p", "nope"],
+        vec!["front-matter", "check", "--fix"],
+        vec!["front-matter", "check", "--fix", "-p", "nope"],
+        vec!["front-matter", "check"],
+    ]
 }
 
 /// `project set` steps (JD-124 REQ-10), on the project `other`.

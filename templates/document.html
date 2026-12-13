@@ -22,8 +22,27 @@
     {% if let Some(href) = archive_href %}<a role="menuitem" href="{{ href }}" download>Download all files (.tgz)</a>{% endif %}
     {% if menu.offer == Offer::Convert %}<button type="button" role="menuitem" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
     {% if menu.offer == Offer::Move %}<button type="button" role="menuitem" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
+    {% if !menu.statuses.is_empty() %}<button type="button" role="menuitem" commandfor="status-dialog" command="show-modal">Change status</button>{% endif %}
     {% if menu.archive %}<button type="button" role="menuitem" commandfor="archive-dialog" command="show-modal" class="menu-danger">Archive document</button>{% endif %}
   </div>
+  {% if !menu.statuses.is_empty() %}
+  <dialog id="status-dialog" aria-labelledby="status-heading">
+    <form method="post" action="/admin/documents/{{ fetched.document.id }}/status" class="stack" data-busy="Changing…">
+      <h2 id="status-heading">Change the status of {{ fetched.document.id }}</h2>
+      <p>{{ facts.title }} is <span class="badge badge-status-{{ fetched.document.status }}">{{ fetched.document.status }}</span>. The change and its reason go into the history, under your name.</p>
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <input type="hidden" name="revision" value="{{ fetched.document.revision }}">
+      <label for="status-to">New status</label>
+      <select id="status-to" name="status" required>{% for status in menu.statuses %}<option value="{{ status }}">{{ status }}</option>{% endfor %}</select>
+      <label for="status-reason">Reason <span class="hint">kept in the history</span></label>
+      <input id="status-reason" name="reason" required autocomplete="off" placeholder="Reviewed and ready to build">
+      <div class="dialog-actions">
+        <button type="button" class="secondary" commandfor="status-dialog" command="close">Cancel</button>
+        <button type="submit">Change status</button>
+      </div>
+    </form>
+  </dialog>
+  {% endif %}
   {% if menu.archive %}
   <dialog id="archive-dialog" aria-labelledby="archive-heading">
     <form method="post" action="/admin/documents/{{ fetched.document.id }}/archive" class="stack" data-busy="Archiving…">

@@ -33,7 +33,9 @@ mod folders;
 mod index_file;
 mod journal;
 mod key_files;
+mod key_fix;
 mod key_rename;
+mod legacy_keys;
 mod linked;
 mod links;
 mod marks;
@@ -53,6 +55,7 @@ mod throttle;
 mod users;
 mod variables;
 mod vault;
+mod workflow;
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
@@ -77,6 +80,7 @@ pub use file_changes::{FileWrite, WriteFiles, WrittenFile, WrittenFiles};
 pub use files::{FileInfo, NewFile};
 pub use folders::ArchivedFile;
 pub use key_files::{KeyFileWritten, KeyListView, KeyScope};
+pub use key_fix::{KeyChange, KeyFix, PreviewedKeyFix, ProjectKeyFix, key_fix_digest};
 pub use key_rename::{KeyRenamed, KeyRenamedDocument};
 pub use linked::{
     Arrow, Direction, Edge, LinkGraph, LinkKind, Node, Side, Style, Succession, TextLink, Way,
@@ -435,6 +439,9 @@ pub struct Settings {
     pub max_files: u64,
     /// What a write does with a key the key list does not allow.
     pub front_matter_keys: crate::config::FrontMatterKeys,
+    /// The status workflow (JD-128): transitions, starting statuses and
+    /// reasons, checked while it is enabled.
+    pub status_workflow: crate::config::StatusWorkflowConfig,
 }
 
 impl Settings {
@@ -449,6 +456,7 @@ impl Settings {
             max_document_bytes: config.server.max_document_bytes,
             max_files: u64::from(config.documents.max_files),
             front_matter_keys: config.documents.front_matter_keys,
+            status_workflow: config.status_workflow.clone(),
         }
     }
 }

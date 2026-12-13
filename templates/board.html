@@ -62,12 +62,12 @@
         </div>{% endif %}
       </div>
     </div>
-    <div class="frow" role="group" aria-labelledby="bf-status-label" data-filter-group="status" data-filter-label="Statuses" data-filter-default="{{ panel.status_default }}" data-filter-default-label="open">
+    <div class="frow" role="group" aria-labelledby="bf-status-label" data-filter-group="status" data-filter-label="Statuses" data-filter-default="{{ panel.status_default }}" data-filter-default-label="active">
       <span class="flabel" id="bf-status-label">Statuses</span>
-      <div class="fbody">{% if panel.statuses.picker %}{% call parts::picker("bf", "status", "statuses", panel.statuses.choices, true, "Open statuses", panel.status_default) %}{% endcall %}{% else %}
+      <div class="fbody">{% if panel.statuses.picker %}{% call parts::picker("bf", "status", "statuses", panel.statuses.choices, true, "Active statuses", panel.status_default) %}{% endcall %}{% else %}
         <div class="pills" data-filter-pills>
           {% for choice in panel.statuses.choices %}<label class="pill st-{{ choice.value }}" for="bf-status-{{ choice.value }}"><input type="checkbox" name="status" value="{{ choice.value }}"{% if choice.checked %} checked{% endif %} id="bf-status-{{ choice.value }}">{{ choice.label }}</label>{% endfor %}
-          <span class="pills-tools" data-pills-tools{% if panel.statuses_at_default && panel.statuses_all_lit %} hidden{% endif %}><button type="button" class="link" data-pills-default{% if panel.statuses_at_default %} hidden{% endif %}>Open only</button> <button type="button" class="link" data-pills-every{% if panel.statuses_all_lit %} hidden{% endif %}>All</button></span>
+          <span class="pills-tools" data-pills-tools{% if panel.statuses_at_default && panel.statuses_all_lit %} hidden{% endif %}><button type="button" class="link" data-pills-default{% if panel.statuses_at_default %} hidden{% endif %}>Active only</button> <button type="button" class="link" data-pills-every{% if panel.statuses_all_lit %} hidden{% endif %}>All</button></span>
         </div>{% endif %}
       </div>
     </div>

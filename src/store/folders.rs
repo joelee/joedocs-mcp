@@ -25,6 +25,7 @@ use super::{Actor, Error, Settings, Store, begin_write, index_file};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionRow};
 use crate::document::FilePath;
 use crate::document::front_matter::{self, Fields};
+use crate::document::keys::KeyList;
 use crate::history::History;
 
 /// The result of [`Store::archive_file`].
@@ -256,12 +257,14 @@ pub(super) type FilesThen = BTreeMap<String, (String, FileDraft)>;
 
 /// The sub-files of `row` as they were at revision `at` (whose main file
 /// was at `at.path`), read from the history: case-folded path → (path,
-/// draft).
+/// draft). Each legacy key is under its `x_` name, named as `list` allows
+/// (JD-128 AMD02-D-02).
 pub(super) fn files_then(
     conn: &Connection,
     history: &dyn History,
     row: &DocumentRow,
     at: &RevisionRow,
+    list: &KeyList,
 ) -> Result<FilesThen, Error> {
     let changes = db::revision_files(conn, &row.id)?;
     let then = folder_of(&at.path);
@@ -269,7 +272,9 @@ pub(super) fn files_then(
     for (key, (path, _)) in files_at(&changes, at.revision).files {
         let bytes = history.show(&at.commit_id, &format!("{then}/{path}.md"))?;
         let text = String::from_utf8(bytes).map_err(|_| integrity(row))?;
-        let draft = FileDraft::of(&text).ok_or_else(|| integrity(row))?;
+        let mut draft = FileDraft::of(&text).ok_or_else(|| integrity(row))?;
+        let rules = list.rules_for(&row.doc_type, Some(&path));
+        draft.extra = super::legacy_keys::restored_file(&rules, std::mem::take(&mut draft.extra))?;
         files.insert(key, (path, draft));
     }
     Ok(files)
@@ -371,9 +376,11 @@ fn restore_live(
             continue;
         };
         let text = read_verified_file(home, row, &file)?;
-        if path == file.path && FileDraft::of(&text).as_ref() == Some(&draft) {
+        let current = FileDraft::of(&text).ok_or_else(|| integrity(row))?;
+        if path == file.path && current == draft {
             continue;
         }
+        super::legacy_keys::refuse_file(row, &file.path, &current.extra)?;
         let from = (path != file.path).then(|| std::mem::replace(&mut file.path, path));
         let rendered = render(row, &row.updated_at, &draft, scope.settings)?;
         save(scope.conn, row, scope.actor, &mut file, &rendered)?;
@@ -442,6 +449,9 @@ impl Store {
             })?;
         check_file_revision(&row, &target, expected_revision)?;
         verify_all(&paths.home, &row, &live)?;
+        let text = read_verified_file(&paths.home, &row, &target)?;
+        let current = FileDraft::of(&text).ok_or_else(|| integrity(&row))?;
+        super::legacy_keys::refuse_file(&row, &target.path, &current.extra)?;
 
         bump(&tx, &mut row, actor, &now)?;
         archive_row(&tx, &row, actor, &mut target)?;
@@ -466,6 +476,7 @@ impl Store {
             actor,
             paths: &[&vault],
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         remove_empty_dirs(&paths.home, &row, &vault);
@@ -483,13 +494,16 @@ impl Store {
     /// aliases stay current), every sub-file that existed then with its
     /// content and path, and archives the sub-files made since. One new
     /// revision.
+    ///
+    /// Legacy keys come back under their `x_` names (JD-128 AMD02-D-02),
+    /// named as `list` allows.
     pub(super) fn restore_folder(
         &mut self,
         actor: &Actor,
-        id: &str,
-        version: u64,
+        (id, version): (&str, u64),
         expected_revision: Option<u64>,
         summary: Option<String>,
+        list: &KeyList,
     ) -> Result<Changed, Error> {
         let id = parse_id(id)?;
         let at = self.clock.now();
@@ -510,10 +524,24 @@ impl Store {
         let then = revision_with_content(&tx, &row, version, "version")?;
         let live = db::live_files(&tx, &row.id)?;
         let current = read_verified(&paths.home, &row)?;
+        let parsed = front_matter::parse(&current).map_err(|_| integrity(&row))?;
+        super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         verify_all(&paths.home, &row, &live)?;
-        let (status, extra, body) =
-            restored_main(history.as_ref(), &row, &then, &current, settings)?;
-        let mut wanted = files_then(&tx, history.as_ref(), &row, &then)?;
+        let (status, extra, body) = restored_main(
+            (&tx, history.as_ref()),
+            (&row, &then),
+            &current,
+            settings,
+            list,
+        )?;
+        super::workflow::check_change(
+            settings,
+            &row.doc_type,
+            &row.status,
+            &status,
+            summary.as_deref(),
+        )?;
+        let mut wanted = files_then(&tx, history.as_ref(), &row, &then, list)?;
         if let Some((path, _)) = wanted.get(&main_stem(&row).to_lowercase()) {
             return Err(Error::AlreadyExists(format!(
                 "file {path} in {}: it is named like the main file; rename the document first",
@@ -524,12 +552,7 @@ impl Store {
         check_returning(&paths.home, &row, &live, &wanted)?;
 
         let main_path = row.path.clone();
-        row.status = status;
-        row.revision += 1;
-        row.main_revision = row.revision;
-        now.clone_into(&mut row.updated_at);
-        actor.name().clone_into(&mut row.updated_by);
-        actor.client().clone_into(&mut row.client);
+        let stamped = super::documents::next_main_revision(&mut row, status, &now, actor);
         let (row, fields, journal) = write_revision(
             &tx,
             &paths.home,
@@ -569,6 +592,7 @@ impl Store {
             actor,
             paths: &commit_paths,
             files: &touched,
+            stamped,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         for vault in &removed {
@@ -586,19 +610,22 @@ impl Store {
 }
 
 /// The main file's status, extra keys and body as restored from revision
-/// `then`, keeping the current aliases (as `restore_version` does).
+/// `then`, keeping the current aliases (as `restore_version` does), and
+/// its legacy keys under their `x_` names (JD-128 AMD02-D-02).
 fn restored_main(
-    history: &dyn History,
-    row: &DocumentRow,
-    then: &RevisionRow,
+    (conn, history): (&Connection, &dyn History),
+    (row, then): (&DocumentRow, &RevisionRow),
     current: &str,
     settings: &Settings,
+    list: &KeyList,
 ) -> Result<(String, Fields, String), Error> {
     let bytes = history.show(&then.commit_id, &then.path)?;
     let text = String::from_utf8(bytes).map_err(|_| integrity(row))?;
     let parsed = front_matter::parse(&text).map_err(|_| integrity(row))?;
     let now = front_matter::parse(current).map_err(|_| integrity(row))?;
-    let mut extra = front_matter::extras(&parsed.fields);
+    let stamp = super::legacy_keys::stamp_at(conn, history, row, then.revision)?;
+    let rules = list.rules_for(&row.doc_type, None);
+    let mut extra = super::legacy_keys::restored_main(&rules, &parsed.fields, &stamp)?;
     match now.fields.get("aliases") {
         Some(aliases) => {
             extra.insert("aliases".to_owned(), aliases.clone());

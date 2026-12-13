@@ -666,11 +666,15 @@ async fn firefox_enter_searches_the_new_text_while_a_reply_is_held() -> TestResu
     .await
 }
 
-// --- JD-120: the last status chip returns the open statuses ------------------
+// --- JD-120: the last status chip returns the active statuses ----------------
 
 /// Thirteen statuses, as `a_long_status_list_is_a_picker` in `tests/web.rs`:
 /// more than twelve, so the Board's status filter is a picker with chips.
-const THIRTEEN_STATUSES: &str = r#"["draft", "review", "approved", "rejected", "superseded", "done", "parked", "extra-1", "extra-2", "extra-3", "extra-4", "extra-5", "extra-6"]"#;
+const THIRTEEN_STATUSES: &str = r#"["draft", "review", "approved", "in-progress", "done", "parked", "superseded", "rejected", "extra-1", "extra-2", "extra-3", "extra-4", "extra-5"]"#;
+
+/// Ten of them active (every one but the closed ones), so more are lit by
+/// default than the picker shows as chips.
+const TEN_ACTIVE_STATUSES: &str = r#"["draft", "review", "approved", "in-progress", "parked", "extra-1", "extra-2", "extra-3", "extra-4", "extra-5"]"#;
 
 /// The Board's status filter as the page shows it.
 const STATUS_FILTER: &str = r#"
@@ -705,9 +709,10 @@ fn lit_statuses_are(n: usize) -> String {
 }
 
 /// Removing every status chip in the Board's picker, one by one, returns
-/// the open statuses and says so (JD-120: the chip's remove button skipped
-/// the back-to-default rule, leaving no status chosen).
-async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResult<()> {
+/// the active statuses and says so (JD-120: the chip's remove button skipped
+/// the back-to-default rule, leaving no status chosen). JD-128 REQ-14: the
+/// default is the active statuses, no longer the open ones.
+async fn the_last_status_chip_returns_the_active_statuses(page: &Page) -> TestResult<()> {
     page.server
         .new_document_with(json!({ "title": "Open work", "content": "Open.\n" }))
         .await?;
@@ -722,7 +727,7 @@ async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResu
     let lit = start["lit"].as_array().map_or(0, Vec::len);
     ensure(
         lit > 6 && start["picker_chips"] == json!(6) && start["bar_chips"] == json!([]),
-        || format!("the Board did not start at the open statuses in a picker: {start}"),
+        || format!("the Board did not start at the active statuses in a picker: {start}"),
     )?;
     s.run(KEEP_SAID, &[]).await?;
     for removed in 1..=lit {
@@ -741,8 +746,8 @@ async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResu
     }
     let announced = s
         .wait_for(
-            "the announcement that the statuses are back to open",
-            "return window.joedocsSaid.some((text) => text.includes('Statuses: back to open'));",
+            "the announcement that the statuses are back to active",
+            "return window.joedocsSaid.some((text) => text.includes('Statuses: back to active'));",
             WAIT,
         )
         .await;
@@ -753,30 +758,40 @@ async fn the_last_status_chip_returns_the_open_statuses(page: &Page) -> TestResu
             && end["bar_chips"] == json!([])
             && end["count"] == json!("")
             && end["address"] == json!(""),
-        || format!("after the last chip the status filter is {end}, not the open statuses {start}"),
+        || {
+            format!(
+                "after the last chip the status filter is {end}, not the active statuses {start}"
+            )
+        },
     )
 }
 
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
-async fn chrome_the_last_status_chip_returns_the_open_statuses() -> TestResult<()> {
+async fn chrome_the_last_status_chip_returns_the_active_statuses() -> TestResult<()> {
     in_browser_with(
         Browser::Chrome,
         "last-status-chip",
-        &[("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES)],
-        the_last_status_chip_returns_the_open_statuses,
+        &[
+            ("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES),
+            ("JOEDOCS__DOCUMENTS__ACTIVE_STATUSES", TEN_ACTIVE_STATUSES),
+        ],
+        the_last_status_chip_returns_the_active_statuses,
     )
     .await
 }
 
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
-async fn firefox_the_last_status_chip_returns_the_open_statuses() -> TestResult<()> {
+async fn firefox_the_last_status_chip_returns_the_active_statuses() -> TestResult<()> {
     in_browser_with(
         Browser::Firefox,
         "last-status-chip",
-        &[("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES)],
-        the_last_status_chip_returns_the_open_statuses,
+        &[
+            ("JOEDOCS__DOCUMENTS__STATUSES", THIRTEEN_STATUSES),
+            ("JOEDOCS__DOCUMENTS__ACTIVE_STATUSES", TEN_ACTIVE_STATUSES),
+        ],
+        the_last_status_chip_returns_the_active_statuses,
     )
     .await
 }
@@ -1158,4 +1173,422 @@ async fn chrome_the_map_fold_is_remembered() -> TestResult<()> {
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn firefox_the_map_fold_is_remembered() -> TestResult<()> {
     in_browser(Browser::Firefox, "map-fold", the_map_fold_is_remembered).await
+}
+
+// --- JD-128 STEP-07: Change status on the document page ----------------------
+
+/// The page's session, signed out of the admin token and signed in as a
+/// new user, `alice`, through the first sign-in's setup page.
+async fn sign_in_as_a_user(page: &Page) -> TestResult<()> {
+    let created = cli(page.server.dir.path(), &["user", "create", "alice"])?;
+    let initial = last_line(&created)?;
+    let s = &page.session;
+    s.run(
+        "document.querySelector('form[action=\"/admin/logout\"]').submit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the sign-in page after signing out",
+        "return location.pathname === '/admin/login' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("#user").await?, "alice").await?;
+    s.type_into(&s.find("#password").await?, &initial).await?;
+    s.click(
+        &s.find("form[action=\"/admin/sign-in\"] button[type=submit]")
+            .await?,
+    )
+    .await?;
+    let secret = s
+        .wait_across_pages(
+            "the setup page",
+            "const el = document.getElementById('totp-secret'); return el ? el.textContent.trim() : false;",
+            WAIT,
+        )
+        .await?;
+    let secret = joedocs::totp::base32_decode(secret.as_str().ok_or("no secret text")?)
+        .ok_or("bad base32")?;
+    let password = "correct horse battery staple";
+    s.type_into(&s.find("#password").await?, password).await?;
+    s.type_into(&s.find("#password-again").await?, password)
+        .await?;
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let code = joedocs::totp::code(&secret, joedocs::totp::step_at(now));
+    s.type_into(&s.find("#code").await?, &code).await?;
+    s.click(
+        &s.find("form[action=\"/admin/setup\"] button[type=submit]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the Overview after the first sign-in",
+        "return location.pathname === '/admin/' && document.documentElement.classList.contains('js');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether the Change status dialog is open.
+const STATUS_DIALOG_OPEN: &str = "return document.getElementById('status-dialog').open;";
+
+/// Opens the Change status dialog from the Actions menu.
+async fn open_status_dialog(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("[commandfor=\"status-dialog\"][role=\"menuitem\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_for("the Change status dialog to open", STATUS_DIALOG_OPEN, WAIT)
+        .await?;
+    Ok(())
+}
+
+/// A signed-in user changes a document's status from its page: the dialog
+/// offers only the allowed statuses, Escape cancels it, and Enter in the
+/// reason saves the change.
+async fn change_status_from_the_document_page(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}");
+    page.goto(&path).await?;
+    open_status_dialog(page).await?;
+    let offered = page
+        .session
+        .run(
+            "return [...document.querySelectorAll('#status-to option')].map(o => o.value).join(',');",
+            &[],
+        )
+        .await?;
+    ensure(offered == json!("review,approved,rejected,parked"), || {
+        format!("the dialog offered {offered}")
+    })?;
+    page.session.press(ESCAPE).await?;
+    page.session
+        .wait_for(
+            "Escape to close the dialog",
+            "return !document.getElementById('status-dialog').open;",
+            WAIT,
+        )
+        .await?;
+    open_status_dialog(page).await?;
+    page.session
+        .run(
+            "document.getElementById('status-to').value = 'approved';",
+            &[],
+        )
+        .await?;
+    let reason = page.session.find("#status-reason").await?;
+    page.session.type_into(&reason, "Reviewed").await?;
+    page.session.press(ENTER).await?;
+    page.session
+        .wait_across_pages(
+            "the page after the change",
+            "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'approved';",
+            WAIT,
+        )
+        .await?;
+    let notice = page
+        .session
+        .run(
+            "return document.querySelector('.notice.ok').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(
+        notice
+            .as_str()
+            .is_some_and(|n| n.starts_with(&format!("Changed the status of {id} to approved"))),
+        || format!("the notice read {notice}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_change_status_from_the_document_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Chrome,
+        "change-status",
+        &[("JOEDOCS__STATUS_WORKFLOW__ENABLED", "true")],
+        change_status_from_the_document_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_change_status_from_the_document_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Firefox,
+        "change-status",
+        &[("JOEDOCS__STATUS_WORKFLOW__ENABLED", "true")],
+        change_status_from_the_document_page,
+    )
+    .await
+}
+
+// --- JD-128 STEP-08: the built mark on the Board --------------------------------
+
+/// A script giving the mark on card `id` as `<accessible name>|<text>`,
+/// or `null` without one.
+fn built_mark(id: &str) -> String {
+    format!(
+        "const card = document.getElementById('card-{id}'); const mark = card && card.querySelector('.bcard-build'); return mark ? mark.getAttribute('aria-label') + '|' + mark.textContent.trim() : null;"
+    )
+}
+
+/// A script that is true once the mark on card `id` reads `want`.
+fn built_mark_is(id: &str, want: &str) -> String {
+    format!(
+        "return (() => {{ {} }})() === {};",
+        built_mark(id),
+        json!(want)
+    )
+}
+
+/// The Board's live refresh adds the built mark when a plan moves to
+/// `review` with a finished build, and names its amendment.
+async fn the_built_mark_comes_with_the_live_refresh(page: &Page) -> TestResult<()> {
+    let created = page
+        .server
+        .mcp(
+            "new_document",
+            json!({ "project": "demo", "type": "plans", "title": "Rollout plan",
+                    "content": "# Rollout\n", "status": "approved" }),
+        )
+        .await?;
+    let id = created["document_id"]
+        .as_str()
+        .ok_or("no document id")?
+        .to_owned();
+    page.goto("/admin/board").await?;
+    let before = page.session.run(&built_mark(&id), &[]).await?;
+    ensure(before == Value::Null, || {
+        format!("an approved plan with no build has a mark: {before}")
+    })?;
+    page.server
+        .mcp(
+            "change_document_front_matter",
+            json!({ "document_id": id, "expected_revision": 1,
+                    "set": { "status": "review", "implementation_status": "completed",
+                             "amendment": 1 } }),
+        )
+        .await?;
+    let want = "Built, after amendment 01|\u{1f3d7}\u{fe0f} built (01)";
+    let shown = page
+        .session
+        .wait_for(
+            "the built mark after the live refresh",
+            &built_mark_is(&id, want),
+            WAIT,
+        )
+        .await;
+    let mark = page.session.run(&built_mark(&id), &[]).await?;
+    shown.map_err(|e| format!("{e}; the card's mark: {mark}"))?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_built_mark_comes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "built-mark",
+        the_built_mark_comes_with_the_live_refresh,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_built_mark_comes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "built-mark",
+        the_built_mark_comes_with_the_live_refresh,
+    )
+    .await
+}
+
+// --- JD-128 STEP-12: Fix front matter keys on the project page ------------------
+
+/// A script that is true once the Fix front matter keys dialog is open as
+/// a modal dialog.
+const FIX_DIALOG_MODAL: &str = "const d = document.getElementById('project-fix-keys'); return !!d && d.open && d.matches(':modal');";
+
+/// Opens the Fix front matter keys dialog from the project's Actions menu.
+async fn open_fix_dialog(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find("#project-actions-button").await?).await?;
+    s.click(&s.find("#project-actions a[href$=\"?fix=keys\"]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the Fix front matter keys dialog to open",
+        FIX_DIALOG_MODAL,
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The project page's Fix front matter keys dialog opens modal with the
+/// dry run from the Actions menu; Escape cancels it; Enter fixes the keys
+/// and the page names the revision.
+async fn fix_front_matter_keys_from_the_project_page(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document_with(json!({ "title": "Old keys", "content": "Old.\n",
+                                    "front_matter": { "legacy": "kept" } }))
+        .await?;
+    page.goto("/admin/projects/demo").await?;
+    open_fix_dialog(page).await?;
+    let rows = page
+        .session
+        .run(
+            "return [...document.querySelectorAll('#project-fix-keys tbody tr')].map(r => [...r.cells].map(c => c.textContent.trim()).join('|'));",
+            &[],
+        )
+        .await?;
+    let first = rows[0].as_str().unwrap_or_default().to_owned();
+    ensure(
+        rows.as_array().map_or(0, Vec::len) == 1
+            && first.starts_with(&format!("{id}|legacy|"))
+            && first.ends_with("|Rename to x_legacy"),
+        || format!("the dry run listed {rows}"),
+    )?;
+    page.session.press(ESCAPE).await?;
+    page.session
+        .wait_for(
+            "Escape to close the dialog",
+            "return !document.getElementById('project-fix-keys').open;",
+            WAIT,
+        )
+        .await?;
+    open_fix_dialog(page).await?;
+    page.session.press(ENTER).await?;
+    page.session
+        .wait_across_pages(
+            "the page after the fix",
+            "return location.search.startsWith('?keys_fixed=') && !!document.querySelector('.notice.ok');",
+            WAIT,
+        )
+        .await?;
+    let notice = page
+        .session
+        .run(
+            "return document.querySelector('.notice.ok').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(
+        notice == json!(format!("Fixed front matter keys: {id} revision 2.")),
+        || format!("the notice read {notice}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_fix_front_matter_keys_from_the_project_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Chrome,
+        "fix-keys",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        fix_front_matter_keys_from_the_project_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_fix_front_matter_keys_from_the_project_page() -> TestResult<()> {
+    in_browser_with(
+        Browser::Firefox,
+        "fix-keys",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        fix_front_matter_keys_from_the_project_page,
+    )
+    .await
+}
+
+// --- JD-128 AMD05-01: A dialog the server opens keeps the scroll ------------------
+
+/// The page's vertical scroll, in CSS pixels.
+const SCROLL_Y: &str = "return window.scrollY;";
+
+/// A dialog the server sends open (here Fix front matter keys, from
+/// `?fix=keys`) leaves the page at its top in a window short enough to
+/// scroll, while it is modal and after Escape closes it; the Actions
+/// button under the sticky top bar still takes a click.
+async fn a_dialog_the_server_opens_keeps_the_scroll(page: &Page) -> TestResult<()> {
+    page.server
+        .new_document_with(json!({ "title": "Old keys", "content": "Old.\n",
+                                    "front_matter": { "legacy": "kept" } }))
+        .await?;
+    let s = &page.session;
+    s.window_size(1280, 480).await?;
+    page.goto("/admin/projects/demo").await?;
+    let room = page
+        .number("return document.documentElement.scrollHeight - window.innerHeight;")
+        .await?;
+    ensure(room > 0.0, || {
+        format!("the project page must scroll in this window, but has {room}px to scroll")
+    })?;
+    page.goto("/admin/projects/demo?fix=keys").await?;
+    s.wait_for(
+        "the server-opened Fix front matter keys dialog to be modal, with focus in it",
+        "const d = document.getElementById('project-fix-keys'); return !!d && d.matches(':modal') && d.contains(document.activeElement);",
+        WAIT,
+    )
+    .await?;
+    let open = page.number(SCROLL_Y).await?;
+    ensure(open == 0.0, || {
+        format!("the open dialog scrolled the page to {open}px")
+    })?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the dialog",
+        "return !document.getElementById('project-fix-keys').open;",
+        WAIT,
+    )
+    .await?;
+    let closed = page.number(SCROLL_Y).await?;
+    ensure(closed == 0.0, || {
+        format!("after Escape the page was scrolled to {closed}px")
+    })?;
+    s.click(&s.find("#project-actions-button").await?).await?;
+    s.wait_for(
+        "the Actions menu to open",
+        "return document.getElementById('project-actions').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_dialog_the_server_opens_keeps_the_scroll() -> TestResult<()> {
+    in_browser_with(
+        Browser::Chrome,
+        "server-dialog-scroll",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        a_dialog_the_server_opens_keeps_the_scroll,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_dialog_the_server_opens_keeps_the_scroll() -> TestResult<()> {
+    in_browser_with(
+        Browser::Firefox,
+        "server-dialog-scroll",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        a_dialog_the_server_opens_keeps_the_scroll,
+    )
+    .await
 }

@@ -8,6 +8,7 @@ mod resolve;
 mod save;
 mod show;
 mod validate;
+mod workflow;
 
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -20,6 +21,7 @@ pub use save::{client_file, set_client_server};
 pub use show::{render_paths, render_show};
 pub use validate::Violation;
 pub(crate) use validate::is_server_url;
+pub use workflow::{StatusWorkflowConfig, TypeWorkflow};
 
 use crate::app_id::AppId;
 use crate::env::Env;
@@ -44,6 +46,8 @@ pub struct Config {
     pub admin: AdminConfig,
     /// This machine as a client of a remote server (`[client]`).
     pub client: ClientConfig,
+    /// The status workflow (`[status_workflow]`, JD-128).
+    pub status_workflow: StatusWorkflowConfig,
 }
 
 /// Logging settings.
@@ -248,6 +252,11 @@ pub struct DocumentsConfig {
     /// closed. An empty list, or a name not in `statuses`, is a warning,
     /// not an error (see [`DocumentsConfig::closed_statuses`]).
     pub closed_statuses: Vec<String>,
+    /// Statuses the web interface's Board lights by default (its Active
+    /// only button): work not finished. Must not be empty, and every name
+    /// must be in `statuses`, except that the default's names a server does
+    /// not list are dropped (see [`DocumentsConfig::active_statuses`]).
+    pub active_statuses: Vec<String>,
     /// What to do with a front matter key the key list does not allow:
     /// refuse the write, warn, or check nothing.
     pub front_matter_keys: FrontMatterKeys,
@@ -261,6 +270,9 @@ pub fn warning_lines(config: &Config) -> Vec<String> {
 
 /// The default of `documents.closed_statuses`.
 pub const DEFAULT_CLOSED_STATUSES: [&str; 3] = ["done", "rejected", "superseded"];
+
+/// The default of `documents.active_statuses` (JD-128 D-17).
+pub const DEFAULT_ACTIVE_STATUSES: [&str; 4] = ["draft", "review", "approved", "in-progress"];
 
 impl DocumentsConfig {
     /// The closed statuses in effect: the configured list, or the default
@@ -278,6 +290,25 @@ impl DocumentsConfig {
             .cloned()
             .collect()
     }
+
+    /// The active statuses in effect, in `statuses` order: the configured
+    /// list, whose names validation keeps to `statuses`; or, for the
+    /// default, its names the server lists, and when it lists none of
+    /// them, every status that is not closed (0.7.0's Board default).
+    #[must_use]
+    pub fn active_statuses(&self) -> Vec<String> {
+        let chosen = |s: &&String| self.active_statuses.iter().any(|a| a == *s);
+        let active: Vec<String> = self.statuses.iter().filter(chosen).cloned().collect();
+        if !active.is_empty() || self.active_statuses != DEFAULT_ACTIVE_STATUSES {
+            return active;
+        }
+        let closed = self.closed_statuses();
+        self.statuses
+            .iter()
+            .filter(|s| !closed.contains(s))
+            .cloned()
+            .collect()
+    }
 }
 
 impl Default for DocumentsConfig {
@@ -291,10 +322,11 @@ impl Default for DocumentsConfig {
                 "draft",
                 "review",
                 "approved",
-                "rejected",
-                "superseded",
+                "in-progress",
                 "done",
                 "parked",
+                "superseded",
+                "rejected",
             ]),
             default_type: "home".to_owned(),
             default_status: "draft".to_owned(),
@@ -302,6 +334,7 @@ impl Default for DocumentsConfig {
             index_file_set: false,
             max_files: 500,
             closed_statuses: owned(&DEFAULT_CLOSED_STATUSES),
+            active_statuses: owned(&DEFAULT_ACTIVE_STATUSES),
             front_matter_keys: FrontMatterKeys::Reject,
         }
     }
@@ -530,19 +563,69 @@ mod tests {
     }
 
     #[test]
-    fn default_statuses_end_with_parked() {
+    fn default_statuses_put_in_progress_between_approved_and_done() {
+        // JD-128 REQ-13: replaces `default_statuses_end_with_parked` (an
+        // expected change: the default order changed).
         assert_eq!(
             Config::default().documents.statuses,
             [
                 "draft",
                 "review",
                 "approved",
+                "in-progress",
+                "done",
+                "parked",
+                "superseded",
+                "rejected"
+            ]
+        );
+    }
+
+    #[test]
+    fn active_statuses_default_to_the_unfinished_work() {
+        let docs = Config::default().documents;
+        assert_eq!(
+            docs.active_statuses,
+            ["draft", "review", "approved", "in-progress"]
+        );
+        assert_eq!(
+            docs.active_statuses(),
+            ["draft", "review", "approved", "in-progress"]
+        );
+        assert_eq!(
+            docs.closed_statuses(),
+            ["done", "superseded", "rejected"],
+            "closed_statuses keeps its default names"
+        );
+    }
+
+    #[test]
+    fn the_default_active_statuses_keep_only_the_names_a_server_lists() {
+        // A server with its own statuses (0.7.0's, without in-progress).
+        let mut docs = DocumentsConfig {
+            statuses: [
+                "draft",
+                "review",
+                "approved",
                 "rejected",
                 "superseded",
                 "done",
-                "parked"
+                "parked",
             ]
-        );
+            .map(String::from)
+            .to_vec(),
+            ..DocumentsConfig::default()
+        };
+        assert_eq!(docs.active_statuses(), ["draft", "review", "approved"]);
+        // None left: every status not closed, as in 0.7.0.
+        docs.statuses = ["open", "shut", "done"].map(String::from).to_vec();
+        assert_eq!(docs.active_statuses(), ["open", "shut"]);
+        // A configured list is taken as written, in `statuses` order.
+        let docs = DocumentsConfig {
+            active_statuses: ["parked", "draft"].map(String::from).to_vec(),
+            ..DocumentsConfig::default()
+        };
+        assert_eq!(docs.active_statuses(), ["draft", "parked"]);
     }
 
     #[test]

@@ -452,7 +452,7 @@ impl Store {
             revision: 1,
             created_at: now.clone(),
             created_by: actor.name().to_owned(),
-            updated_at: now,
+            updated_at: now.clone(),
             updated_by: actor.name().to_owned(),
             client: actor.client().to_owned(),
             content_sha256: Vec::new(),
@@ -461,6 +461,8 @@ impl Store {
             archive_reason: None,
             multifile: request.multifile,
             main_revision: 1,
+            status_changed_at: Some(now),
+            status_changed_by: Some(actor.name().to_owned()),
         };
         let (row, fields, journal) = write_revision(
             &tx,
@@ -489,6 +491,7 @@ impl Store {
             actor,
             paths: &[&row.path],
             files: &touched,
+            stamped: true,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         Ok(changed)
@@ -530,6 +533,7 @@ impl Store {
         if let Some(guard) = vars.keys {
             guard.check(&doc_type, None, &Fields::new(), &extra, true)?;
         }
+        super::workflow::check_start(&self.settings, &doc_type, &status)?;
         Ok((doc_type, status, title, extra))
     }
 
@@ -622,7 +626,9 @@ impl Store {
             expected: expected_revision,
             action: Action::Rename,
             summary: None,
+            reason: None,
             relink: options.rewrite_links,
+            whole_document: false,
         };
         let (changed, relinked) = self.revise_with(actor, &request, edit)?;
         Ok(super::Renamed { changed, relinked })
@@ -642,6 +648,25 @@ impl Store {
         remove: &[String],
         expected_revision: Option<u64>,
     ) -> Result<Changed, Error> {
+        self.change_front_matter_with_summary(actor, id, set, remove, expected_revision, None)
+    }
+
+    /// [`Store::change_front_matter`] with a summary, the revision's
+    /// summary in the history and, while the status workflow is on, the
+    /// reason a status change needs (JD-128 REQ-03).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::change_front_matter`].
+    pub fn change_front_matter_with_summary(
+        &mut self,
+        actor: &Actor,
+        id: &str,
+        set: &Fields,
+        remove: &[String],
+        expected_revision: Option<u64>,
+        summary: Option<&str>,
+    ) -> Result<Changed, Error> {
         if set.is_empty() && remove.is_empty() {
             return Err(Error::invalid(
                 "front_matter",
@@ -653,7 +678,7 @@ impl Store {
             id,
             expected_revision,
             Action::FrontMatter,
-            None,
+            tidy_line(summary),
             |draft, settings, vars| {
                 let before = draft.clone();
                 apply_front_matter(draft, set, remove, settings, vars)?;
@@ -664,6 +689,55 @@ impl Store {
                 )
             },
         )
+    }
+
+    /// The web interface's Change status (JD-128 D-05): sets the main
+    /// file's `status`, with `reason` as the summary, as
+    /// [`Store::change_front_matter_with_summary`] does, but only while the
+    /// status workflow is on (AMD01-REQ-04), and only while the document is
+    /// still at `expected_revision`: a change to any of its files since
+    /// conflicts (AMD01-REQ-05), where MCP's rule is file-local.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] on `status` while the workflow is off,
+    /// [`Error::Conflict`] when the document changed, and the errors of
+    /// [`Store::change_front_matter_with_summary`].
+    pub fn change_status_as_shown(
+        &mut self,
+        actor: &Actor,
+        id: &str,
+        status: &str,
+        expected_revision: u64,
+        reason: &str,
+    ) -> Result<Changed, Error> {
+        if !self.settings.status_workflow.enabled {
+            return Err(Error::invalid(
+                "status",
+                "the status workflow is off on this server ([status_workflow] enabled = false), so a status cannot be changed here",
+            ));
+        }
+        let mut set = Fields::new();
+        set.insert("status".to_owned(), status.into());
+        let request = Revision {
+            id,
+            expected: Some(expected_revision),
+            action: Action::FrontMatter,
+            reason: tidy_line(Some(reason)),
+            summary: tidy_line(Some(reason)),
+            relink: false,
+            whole_document: true,
+        };
+        self.revise_with(actor, &request, |draft, settings, vars| {
+            let before = draft.clone();
+            apply_front_matter(draft, &set, &[], settings, vars)?;
+            draft.changed_from(
+                &before,
+                "front_matter",
+                "nothing would change; the keys already have these values",
+            )
+        })
+        .map(|(changed, _)| changed)
     }
 
     /// Removes a document from the vault and from listings. The history
@@ -688,7 +762,9 @@ impl Store {
         let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
-        read_verified(&paths.home, &row)?;
+        let text = read_verified(&paths.home, &row)?;
+        let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+        super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
         }
@@ -726,6 +802,7 @@ impl Store {
             actor,
             paths: &changed,
             files: &touched,
+            stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
         super::folders::clean_after_move(&paths.home, &row.path, None);
@@ -887,8 +964,33 @@ impl Store {
             id,
             expected,
             action,
+            reason: summary.clone(),
             summary,
             relink: false,
+            whole_document: false,
+        };
+        self.revise_with(actor, &request, edit)
+            .map(|(changed, _)| changed)
+    }
+
+    /// [`Store::revise`] for a restore: `summary` is the commit's, with a
+    /// default filled in; `reason` is the one the client gave, which a
+    /// status change needs while the workflow is on.
+    pub(super) fn revise_restoring(
+        &mut self,
+        actor: &Actor,
+        (id, expected): (&str, Option<u64>),
+        (summary, reason): (String, Option<String>),
+        edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
+    ) -> Result<Changed, Error> {
+        let request = Revision {
+            id,
+            expected,
+            action: Action::Restore,
+            summary: Some(summary),
+            reason,
+            relink: false,
+            whole_document: false,
         };
         self.revise_with(actor, &request, edit)
             .map(|(changed, _)| changed)
@@ -921,7 +1023,9 @@ impl Store {
             expected,
             action,
             ref summary,
+            ref reason,
             relink,
+            whole_document,
         } = *request;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         // Under the write lock (JD-124 AMD01-REQ-06).
@@ -939,13 +1043,14 @@ impl Store {
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if let Some(expected) = expected {
-            check_expected(&row, expected, action)?;
+            check_revision(&row, expected, action, whole_document)?;
         }
         let text = read_verified(&paths.home, &row)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
         }
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+        super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         let mut draft = Draft {
             title: row.title.clone(),
             doc_type: row.doc_type.clone(),
@@ -953,7 +1058,8 @@ impl Store {
             extra: front_matter::extras(&parsed.fields),
             body: parsed.body.to_owned(),
         };
-        edit_checked(&mut draft, settings, (actor, &now, guard.as_ref()), edit)?;
+        let vars = (actor, now.as_str(), guard.as_ref());
+        edit_checked(&mut draft, settings, vars, reason.as_deref(), edit)?;
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
         } else {
@@ -966,12 +1072,7 @@ impl Store {
         if row.title != old_title || row.doc_type != old_type {
             row.path = moved_path(&tx, &paths.home, &row, &old_path)?;
         }
-        row.status = draft.status;
-        row.revision += 1;
-        row.main_revision = row.revision;
-        now.clone_into(&mut row.updated_at);
-        actor.name().clone_into(&mut row.updated_by);
-        actor.client().clone_into(&mut row.client);
+        let stamped = next_main_revision(&mut row, draft.status, &now, actor);
         let (row, fields, journal, moved) = super::folders::write_main(
             &tx,
             &paths.home,
@@ -1009,6 +1110,7 @@ impl Store {
             actor,
             paths: &changed_paths,
             files: &touched,
+            stamped,
         };
         finish_with(tx, history.as_ref(), journal, &commit, &relinked)?;
         if old_path != row.path {
@@ -1055,8 +1157,15 @@ struct Revision<'a> {
     expected: Option<u64>,
     action: Action,
     summary: Option<String>,
+    /// The summary the client gave, which a status change needs while the
+    /// status workflow is on (JD-128 REQ-03).
+    reason: Option<String>,
     /// Rewrite the links to the old title (a rename with `rewrite_links`).
     relink: bool,
+    /// Conflict on a change to any file of the document since `expected`,
+    /// not only to the main file: the web interface's Change status, so a
+    /// user approves only what they saw (JD-128 AMD01-REQ-05).
+    whole_document: bool,
 }
 
 /// Renders `row` with `extra` and `body` (`updated_by_key` set to `key`, the
@@ -1139,6 +1248,11 @@ pub(super) struct Change<'a> {
     /// For a multi-file document, the files the revision changes, recorded
     /// as `JoeDocs-File` trailers and in `revision_files`; empty otherwise.
     pub(super) files: &'a [FileTouch],
+    /// Whether the revision stamps `status_changed` and
+    /// `status_changed_by` (creation, or a status change), recorded as a
+    /// [`STATUS_CHANGED_TRAILER`] so `reindex` takes the stamp only from
+    /// revisions the server stamped (JD-128 AMD01-D-01).
+    pub(super) stamped: bool,
 }
 
 /// One file of a multi-file document changed by a revision.
@@ -1164,6 +1278,25 @@ pub(super) fn main_touch(row: &DocumentRow, change: FileChange) -> Vec<FileTouch
         change,
         from: None,
     }]
+}
+
+/// [`check_expected`], or for a `whole_document` request (the web
+/// interface's Change status) `expected` must be the document's current
+/// revision, whichever file changed since (JD-128 AMD01-REQ-05).
+fn check_revision(
+    row: &DocumentRow,
+    expected: u64,
+    action: Action,
+    whole_document: bool,
+) -> Result<(), Error> {
+    if whole_document && expected != row.revision {
+        return Err(Error::Conflict {
+            id: row.id.clone(),
+            expected,
+            current: row.revision,
+        });
+    }
+    check_expected(row, expected, action)
 }
 
 /// Checks `expected` against `row` for `action`. A change to the content or
@@ -1231,6 +1364,7 @@ fn finish_with(
         actor,
         paths,
         files,
+        stamped,
     } = *change;
     let subject = if summary.is_empty() {
         format!("{} {}", action.verb(), row.id)
@@ -1249,6 +1383,9 @@ fn finish_with(
         if let Some(from) = &touch.from {
             let _ = writeln!(message, "{FILE_FROM_TRAILER}: {from}.md");
         }
+    }
+    if stamped {
+        let _ = writeln!(message, "{STATUS_CHANGED_TRAILER}: {}", row.id);
     }
     super::relink::write_trailers(&mut message, relinked);
     let mut changed: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
@@ -1297,6 +1434,10 @@ fn finish_with(
 /// The trailer naming each file a multi-file revision changes.
 pub(super) const FILE_TRAILER: &str = "JoeDocs-File";
 
+/// The trailer naming the document whose approval provenance a commit
+/// stamps: `JoeDocs-Status-Changed: JD-7` (JD-128 AMD01-D-01).
+pub(super) const STATUS_CHANGED_TRAILER: &str = "JoeDocs-Status-Changed";
+
 /// The trailer after a [`FILE_TRAILER`] giving a renamed file's old path.
 pub(super) const FILE_FROM_TRAILER: &str = "JoeDocs-File-From";
 
@@ -1313,7 +1454,34 @@ fn header(row: &DocumentRow) -> Header {
         updated: row.updated_at.clone(),
         updated_by: row.updated_by.clone(),
         client: row.client.clone(),
+        status_changed: row.status_changed_at.clone(),
+        status_changed_by: row.status_changed_by.clone(),
     }
+}
+
+/// Moves `row` to a new revision of its main file with `status`, written
+/// by `actor` at `now`. A status change stamps approval provenance, the
+/// write's time and who made it, whether the status workflow is on or off
+/// (JD-128 D-04); a write that keeps the status keeps the stamp. Returns
+/// whether it stamped, for the commit's [`STATUS_CHANGED_TRAILER`].
+pub(super) fn next_main_revision(
+    row: &mut DocumentRow,
+    status: String,
+    now: &str,
+    actor: &Actor,
+) -> bool {
+    let stamped = row.status != status;
+    if stamped {
+        row.status = status;
+        row.status_changed_at = Some(now.to_owned());
+        row.status_changed_by = Some(actor.name().to_owned());
+    }
+    row.revision += 1;
+    row.main_revision = row.revision;
+    now.clone_into(&mut row.updated_at);
+    actor.name().clone_into(&mut row.updated_by);
+    actor.client().clone_into(&mut row.client);
+    stamped
 }
 
 /// Sets `set` (its variables filled for the write `vars`) and removes
@@ -1533,17 +1701,21 @@ pub(super) fn remove_empty_parent(file: &Path) {
 }
 
 /// Runs `edit` on `draft` as `actor` at `now`, then checks the keys it
-/// set or removed against the key list `keys` (JD-124 REQ-05).
+/// set or removed against the key list `keys` (JD-124 REQ-05), and a
+/// status change against the status workflow, with `reason` the summary
+/// the client gave (JD-128 REQ-02, REQ-03).
 fn edit_checked(
     draft: &mut Draft,
     settings: &Settings,
     (actor, now, keys): (&Actor, &str, Option<&super::key_files::KeyGuard>),
+    reason: Option<&str>,
     edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let before = draft.extra.clone();
+    let (doc_type, status) = (draft.doc_type.clone(), draft.status.clone());
     edit(draft, settings, &WriteContext { actor, now, keys })?;
     if let Some(guard) = keys {
         guard.check(&draft.doc_type, None, &before, &draft.extra, false)?;
     }
-    Ok(())
+    super::workflow::check_change(settings, &doc_type, &status, &draft.status, reason)
 }

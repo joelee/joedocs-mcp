@@ -14,7 +14,8 @@ use indexmap::IndexMap;
 
 use super::admin_files::{TARGET_DOCUMENT, TARGET_FILE, TARGET_REVISION};
 use super::convert_all::{CONVERTED_PATH_TRAILER, CONVERTED_TRAILER};
-use super::documents::{Action, FILE_FROM_TRAILER, FILE_TRAILER, sha256};
+use super::documents::{Action, FILE_FROM_TRAILER, FILE_TRAILER, STATUS_CHANGED_TRAILER, sha256};
+use super::key_fix::KEYS_FIXED_TRAILER;
 use super::key_rename::KEY_RENAMED_TRAILER;
 use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, relink_summary};
 use super::{Error, Store, index_file, lock};
@@ -36,7 +37,7 @@ const TRAILER_PREFIX: &str = "JoeDocs-";
 
 /// The `JoeDocs-` trailers this version reads. No release has written
 /// another, so any other one comes from a newer release (JD-84 REQ-02).
-const KNOWN_TRAILERS: [&str; 14] = [
+const KNOWN_TRAILERS: [&str; 16] = [
     DOCUMENT,
     REVISION,
     ACTION,
@@ -49,8 +50,10 @@ const KNOWN_TRAILERS: [&str; 14] = [
     RELINKED_TRAILER,
     RELINKED_FILE_TRAILER,
     KEY_RENAMED_TRAILER,
+    KEYS_FIXED_TRAILER,
     CONVERTED_TRAILER,
     CONVERTED_PATH_TRAILER,
+    STATUS_CHANGED_TRAILER,
 ];
 
 /// Why `commit` was written by a newer release, if it was: a `JoeDocs-`
@@ -116,6 +119,11 @@ struct Replay {
     gone: Vec<ReplayFile>,
     /// The file changes of every revision.
     changes: Vec<RevisionFileRow>,
+    /// Commit and path of the main file at the latest revision whose
+    /// commit stamped its approval provenance (a [`STATUS_CHANGED_TRAILER`]
+    /// for it). The two columns come from there, never from a revision the
+    /// server did not stamp (JD-128 AMD01-D-01).
+    stamp: Option<(String, String)>,
 }
 
 /// One sub-file, as replayed so far.
@@ -199,7 +207,9 @@ impl Store {
             if commit.trailer(DOCUMENT).is_some() {
                 replay(&mut replays, &commit, &mut created)?;
             } else if commit.trailer(KEY_RENAMED_TRAILER).is_some() {
-                replay_key_renamed(&mut replays, &commit)?;
+                replay_key_change(&mut replays, &commit, KEY_RENAMED_TRAILER)?;
+            } else if commit.trailer(KEYS_FIXED_TRAILER).is_some() {
+                replay_key_change(&mut replays, &commit, KEYS_FIXED_TRAILER)?;
             } else if commit.trailer(CONVERTED_TRAILER).is_some()
                 || commit.trailer(CONVERTED_PATH_TRAILER).is_some()
             {
@@ -328,6 +338,18 @@ fn replay(
         if !doc.multifile {
             doc.content = Some((commit.id.clone(), path.clone()));
         }
+    }
+    for (key, value) in &commit.trailers {
+        if key != STATUS_CHANGED_TRAILER {
+            continue;
+        }
+        if *value != id {
+            return Err(bad(
+                &commit.id,
+                format!("{STATUS_CHANGED_TRAILER} names {value}, not the commit's document {id}"),
+            ));
+        }
+        doc.stamp.clone_from(&doc.content);
     }
     doc.revisions.push(RevisionRow {
         document_id: id,
@@ -640,17 +662,19 @@ fn replay_relinked(
     Ok(claimed)
 }
 
-/// Replays a key rename (JD-124 D-06): the `front_matter` revision of
-/// each document a `JoeDocs-Key-Renamed` trailer names, with the files the
-/// commit changed under its folder. Every changed path must belong to one
-/// of them.
-fn replay_key_renamed(
+/// Replays a key rename (JD-124 D-06) or a key fix (JD-128 D-11): the
+/// `front_matter` revision of each document a `trailer`
+/// (`JoeDocs-Key-Renamed` or `JoeDocs-Keys-Fixed`) names, with the files
+/// the commit changed under its folder. Every changed path must belong to
+/// one of them.
+fn replay_key_change(
     replays: &mut IndexMap<String, Replay>,
     commit: &Logged,
+    trailer: &str,
 ) -> Result<(), Error> {
     let mut claimed = HashSet::new();
     for (key, value) in &commit.trailers {
-        if key != KEY_RENAMED_TRAILER {
+        if key != trailer {
             continue;
         }
         let parsed = value.split_once(' ').and_then(|(id, revision)| {
@@ -660,7 +684,7 @@ fn replay_key_renamed(
         let (id, revision) = parsed.ok_or_else(|| {
             bad(
                 &commit.id,
-                format!("{KEY_RENAMED_TRAILER} {value} is not a document ID and a revision"),
+                format!("{trailer} {value} is not a document ID and a revision"),
             )
         })?;
         let touched = Touched {
@@ -679,7 +703,7 @@ fn replay_key_renamed(
     {
         return Err(bad(
             &commit.id,
-            format!("the commit changes {path}, which no {KEY_RENAMED_TRAILER} document has"),
+            format!("the commit changes {path}, which no {trailer} document has"),
         ));
     }
     Ok(())
@@ -1115,6 +1139,32 @@ fn replay_file(
     Ok(())
 }
 
+/// The approval provenance in the main file at `stamp`, the latest
+/// revision the server stamped, or none when no revision was stamped:
+/// same-named custom keys from before 0.7.1 are not provenance (JD-128
+/// AMD01-D-01).
+fn stamp_of(
+    history: &dyn History,
+    stamp: Option<(String, String)>,
+) -> Result<(Option<String>, Option<String>), Error> {
+    let Some((commit, path)) = stamp else {
+        return Ok((None, None));
+    };
+    let bytes = history.show(&commit, &path)?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| bad(&commit, format!("{path} is not UTF-8")))?;
+    let parsed =
+        front_matter::parse(&text).map_err(|e| bad(&commit, format!("{path}: {}", e.0)))?;
+    let key = |name: &str| {
+        parsed
+            .fields
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    Ok((key("status_changed"), key("status_changed_by")))
+}
+
 /// Reads a document's latest content and builds its index row.
 fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, Error> {
     let Replay {
@@ -1126,6 +1176,7 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         files: live,
         gone,
         changes,
+        stamp,
     } = replay;
     let (Some((commit, path)), Some(last)) = (content, revisions.last()) else {
         let commit = revisions.first().map_or("(none)", |r| r.commit_id.as_str());
@@ -1154,6 +1205,7 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         Some((at, by, reason)) => (Some(at), Some(by), Some(reason)),
         None => (None, None, None),
     };
+    let (status_changed_at, status_changed_by) = stamp_of(history, stamp)?;
     let row = DocumentRow {
         id: id.to_owned(),
         project_id: 0,
@@ -1179,6 +1231,8 @@ fn rebuild(history: &dyn History, id: &str, replay: Replay) -> Result<Rebuilt, E
         } else {
             last.revision
         },
+        status_changed_at,
+        status_changed_by,
     };
     let body = parsed.body.to_owned();
     let mut files = Vec::with_capacity(live.len() + gone.len());

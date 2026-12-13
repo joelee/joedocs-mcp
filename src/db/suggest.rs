@@ -10,7 +10,7 @@ use std::hash::BuildHasher;
 use rusqlite::{Connection, params_from_iter};
 
 use super::DocumentRow;
-use super::documents::{SELECT_COLUMNS, from_row};
+use super::documents::{ROW_COLUMNS, SELECT_COLUMNS, from_row};
 
 /// Words of context around each match in a suggestion's snippet: one line.
 const SNIPPET_TOKENS: u32 = 12;
@@ -129,7 +129,7 @@ pub fn title_matches<S: BuildHasher>(
         if skip.contains(&document.id) || !documents.insert(document.id.clone()) {
             continue;
         }
-        found.push((document, row.get(20)?));
+        found.push((document, row.get(ROW_COLUMNS)?));
         if found.len() == max {
             break;
         }
@@ -177,7 +177,7 @@ pub fn text_matches<S: BuildHasher>(
         if skip.contains(&document.id) || !documents.insert(document.id.clone()) {
             continue;
         }
-        found.push(((document, row.get(20)?), row.get(21)?));
+        found.push(((document, row.get(ROW_COLUMNS)?), row.get(ROW_COLUMNS + 1)?));
         if found.len() == max {
             break;
         }

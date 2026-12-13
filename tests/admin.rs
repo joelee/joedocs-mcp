@@ -3063,3 +3063,257 @@ fn a_failing_backup_stops_serve_without_converting() {
              run `joedocs document convert --all`, after renaming any whose folder name is taken):\n  JD-1 joedocs/home/One.md\n  JD-2 joedocs/home/Two.md\n",
         ));
 }
+
+/// The store with the key check off, so a test can write keys the list
+/// refuses.
+fn unchecked_store(root: &Path) -> Result<joedocs::store::Store, joedocs::store::Error> {
+    use std::sync::Arc;
+    let paths = joedocs::store::Paths {
+        home: vault(root),
+        state_dir: root.join("state"),
+    };
+    let git = joedocs::history::GitCli::new(paths.git_dir(), &paths.home);
+    let mut config = joedocs::Config::default();
+    config.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off;
+    joedocs::store::Store::open(
+        paths,
+        joedocs::store::Settings::from_config(&config),
+        Box::new(git),
+        Arc::new(joedocs::clock::FixedClock::at(1_793_000_000)),
+    )
+}
+
+/// JD-128 REQ-08: `front-matter check` prints each key problem and what
+/// `--fix` would do, exiting 1; `--fix` makes those changes, prints each
+/// document's new revision and what it left; afterwards only that is left.
+#[test]
+fn front_matter_check_reports_and_fix_fixes_key_problems() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    for (name, key) in [("joedocs", "JD"), ("infra", "IN")] {
+        cmd(root.path())
+            .args(["project", "add", name, "--key", key])
+            .assert()
+            .success();
+    }
+    cmd(root.path())
+        .args(["front-matter", "check"])
+        .assert()
+        .success()
+        .stdout("No front matter key problems.\n");
+    let mut store = unchecked_store(root.path()).unwrap();
+    for (project, title, front_matter) in [
+        ("joedocs", "One", serde_json::json!({"legacy": "a"})),
+        (
+            "joedocs",
+            "Two",
+            serde_json::json!({"legacy": "b", "x_legacy": "c"}),
+        ),
+        ("infra", "Three", serde_json::json!({"colour": "red"})),
+    ] {
+        store
+            .create(
+                &joedocs::store::Actor::new("laptop", "test"),
+                joedocs::store::NewDocument {
+                    project: project.into(),
+                    doc_type: Some("notes".into()),
+                    title: title.into(),
+                    content: "Body\n".into(),
+                    front_matter: serde_json::from_value(front_matter).unwrap(),
+                    multifile: true,
+                    ..joedocs::store::NewDocument::default()
+                },
+            )
+            .unwrap();
+    }
+    drop(store);
+    let not_key = "is not a front matter key for a notes document; list_front_matter_keys lists them, and your own keys start with \"x_\"";
+    let dry_run = format!(
+        "Project infra:\n  IN-1: \"colour\" {not_key}\n    --fix renames colour to x_colour\n\
+         Project joedocs:\n  JD-1: \"legacy\" {not_key}\n    --fix renames legacy to x_legacy\n  \
+         JD-2: \"legacy\" {not_key}\n    --fix skips it: x_legacy is already set; rename or remove one by hand\n\
+         3 problems: 2 to fix, 1 skipped, 0 to add by hand. Run the same command again with `--fix` to fix them.\n"
+    );
+    cmd(root.path())
+        .args(["front-matter", "check"])
+        .assert()
+        .code(1)
+        .stdout(dry_run);
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "infra"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with("Project infra:\n"))
+        .stdout(predicate::str::contains("Project joedocs").not());
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "nope"])
+        .assert()
+        .code(65);
+    cmd(root.path())
+        .args(["front-matter", "check", "--fix"])
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "Fixed front matter keys in project infra:\n  IN-1 revision 2\n\
+             Fixed front matter keys in project joedocs:\n  JD-1 revision 2\n\
+             Not fixed:\n  JD-2: \"legacy\" {not_key} (x_legacy is already set; rename or remove one by hand)\n"
+        ));
+    cmd(root.path())
+        .args(["front-matter", "check"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("1 problem: 0 to fix, 1 skipped"));
+    let note =
+        std::fs::read_to_string(vault(root.path()).join("joedocs/notes/One/One.md")).unwrap();
+    assert!(note.contains("x_legacy: a\n"), "{note}");
+}
+
+/// JD-128 AMD01-REQ-07 and REQ-08: the command reports a required key the
+/// fix renames away, and skips an `x_` name too long to be a key, with the
+/// reason; `--fix` lists both as not fixed and exits 1.
+#[test]
+fn front_matter_check_reports_keys_the_fix_cannot_leave_right() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let long = "k".repeat(64);
+    let mut store = unchecked_store(root.path()).unwrap();
+    store
+        .create(
+            &joedocs::store::Actor::new("laptop", "test"),
+            joedocs::store::NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("issues".into()),
+                title: "Huge".into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(serde_json::json!({
+                    "kind": "bug", "severity": "huge", "repository": "o/r",
+                    "found_in": "0.7.0", "reported_by": "user", long.clone(): 1
+                }))
+                .unwrap(),
+                multifile: true,
+                ..joedocs::store::NewDocument::default()
+            },
+        )
+        .unwrap();
+    drop(store);
+    let too_long = format!(
+        "x_{long} would not be a key name (up to 64 letters, digits, '_' or '-'); rename it by hand"
+    );
+    cmd(root.path())
+        .args(["front-matter", "check"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "    --fix renames severity to x_severity\n  JD-1: \"severity\" is required for an issues document\n    --fix leaves it: add the key by hand\n",
+        ))
+        .stdout(predicate::str::contains(format!("    --fix skips it: {too_long}\n")))
+        .stdout(predicate::str::contains(
+            "3 problems: 1 to fix, 1 skipped, 1 to add by hand.",
+        ));
+    cmd(root.path())
+        .args(["front-matter", "check", "--fix"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Fixed front matter keys in project joedocs:\n  JD-1 revision 2\nNot fixed:\n",
+        ))
+        .stdout(predicate::str::contains(
+            "  JD-1: \"severity\" is required for an issues document (add the key by hand)\n",
+        ))
+        .stdout(predicate::str::contains(format!("({too_long})\n")));
+}
+
+/// JD-128 AMD01-REQ-10 and REQ-06: a committed server key file left out of
+/// the key list is reported for each project it covers and blocks `--fix`
+/// there, writing nothing; the closing hint names the same command, with
+/// `--fix`, whatever its scope.
+#[test]
+fn front_matter_check_reports_a_left_out_key_file_and_keeps_its_scope() {
+    use joedocs::history::History as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    for (name, key) in [("joedocs", "JD"), ("infra", "IN")] {
+        cmd(root.path())
+            .args(["project", "add", name, "--key", key])
+            .assert()
+            .success();
+    }
+    let mut store = unchecked_store(root.path()).unwrap();
+    store
+        .create(
+            &joedocs::store::Actor::new("laptop", "test"),
+            joedocs::store::NewDocument {
+                project: "infra".into(),
+                doc_type: Some("notes".into()),
+                title: "Team".into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(serde_json::json!({"owner_team": "ops"}))
+                    .unwrap(),
+                multifile: true,
+                ..joedocs::store::NewDocument::default()
+            },
+        )
+        .unwrap();
+    // As an older release could have committed it: it lists the server
+    // key `status_changed`, so it no longer merges.
+    std::fs::write(
+        vault(root.path()).join(".joedocs.toml"),
+        "version = 1\n[keys.owner_team]\ndescription = \"The team\"\n\
+         [keys.status_changed]\ndescription = \"When\"\n",
+    )
+    .unwrap();
+    let git =
+        joedocs::history::GitCli::new(root.path().join("state/history.git"), vault(root.path()));
+    git.commit(&joedocs::history::Commit {
+        paths: vec![".joedocs.toml".into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+        message: "Update .joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+    })
+    .unwrap();
+    store.reindex().unwrap();
+    drop(store);
+    let left_out = ".joedocs.toml: left out of the key list: ";
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "infra"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with(format!("Project infra:\n  {left_out}")))
+        .stdout(predicate::str::contains(
+            "\n    --fix leaves this project unchanged until the key file merges again; fix or rewrite it first\n",
+        ))
+        .stdout(predicate::str::contains("IN-1").not())
+        .stdout(predicate::str::ends_with(
+            "1 problem: 0 to fix, 0 skipped, 0 to add by hand, 1 key file left out. \
+             Run the same command again with `--fix` to fix them.\n",
+        ));
+    cmd(root.path())
+        .args(["front-matter", "check"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("Project joedocs:\n"))
+        .stdout(predicate::str::ends_with(
+            "2 problems: 0 to fix, 0 skipped, 0 to add by hand, 2 key files left out. \
+             Run the same command again with `--fix` to fix them.\n",
+        ));
+    let text =
+        std::fs::read_to_string(vault(root.path()).join("infra/notes/Team/Team.md")).unwrap();
+    cmd(root.path())
+        .args(["front-matter", "check", "--fix", "-p", "infra"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with(format!(
+            "Not fixed:\n  project infra: {left_out}"
+        )))
+        .stdout(predicate::str::ends_with(
+            " (nothing in the project was changed; fix the key file first)\n",
+        ));
+    assert_eq!(
+        std::fs::read_to_string(vault(root.path()).join("infra/notes/Team/Team.md")).unwrap(),
+        text
+    );
+}

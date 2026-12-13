@@ -412,7 +412,7 @@ impl Store {
 
     /// [`Store::build_key_list`], adding to `left_out` each committed key
     /// file left out, as `(layer, "<path>: left out of the key list: <why>")`.
-    fn build_key_list_noting(
+    pub(super) fn build_key_list_noting(
         &self,
         project: Option<&str>,
         left_out: &mut Vec<(Layer, String)>,

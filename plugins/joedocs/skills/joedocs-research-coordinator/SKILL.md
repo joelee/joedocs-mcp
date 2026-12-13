@@ -139,7 +139,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -154,6 +154,20 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+
+## Status changes
+
+JoeDocs 0.7.1 can check every status change against a status workflow
+(`[status_workflow]` in the server's configuration, off by default). A status
+change needs a reason while the server's status workflow is on (JoeDocs
+0.7.1): give a `summary` saying why with every write that changes `status`
+(`new_document` aside, which starts it). Without one the write is refused
+with `invalid_argument` and `field: "summary"`, and nothing is written. A
+change the workflow does not allow, or a new document in a status it may not
+start in, is refused with `field: "status"`, and the message lists the
+statuses allowed: tell the user rather than trying another status. Every
+status change below gives a `summary`, so it works with the workflow on or
+off.
 
 ## Invocation
 
@@ -288,7 +302,8 @@ When the user answers:
 
 1. Claim the lease; log the answer in their words.
 2. **Approve:** one `change_document_front_matter` on the approved file with
-   `file`, `set: {"status": "approved", "approved_by": "<the user's name>"}`;
+   `file`, `set: {"status": "approved", "approved_by": "<the user's name>"}`
+   and `summary: "Approve CPn: <file>"`;
    note the revision it returns (the pinned revision); add the checkpoint
    row to the main file and update the file's Outputs row (one
    `edit_document` with both edits), and a log entry, all with that
@@ -388,7 +403,8 @@ chooses.
 ```
 
 On the user's approval of the plan: pin it (Checkpoints), set the main
-file's `status: approved` and `checkpoint_profile`, and start gathering.
+file's `status: approved` and `checkpoint_profile` with
+`summary: "Approve the research plan (CP2)"`, and start gathering.
 
 ### Gathering, coverage and CP3
 
@@ -445,7 +461,8 @@ writer again with them, in the user's words).
 and the claim check. On approval: pin `report`; one
 `change_document_front_matter` on the main file: `status: done`,
 `research_phase: closed`, `research_state: closed`, `next_checkpoint: none`,
-remove `attention` and the lease; log it; rewrite `coordinator/state` as
+remove `attention` and the lease, with
+`summary: "Close the research: final report approved (CP7)"`; log it; rewrite `coordinator/state` as
 closed.
 
 ## Dispatching
@@ -495,7 +512,8 @@ the brief or plan where it says so.
 
 On the user's word only: `status: parked` (to resume later) or `rejected`
 (stopped), `research_state: closed` for a stop, remove `attention` and the
-lease; log it; rewrite `coordinator/state`.
+lease, with a `summary` giving the user's reason (`Park the research: <reason>`
+or `Stop the research: <reason>`); log it; rewrite `coordinator/state`.
 
 ## Budget
 
