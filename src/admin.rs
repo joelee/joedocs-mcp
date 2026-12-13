@@ -1399,6 +1399,12 @@ pub fn front_matter_rename(
 fn planned_change(fix: &KeyFix) -> String {
     match &fix.change {
         KeyChange::Rename(to) => format!("--fix renames {} to {to}", fix.key),
+        KeyChange::Skip(_) if fix.unusable.is_some() => {
+            format!(
+                "--fix skips it: {}",
+                fix.unusable.as_deref().unwrap_or_default()
+            )
+        }
         KeyChange::Skip(taken) => {
             format!("--fix skips it: {taken} is already set; rename or remove one by hand")
         }
@@ -1410,6 +1416,7 @@ fn planned_change(fix: &KeyFix) -> String {
 fn left_reason(fix: &KeyFix) -> Option<String> {
     match &fix.change {
         KeyChange::Rename(_) => None,
+        KeyChange::Skip(_) if fix.unusable.is_some() => fix.unusable.clone(),
         KeyChange::Skip(taken) => Some(format!(
             "{taken} is already set; rename or remove one by hand"
         )),

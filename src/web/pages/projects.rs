@@ -282,6 +282,8 @@ struct FixRow {
     rename_to: Option<String>,
     /// The `x_` key that is already set, so it is skipped.
     taken: Option<String>,
+    /// Why the `x_` key cannot be used, so it is skipped (AMD01-REQ-08).
+    unusable: Option<String>,
 }
 
 /// The Fix front matter keys dialog: the dry run, or why it failed.
@@ -306,7 +308,7 @@ impl FixView {
                 }
                 KeyChange::Skip(taken) => {
                     view.skips += 1;
-                    (None, Some(taken.clone()))
+                    (None, fix.unusable.is_none().then(|| taken.clone()))
                 }
                 KeyChange::Missing => {
                     view.missing += 1;
@@ -320,6 +322,7 @@ impl FixView {
                 problem: fix.problem.clone(),
                 rename_to,
                 taken,
+                unusable: fix.unusable.clone(),
             });
         }
         view

@@ -3167,3 +3167,62 @@ fn front_matter_check_reports_and_fix_fixes_key_problems() {
         std::fs::read_to_string(vault(root.path()).join("joedocs/notes/One/One.md")).unwrap();
     assert!(note.contains("x_legacy: a\n"), "{note}");
 }
+
+/// JD-128 AMD01-REQ-07 and REQ-08: the command reports a required key the
+/// fix renames away, and skips an `x_` name too long to be a key, with the
+/// reason; `--fix` lists both as not fixed and exits 1.
+#[test]
+fn front_matter_check_reports_keys_the_fix_cannot_leave_right() {
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let long = "k".repeat(64);
+    let mut store = unchecked_store(root.path()).unwrap();
+    store
+        .create(
+            &joedocs::store::Actor::new("laptop", "test"),
+            joedocs::store::NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("issues".into()),
+                title: "Huge".into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(serde_json::json!({
+                    "kind": "bug", "severity": "huge", "repository": "o/r",
+                    "found_in": "0.7.0", "reported_by": "user", long.clone(): 1
+                }))
+                .unwrap(),
+                multifile: true,
+                ..joedocs::store::NewDocument::default()
+            },
+        )
+        .unwrap();
+    drop(store);
+    let too_long = format!(
+        "x_{long} would not be a key name (up to 64 letters, digits, '_' or '-'); rename it by hand"
+    );
+    cmd(root.path())
+        .args(["front-matter", "check"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "    --fix renames severity to x_severity\n  JD-1: \"severity\" is required for an issues document\n    --fix leaves it: add the key by hand\n",
+        ))
+        .stdout(predicate::str::contains(format!("    --fix skips it: {too_long}\n")))
+        .stdout(predicate::str::contains(
+            "3 problems: 1 to fix, 1 skipped, 1 to add by hand.",
+        ));
+    cmd(root.path())
+        .args(["front-matter", "check", "--fix"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "Fixed front matter keys in project joedocs:\n  JD-1 revision 2\nNot fixed:\n",
+        ))
+        .stdout(predicate::str::contains(
+            "  JD-1: \"severity\" is required for an issues document (add the key by hand)\n",
+        ))
+        .stdout(predicate::str::contains(format!("({too_long})\n")));
+}

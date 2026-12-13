@@ -1,9 +1,9 @@
 //! `joedocs front-matter check` and `--fix` (JD-128 REQ-08, D-06, D-11):
 //! every key the key list refuses where it is written (an unknown key, an
 //! old name, or a listed key with a refused value) is renamed `x_<key>`,
-//! keeping its value and place; a file that already has `x_<key>` is
-//! skipped and reported; a missing required key is reported, never
-//! invented. Keys the server writes or validates are never touched.
+//! keeping its value and place; a file that already has `x_<key>`, or an
+//! `x_<key>` that cannot be used, is skipped and reported; a missing
+//! required key, or one the fix renames, is reported, never invented. Keys the server writes or validates are never touched.
 //!
 //! The fix writes one history commit per project, each document changed
 //! getting a `front_matter` revision named by a [`KEYS_FIXED_TRAILER`], as
@@ -35,7 +35,8 @@ pub(super) const KEYS_FIXED_TRAILER: &str = "JoeDocs-Keys-Fixed";
 pub enum KeyChange {
     /// Renames the key to this `x_` key, keeping its value and place.
     Rename(String),
-    /// Leaves the key: the file already has this `x_` key.
+    /// Leaves the key, keeping its value: the file already has this `x_`
+    /// key, or it cannot be used ([`KeyFix::unusable`] says why).
     Skip(String),
     /// A required key the file does not have: reported, never invented.
     Missing,
@@ -54,6 +55,10 @@ pub struct KeyFix {
     pub problem: String,
     /// What the fix does.
     pub change: KeyChange,
+    /// Why a [`KeyChange::Skip`] cannot use its `x_` key: too long for a
+    /// key name, or a listed key or old name where the file is (JD-128
+    /// AMD01-REQ-08). `None` when the file already has it.
+    pub unusable: Option<String>,
 }
 
 /// The key problems of one project, and the documents a fix changed.
@@ -80,8 +85,29 @@ fn subject(project: &str) -> String {
     format!("Fix front matter keys in project {project}")
 }
 
+/// Why the `x_` key `to` cannot take a renamed key's value where `rules`
+/// apply, or `None` when it can (JD-128 AMD01-REQ-08): the next write
+/// would refuse a key that is too long or not a key name, and one that is
+/// listed or an old name is not the file's own.
+fn unusable(rules: &keys::Rules, to: &str) -> Option<String> {
+    if !front_matter::is_key_name(to) {
+        return Some(format!(
+            "{to} would not be a key name (up to {} letters, digits, '_' or '-'); rename it by hand",
+            front_matter::MAX_KEY_LEN
+        ));
+    }
+    if rules.get(to).is_some() {
+        return Some(format!("{to} is a listed key here; rename it by hand"));
+    }
+    rules
+        .replacement(to)
+        .map(|official| format!("{to} is an old name for {official} here; rename it by hand"))
+}
+
 /// The problems of one file's custom keys `before`, what the fix does
-/// about each, and the keys after the fix when it renames any.
+/// about each, and the keys after the fix when it renames any. A required
+/// key the fix renames away is reported missing too (JD-128 AMD01-REQ-07),
+/// so the fix never reports a file fixed that the next check refuses.
 fn plan_file(
     list: &KeyList,
     (id, doc_type, file): (&str, &str, Option<&str>),
@@ -92,25 +118,44 @@ fn plan_file(
     let problems = keys::check_change(&rules, &place, &Fields::new(), before, true, file.is_none());
     let mut fixes = Vec::new();
     let mut renames = Vec::new();
+    let fix = |key: String, problem: String, change, unusable| KeyFix {
+        document_id: id.to_owned(),
+        file: file.map(str::to_owned),
+        key,
+        problem,
+        change,
+        unusable,
+    };
     for problem in problems {
-        let change = if before.contains_key(&problem.key) {
-            let to = format!("{}{}", keys::CUSTOM_PREFIX, problem.key);
-            if before.contains_key(&to) {
-                KeyChange::Skip(to)
-            } else {
-                renames.push(problem.key.clone());
-                KeyChange::Rename(to)
-            }
+        if !before.contains_key(&problem.key) {
+            fixes.push(fix(problem.key, problem.message, KeyChange::Missing, None));
+            continue;
+        }
+        let to = format!("{}{}", keys::CUSTOM_PREFIX, problem.key);
+        if before.contains_key(&to) {
+            fixes.push(fix(problem.key, problem.message, KeyChange::Skip(to), None));
+        } else if let Some(why) = unusable(&rules, &to) {
+            fixes.push(fix(
+                problem.key,
+                problem.message,
+                KeyChange::Skip(to),
+                Some(why),
+            ));
         } else {
-            KeyChange::Missing
-        };
-        fixes.push(KeyFix {
-            document_id: id.to_owned(),
-            file: file.map(str::to_owned),
-            key: problem.key,
-            problem: problem.message,
-            change,
-        });
+            renames.push(problem.key.clone());
+            let required = rules.get(&problem.key).is_some_and(|rule| rule.required);
+            let key = problem.key.clone();
+            fixes.push(fix(
+                problem.key,
+                problem.message,
+                KeyChange::Rename(to),
+                None,
+            ));
+            if required {
+                let message = format!("\"{key}\" is required for {place}");
+                fixes.push(fix(key, message, KeyChange::Missing, None));
+            }
+        }
     }
     let after = (!renames.is_empty()).then(|| {
         before

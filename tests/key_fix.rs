@@ -363,3 +363,102 @@ fn a_file_changed_by_hand_refuses_the_fix_and_nothing_is_written() {
     assert!(matches!(result, Err(Error::Integrity { .. })), "{result:?}");
     assert_eq!(state(dir.path()).unwrap(), before);
 }
+
+// --- JD-128 amendment 01: the fix plan checks the keys as they will be ----------
+
+/// An issue that is valid but for its `severity`, written with the check off.
+fn huge_issue(store: &mut Store) -> Result<String, Error> {
+    create(
+        store,
+        ("joedocs", "issues"),
+        "Huge",
+        json!({"kind": "bug", "severity": "huge", "repository": "o/r",
+               "found_in": "0.7.0", "reported_by": "user"}),
+    )
+}
+
+/// AMD01-REQ-07 (JD-129 MED-04): a required key the fix renames away is
+/// reported missing, in the dry run and in the fix's result, and the next
+/// check agrees.
+#[test]
+fn a_required_key_the_fix_renames_away_is_reported_missing() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    huge_issue(&mut store).unwrap();
+    let want = [
+        "JD-1 severity: rename to x_severity",
+        "JD-1 severity: missing",
+    ];
+    let planned = store.check_front_matter_keys(None).unwrap();
+    assert_eq!(lines(&planned), want);
+    assert!(
+        planned[0].fixes[1].problem.contains("is required"),
+        "{:?}",
+        planned[0].fixes[1]
+    );
+    let fixed = store.fix_front_matter_keys(&actor(), None).unwrap();
+    assert_eq!(lines(&fixed), want);
+    assert_eq!(fixed[0].documents.len(), 1);
+    let after = store.check_front_matter_keys(None).unwrap();
+    assert_eq!(lines(&after), ["JD-1 severity: missing"]);
+    assert!(
+        main_text(&store, "JD-1")
+            .unwrap()
+            .contains("x_severity: huge")
+    );
+}
+
+/// AMD01-REQ-08 (JD-129 MED-05): an `x_` key that would be too long, or
+/// that is an old name in the key list, is not used: the key is skipped
+/// with the reason and keeps its value. A 62-character key still fits.
+#[test]
+fn an_unusable_x_name_is_skipped_with_the_reason() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    let file = "version = 1\n[keys.colour]\ndescription = \"A colour\"\naliases = [\"x_shade\"]\n";
+    store
+        .write_key_file(&actor(), joedocs::store::KeyScope::Server, file, 0, None)
+        .unwrap();
+    let [k62, k63, k64] = [62, 63, 64].map(|n| "k".repeat(n));
+    let mut front_matter = serde_json::Map::new();
+    for key in [&k62, &k63, &k64] {
+        front_matter.insert(key.clone(), json!(key.len()));
+    }
+    front_matter.insert("shade".into(), json!("dark"));
+    create(
+        &mut store,
+        ("joedocs", "notes"),
+        "Long",
+        Value::Object(front_matter),
+    )
+    .unwrap();
+    let planned = store.check_front_matter_keys(None).unwrap();
+    let change = |key: &str| {
+        planned[0]
+            .fixes
+            .iter()
+            .find(|fix| fix.key == key)
+            .map(|fix| (fix.change.clone(), fix.unusable.clone()))
+    };
+    assert_eq!(
+        change(&k62),
+        Some((KeyChange::Rename(format!("x_{k62}")), None))
+    );
+    for key in [&k63, &k64] {
+        let (skip, why) = change(key).unwrap();
+        assert_eq!(skip, KeyChange::Skip(format!("x_{key}")));
+        assert!(why.unwrap().contains("would not be a key name"), "{key}");
+    }
+    let (skip, why) = change("shade").unwrap();
+    assert_eq!(skip, KeyChange::Skip("x_shade".into()));
+    assert_eq!(
+        why.as_deref(),
+        Some("x_shade is an old name for colour here; rename it by hand")
+    );
+    store.fix_front_matter_keys(&actor(), None).unwrap();
+    let text = main_text(&store, "JD-1").unwrap();
+    assert!(text.contains(&format!("x_{k62}: 62")), "{text}");
+    assert!(text.contains(&format!("\n{k63}: 63")), "{text}");
+    assert!(text.contains(&format!("\n{k64}: 64")), "{text}");
+    assert!(text.contains("\nshade: dark"), "{text}");
+}

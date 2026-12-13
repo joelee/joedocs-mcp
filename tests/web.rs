@@ -15166,3 +15166,73 @@ async fn a_refused_key_fix_shows_what_was_wrong_in_the_dialog() -> TestResult<()
     assert!(one.contains("legacy: a"), "{one}");
     server.stop().await
 }
+
+/// An issue valid but for its `severity`, with a key too long to take
+/// `x_`, written with the check off (JD-128 AMD01-REQ-07 and REQ-08).
+fn unfixable_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("fixes", "KF", Some("Fixes"))?;
+    let mut front_matter = serde_json::json!({
+        "kind": "bug", "severity": "huge", "repository": "o/r",
+        "found_in": "0.7.0", "reported_by": "user"
+    });
+    front_matter["k".repeat(64)] = serde_json::json!(1);
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "fixes".into(),
+            doc_type: Some("issues".into()),
+            title: "Huge".into(),
+            content: "Body\n".into(),
+            front_matter: serde_json::from_value(front_matter)?,
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// JD-128 AMD01-REQ-07 and REQ-08: the project page's dry run shows a
+/// required key the fix renames away as one to add by hand, and an `x_`
+/// name too long to use as a skip with the reason; after the fix the page
+/// says both are left.
+#[tokio::test]
+async fn the_project_page_shows_what_the_fix_leaves() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        unfixable_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    for part in [
+        "Rename to <code>x_severity</code>",
+        "is required for an issues document</td><td>Add it by hand",
+        "would not be a key name (up to 64 letters, digits, &#39;_&#39; or &#39;-&#39;); rename it by hand",
+        "3 problems: 1 to fix, 1 skipped, 1 to add by hand.",
+    ] {
+        assert!(dialog.contains(part), "{part}: {dialog}");
+    }
+    let fixed = server
+        .post_form(
+            "/admin/projects/fixes/front-matter/fix",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    let location = fixed.header("location").ok_or("no location")?.to_owned();
+    let after = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        after.body.contains(
+            "Fixed front matter keys: KF-1 revision 2. 2 problems are left: see Fix front matter keys in the Actions menu."
+        ),
+        "{location}: {}",
+        segment(&after.body, "<main", "</h1>")
+    );
+    server.stop().await
+}

@@ -168,7 +168,7 @@
   <div class="table-wrap fix-list">
     <table>
       <thead><tr><th scope="col">Document</th><th scope="col">Key</th><th scope="col">Problem</th><th scope="col">The fix</th></tr></thead>
-      <tbody>{% for row in fix.rows %}<tr><td><a href="/admin/documents/{{ row.id }}">{{ row.id }}</a>{% if let Some(file) = row.file %} <span class="hint">{{ file }}</span>{% endif %}</td><td><code>{{ row.key }}</code></td><td>{{ row.problem }}</td><td>{% if let Some(to) = row.rename_to %}Rename to <code>{{ to }}</code>{% else if let Some(taken) = row.taken %}Skip: <code>{{ taken }}</code> is already set{% else %}Add it by hand{% endif %}</td></tr>{% endfor %}</tbody>
+      <tbody>{% for row in fix.rows %}<tr><td><a href="/admin/documents/{{ row.id }}">{{ row.id }}</a>{% if let Some(file) = row.file %} <span class="hint">{{ file }}</span>{% endif %}</td><td><code>{{ row.key }}</code></td><td>{{ row.problem }}</td><td>{% if let Some(to) = row.rename_to %}Rename to <code>{{ to }}</code>{% else if let Some(taken) = row.taken %}Skip: <code>{{ taken }}</code> is already set{% else if let Some(why) = row.unusable %}Skip: {{ why }}{% else %}Add it by hand{% endif %}</td></tr>{% endfor %}</tbody>
     </table>
   </div>
   <p>{{ fix.rows.len() }} {{ fix.noun() }}: {{ fix.renames }} to fix, {{ fix.skips }} skipped, {{ fix.missing }} to add by hand.</p>
