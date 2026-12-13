@@ -879,12 +879,16 @@ impl Stage {
                 "const before = document.querySelector('.caption-rest');
                  const cut = before ? before.textContent.length : 0;
                  const typing = JoeDocs.caption.show(arguments[0], { at: '#card-' + arguments[1], placement: arguments[2], type: arguments[3] });
-                 const b = document.querySelector('.caption').getBoundingClientRect();
-                 const covered = [...document.querySelectorAll('.bcard')].filter((c) => {
-                   const r = c.getBoundingClientRect();
-                   return r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom;
-                 }).map((c) => c.dataset.id);
-                 return typing.then(() => ({ covered, cut }));",
+                 // Measured once typed: the new caption is placed only
+                 // after the old one has faded out.
+                 return typing.then(() => {
+                   const b = document.querySelector('.caption').getBoundingClientRect();
+                   const covered = [...document.querySelectorAll('.bcard')].filter((c) => {
+                     const r = c.getBoundingClientRect();
+                     return r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom;
+                   }).map((c) => c.dataset.id);
+                   return { covered, cut };
+                 });",
                 &[json!(cue.text), json!(cue.card), json!(cue.placement), json!(TYPE_MS)],
             )
             .await?;

@@ -150,7 +150,10 @@
   // (the rest of the text kept in it, unseen) and a screen reader given the
   // whole text once; under reduced motion it shows whole. `show` returns a
   // promise that resolves once the text is whole, or once a later `show`
-  // or `hide` stops it. An internal hook, not a stable interface.
+  // or `hide` stops it. A `show` while a caption is shown fades the old
+  // one out first, then shows the new one (JD-136 amendment 02), so the
+  // two are never seen together; a `show` or `hide` during that fade-out
+  // gives the waiting one up. An internal hook, not a stable interface.
   const caption = (() => {
     const PLACEMENTS = ["below", "above", "left", "right"];
     const GAP = 8; // from its element
@@ -165,6 +168,9 @@
     // The caption being typed: its next step's timer and its promise's
     // resolve, or null.
     let typing = null;
+    // A `show` waiting for the caption shown to fade out: its token, with
+    // the resolve of its promise, or null.
+    let waiting = null;
 
     // Stops the typing, if any, and resolves its promise.
     const stopTyping = () => {
@@ -293,10 +299,34 @@
       };
     };
 
-    const show = (text, options) => {
-      const checked = check(text, options);
-      stopTyping();
-      clearTimeout(removal);
+    // Gives up the `show` waiting for a fade-out, if any, and resolves its
+    // promise.
+    const giveUpWaiting = () => {
+      if (waiting) {
+        const { done } = waiting;
+        waiting = null;
+        done();
+      }
+    };
+
+    // Fades the caption shown out; resolves once its opacity is 0 (at once
+    // when it is not seen), or after twice the fade at the latest.
+    const fadeOut = () => {
+      box.classList.remove("caption-on");
+      // getAnimations brings the style up to date, so the fade has begun.
+      const fades = box
+        .getAnimations()
+        .filter((a) => a instanceof CSSTransition && a.transitionProperty === "opacity")
+        .map((a) => a.finished.catch(() => {}));
+      return Promise.race([
+        Promise.all(fades),
+        new Promise((done) => setTimeout(done, FADE * 2)),
+      ]);
+    };
+
+    // Puts `text` in the caption at its place and fades it in, typed or
+    // whole; returns the promise `show` gives.
+    const put = (text, checked) => {
       if (!box) {
         box = document.createElement("div");
         box.className = "caption";
@@ -342,8 +372,30 @@
       });
     };
 
+    const show = (text, options) => {
+      const checked = check(text, options);
+      stopTyping();
+      giveUpWaiting();
+      clearTimeout(removal);
+      if (box && box.isConnected && !reduced.matches) {
+        // The old caption goes first; only the latest `show` then appears.
+        return new Promise((done) => {
+          const token = { done };
+          waiting = token;
+          fadeOut().then(() => {
+            if (waiting === token) {
+              waiting = null;
+              put(text, checked).then(done);
+            }
+          });
+        });
+      }
+      return put(text, checked);
+    };
+
     const hide = () => {
       stopTyping();
+      giveUpWaiting();
       if (!box || !box.isConnected) {
         return;
       }

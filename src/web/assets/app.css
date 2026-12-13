@@ -1151,6 +1151,11 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 /* A typed caption's letters not yet shown: kept, so the box has its full
    size from the start, but unseen. */
 .caption-rest { visibility: hidden; }
+/* In a view transition the caption moves with the cards but is not
+   cross-faded (JD-136 amendment 02): its old picture is hidden and its new
+   one shows without a fade, so no trace of earlier text shows under it. */
+::view-transition-old(joedocs-caption) { animation: none; opacity: 0; }
+::view-transition-new(joedocs-caption) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .caption { transition: none; }
 }
