@@ -9,7 +9,8 @@
 //! `demo`, shows the Board with a 1920 x 1080 page, waits for a key, then
 //! runs one feature from idea to done on it, beat by beat, with a pause
 //! after each (`DRIVE_PAUSE_MS`; `0` waits for a keystroke), and a caption
-//! next to its card at each cue (`JoeDocs.caption`). Each agent is an API
+//! next to its card at each cue (`JoeDocs.caption`), typed one character
+//! at a time and read before the next cue's beat. Each agent is an API
 //! key named for its machine and agent, connecting as that agent's MCP
 //! client. The script passes the MCP endpoint in `SCRATCH_MCP_URL`, the
 //! tokens in `SHOWCASE_TOKEN_<KEY>` (for example `SHOWCASE_TOKEN_MAC_CODEX`),
@@ -131,8 +132,22 @@ async fn main() -> Result<()> {
 /// The page the recording shows, in CSS pixels.
 const PAGE: (i64, i64) = (1920, 1080);
 
-/// How long the last caption stays after the last beat.
+/// How long the last caption stays once it is fully typed, before it is
+/// hidden and the play ends (after the last beat, which comes sooner).
 const HOLD: Duration = Duration::from_secs(4);
+
+/// Milliseconds a character of the typed captions: the slowest from 50
+/// down to 40 at which a play at the default pause takes at most 58 s in
+/// Chrome and in Firefox (JD-136 D-01).
+const TYPE_MS: u64 = 50;
+
+/// How long each caption stays once it is fully typed before the beat of
+/// the next cue (JD-136 D-02), so no card moves on before it is read.
+const READ: Duration = Duration::from_millis(1500);
+
+/// The captions typed so far: the last cue fully typed (0 for none) and
+/// when.
+type Typed = (usize, Instant);
 
 /// The Board the showcase opens: the statuses the flow uses, closed ones
 /// included, and a row per project (D-08).
@@ -260,14 +275,15 @@ async fn play(url: &str, browser: Browser) -> Result<()> {
         Stage::open(browser, base, &initial).await?
     };
     let (cues, directions) = unbounded_channel();
-    let mut play = Play::new(url, cues).await?;
+    let (typed_tx, typed) = tokio::sync::watch::channel::<Typed>((0, Instant::now()));
+    let mut play = Play::new(url, cues, typed).await?;
     key("start your recorder, then press a key to play").await?;
     let started = Instant::now();
     play.started = started;
-    tokio::try_join!(play.run(), stage.direct(directions))?;
+    tokio::try_join!(play.run(), stage.direct(directions, &typed_tx, started))?;
     let total = started.elapsed();
     say(&format!(
-        "played in {:.1} s, from the start key to the end of the hold",
+        "played in {:.1} s, from the start key to the end of the hold, with captions typed at {TYPE_MS} ms a character",
         total.as_secs_f64()
     ))?;
     stage.check_in_view().await?;
@@ -689,11 +705,34 @@ impl Stage {
     }
 
     /// Shows each caption as the play asks, once its card is in the state
-    /// the cue waits for, and hides the last at the end.
-    async fn direct(&self, mut directions: UnboundedReceiver<Direction>) -> Result<()> {
+    /// the cue waits for, tells the play through `typed` when it is fully
+    /// typed, and hides the last at the end. Says when each is shown and
+    /// typed, and how long the one before was held once typed (`started`
+    /// is the start key).
+    async fn direct(
+        &self,
+        mut directions: UnboundedReceiver<Direction>,
+        typed: &tokio::sync::watch::Sender<Typed>,
+        started: Instant,
+    ) -> Result<()> {
+        let mut last: Option<Instant> = None;
         while let Some(direction) = directions.recv().await {
             match direction {
-                Direction::Cue(n) => self.cue(n).await?,
+                Direction::Cue(n) => {
+                    let shown = Instant::now();
+                    if let Some(at) = last {
+                        say(&format!(
+                            "cue {} held {:.1} s once typed",
+                            n - 1,
+                            shown.duration_since(at).as_secs_f64()
+                        ))?;
+                    }
+                    let done = self.cue(n, started).await?;
+                    last = Some(done);
+                    // The play may have ended on an error: then no one waits.
+                    let _ = typed.send((n, done));
+                    self.shot(&format!("cue-{n}")).await?;
+                }
                 Direction::End => {
                     self.shot("end").await?;
                     self.session.run("JoeDocs.caption.hide();", &[]).await?;
@@ -704,8 +743,9 @@ impl Stage {
     }
 
     /// Cue `n` (from 1): waits up to 5 s for its card, shows its caption,
-    /// and says which cards it covers, if any.
-    async fn cue(&self, n: usize) -> Result<()> {
+    /// typed, says which cards it covers, if any, and returns when it is
+    /// fully typed.
+    async fn cue(&self, n: usize, started: Instant) -> Result<Instant> {
         let cue = CUES.get(n - 1).ok_or_else(|| format!("no cue {n}"))?;
         let ready = format!(
             "const c = document.getElementById('card-{}'); return !!c && ({});",
@@ -722,22 +762,39 @@ impl Stage {
                 cue.card
             ))?;
         }
-        let covered = self
+        let out = self
             .session
             .run(
-                "JoeDocs.caption.show(arguments[0], { at: '#card-' + arguments[1], placement: arguments[2] });
+                "const before = document.querySelector('.caption-rest');
+                 const cut = before ? before.textContent.length : 0;
+                 const typing = JoeDocs.caption.show(arguments[0], { at: '#card-' + arguments[1], placement: arguments[2], type: arguments[3] });
                  const b = document.querySelector('.caption').getBoundingClientRect();
-                 return [...document.querySelectorAll('.bcard')].filter((c) => {
+                 const covered = [...document.querySelectorAll('.bcard')].filter((c) => {
                    const r = c.getBoundingClientRect();
                    return r.left < b.right && b.left < r.right && r.top < b.bottom && b.top < r.bottom;
-                 }).map((c) => c.dataset.id);",
-                &[json!(cue.text), json!(cue.card), json!(cue.placement)],
+                 }).map((c) => c.dataset.id);
+                 return typing.then(() => ({ covered, cut }));",
+                &[json!(cue.text), json!(cue.card), json!(cue.placement), json!(TYPE_MS)],
             )
             .await?;
+        let done = Instant::now();
+        say(&format!(
+            "cue {n} typed at {:.1} s ({} characters)",
+            done.duration_since(started).as_secs_f64(),
+            cue.text.chars().count()
+        ))?;
+        if out["cut"].as_u64().is_some_and(|cut| cut > 0) {
+            say(&format!(
+                "cue {n} replaced cue {} before it was fully typed ({} characters left)",
+                n - 1,
+                out["cut"]
+            ))?;
+        }
+        let covered = &out["covered"];
         if covered.as_array().is_some_and(|ids| !ids.is_empty()) {
             say(&format!("cue {n}'s caption covers {covered}"))?;
         }
-        self.shot(&format!("cue-{n}")).await
+        Ok(done)
     }
 
     /// With `SHOWCASE_SCREENSHOTS`, the page a second after now, as
@@ -1005,6 +1062,8 @@ struct Play {
     /// Seconds east of UTC for the logs' time of day.
     offset: i64,
     cues: UnboundedSender<Direction>,
+    /// The last caption fully typed, from the stage.
+    typed: tokio::sync::watch::Receiver<Typed>,
 }
 
 /// Seconds east of UTC from `SHOWCASE_UTC_OFFSET`, as `date +%z` prints it
@@ -1039,7 +1098,11 @@ fn utc_offset() -> Result<i64> {
 
 impl Play {
     /// Connects the four agents and empties their logs.
-    async fn new(url: &str, cues: UnboundedSender<Direction>) -> Result<Self> {
+    async fn new(
+        url: &str,
+        cues: UnboundedSender<Direction>,
+        typed: tokio::sync::watch::Receiver<Typed>,
+    ) -> Result<Self> {
         let logs = PathBuf::from(
             std::env::var("SHOWCASE_LOG_DIR").map_err(|_| "SHOWCASE_LOG_DIR is not set")?,
         );
@@ -1055,7 +1118,21 @@ impl Play {
             started: Instant::now(),
             offset: utc_offset()?,
             cues,
+            typed,
         })
+    }
+
+    /// Waits until caption `n` is fully typed and has stayed `hold` since:
+    /// before the beat of cue `n + 1` (D-02), and at the end.
+    async fn read(&self, n: usize, hold: Duration) -> Result<()> {
+        let mut typed = self.typed.clone();
+        let at = typed
+            .wait_for(|(m, _)| *m >= n)
+            .await
+            .map_err(|_| "the browser stopped showing cues")?
+            .1;
+        tokio::time::sleep_until((at + hold).into()).await;
+        Ok(())
     }
 
     /// Cue `n` (from 1) of [`CUES`], shown as soon as its card is ready.
@@ -1143,7 +1220,7 @@ impl Play {
         self.build(&plan).await?;
         self.amend(&plan).await?;
         self.close(&idea, &plan, &other).await?;
-        tokio::time::sleep(HOLD).await;
+        self.read(CUES.len(), HOLD).await?;
         self.cues
             .send(Direction::End)
             .map_err(|_| "the browser stopped taking cues")?;
@@ -1199,6 +1276,7 @@ impl Play {
     /// idea, put to you, and approved, while `mac-codex` drafts plan (3).
     /// Returns the two plans' IDs.
     async fn plan(&self, idea: &str) -> Result<(String, String)> {
+        self.read(1, READ).await?;
         let plan = self
             .create(
                 LAPTOP_CLAUDE,
@@ -1243,6 +1321,7 @@ impl Play {
         self.pause
             .wait("mac-codex drafts a plan in project-b")
             .await?;
+        self.read(2, READ).await?;
         let other = self
             .create(
                 MAC_CODEX,
@@ -1297,6 +1376,7 @@ impl Play {
     /// B09 to B14, with background after B09 and B12: the plan goes In
     /// Progress, is built from STEP-01 to STEP-05, and waits in Review.
     async fn build(&self, plan: &str) -> Result<()> {
+        self.read(3, READ).await?;
         self.status(
             MAC_CLAUDE,
             plan,
@@ -1360,6 +1440,7 @@ impl Play {
             }
         }
         self.pause.wait(&format!("{plan} build completes")).await?;
+        self.read(4, READ).await?;
         self.append(MAC_CLAUDE, plan, "| STEP-05 | completed |\n")
             .await?;
         self.status(
@@ -1387,6 +1468,7 @@ impl Play {
     /// `mac-claude` builds it (In Progress, fixing (01)) and the plan waits
     /// in Review again, built (01).
     async fn amend(&self, plan: &str) -> Result<()> {
+        self.read(5, READ).await?;
         drive::call(
             self.client(LAPTOP_CLAUDE)?,
             "new_document_file",
@@ -1433,6 +1515,7 @@ impl Play {
             &format!("{plan} amendment 01 approved: review -> approved"),
         )?;
         self.pause.wait("mac-claude builds amendment 01").await?;
+        self.read(6, READ).await?;
         self.status(
             MAC_CLAUDE,
             plan,
@@ -1450,6 +1533,7 @@ impl Play {
         )?;
         self.cue(7)?;
         self.pause.wait("amendment 01 is built").await?;
+        self.read(7, READ).await?;
         self.status(
             MAC_CLAUDE,
             plan,
@@ -1472,6 +1556,7 @@ impl Play {
 
     /// B19 and B20: plan (2) and the idea are done; plan (3) is rejected.
     async fn close(&self, idea: &str, plan: &str, other: &str) -> Result<()> {
+        self.read(8, READ).await?;
         self.status(
             LAPTOP_CLAUDE,
             plan,
