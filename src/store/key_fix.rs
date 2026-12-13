@@ -193,7 +193,10 @@ fn plan_file(
     );
     let mut fixes = Vec::new();
     // Each renamed key and its new name.
-    let mut renames: Vec<(String, String)> = Vec::new();
+    let mut renames: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // The names the file holds or the fix has chosen so far, built once
+    // per file (JD-132).
+    let mut held: std::collections::BTreeSet<String> = before.keys().cloned().collect();
     let fix = |key: String, problem: String, change, unusable| KeyFix {
         document_id: id.to_owned(),
         file: file.map(str::to_owned),
@@ -207,7 +210,7 @@ fn plan_file(
             fixes.push(fix(problem.key, problem.message, KeyChange::Missing, None));
             continue;
         }
-        let (to, why) = match new_name(&rules, &problem.key, legacy, before, &renames) {
+        let (to, why) = match new_name(&rules, &problem.key, legacy, &held) {
             Ok(to) => (to, None),
             Err((to, Some(why))) => (to, Some(why)),
             Err((to, None)) => {
@@ -224,7 +227,8 @@ fn plan_file(
                 Some(why),
             ));
         } else {
-            renames.push((problem.key.clone(), to.clone()));
+            held.insert(to.clone());
+            renames.insert(problem.key.clone(), to.clone());
             let required = rules.get(&problem.key).is_some_and(|rule| rule.required);
             let key = problem.key.clone();
             fixes.push(fix(
@@ -243,10 +247,7 @@ fn plan_file(
         before
             .iter()
             .map(|(key, value)| {
-                let key = renames
-                    .iter()
-                    .find(|(from, _)| from == key)
-                    .map_or_else(|| key.clone(), |(_, to)| to.clone());
+                let key = renames.get(key).unwrap_or(key).clone();
                 (key, value.clone())
             })
             .collect()
@@ -265,8 +266,8 @@ fn plan_file(
     (fixes, after)
 }
 
-/// Where the fix moves `key`, in a file holding `before` and renaming
-/// `renames` so far: `Ok(name)` to rename it, or `Err((name, why))` to skip
+/// Where the fix moves `key`, in a file whose keys and new names so far
+/// are `held`: `Ok(name)` to rename it, or `Err((name, why))` to skip
 /// it, `why` being `None` when the file already holds `name`. A legacy key
 /// (`legacy`) gets its free name (JD-128 AMD02-D-01); any other key
 /// `x_<key>`, or a skip (D-06).
@@ -274,17 +275,11 @@ fn new_name(
     rules: &keys::Rules,
     key: &str,
     legacy: &[String],
-    before: &Fields,
-    renames: &[(String, String)],
+    held: &std::collections::BTreeSet<String>,
 ) -> Result<String, (String, Option<String>)> {
-    let held: std::collections::BTreeSet<&str> = before
-        .keys()
-        .map(String::as_str)
-        .chain(renames.iter().map(|(_, to)| to.as_str()))
-        .collect();
     let first = format!("{}{key}", keys::CUSTOM_PREFIX);
     if legacy.iter().any(|k| k == key) {
-        return legacy_keys::free_name(rules, key, &held).ok_or_else(|| {
+        return legacy_keys::free_name(rules, key, held).ok_or_else(|| {
             let why =
                 format!("every \"{first}_<n>\" that fits a key name is taken; rename it by hand");
             (first, Some(why))
@@ -585,4 +580,60 @@ fn commit(
         at,
         message,
     })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde_json::Value;
+
+    /// JD-132: a file with 5,000 unknown keys, every tenth of whose `x_`
+    /// names is taken, plus a legacy key whose `x_` name is taken, plans
+    /// exactly the renames and skips the fix chose before.
+    #[test]
+    fn a_file_with_many_unknown_keys_plans_the_same_renames() {
+        let list = KeyList::built_in().unwrap();
+        let mut before = Fields::new();
+        before.insert("title".into(), Value::String("t".into()));
+        before.insert("status_changed".into(), Value::String("old".into()));
+        before.insert("x_status_changed".into(), Value::String("taken".into()));
+        for n in 0..5_000 {
+            before.insert(format!("k{n}"), Value::from(n));
+            if n % 10 == 0 {
+                before.insert(format!("x_k{n}"), Value::String("taken".into()));
+            }
+        }
+        let legacy = vec!["status_changed".to_owned()];
+        let started = std::time::Instant::now();
+        let (fixes, after) = plan_file(&list, ("JD-1", "notes", Some("items/a")), &before, &legacy);
+        eprintln!("planned 5,000 keys in {:?}", started.elapsed());
+        let change = |key: &str| {
+            fixes
+                .iter()
+                .find(|fix| fix.key == key)
+                .map(|fix| fix.change.clone())
+        };
+        assert_eq!(
+            change("status_changed"),
+            Some(KeyChange::Rename("x_status_changed_2".into()))
+        );
+        for n in 0..5_000 {
+            let key = format!("k{n}");
+            let expected = if n % 10 == 0 {
+                KeyChange::Skip(format!("x_k{n}"))
+            } else {
+                KeyChange::Rename(format!("x_k{n}"))
+            };
+            assert_eq!(change(&key), Some(expected), "{key}");
+        }
+        let after = after.unwrap();
+        assert_eq!(after.len(), before.len());
+        assert_eq!(
+            after.get_index(1).map(|(k, _)| k.as_str()),
+            Some("x_status_changed_2")
+        );
+        assert_eq!(after.get("x_k1"), Some(&Value::from(1)));
+        assert_eq!(after.get("k10"), Some(&Value::from(10)));
+    }
 }

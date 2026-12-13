@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `joedocs front-matter check --fix` plans a file in time that grows linearly with its keys (JD-132): it builds the file's taken names once, rather than once per problem, and chooses the same names as before.
 - A browser test driver that fails to start now says why (JD-133): the error holds what chromedriver or geckodriver printed and tells an exit before it reported its port (with its exit status) from a timeout, and a driver that exits early is started once more.
 
 ## [0.7.1] - 2026-12-13
