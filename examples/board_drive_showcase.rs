@@ -366,9 +366,39 @@ impl HyprWindow {
         None
     }
 
+    /// Why the window cannot be `width` x `height` (its logical pixels)
+    /// where it is, if it cannot: that size would run off its screen, so
+    /// it has to be moved first, by how much is said (D-05).
+    fn no_room(&self, width: i64, height: i64) -> Option<String> {
+        let (mx, my, mw, mh) = self.screen;
+        let (x, y) = self.at;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "window sizes are a few thousand pixels"
+        )]
+        let (right, bottom) = (x + width as f64 - (mx + mw), y + height as f64 - (my + mh));
+        if right <= 0.0 && bottom <= 0.0 {
+            return None;
+        }
+        let mut moves = Vec::new();
+        if right > 0.0 {
+            moves.push(format!("left by {}", right.ceil()));
+        }
+        if bottom > 0.0 {
+            moves.push(format!("up by {}", bottom.ceil()));
+        }
+        Some(format!(
+            "for a 1920 x 1080 page the browser's window must be {width} x {height}, which from where it is ({x}, {y}) runs off the screen ({mw} x {mh}): move it {} (on Hyprland, drag it with Super held); it is not moved for you",
+            moves.join(" and ")
+        ))
+    }
+
     /// Asks Hyprland for the window `width` x `height` (its logical
-    /// pixels), centred on its screen: on Hyprland the browser cannot size
-    /// a floating window itself.
+    /// pixels), keeping its top-left corner where it is: on Hyprland the
+    /// browser cannot size a floating window itself, and the window keeps
+    /// its place, as it may be placed for a screen recorder (D-05).
+    /// Hyprland resizes a floating window about its centre, so the corner
+    /// is put back where it was straight after.
     fn resize(&self, width: i64, height: i64) {
         let window = format!("address:{}", self.address);
         hyprctl_dispatch(
@@ -380,9 +410,12 @@ impl HyprWindow {
                 &format!("exact {width} {height},{window}"),
             ],
         );
+        let (x, y) = (self.at.0.round(), self.at.1.round());
         hyprctl_dispatch(
-            &format!("hl.dsp.window.center({{ window = \"{window}\" }})"),
-            &["centerwindow"],
+            &format!(
+                "hl.dsp.window.move({{ x = {x}, y = {y}, relative = false, window = \"{window}\" }})"
+            ),
+            &["movewindowpixel", &format!("exact {x} {y},{window}")],
         );
     }
 }
@@ -535,19 +568,27 @@ impl Stage {
     /// the difference measured, three times at most), and on Hyprland
     /// checks that the window floats and is all on the screen: a tiled
     /// window shows only part of the page, however large the browser
-    /// thinks it is. When the size or the window is wrong, says what to do
-    /// and waits for a key to try again, or `q` to stop (D-05).
+    /// thinks it is. The window keeps its place: when the size it needs
+    /// would run off the screen from there, says how far to move it. When
+    /// the size or the window is wrong, says what to do and waits for a
+    /// key to try again, or `q` to stop (JD-134 D-05, JD-136 D-05). It is
+    /// the last that touches the window: nothing sizes or moves it after
+    /// the start prompt.
     async fn fit(&self) -> Result<()> {
         loop {
             self.resize().await?;
             let hypr = hyprland_window(self.driver_pid);
-            if let Some(window) = &hypr
+            let no_room = if let Some(window) = &hypr
                 && window.floating
             {
-                self.resize_on_hyprland().await?;
-            }
+                self.resize_on_hyprland().await?
+            } else {
+                None
+            };
             let (width, height, ratio) = self.page().await?;
-            let problem = if let Some(problem) =
+            let problem = if let Some(problem) = no_room {
+                Some(problem)
+            } else if let Some(problem) =
                 hyprland_window(self.driver_pid).and_then(|window| window.problem())
             {
                 Some(problem)
@@ -576,15 +617,17 @@ impl Stage {
     /// On Hyprland, with the window floating: sets its size through
     /// Hyprland by the difference between the page's size and 1920 x 1080
     /// (in screen pixels, then Hyprland's), six times at most, until they
-    /// match; a difference under a pixel moves it by one.
-    async fn resize_on_hyprland(&self) -> Result<()> {
+    /// match; a difference under a pixel moves it by one. Returns why it
+    /// stopped short when a size would run the window off the screen from
+    /// where it is (the window is then left as it was).
+    async fn resize_on_hyprland(&self) -> Result<Option<String>> {
         for _ in 0..6 {
             let (width, height, ratio) = self.page().await?;
             if (width, height) == PAGE {
-                return Ok(());
+                return Ok(None);
             }
             let Some(window) = hyprland_window(self.driver_pid) else {
-                return Ok(());
+                return Ok(None);
             };
             let step = |have: f64, page: i64, want: i64| -> i64 {
                 #[expect(
@@ -608,13 +651,17 @@ impl Stage {
                     moved
                 }
             };
-            window.resize(
+            let (want_w, want_h) = (
                 step(window.size.0, width, PAGE.0),
                 step(window.size.1, height, PAGE.1),
             );
+            if let Some(problem) = window.no_room(want_w, want_h) {
+                return Ok(Some(problem));
+            }
+            window.resize(want_w, want_h);
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Sets the window's outer size by the difference between the page's
