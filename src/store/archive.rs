@@ -102,8 +102,9 @@ impl Store {
         let id = parse_id(id)?.to_string();
         let at = self.clock.now();
         let now = format_timestamp(at);
-        let project = db::get_document(&self.conn, &id)?.map(|row| row.project);
-        let list = self.key_list(project.as_deref())?;
+        // The key list is read under the write lock (JD-131).
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        let list = self.document_key_list(&id)?;
         let Self {
             paths,
             settings,
@@ -111,7 +112,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = db::get_document(&tx, &id)?.ok_or_else(|| Error::NotFound(id.clone()))?;
         if row.archived_at.is_none() {

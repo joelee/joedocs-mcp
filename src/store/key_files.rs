@@ -406,6 +406,13 @@ impl Store {
         Ok(list)
     }
 
+    /// [`Store::key_list`] of the project of document `id`, live or
+    /// archived; restores read it under the write lock (JD-131).
+    pub(super) fn document_key_list(&self, id: &str) -> Result<Arc<KeyList>, Error> {
+        let project = db::get_document(&self.conn, id)?.map(|row| row.project);
+        self.key_list(project.as_deref())
+    }
+
     fn build_key_list(&self, project: Option<&str>) -> Result<KeyList, Error> {
         self.build_key_list_noting(project, &mut Vec::new())
     }

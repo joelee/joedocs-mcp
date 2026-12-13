@@ -370,6 +370,7 @@ impl Store {
             actor,
             now: &now,
             keys: guard.as_ref(),
+            restore_keys: None,
         };
         let mut tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;

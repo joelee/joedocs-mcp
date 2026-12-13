@@ -25,6 +25,9 @@ pub(crate) struct WriteContext<'a> {
     /// The key list check for the write, when it sets front matter that
     /// is checked (JD-124).
     pub keys: Option<&'a super::key_files::KeyGuard>,
+    /// For a restore, the key list read under the write lock, which names
+    /// its legacy keys (JD-131).
+    pub restore_keys: Option<&'a crate::document::keys::KeyList>,
 }
 
 /// One server-filled variable.
@@ -159,6 +162,7 @@ mod tests {
             actor: &actor,
             now: "2026-12-05T17:00:00Z",
             keys: None,
+            restore_keys: None,
         };
         let fields: Fields = serde_json::from_value(fields.clone()).unwrap();
         fill(&fields, &ctx).map(|f| serde_json::to_value(f).unwrap())

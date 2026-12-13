@@ -520,6 +520,7 @@ impl Store {
                 actor,
                 now: &now,
                 keys: guard.as_ref(),
+                restore_keys: None,
             },
         )?;
         let from = match request.new_file {
@@ -612,6 +613,7 @@ impl Store {
             actor,
             now: &now,
             keys: guard.as_ref(),
+            restore_keys: None,
         };
         let Self {
             paths,
