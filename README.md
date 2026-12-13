@@ -11,7 +11,7 @@
 **A shared workspace for you and your coding agents: every plan, idea, issue and review, on every machine, with every change in git.**
 
 <p align="center">
-  <img src="docs/media/board.gif" alt="The JoeDocs Board: agents on two machines take an idea through planning, building, an amendment and sign-off, while you approve each step.">
+  <a href="https://youtu.be/vOn9-JgmzhU"><img src="docs/media/board.gif" alt="The JoeDocs Board: agents on two machines take an idea through planning, building, an amendment and sign-off, while you approve each step."></a>
 </p>
 
 JoeDocs is a self-hosted [MCP](https://modelcontextprotocol.io) server where your coding agents keep their work, and where you follow and steer it. Claude Code, Codex or any MCP client on any of your machines reads and writes the same documents. The web interface shows what the agents are doing on a live Board, and lights the cards where they need you. Every document is plain Markdown on your own server, every change is a git commit, and an official key list keeps every agent writing the same fields.
