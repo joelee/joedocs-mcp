@@ -726,9 +726,10 @@ impl Stage {
 }
 
 /// The columns of `users`, as `src/db/migrations/0007_users.sql` creates
-/// them. A store whose table has other columns is not copied from or into:
-/// the copy would not know what the new ones mean.
-const USER_COLUMNS: [&str; 16] = [
+/// them and `0010_web_ui_config.sql` adds to them. A store whose table has
+/// other columns is not copied from or into: the copy would not know what
+/// the new ones mean.
+const USER_COLUMNS: [&str; 17] = [
     "id",
     "name",
     "password_hash",
@@ -745,6 +746,7 @@ const USER_COLUMNS: [&str; 16] = [
     "last_login_at",
     "disabled_at",
     "removed_at",
+    "web_ui_config",
 ];
 
 /// The column names of `table` in `schema` (`main` or an attached name),
@@ -756,6 +758,29 @@ fn columns(conn: &Connection, schema: &str, table: &str) -> Result<Vec<String>> 
         .collect::<std::result::Result<Vec<_>, _>>()?;
     names.sort();
     Ok(names)
+}
+
+/// The columns `found` lacks and has beyond `known`, both sorted, as
+/// `missing a, b; extra c` (JD-135: only the ones that differ).
+fn differing(known: &[String], found: &[String]) -> String {
+    let missing: Vec<&str> = known
+        .iter()
+        .filter(|c| !found.contains(c))
+        .map(String::as_str)
+        .collect();
+    let extra: Vec<&str> = found
+        .iter()
+        .filter(|c| !known.contains(c))
+        .map(String::as_str)
+        .collect();
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        parts.push(format!("missing {}", missing.join(", ")));
+    }
+    if !extra.is_empty() {
+        parts.push(format!("extra {}", extra.join(", ")));
+    }
+    parts.join("; ")
 }
 
 /// Copies `dev` from the database at `old` into the one at `new`, which
@@ -774,7 +799,7 @@ fn copy_user(old: &Path, new: &Path) -> Result<String> {
             let store = if schema == "old" { "old" } else { "new" };
             return Ok(format!(
                 "users table differs in the {store} store: {}",
-                found.join(", ")
+                differing(&known, &found)
             ));
         }
     }

@@ -12,7 +12,8 @@
 #            MCP, and user demo, which the play signs in as (its one-time
 #            password is never printed); refused while a serve or another
 #            reset of the store runs (they hold its lock,
-#            .local/showcase.lock)
+#            .local/showcase.lock), except that on a terminal it offers to
+#            stop this store's own showcase server first
 #   serve   serve it with scripts/scratch-server.sh on HTTPS port 8444
 #            (--https-port N changes it; --no-tailscale passes through),
 #            with the status workflow on, so every status change the play
@@ -70,6 +71,9 @@ done
 case "$port" in '' | *[!0-9]*) fail "--port must be a number, not \"$port\"" ;; esac
 case "$browser" in chrome | firefox) ;; *) fail "--browser must be chrome or firefox, not \"$browser\"" ;; esac
 [ "$port" != 8750 ] || fail "port 8750 is the default server.bind (a real server or the Docker stack); pick another --port"
+# For the commands the messages give: the port, when it is not the default.
+port_arg=""
+[ "$port" = 8770 ] || port_arg=" --port $port"
 pause_ms="${DRIVE_PAUSE_MS:-2500}"
 case "$pause_ms" in '' | *[!0-9]*) fail "DRIVE_PAUSE_MS must be a number of milliseconds" ;; esac
 # One spelling for every value (00 is 0), in base 10 so 010 is not octal.
@@ -110,7 +114,7 @@ if [ "$command" = play ]; then
     # By the count in the JSON reply, not the wording of the table.
     listed="$(jd list -p project-a --json)"
     printf '%s\n' "$listed" | grep -Eq '^[[:space:]]*"total":[[:space:]]*0[[:space:]]*,?[[:space:]]*$' ||
-        fail "project-a already holds the flow; run it again after: just board-drive-showcase reset"
+        fail "This store has been played. To play again: stop the showcase server (Ctrl-C in its terminal), then just board-drive-showcase reset$port_arg, then just board-drive-showcase serve$port_arg, then just board-drive-showcase$port_arg"
 
     # The start and end keys (and, with DRIVE_PAUSE_MS=0, every beat's)
     # are one key each on a terminal; the terminal goes back as it was
@@ -160,12 +164,68 @@ fi
 
 # reset. Wiping a store under a running server would spoil the next take.
 #
+# The PID of this store's own showcase server, when that is what holds the
+# store's lock: a process of this user running scripts/scratch-server.sh
+# from this repository with SCRATCH_DIR set to this store, as
+# `just board-drive-showcase serve` starts it. Anything else holding the
+# lock is left to store_lock's refusal.
+showcase_server() {
+    local owner args
+    [ -L "$scratch.lock" ] || return 1
+    owner="$(readlink "$scratch.lock" 2>/dev/null || true)"
+    case "$owner" in '' | *[!0-9]*) return 1 ;; esac
+    [ "$(ps -p "$owner" -o uid= 2>/dev/null | tr -d ' ')" = "$(id -u)" ] || return 1
+    args="$(ps -p "$owner" -o args= 2>/dev/null || true)"
+    case "$args" in
+        *bash" $root/scripts/scratch-server.sh" | *bash" $root/scripts/scratch-server.sh "*) ;;
+        *) return 1 ;;
+    esac
+    # Its environment: /proc on Linux; ps -E (the environment after the
+    # command) on macOS. Only the one variable is looked at.
+    if [ -r "/proc/$owner/environ" ]; then
+        tr '\0' '\n' <"/proc/$owner/environ" | grep -Fx "SCRATCH_DIR=$scratch" >/dev/null || return 1
+    else
+        case "$(ps -E -p "$owner" -o command= 2>/dev/null || true) " in
+            *" SCRATCH_DIR=$scratch "*) ;;
+            *) return 1 ;;
+        esac
+    fi
+    echo "$owner"
+}
+
+# On a terminal, with this store's showcase server holding its lock: asks
+# whether to stop it, and on yes stops it (SIGTERM to it and to the server
+# it runs, which ends it as Ctrl-C does) and waits up to 10 s for the lock
+# to go. Otherwise leaves everything as it is.
+stopped_server=false
+offer_to_stop() {
+    local owner answer tries=0
+    [ -t 0 ] || return 0
+    owner="$(showcase_server)" || return 0
+    printf 'The showcase server (process %s) is using the store: stop it and reset? [y/N] ' "$owner" >&2
+    IFS= read -r answer || answer=""
+    case "$answer" in
+        y | Y | yes | Yes | YES) ;;
+        *) return 0 ;;
+    esac
+    pkill -TERM -P "$owner" 2>/dev/null || true
+    kill -TERM "$owner" 2>/dev/null || true
+    while [ "$(readlink "$scratch.lock" 2>/dev/null || true)" = "$owner" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -le 20 ] || fail "the showcase server (process $owner) did not stop within 10 s; stop it with Ctrl-C in its terminal"
+        sleep 0.5
+    done
+    stopped_server=true
+    echo "board-drive-showcase: stopped the showcase server (process $owner)"
+}
+
 # Whatever ends the script stops the server started for writing the
 # background and releases the store's lock; Ctrl-C (or SIGTERM, or SIGHUP)
 # is an interruption (130), and leaves no seeded marker. The old store is
 # never removed on the way out: only once the new one is complete.
 trap 'stop_server; store_unlock' EXIT
 trap 'exit 130' INT TERM HUP
+offer_to_stop
 # One command at a time per store: a serve holds the lock while it runs, so
 # taking it here, before anything is checked or built, and keeping it to the
 # end means no serve or other reset of the store can start meanwhile.
@@ -238,6 +298,10 @@ else
     echo "  User: dev   one-time password: $password"
     echo "  The first sign-in sets a password and an authenticator (scan the QR code); later resets keep them."
 fi
-echo "  Serve it with:  just board-drive-showcase serve$( [ "$port" = 8770 ] || echo " --port $port")"
-echo "  Then play it, in another terminal:  just board-drive-showcase$( [ "$port" = 8770 ] || echo " --port $port")"
+if $stopped_server; then
+    echo "  The showcase server was stopped: serve it again with:  just board-drive-showcase serve$port_arg"
+else
+    echo "  Serve it with:  just board-drive-showcase serve$port_arg"
+fi
+echo "  Then play it, in another terminal:  just board-drive-showcase$port_arg"
 echo
