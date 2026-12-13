@@ -466,3 +466,238 @@ fn check_knows_comment_files_and_reports_one_changed_or_gone() {
     );
     assert_eq!(report.unknown_files, Vec::<String>::new());
 }
+
+fn admin() -> Actor {
+    Actor::new("ops", "joedocs-cli")
+}
+
+fn fields_of(fx: &Fixture, path: &str) -> (Fields, String) {
+    let text = read(fx, path);
+    let parsed = front_matter::parse(&text).unwrap();
+    (parsed.fields, parsed.body.to_owned())
+}
+
+#[test]
+fn only_the_author_edits_a_comment_matched_by_id() {
+    let mut fx = fixture();
+    commented(&mut fx);
+    let path = "joedocs/plans/Plan/~comments/1.md";
+    let (before, _) = fields_of(&fx, path);
+    let commits = git_for(&fx.paths).log().unwrap().len();
+    let renamed_key = Actor::new("laptop-2", "claude-code").with_key("k1");
+    let edited = fx
+        .store
+        .edit_comment(&renamed_key, "JD-1-1", "First, edited.")
+        .unwrap();
+    assert_eq!(edited.comment_id, "JD-1-1");
+    assert_eq!(edited.edited_at, fx.store.now());
+    let (after, body) = fields_of(&fx, path);
+    assert_eq!(body, "First, edited.");
+    assert_eq!(after["edited_at"], edited.edited_at.as_str());
+    assert_eq!(after["edited_by"], "laptop-2");
+    for key in [
+        "id",
+        "document",
+        "comment",
+        "created",
+        "created_by",
+        "created_by_key",
+        "client",
+    ] {
+        assert_eq!(after[key], before[key], "{key}");
+    }
+    let log = git_for(&fx.paths).log().unwrap();
+    assert_eq!(log.len(), commits + 1);
+    let last = log.last().unwrap();
+    assert_eq!(last.subject, "Edit comment JD-1-1");
+    assert_eq!(last.trailer("JoeDocs-Comment-Action"), Some("edit"));
+    assert_eq!(last.trailer("JoeDocs-Document"), None);
+    assert_eq!(fx.store.get("JD-1", None).unwrap().document.revision, 2);
+    let row = &fx.store.comments_of("JD-1").unwrap()[0];
+    assert_eq!(row.edited_by.as_deref(), Some("laptop-2"));
+
+    for other in [
+        Actor::new("laptop", "claude-code").with_key("k2"),
+        Actor::new("laptop", "web").with_user("u-1"),
+        admin(),
+    ] {
+        let refused = fx.store.edit_comment(&other, "JD-1-1", "Hijacked.");
+        assert!(
+            matches!(refused, Err(Error::CommentDenied(_))),
+            "{refused:?}"
+        );
+    }
+    let refused = fx.store.edit_comment(&keyed(), "JD-1-1", "First, edited.");
+    assert!(
+        matches!(
+            &refused,
+            Err(Error::Invalid {
+                field: "content",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    for missing in ["JD-1-9", "JD-7-1"] {
+        let refused = fx.store.edit_comment(&keyed(), missing, "x");
+        assert!(
+            matches!(refused, Err(Error::CommentNotFound(_))),
+            "{refused:?}"
+        );
+    }
+    let refused = fx.store.edit_comment(&keyed(), "JD-1-x", "x");
+    assert!(
+        matches!(
+            &refused,
+            Err(Error::Invalid {
+                field: "comment_id",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    fs::write(fx.paths.home.join(path), "by hand").unwrap();
+    let refused = fx.store.edit_comment(&keyed(), "JD-1-1", "Again.");
+    assert!(
+        matches!(refused, Err(Error::Integrity { .. })),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_user_edits_their_own_web_comment_and_no_one_elses() {
+    let mut fx = fixture();
+    let id = plan(&mut fx, "Plan");
+    let joe = Actor::new("joe", "web").with_user("u-1");
+    fx.store.add_comment(&joe, &comment(&id, "Mine.")).unwrap();
+    let ann = Actor::new("ann", "web").with_user("u-2");
+    let refused = fx.store.edit_comment(&ann, "JD-1-1", "Hers.");
+    assert!(
+        matches!(refused, Err(Error::CommentDenied(_))),
+        "{refused:?}"
+    );
+    fx.store
+        .edit_comment(&joe, "JD-1-1", "Still mine.")
+        .unwrap();
+}
+
+#[test]
+fn removing_archives_the_comment_and_restoring_brings_it_back() {
+    let mut fx = fixture();
+    commented(&mut fx);
+    fx.store
+        .edit_comment(&keyed(), "JD-1-1", "Edited first.")
+        .unwrap();
+    let path = "joedocs/plans/Plan/~comments/1.md";
+    let edited = fs::read(fx.paths.home.join(path)).unwrap();
+    for refused in [
+        fx.store.remove_comment(&keyed(), "JD-1-1", "spam"),
+        fx.store.remove_comment(&admin(), "JD-1-1", "  "),
+    ] {
+        assert!(
+            matches!(
+                &refused,
+                Err(Error::CommentDenied(_)
+                    | Error::Invalid {
+                        field: "reason",
+                        ..
+                    })
+            ),
+            "{refused:?}"
+        );
+    }
+    let removed = fx
+        .store
+        .remove_comment(&admin(), "JD-1-1", "off topic")
+        .unwrap();
+    assert_eq!(removed.comment_id, "JD-1-1");
+    assert!(!fx.paths.home.join(path).exists());
+    let last = git_for(&fx.paths).log().unwrap().pop().unwrap();
+    assert_eq!(last.subject, "Remove comment JD-1-1: off topic");
+    assert_eq!(last.author, "ops");
+    assert_eq!(last.trailer("JoeDocs-Comment-Action"), Some("remove"));
+    let rows = fx.store.comments_of("JD-1").unwrap();
+    assert_eq!(rows[0].removed_by.as_deref(), Some("ops"));
+    assert_eq!(rows[0].removed_reason.as_deref(), Some("off topic"));
+    assert_eq!((rows[1].number, rows[1].reply_to), (2, Some(1)));
+    clean(&fx);
+
+    let refused = fx.store.edit_comment(&keyed(), "JD-1-1", "Back?");
+    assert!(
+        matches!(refused, Err(Error::CommentRemoved(_))),
+        "{refused:?}"
+    );
+    let reply = NewComment {
+        reply_to: Some("JD-1-1"),
+        ..comment("JD-1", "To a removed one.")
+    };
+    let refused = fx.store.add_comment(&keyed(), &reply);
+    assert!(
+        matches!(refused, Err(Error::CommentRemoved(_))),
+        "{refused:?}"
+    );
+    let refused = fx.store.remove_comment(&admin(), "JD-1-1", "again");
+    assert!(
+        matches!(refused, Err(Error::CommentRemoved(_))),
+        "{refused:?}"
+    );
+    let next = fx
+        .store
+        .add_comment(&keyed(), &comment("JD-1", "Third."))
+        .unwrap();
+    assert_eq!(next.number, 3);
+
+    let refused = fx.store.restore_comment(&keyed(), "JD-1-1");
+    assert!(
+        matches!(refused, Err(Error::CommentDenied(_))),
+        "{refused:?}"
+    );
+    let refused = fx.store.restore_comment(&admin(), "JD-1-2");
+    assert!(
+        matches!(
+            &refused,
+            Err(Error::Invalid {
+                field: "comment_id",
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    fx.store.rename(&actor(), "JD-1", "Renamed", None).unwrap();
+    let restored = fx.store.restore_comment(&admin(), "JD-1-1").unwrap();
+    assert_eq!(restored.comment_id, "JD-1-1");
+    let back = "joedocs/plans/Renamed/~comments/1.md";
+    assert_eq!(fs::read(fx.paths.home.join(back)).unwrap(), edited);
+    let last = git_for(&fx.paths).log().unwrap().pop().unwrap();
+    assert_eq!(last.subject, "Restore comment JD-1-1");
+    assert_eq!(last.trailer("JoeDocs-Comment-Action"), Some("restore"));
+    assert_eq!(fx.store.comments_of("JD-1").unwrap()[0].removed_at, None);
+    clean(&fx);
+    fx.store
+        .edit_comment(&keyed(), "JD-1-1", "Edited again.")
+        .unwrap();
+    fx.store.add_comment(&keyed(), &reply).unwrap();
+}
+
+#[test]
+fn restoring_is_refused_for_an_archived_document_or_an_unknown_file() {
+    let mut fx = fixture();
+    commented(&mut fx);
+    fx.store.remove_comment(&admin(), "JD-1-2", "dup").unwrap();
+    let path = fx.paths.home.join("joedocs/plans/Plan/~comments/2.md");
+    fs::write(&path, "someone's file").unwrap();
+    let refused = fx.store.restore_comment(&admin(), "JD-1-2");
+    assert!(
+        matches!(refused, Err(Error::Integrity { .. })),
+        "{refused:?}"
+    );
+    fs::remove_file(&path).unwrap();
+    fx.store.archive(&actor(), "JD-1", "done").unwrap();
+    let refused = fx.store.restore_comment(&admin(), "JD-1-2");
+    assert!(matches!(refused, Err(Error::Archived(_))), "{refused:?}");
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    assert!(!path.exists(), "a removed comment stays removed");
+    fx.store.restore_comment(&admin(), "JD-1-2").unwrap();
+    assert!(path.exists());
+    clean(&fx);
+}

@@ -104,6 +104,44 @@ pub(super) fn replay(
             *created += 1;
             Ok(())
         }
+        "edit" | "remove" | "restore" => {
+            let comment = comments
+                .by_number
+                .get_mut(&number)
+                .ok_or_else(|| bad(commit, format!("{id} was never added")))?;
+            let (change, removed) = match action {
+                "edit" => (Change::Modified, false),
+                "remove" => (Change::Deleted, true),
+                _ => (Change::Added, false),
+            };
+            if comment.removed.is_some() != (action == "restore") {
+                return Err(bad(
+                    commit,
+                    format!("{id} cannot be {action}d as it stands"),
+                ));
+            }
+            if !only(change) {
+                return Err(bad(
+                    commit,
+                    format!("the {action} of {id} must change {path} and nothing else"),
+                ));
+            }
+            if removed {
+                let reason = commit
+                    .subject
+                    .strip_prefix(&format!("Remove comment {id}: "))
+                    .unwrap_or(&commit.subject);
+                comment.removed = Some((
+                    crate::clock::format_timestamp(commit.at),
+                    commit.author.clone(),
+                    reason.to_owned(),
+                ));
+            } else {
+                comment.removed = None;
+                comment.content = (commit.id.clone(), path);
+            }
+            Ok(())
+        }
         other => Err(bad(
             commit,
             format!(

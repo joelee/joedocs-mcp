@@ -24,6 +24,7 @@ mod archive;
 mod audit;
 mod backup;
 mod check;
+mod comment_changes;
 mod comment_replay;
 mod comments;
 mod convert_all;
@@ -72,6 +73,7 @@ pub use archive::ArchivedInfo;
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use check::CheckReport;
+pub use comment_changes::{EditedComment, RemovedComment, RestoredComment};
 pub use comments::{
     AddedComment, COMMENT_KEYS, COMMENTS_DIR, COMMENTS_PATTERN, CommentId, InvalidCommentId,
     NewComment,
@@ -160,6 +162,12 @@ pub enum Error {
     /// Something with this name already exists.
     #[error("{0} already exists")]
     AlreadyExists(String),
+    /// No comment has this ID (JD-137 D-07).
+    #[error("comment {0} does not exist")]
+    CommentNotFound(String),
+    /// The comment is removed (JD-137 D-06): refused as `archived`.
+    #[error("comment {0} is removed; an administrator can restore it")]
+    CommentRemoved(String),
     /// A comment change the actor may not make (JD-137 D-05, D-07):
     /// refused as `permission_denied`.
     #[error("{0}")]
@@ -363,6 +371,8 @@ impl Error {
                 | Self::UserNotFound(_)
                 | Self::AlreadyExists(_)
                 | Self::CommentDenied(_)
+                | Self::CommentNotFound(_)
+                | Self::CommentRemoved(_)
                 | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
                 | Self::ProjectConflict { .. }

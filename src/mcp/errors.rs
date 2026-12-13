@@ -105,6 +105,8 @@ impl From<store::Error> for ToolError {
             .with("document_id", id),
             E::AlreadyExists(_) | E::KeyNameRetired(_) => Self::new("already_exists", message),
             E::CommentDenied(_) => Self::new("permission_denied", message),
+            E::CommentNotFound(id) => Self::new("not_found", message).with("comment_id", id),
+            E::CommentRemoved(id) => Self::new("archived", message).with("comment_id", id),
             E::Conflict { id, current, .. } => Self::new("conflict", message)
                 .with("document_id", id)
                 .with("current_revision", current),

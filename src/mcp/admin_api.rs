@@ -150,8 +150,9 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         | E::FileNotFound { .. }
         | E::ProjectNotFound(_)
         | E::KeyNotFound(_)
-        | E::UserNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
-        E::Archived(_) => (StatusCode::CONFLICT, "archived"),
+        | E::UserNotFound(_)
+        | E::CommentNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
+        E::Archived(_) | E::CommentRemoved(_) => (StatusCode::CONFLICT, "archived"),
         E::CommentDenied(_) => (StatusCode::FORBIDDEN, "permission_denied"),
         E::AlreadyExists(_) | E::KeyNameRetired(_) => (StatusCode::CONFLICT, "already_exists"),
         E::Conflict { .. }

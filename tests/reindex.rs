@@ -1031,6 +1031,14 @@ fn comments_are_replayed_through_moves_and_archives() {
     store.rename(&actor(), &one, "Renamed", None).unwrap();
     store.move_document(&actor(), &one, "ideas", None).unwrap();
     comment(&mut store, &one, "After the move.", None).unwrap();
+    let author = actor().with_key("k1");
+    let admin = Actor::new("ops", "joedocs-cli");
+    store
+        .edit_comment(&author, "JD-1-1", "First, edited.")
+        .unwrap();
+    store.remove_comment(&admin, "JD-1-2", "off topic").unwrap();
+    store.remove_comment(&admin, "JD-1-1", "for now").unwrap();
+    store.restore_comment(&admin, "JD-1-1").unwrap();
     store.archive(&actor(), &two, "done").unwrap();
     store.archive(&actor(), &one, "done").unwrap();
     store.unarchive(&actor(), &one).unwrap();
@@ -1049,7 +1057,7 @@ fn comments_are_replayed_through_moves_and_archives() {
             .iter()
             .filter(|l| l.starts_with("comment_fts"))
             .count(),
-        3,
+        2,
         "{before:?}"
     );
 

@@ -200,11 +200,11 @@ impl Store {
                 path,
             });
         }
-        let message = format!(
-            "Comment {comment_id} on {}\n\n{COMMENT_TRAILER}: {comment_id}\n\
-             {COMMENT_ACTION_TRAILER}: add\n{CLIENT_TRAILER}: {}\n",
-            row.id,
-            actor.client()
+        let message = comment_message(
+            &format!("Comment {comment_id} on {}", row.id),
+            &comment_id,
+            "add",
+            actor,
         );
         let tx = self.conn.transaction()?;
         let mut journal = Journal::default();
@@ -290,13 +290,16 @@ fn reply_target(
             format!("{target} is a comment of another document, not {document}"),
         ));
     }
-    if db::get_comment(conn, &document.to_string(), target.number())?.is_none() {
-        return Err(Error::invalid(
+    match db::get_comment(conn, &document.to_string(), target.number())? {
+        None => Err(Error::invalid(
             "reply_to",
             format!("{document} has no comment {target}"),
-        ));
+        )),
+        Some(comment) if comment.removed_at.is_some() => {
+            Err(Error::CommentRemoved(target.to_string()))
+        }
+        Some(_) => Ok(target),
     }
-    Ok(target)
 }
 
 /// The front matter of a new comment (D-02), in its order.
@@ -401,13 +404,28 @@ pub(super) fn bring_back(
     Ok(())
 }
 
+/// The commit message of a change to a comment: `subject`, then the
+/// comment trailers (D-03).
+pub(super) fn comment_message(
+    subject: &str,
+    comment_id: &str,
+    action: &str,
+    actor: &Actor,
+) -> String {
+    format!(
+        "{subject}\n\n{COMMENT_TRAILER}: {comment_id}\n{COMMENT_ACTION_TRAILER}: {action}\n\
+         {CLIENT_TRAILER}: {}\n",
+        actor.client()
+    )
+}
+
 /// The vault path of comment `number` of `row`.
 pub(super) fn comment_path(row: &DocumentRow, number: u64) -> String {
     super::files::vault_path(row, &format!("{COMMENTS_DIR}/{number}"))
 }
 
 /// A comment file: `---`, `fields`, `---`, then `body` as given.
-fn render_comment(fields: &Fields, body: &str) -> Result<String, Error> {
+pub(super) fn render_comment(fields: &Fields, body: &str) -> Result<String, Error> {
     let yaml = serde_saphyr::to_string(fields)
         .map_err(|e| Error::invalid("content", format!("cannot write front matter: {e}")))?;
     let newline = if yaml.ends_with('\n') { "" } else { "\n" };

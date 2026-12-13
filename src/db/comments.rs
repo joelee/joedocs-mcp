@@ -180,3 +180,27 @@ pub fn unindex_comment(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM comment_fts WHERE rowid = ?1", [id])?;
     Ok(())
 }
+
+/// Saves the parts of `row` that change after it is added: its edit, its
+/// file's hash and its removal.
+///
+/// # Errors
+///
+/// Returns SQLite errors.
+pub fn save_comment(conn: &Connection, row: &CommentRow) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE comments SET edited_at = ?2, edited_by = ?3, content_sha256 = ?4,
+             removed_at = ?5, removed_by = ?6, removed_reason = ?7
+         WHERE id = ?1",
+        params![
+            row.id,
+            row.edited_at,
+            row.edited_by,
+            row.content_sha256,
+            row.removed_at,
+            row.removed_by,
+            row.removed_reason,
+        ],
+    )?;
+    Ok(())
+}
