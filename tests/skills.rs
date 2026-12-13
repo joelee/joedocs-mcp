@@ -393,7 +393,7 @@ fn the_skills_front_matter_examples_use_the_key_list() -> TestResult<()> {
 }
 
 #[test]
-fn every_skill_is_listed_and_needs_joedocs_0_7_0() -> TestResult<()> {
+fn every_skill_is_listed_and_needs_joedocs_0_7_1() -> TestResult<()> {
     let mut found = Vec::new();
     for entry in fs::read_dir(skills_dir())? {
         let path = entry?.path();
@@ -407,8 +407,8 @@ fn every_skill_is_listed_and_needs_joedocs_0_7_0() -> TestResult<()> {
     for name in &found {
         let text = skill(name)?;
         assert!(
-            text.contains("needs JoeDocs 0.7.0 or later"),
-            "{name} does not say it needs JoeDocs 0.7.0 or later"
+            text.contains("needs JoeDocs 0.7.1 or later"),
+            "{name} does not say it needs JoeDocs 0.7.1 or later"
         );
         assert!(
             text.contains("list_front_matter_keys"),
@@ -417,7 +417,7 @@ fn every_skill_is_listed_and_needs_joedocs_0_7_0() -> TestResult<()> {
         assert!(!text.contains("multifile"), "{name} still sends multifile");
     }
     let readme = fs::read_to_string(skills_dir().join("README.md"))?;
-    assert!(readme.contains("JoeDocs 0.7.0 or later"));
+    assert!(readme.contains("JoeDocs 0.7.1 or later"));
     Ok(())
 }
 

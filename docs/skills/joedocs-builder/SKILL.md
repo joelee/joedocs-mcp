@@ -149,8 +149,8 @@ to `approved` when the user approves an amendment, and to `done` at sign-off.
 shows it on the plan's card (`fixing (02)`, then `built (02)`), so leave it
 when the amendment is built.
 
-**On a server without `in-progress`** (JoeDocs 0.7.0, or a server whose own
-statuses leave it out), keep 0.7.0's behaviour: the plan stays `approved`
+**On a server without `in-progress`** (a server whose own statuses leave it
+out), keep 0.7.0's behaviour: the plan stays `approved`
 through its build and after, and you never change `status`. Set `amendment`
 only when `list_front_matter_keys` lists it for the plans main file (JoeDocs
 0.7.1). An older plan (Plan layouts) stays `approved` through its build too.
@@ -247,7 +247,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.0 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
@@ -333,12 +333,24 @@ order, with the step status table present.
 `status: approved`, `build_ready: true`, `blocking_decisions: 0`, its counts
 match its body, its steps `AMDNN-01`, ... exist once in an acyclic order, and
 none of them changes or removes a plan step or requirement (they only add).
-The plan's own build must be finished: `implementation_status` is
-`completed` or `in-review`, and no other amendment's section in
-`builder/steps.md` has a step that is not `completed`. The plan's `status`
-is `approved` (the planner moves a built plan back from `review` when the
-user approves the amendment), or `in-progress` when you resume the
-amendment's build.
+Then check the plan by whether amendment NN's build has begun:
+
+- **First start** (`builder/steps.md` has no `## Amendment NN` section yet):
+  the plan's own build must be finished: `implementation_status` is
+  `completed` or `in-review`, and no other amendment's section in
+  `builder/steps.md` has a step that is not `completed`. The plan's `status`
+  is `approved` (the planner moves a built plan back from `review` when the
+  user approves the amendment).
+- **Resume** (the section exists): `implementation_status` is `fixing`,
+  `waiting-for-user` or `blocked`; the main file's `amendment` equals NN; the
+  amendment is still approved, with its approval revision proven (Approval
+  revision, below); `builder/steps.md` has its `## Amendment NN` section and
+  no other amendment's section has a step that is not `completed`; the
+  current branch is `execution_branch`; and the repository is in one of the
+  two Resume states (Feature branch). The plan's `status` is `in-progress`,
+  or `approved` on a server without `in-progress`. Never take a resumed
+  amendment's `fixing` for an unfinished plan build, nor ask for `completed`
+  again.
 
 **Approval revision.** For a **plan with builder files**, file by file,
 because the builder files and amendments change after the plan's approval:
@@ -501,7 +513,8 @@ branch: the plan's build is already on it.
    approval revision.
 
 Each amendment step then runs as a plan step does. Resume an amendment the
-same two ways as a plan.
+same two ways as a plan, once its resume validation (Validation of the
+approved plan) passes; skip steps 2 to 4, which its first start did.
 
 ## Step transaction
 
