@@ -160,30 +160,54 @@ just board-drive --port 8761         # a scratch server on another port
 
 #### The showcase
 
-`just board-drive-showcase` stages the Board for recording the README media: a store of its own in `.local/showcase` (git-ignored), with three projects and four agents on two machines, kept apart from `.local/scratch`.
+`just board-drive-showcase` stages the Board for recording the README media: a store of its own in `.local/showcase` (git-ignored), with three projects and four agents on two machines, kept apart from `.local/scratch`. The play opens its own browser window, signed in as the user `demo`, and shows a caption next to the card each beat is about, through the caption hook (above).
 
 ```bash
 just board-drive-showcase reset   # wipe .local/showcase and create it again
 just board-drive-showcase serve   # serve it on port 8770, and over Tailscale on HTTPS port 8444 (--no-tailscale, --https-port N)
-just board-drive-showcase         # in another terminal: play the feature flow, once per reset
-DRIVE_PAUSE_MS=0 just board-drive-showcase   # wait for a keystroke before each beat
+just board-drive-showcase         # in another terminal: open Chrome on the Board, then play on a key, once per reset
+just board-drive-showcase --browser firefox   # the same in Firefox
+DRIVE_PAUSE_MS=0 just board-drive-showcase   # also wait for a keystroke before each beat
 ```
 
-- **`reset`** creates the projects `project-a`, `project-b` and `project-c` (card IDs `PA`, `PB`, `PC`), and four API keys, each with write on the three projects: `laptop-claude`, `laptop-opencode`, `mac-claude` and `mac-codex`. It then writes three background documents in `project-b` (by `laptop-opencode`, as the MCP client `opencode`) and three in `project-c` (by `mac-codex`, as `codex`), always with the same content, so a fresh store always gets the same IDs. It refuses to run while a serve or another reset of the store runs (each holds the store's lock, `.local/showcase.lock`, from before it checks or builds anything until it ends), or while something answers on the port given or on the one `serve` last used (a `joedocs serve` of the store started by hand). An interrupted reset leaves a store that `serve` refuses until the next reset (which picks up where it stopped).
+- **`reset`** creates the projects `project-a`, `project-b` and `project-c` (card IDs `PA`, `PB`, `PC`), and four API keys, each with write on the three projects: `laptop-claude`, `laptop-opencode`, `mac-claude` and `mac-codex`. It then writes three background documents in `project-b` (by `laptop-opencode`, as the MCP client `opencode`) and three in `project-c` (by `mac-codex`, as `codex`), always with the same content, so a fresh store always gets the same IDs. It also creates the user `demo`, whom the play's browser signs in as; its one-time password is never printed, and each play gives `demo` a new one. It refuses to run while a serve or another reset of the store runs (each holds the store's lock, `.local/showcase.lock`, from before it checks or builds anything until it ends), or while something answers on the port given or on the one `serve` last used (a `joedocs serve` of the store started by hand). An interrupted reset leaves a store that `serve` refuses until the next reset (which picks up where it stopped).
 - **`dev` is kept across resets** once it has set up an authenticator: reset moves the old store to `.local/showcase.old`, copies `dev`'s row of the users table (password hash and authenticator; not its sessions or devices) into the new store's database, and removes the old store once the new one is complete. After a reset, sign in again with the same password and a code: no new setup. The row goes from database to database and is never printed. The first reset, a `dev` that has not finished its first sign-in, or a users table of another shape than the copy knows (after a database migration, until the copy is updated), gives a new `dev` and prints its one-time password, with the reason.
-- **`serve`** runs `just scratch-server` on this store (`SCRATCH_DIR=.local/showcase`), on port 8770 and Tailscale HTTPS port 8444, so it can run beside the scratch server (8760 and 8443); `--port N` changes the first for every command, `--https-port N` the second. One server per store: `serve` refuses while another serve or a reset of the store runs (it holds the store's lock, `.local/showcase.lock`, as `just scratch-server` does), and while the port it last used answers, which catches a `joedocs serve` of the store started by hand.
-- **Playing** (no argument) runs one feature from idea to done, one beat at a time, each written over MCP by the key named for it, so every card shows its agent as the last writer:
-  1. `mac-claude` drafts the idea PA-1 "Offline sync for field notes", puts it to you (`review`, lit "Waiting for your decision") and records your acceptance (`approved`).
-  2. `laptop-claude` drafts the plan PA-2 from it and puts it to you (lit "Waiting for your approval"), while `mac-codex` drafts another plan, PB-4, in `project-b`.
+- **`serve`** runs `just scratch-server` on this store (`SCRATCH_DIR=.local/showcase`), on port 8770 and Tailscale HTTPS port 8444, so it can run beside the scratch server (8760 and 8443), with the status workflow on (`SCRATCH_STATUS_WORKFLOW=on`): every status change the play makes is checked against the default transitions and gives its reason, which the document's history shows; `--port N` changes the first for every command, `--https-port N` the second. One server per store: `serve` refuses while another serve or a reset of the store runs (it holds the store's lock, `.local/showcase.lock`, as `just scratch-server` does), and while the port it last used answers, which catches a `joedocs serve` of the store started by hand.
+- **The browser.** Playing (no argument) starts `chromedriver` (or `geckodriver`, with `--browser firefox`; both as for `just test-browser`), opens a visible window, signs in as `demo` through the first sign-in's setup page (a password it makes and an authenticator code from `joedocs::totp`, kept in memory, never printed), and opens the Board. It sizes the window so the page is exactly 1920 × 1080 CSS pixels and prints the size it got. On a tiling window manager that cannot work while the window is tiled: on Hyprland the play finds its window (`hyprctl`), says so, and waits; float the window (focus it and press Super+T), press a key, and the play sizes the floating window itself and checks it is all on the screen. Elsewhere, a page of another size is printed with the same advice; `q` stops. On a high-density screen the page takes more screen pixels (2850 × 1603 at a scale of 1.25 with large text), so the screen must hold that.
+- **Start and end keys.** With the Board shown, the play waits: "start your recorder, then press a key to play". Then it runs the flow below, a caption beside the card at each cue; after the last beat the last caption holds 4 seconds and is hidden, the play prints its time from the start key to the end of the hold, and checks that every card is in view with no scrolling. A key then closes the browser and its driver; Ctrl-C or an error closes them too. Keys are single keystrokes on a terminal (the next byte from a pipe).
+- **The flow** runs one feature from idea to done, one beat at a time, each written over MCP by the key named for it, so every card shows its agent as the last writer, and every status change with its reason:
+  1. `mac-claude` drafts the idea PA-1 "Offline sync for field notes", puts it to you (`review`, lit "Waiting for your decision") and records your acceptance (`approved`). Caption: "An agent drafts an idea and puts it to you. You accept it."
+  2. `laptop-claude` drafts the plan PA-2 from it and puts it to you (lit "Waiting for your approval"), while `mac-codex` drafts another plan, PB-4, in `project-b`. Captions: "Another agent, on another machine, plans it. You approve the plan." and "Meanwhile, a third agent drafts a plan in another project."
   3. PA-2 is approved, and PB-4 goes to review, lit.
-  4. `mac-claude` builds PA-2: 🏗️ with STEP-01, then STEP-02 to STEP-05. PB-4 stays lit beside it, which is the frame for a still of both kinds of card.
-  5. The build completes and PA-2 lights up for your sign-off. `laptop-claude` closes PA-2 and PA-1 (`done`), and `mac-codex`'s PB-4 is rejected.
+  4. `mac-claude` builds PA-2: In Progress with 🏗️ STEP-01, then STEP-02 to STEP-05; then Review, 🏗️ built, lit "Build complete: waiting for your review". Captions: "The builder takes the plan: In Progress, step by step." and "Built. The plan waits for your review."
+  5. `laptop-claude` adds amendment 01 (`amendments/01-retry-on-flaky-network`), lit "Amendment 01 waiting for your approval", then approves it and moves PA-2 back to Approved. Caption: "You ask for one more change: amendment 01. You approve it."
+  6. `mac-claude` builds the amendment: In Progress, fixing (01), then Review, built (01), lit "Amendment 01 built: waiting for your sign-off". Captions: "The builder makes the change: fixing (01)." and "Built again, after amendment 01. It waits for your sign-off."
+  7. `laptop-claude` signs PA-2 off and closes PA-1 (`done`), and `mac-codex`'s PB-4 is rejected. Caption: "You sign it off: the plan and its idea are done. The other plan is rejected."
 
-  Meanwhile `laptop-opencode` changes three documents in `project-b`. At the default pause (3000 ms) the flow takes about 45 seconds, almost all of it pauses, so a shorter `DRIVE_PAUSE_MS` shortens it in proportion. `DRIVE_PAUSE_MS=0` waits for a keystroke before each beat, after a prompt naming it, as for `just board-drive`. A second play refuses to start until the next reset.
-- **The Board address** it prints at the start selects every status the flow uses, closed ones included, and a row per project, so done and rejected cards stay in view: `http://127.0.0.1:8770/admin/board?status=draft&status=review&status=approved&status=parked&status=done&status=rejected&group=project`.
+  Meanwhile `laptop-opencode` changes three documents in `project-b`. At the default pause (2500 ms) the play takes about 51 seconds from the start key to the end of the hold, almost all of it pauses, so a shorter `DRIVE_PAUSE_MS` shortens it in proportion. `DRIVE_PAUSE_MS=0` waits for a keystroke before each beat, after a prompt naming it, as for `just board-drive`. A second play refuses to start until the next reset.
+- **The Board** the play opens, and the address it prints at the start, select every status the flow uses, closed ones included, and a row per project, so done and rejected cards stay in view: `http://127.0.0.1:8770/admin/board?status=draft&status=review&status=approved&status=in-progress&status=done&status=rejected&group=project`.
+- **Screenshots:** `SHOWCASE_SCREENSHOTS=<folder> just board-drive-showcase` saves the page at each cue and at the end (`cue-1-chrome.png` and so on), and prints any card a caption covers, to check the captions' places after a change.
 - **The agents' logs:** each beat line also goes to `.local/showcase/agents/<key>.log`, with the local time of day (this machine's offset from UTC, from `date +%z`). The four `tail -F` commands it prints give a terminal per agent beside the Board; start them before the play if you like, as `-F` waits for the files.
 - **Kept apart from real data** as `just scratch-server` is: every `joedocs` command uses the showcase's config, none of your `JOEDOCS_*` variables and no `.env`.
-- **The keys' tokens** stay in the script's shell; they are never printed or written down.
+- **Secrets:** the keys' tokens and `demo`'s one-time password stay in the script's shell, and `demo`'s password and authenticator secret in the play's memory; none is printed or written down.
+
+##### Recording the master and the GIF versions
+
+1. In one terminal: `just board-drive-showcase reset`, then `just board-drive-showcase serve`. In another: `just board-drive-showcase` (or `--browser firefox`), and float the window if asked.
+2. When it waits for the start key, start your screen recorder on the browser's page area only (the 1920 × 1080 CSS pixels below the address bar; on Omarchy, its screen recording with a region; on macOS, Shift-Command-5 with a selection), then press the key in the play's terminal. Stop the recorder after the last caption has gone, then press a key to close the browser.
+3. Keep the recording as the master, scaled to 1920 wide if the screen recorded more pixels, in `.local/showcase/recordings/` (git-ignored) or a folder of your own: `ffmpeg -i recording.mp4 -vf "scale=1920:-2:flags=lanczos" -c:v libx264 -crf 18 master.mp4`. Add `crop=W:H:X:Y,` before `scale` if the recording holds more than the page.
+4. Make the GIF versions at 1920, 1280 and 960 wide, 12 frames a second, each with its own palette, and compare their sizes before choosing one:
+
+   ```bash
+   cd .local/showcase/recordings
+   for w in 1920 1280 960; do
+       ffmpeg -y -i master.mp4 -vf "fps=12,scale=$w:-1:flags=lanczos,palettegen=stats_mode=diff" "palette-$w.png"
+       ffmpeg -y -i master.mp4 -i "palette-$w.png" -lavfi "fps=12,scale=$w:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle" "board-$w.gif"
+   done
+   ls -l board-*.gif
+   ```
+
+   The chosen one becomes `docs/media/board.gif` (not in the crate package); the master and the other versions stay out of the repository.
 
 ### Vendored browser files
 
