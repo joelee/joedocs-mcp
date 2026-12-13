@@ -17,8 +17,8 @@ use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
 use crate::store::{
-    AgentsNotice, FieldChange, KeyChange, KeyScope, ProjectFields, ProjectFieldsChange,
-    ProjectFile, ProjectFiles, ProjectKeyFix, STARRED, Store,
+    AgentsNotice, FieldChange, KeyChange, KeyScope, PreviewedKeyFix, ProjectFields,
+    ProjectFieldsChange, ProjectFile, ProjectFiles, ProjectKeyFix, STARRED, Store,
 };
 
 /// One project in the table.
@@ -296,6 +296,11 @@ struct FixView {
     /// The key files left out of the project's key list: while there is
     /// any, the fix is not offered (JD-128 AMD01-REQ-10).
     left_out: Vec<String>,
+    /// The preview's [`crate::store::key_fix_digest`], which the
+    /// confirmation posts so it applies only this fix (AMD01-REQ-09).
+    digest: String,
+    /// Set when a confirmation found the fix changed since its preview.
+    changed: Option<String>,
     error: Option<String>,
 }
 
@@ -303,6 +308,7 @@ impl FixView {
     /// The dry run of one project (`found` holds it, or nothing).
     fn of(found: &[ProjectKeyFix]) -> Self {
         let mut view = Self {
+            digest: crate::store::key_fix_digest(found),
             left_out: found
                 .iter()
                 .flat_map(|project| project.left_out.iter().cloned())
@@ -728,6 +734,9 @@ fn fixed_message(fixed: &str, more: Option<&str>, left: Option<&str>) -> Option<
     Some(text)
 }
 
+/// What the page says when a confirmed fix is no longer the one previewed.
+const FIX_CHANGED: &str = "The fix changed since you opened it. Check it again.";
+
 /// The refusal of a key check or fix: a file changed by hand is named,
 /// with what to do, rather than reported as an internal error, since it
 /// is the one refusal a person can resolve.
@@ -750,15 +759,34 @@ fn fix_refusal(error: &crate::store::Error) -> WebError {
 pub(crate) fn fix_keys(
     store: &mut Store,
     state: &WebState,
-    _request: &WebRequest,
+    request: &WebRequest,
     session: &Session,
     name: &str,
 ) -> Result<Response, WebError> {
+    // Only the fix the user saw: a confirmation without the preview's
+    // digest, or with an older one, writes nothing (AMD01-REQ-09).
+    let digest = request.form("digest").unwrap_or("");
     let fixed = store
-        .fix_front_matter_keys(&super::actor(session), Some(name))
+        .fix_previewed_front_matter_keys(&super::actor(session), Some(name), digest)
         .map_err(|e| fix_refusal(&e));
     match fixed {
-        Ok(fixed) => {
+        Ok(PreviewedKeyFix::Changed(now)) => {
+            let refused = WebError::new(StatusCode::CONFLICT, "conflict", FIX_CHANGED);
+            let files = store
+                .project_files(name, None)
+                .map_err(|e| WebError::from_store(&e))?;
+            let outcome = Outcome {
+                fix: Some(FixView {
+                    changed: Some(FIX_CHANGED.to_owned()),
+                    ..FixView::of(&now)
+                }),
+                open: Some(Dialog::Fix),
+                ..Outcome::default()
+            };
+            let shown = project_page(store, state, session, refused.status, &files, outcome)?;
+            Err(refused.with_page(shown))
+        }
+        Ok(PreviewedKeyFix::Fixed(fixed)) => {
             let documents: Vec<String> = fixed
                 .iter()
                 .flat_map(|project| &project.documents)

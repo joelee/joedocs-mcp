@@ -153,6 +153,9 @@
 <dialog id="project-fix-keys" class="wide" aria-labelledby="project-fix-keys-heading"{% if open == Some(Dialog::Fix) %} open{% endif %}>
   <h2 id="project-fix-keys-heading">Fix front matter keys</h2>
   {% if let Some(fix) = fix %}
+  {% if let Some(text) = fix.changed %}
+  <p class="notice error" role="alert">{{ text }}</p>
+  {% endif %}
   {% if let Some(text) = fix.error %}
   <p class="notice error" role="alert">{{ text }}</p>
   <div class="dialog-actions">
@@ -181,6 +184,7 @@
   {% if fix.renames > 0 %}
   <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter/fix">
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <input type="hidden" name="digest" value="{{ fix.digest }}">
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="project-fix-keys" command="close">Cancel</button>
       <button type="submit" autofocus>Fix {{ fix.renames }} {% if fix.renames == 1 %}key{% else %}keys{% endif %}</button>

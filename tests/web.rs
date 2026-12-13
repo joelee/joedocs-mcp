@@ -15081,7 +15081,10 @@ async fn the_project_page_fixes_front_matter_keys() -> TestResult<()> {
     let path = "/admin/projects/fixes/front-matter/fix";
     let forged = server.post_form(path, &cookie, None, &[]).await?;
     assert_eq!(forged.status, 403, "{}", forged.body);
-    let fixed = server.post_form(path, &cookie, Some(&csrf), &[]).await?;
+    let digest = asked.field("digest").ok_or("no digest")?;
+    let fixed = server
+        .post_form(path, &cookie, Some(&csrf), &[("digest", &digest)])
+        .await?;
     assert_eq!(fixed.status, 303, "{}", fixed.body);
     let location = fixed.header("location").ok_or("no location")?.to_owned();
     assert_eq!(location, "/admin/projects/fixes?keys_fixed=KF-1.2&left=1");
@@ -15217,12 +15220,13 @@ async fn the_project_page_shows_what_the_fix_leaves() -> TestResult<()> {
     ] {
         assert!(dialog.contains(part), "{part}: {dialog}");
     }
+    let digest = asked.field("digest").ok_or("no digest")?;
     let fixed = server
         .post_form(
             "/admin/projects/fixes/front-matter/fix",
             &cookie,
             Some(&csrf),
-            &[],
+            &[("digest", &digest)],
         )
         .await?;
     let location = fixed.header("location").ok_or("no location")?.to_owned();
@@ -15296,6 +15300,7 @@ async fn the_project_page_offers_no_fix_while_a_key_file_is_left_out() -> TestRe
     );
     let file = server.dir.path().join("vault/fixes/notes/Team/Team.md");
     let text = std::fs::read_to_string(&file)?;
+    // The dialog offers no fix, so a post has no preview to confirm.
     let fixed = server
         .post_form(
             "/admin/projects/fixes/front-matter/fix",
@@ -15304,8 +15309,80 @@ async fn the_project_page_offers_no_fix_while_a_key_file_is_left_out() -> TestRe
             &[],
         )
         .await?;
-    let location = fixed.header("location").ok_or("no location")?.to_owned();
-    assert_eq!(location, "/admin/projects/fixes?keys_fixed=none&left=1");
+    assert_eq!(fixed.status, 409, "{}", fixed.body);
     assert_eq!(std::fs::read_to_string(&file)?, text);
+    server.stop().await
+}
+
+/// JD-128 AMD01-REQ-09 (JD-129 MED-06): the confirmation applies only the
+/// fix its preview showed. After a key file changes what the fix does, the
+/// old preview's confirmation writes nothing and shows the fix as it is
+/// now, with a message; confirming that applies it.
+#[tokio::test]
+async fn the_fix_confirms_only_the_preview_it_showed() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        key_fix_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let preview = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let old = preview.field("digest").ok_or("no digest")?;
+    assert_eq!(old.len(), 64, "{old}");
+    // The project's key file now lists `legacy`, so the fix no longer
+    // renames it.
+    let written = server
+        .post_form(
+            "/admin/projects/fixes/front-matter",
+            &cookie,
+            Some(&csrf),
+            &[
+                (
+                    "content",
+                    "version = 1\n[keys.legacy]\ndescription = \"Kept\"\n",
+                ),
+                ("expected_revision", "0"),
+            ],
+        )
+        .await?;
+    assert_eq!(written.status, 303, "{}", written.body);
+    let one = server
+        .dir
+        .path()
+        .join("vault/fixes/notes/Fix one/Fix one.md");
+    let text = std::fs::read_to_string(&one)?;
+    let path = "/admin/projects/fixes/front-matter/fix";
+    let stale = server
+        .post_form(path, &cookie, Some(&csrf), &[("digest", &old)])
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert_eq!(std::fs::read_to_string(&one)?, text, "nothing was written");
+    let dialog = segment(&stale.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        dialog.contains(" open>")
+            && dialog.contains("The fix changed since you opened it. Check it again.")
+            && dialog.contains("Rename to <code>x_colour</code>")
+            && !dialog.contains("Rename to <code>x_legacy</code>"),
+        "{dialog}"
+    );
+    let fresh = stale.field("digest").ok_or("no fresh digest")?;
+    assert_ne!(fresh, old);
+    let fixed = server
+        .post_form(path, &cookie, Some(&csrf), &[("digest", &fresh)])
+        .await?;
+    assert_eq!(
+        fixed.header("location"),
+        Some("/admin/projects/fixes?keys_fixed=KF-1.2"),
+        "{}",
+        fixed.body
+    );
+    let after = std::fs::read_to_string(&one)?;
+    assert!(
+        after.contains("x_colour: red") && after.contains("\nlegacy: a"),
+        "{after}"
+    );
     server.stop().await
 }

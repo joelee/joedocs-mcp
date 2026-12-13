@@ -87,6 +87,51 @@ struct ProjectPlan {
     left_out: Vec<String>,
 }
 
+/// The digest of a planned fix, which a confirmation carries so it applies
+/// only the fix it previewed (JD-128 AMD01-D-03): SHA-256, in hex, over
+/// each change in order (document, file, key, change), and each key file
+/// left out.
+#[must_use]
+pub fn key_fix_digest(found: &[ProjectKeyFix]) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hasher = Sha256::new();
+    for project in found {
+        for why in &project.left_out {
+            hasher.update(format!("left-out\0{}\0{why}\n", project.project));
+        }
+        for fix in &project.fixes {
+            let change = match &fix.change {
+                KeyChange::Rename(to) => format!("rename\0{to}"),
+                KeyChange::Skip(to) => format!("skip\0{to}"),
+                KeyChange::Missing => "missing".to_owned(),
+            };
+            hasher.update(format!(
+                "{}\0{}\0{}\0{change}\n",
+                fix.document_id,
+                fix.file.as_deref().unwrap_or(""),
+                fix.key
+            ));
+        }
+    }
+    hasher
+        .finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+/// What [`Store::fix_previewed_front_matter_keys`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewedKeyFix {
+    /// The fix was the one previewed, and it was made.
+    Fixed(Vec<ProjectKeyFix>),
+    /// The fix changed since the preview, so nothing was written; this is
+    /// the fix as it is now.
+    Changed(Vec<ProjectKeyFix>),
+}
+
 /// The commit subject, which is also each revision's summary.
 fn subject(project: &str) -> String {
     format!("Fix front matter keys in project {project}")
@@ -311,9 +356,52 @@ impl Store {
         actor: &Actor,
         project: Option<&str>,
     ) -> Result<Vec<ProjectKeyFix>, Error> {
+        match self.fix_keys_if(actor, project, None)? {
+            PreviewedKeyFix::Fixed(done) | PreviewedKeyFix::Changed(done) => Ok(done),
+        }
+    }
+
+    /// [`Store::fix_front_matter_keys`], only when the fix is still the
+    /// one whose [`key_fix_digest`] is `digest` (a preview the user
+    /// confirmed); otherwise nothing is written and the fix as it is now
+    /// is returned (JD-128 AMD01-REQ-09). The plan is compared under the
+    /// write lock, so the fix made is the one compared.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::fix_front_matter_keys`].
+    pub fn fix_previewed_front_matter_keys(
+        &mut self,
+        actor: &Actor,
+        project: Option<&str>,
+        digest: &str,
+    ) -> Result<PreviewedKeyFix, Error> {
+        self.fix_keys_if(actor, project, Some(digest))
+    }
+
+    fn fix_keys_if(
+        &mut self,
+        actor: &Actor,
+        project: Option<&str>,
+        digest: Option<&str>,
+    ) -> Result<PreviewedKeyFix, Error> {
         let projects = self.key_fix_projects(project)?;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let planned = self.plan_key_fix(&projects)?;
+        if let Some(digest) = digest {
+            let now: Vec<ProjectKeyFix> = planned
+                .iter()
+                .map(|plan| ProjectKeyFix {
+                    project: plan.project.clone(),
+                    fixes: plan.fixes.clone(),
+                    documents: Vec::new(),
+                    left_out: plan.left_out.clone(),
+                })
+                .collect();
+            if key_fix_digest(&now) != digest {
+                return Ok(PreviewedKeyFix::Changed(now));
+            }
+        }
         let mut done = Vec::with_capacity(planned.len());
         for plan in planned {
             let documents = if plan.plans.is_empty() {
@@ -328,7 +416,7 @@ impl Store {
                 left_out: plan.left_out,
             });
         }
-        Ok(done)
+        Ok(PreviewedKeyFix::Fixed(done))
     }
 
     /// Writes one project's planned fix in one commit.
