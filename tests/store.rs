@@ -239,6 +239,15 @@ fn legacy_store(root: &Path) -> Result<Store, Box<dyn std::error::Error>> {
 
 /// [`legacy_store`], with `main_keys` as the main file's last keys.
 fn legacy_store_with(root: &Path, main_keys: &str) -> Result<Store, Box<dyn std::error::Error>> {
+    legacy_store_files(root, main_keys, "status_changed_by: another\n")
+}
+
+/// [`legacy_store_with`], with `notes_keys` as the `notes` sub-file's keys.
+fn legacy_store_files(
+    root: &Path,
+    main_keys: &str,
+    notes_keys: &str,
+) -> Result<Store, Box<dyn std::error::Error>> {
     let mut store = open(root)?;
     let home = root.join("vault");
     let folder = "joedocs/plans/Legacy";
@@ -254,10 +263,7 @@ fn legacy_store_with(root: &Path, main_keys: &str) -> Result<Store, Box<dyn std:
                  {main_keys}---\nBody\n"
             ),
         ),
-        (
-            "notes.md",
-            format!("{header}status_changed_by: another\n---\nNotes\n"),
-        ),
+        ("notes.md", format!("{header}{notes_keys}---\nNotes\n")),
         ("clean.md", format!("{header}---\nClean\n")),
     ];
     let mut paths = Vec::new();
@@ -638,4 +644,44 @@ fn unarchiving_names_legacy_keys_by_the_rules_in_force() {
         main.contains("x_status_changed_2: \"2026-10-01\"\nx_status_changed_by: someone\n"),
         "{main}"
     );
+}
+
+/// JD-130: restoring one sub-file to a revision that holds a legacy key
+/// brings it back under its free name, as a folder restore does, keeping
+/// both values when its `x_` name is taken; the file can then be written.
+#[test]
+fn restoring_one_sub_file_converts_its_legacy_keys() {
+    let dir = TempDir::new().unwrap();
+    let mut store = legacy_store_files(
+        dir.path(),
+        "",
+        "status_changed_by: another\nx_status_changed_by: taken\n",
+    )
+    .unwrap();
+    let actor = Actor::new("laptop", "claude-code");
+    store
+        .fix_front_matter_keys(&actor, Some("joedocs"))
+        .unwrap();
+    let edit = [Replacement {
+        old: "Notes".into(),
+        new: "Newer notes".into(),
+    }];
+    store
+        .edit_file(&actor, "JD-1", "notes", &edit, None, None)
+        .unwrap();
+    store.restore_file(&actor, "JD-1", "notes", 1).unwrap();
+    let notes = store.get_file("JD-1", "notes", None).unwrap().markdown;
+    assert!(
+        notes.contains("\nx_status_changed_by_2: another\nx_status_changed_by: taken\n"),
+        "{notes}"
+    );
+    assert!(!notes.contains("\nstatus_changed_by"), "{notes}");
+    assert!(notes.contains("\nNotes\n"), "{notes}");
+    let edit = [Replacement {
+        old: "Notes".into(),
+        new: "Notes again".into(),
+    }];
+    store
+        .edit_file(&actor, "JD-1", "notes", &edit, None, None)
+        .unwrap();
 }

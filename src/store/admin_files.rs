@@ -319,6 +319,9 @@ impl Store {
         let id = parse_id(id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        // Under the write lock (JD-131), for the legacy keys (JD-130).
+        let list = self.document_key_list(&id.to_string())?;
         let Self {
             paths,
             settings,
@@ -326,7 +329,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         require_multifile(&row, "document_id")?;
@@ -340,7 +342,7 @@ impl Store {
             &tx,
             history.as_ref(),
             &paths.home,
-            settings.max_files,
+            (settings.max_files, &list),
             &row,
             file,
             version,
@@ -408,12 +410,13 @@ struct RestorePlan {
 }
 
 /// Checks a single-file restore of `file` (its path at `version`) and plans
-/// it, before anything is written.
+/// it, before anything is written. Its legacy keys come back under their
+/// free names, as `list` allows (JD-130), as a folder restore's do.
 fn plan_restore(
     conn: &rusqlite::Connection,
     history: &dyn History,
     home: &std::path::Path,
-    max_files: u64,
+    (max_files, list): (u64, &crate::document::keys::KeyList),
     row: &DocumentRow,
     file: &str,
     version: u64,
@@ -441,7 +444,9 @@ fn plan_restore(
     let live = db::live_files(conn, &row.id)?;
     verify_all(home, row, &live)?;
     super::files::refuse_folder_case("file", row, &path_then, super::files::live_paths(&live))?;
-    let draft = draft_then(history, row, &then, &path_then)?;
+    let mut draft = draft_then(history, row, &then, &path_then)?;
+    let rules = list.rules_for(&row.doc_type, Some(&path_then));
+    draft.extra = super::legacy_keys::restored_file(&rules, draft.extra)?;
     let current = current_name(&changes, version, &path_then)
         .and_then(|name| {
             live.iter()
