@@ -75,7 +75,15 @@ The usual path is: idea, accepted by the user; plan, approved by the user; build
 
 Approval belongs to the user. Accept an idea, approve a plan or an amendment, or mark a plan `done`, only when the user says so. A plan's `approved` means approved and being built, reviewed and amended (from JoeDocs 0.7.1, `in-progress` while it is built and `review` once built, waiting for you), and none of these is closed; `done` means implemented and closed, with its approved amendments, and is set only on the user's explicit sign-off, never because the build finished (`implementation_status: completed`). What the user approved never changes afterwards: an amendment adds work beside it. `parked`, when the server has it, is work the user has set aside to come back to later: an idea, a draft plan or an open issue, and only on the user's decision.
 
-The `attention` front matter key holds a short reason that a document needs the user now (a decision, an approval, a review, a sign-off). The Board lights such cards. Set it only when the user is needed, and remove it (`change_document_front_matter` with `remove`) as soon as they have answered; never leave it set as a reminder.
+The `attention` front matter key holds a short reason that a document needs the user now. The Board lights such cards, and many users follow the work there rather than in the chat. Whenever work stops to wait for the user, set it on the main file of the document the Board shows, in the same session, even when you also say so in the chat:
+
+- a plan, amendment or idea waiting for approval;
+- a build or amendment finished, waiting for review or sign-off;
+- a question or a blocker;
+- something to check by hand, such as a test server;
+- a pull request waiting to be merged.
+
+Say in it what is waiting and what to do. Remove it (`change_document_front_matter` with `remove`) as soon as the user has answered; never leave it set as a reminder. An agent that hands work to another (a builder, a reviewer, a critic) never tells it to skip its flag; when it takes over that agent's hand-back, it sets the flag itself.
 
 Research (beta) has its own path: the user talks to `joedocs-research-coordinator`, which writes the brief and plan, dispatches `joedocs-research-scout` and `joedocs-research-writer`, has `joedocs-research-critic` check and critique the report, and stops for the user's approval at each checkpoint. Never run the scout or writer yourself; send the user to the coordinator.
 
