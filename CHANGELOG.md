@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The README shows the Board at work: an animation of agents taking an idea through planning, building, an amendment and sign-off.
 
+### Fixed
+
+- A browser test driver that fails to start now says why (JD-133): the error holds what chromedriver or geckodriver printed and tells an exit before it reported its port (with its exit status) from a timeout, and a driver that exits early is started once more.
+
 ## [0.7.1] - 2026-12-13
 
 ### Added

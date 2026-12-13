@@ -177,6 +177,107 @@ pub fn http() -> TestResult<reqwest::Client> {
         .build()?)
 }
 
+/// What one start of a driver came to.
+enum Launch {
+    /// It reported its port.
+    Started(Child, u16),
+    /// It exited first: what it printed, and how it exited.
+    Exited(String),
+    /// It reported no port within the time limit, and was stopped.
+    TimedOut(String),
+}
+
+/// What a driver printed so far, kept by its reader threads.
+#[derive(Clone, Default)]
+struct Printed(std::sync::Arc<std::sync::Mutex<String>>);
+
+impl Printed {
+    fn push(&self, line: &str) {
+        if let Ok(mut text) = self.0.lock() {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+
+    fn text(&self) -> String {
+        self.0
+            .lock()
+            .map(|text| text.trim_end().to_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Starts the driver once and waits up to `limit` for its port. Threads
+/// read its stdout and stderr to the end, so a chatty browser never fills
+/// a pipe, keeping what they read for the error.
+fn launch(browser: Browser, program: &Path, args: &[&str], limit: Duration) -> TestResult<Launch> {
+    let (name, variable) = browser.driver();
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            format!(
+                "could not start {}: {e}; install {name}, or set {variable} to its directory",
+                program.display()
+            )
+        })?;
+    let stdout = child.stdout.take().ok_or("no driver output")?;
+    let stderr = child.stderr.take().ok_or("no driver error output")?;
+    let (out, err) = (Printed::default(), Printed::default());
+    let (tx, rx) = mpsc::channel();
+    let out_reader = out.clone();
+    std::thread::spawn(move || {
+        let mut tx = Some(tx);
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            out_reader.push(&line);
+            if let Some(port) = port_in(&line)
+                && let Some(tx) = tx.take()
+            {
+                let _ = tx.send(port);
+            }
+        }
+    });
+    let err_reader = err.clone();
+    let err_thread = std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            err_reader.push(&line);
+        }
+    });
+    let printed = |out: &Printed, err: &Printed| {
+        format!("stdout: {:?}; stderr: {:?}", out.text(), err.text())
+    };
+    match rx.recv_timeout(limit) {
+        Ok(port) => Ok(Launch::Started(child, port)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            // Its stdout closed without a port: it exited, or is exiting.
+            let status = child
+                .wait()
+                .map_or_else(|e| format!("unknown ({e})"), |status| status.to_string());
+            let started = Instant::now();
+            while !err_thread.is_finished() && started.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(Launch::Exited(format!(
+                "{name} exited before reporting its port ({status}); {}",
+                printed(&out, &err)
+            )))
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            Ok(Launch::TimedOut(format!(
+                "{name} did not report its port within {limit:?}; {}",
+                printed(&out, &err)
+            )))
+        }
+    }
+}
+
 /// A running driver, stopped when dropped.
 pub struct Driver {
     browser: Browser,
@@ -196,38 +297,30 @@ impl Driver {
     /// Starts the driver for `browser` and waits until it is ready.
     pub async fn start(browser: Browser) -> TestResult<Self> {
         let program = browser.driver_program();
-        let (name, variable) = browser.driver();
-        let mut child = Command::new(&program)
-            .args(browser.driver_args())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                format!(
-                    "could not start {}: {e}; install {name}, or set {variable} to its directory",
-                    program.display()
-                )
-            })?;
-        let stdout = child.stdout.take().ok_or("no driver output")?;
-        // A thread reads the driver's output to the end, so a chatty
-        // browser never fills the pipe, and hands over the port.
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut tx = Some(tx);
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if let Some(port) = port_in(&line)
-                    && let Some(tx) = tx.take()
-                {
-                    let _ = tx.send(port);
+        Self::start_program(browser, &program, browser.driver_args(), DRIVER_START).await
+    }
+
+    /// Starts `program` with `args` as the driver for `browser`, waiting
+    /// up to `limit` for its port. A driver that exits before reporting
+    /// its port is started once more (JD-133); an error says what the
+    /// driver printed, and tells an exit from a timeout.
+    pub async fn start_program(
+        browser: Browser,
+        program: &Path,
+        args: &[&str],
+        limit: Duration,
+    ) -> TestResult<Self> {
+        let (child, port) = match launch(browser, program, args, limit)? {
+            Launch::Started(child, port) => (child, port),
+            Launch::TimedOut(output) => return Err(output.into()),
+            Launch::Exited(first) => match launch(browser, program, args, limit)? {
+                Launch::Started(child, port) => (child, port),
+                Launch::TimedOut(second) | Launch::Exited(second) => {
+                    return Err(
+                        format!("{second}\n(retried once; the first attempt: {first})").into(),
+                    );
                 }
-            }
-        });
-        let Ok(port) = rx.recv_timeout(DRIVER_START) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{name} did not report its port").into());
+            },
         };
         let driver = Self {
             browser,

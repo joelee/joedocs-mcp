@@ -393,6 +393,72 @@ async fn text_width_after_a_live_update(page: &Page) -> TestResult<()> {
     })
 }
 
+/// A stand-in driver: a shell script in `dir` that counts its runs in
+/// `dir/runs`, then runs `body`.
+fn stand_in_driver(dir: &Path, body: &str) -> TestResult<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script = dir.join("driver");
+    let runs = dir.join("runs");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho run >> '{}'\n{body}\n", runs.display()),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(script)
+}
+
+/// How many times the stand-in driver in `dir` ran.
+fn stand_in_runs(dir: &Path) -> TestResult<usize> {
+    Ok(std::fs::read_to_string(dir.join("runs"))?.lines().count())
+}
+
+// JD-133: these two run in `just test`, as they need no browser.
+#[tokio::test]
+async fn driver_that_exits_early_says_why_and_is_retried_once() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let program = stand_in_driver(
+        dir.path(),
+        "echo 'starting up'\necho 'no browser binary found' >&2\nexit 3",
+    )?;
+    let Err(error) = Driver::start_program(Browser::Chrome, &program, &[], WAIT).await else {
+        return Err("the stand-in driver started".into());
+    };
+    let message = error.to_string();
+    for part in [
+        "exited before reporting its port",
+        "exit status: 3",
+        "no browser binary found",
+        "starting up",
+    ] {
+        ensure(message.contains(part), || {
+            format!("the error has no {part:?}: {message}")
+        })?;
+    }
+    let runs = stand_in_runs(dir.path())?;
+    ensure(runs == 2, || {
+        format!("the driver ran {runs} times, not twice")
+    })
+}
+
+#[tokio::test]
+async fn driver_that_never_reports_its_port_names_the_time_limit() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let program = stand_in_driver(dir.path(), "echo 'waiting'\nexec sleep 30")?;
+    let limit = Duration::from_millis(500);
+    let Err(error) = Driver::start_program(Browser::Firefox, &program, &[], limit).await else {
+        return Err("the stand-in driver started".into());
+    };
+    let message = error.to_string();
+    ensure(
+        message.contains("did not report its port within 500ms") && message.contains("waiting"),
+        || format!("the error names no time limit or output: {message}"),
+    )?;
+    let runs = stand_in_runs(dir.path())?;
+    ensure(runs == 1, || {
+        format!("a timed-out driver ran {runs} times, not once")
+    })
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_keeps_the_text_width_after_a_live_update() -> TestResult<()> {
