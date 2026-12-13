@@ -12,7 +12,9 @@
 #            MCP; refused while a serve or another reset of the store runs
 #            (they hold its lock, .local/showcase.lock)
 #   serve   serve it with scripts/scratch-server.sh on HTTPS port 8444
-#            (--https-port N changes it; --no-tailscale passes through)
+#            (--https-port N changes it; --no-tailscale passes through),
+#            with the status workflow on, so every status change the play
+#            makes is checked and gives its reason
 #   (none)   play the feature flow on the served store: an idea becomes a
 #            plan, which is built from STEP-01 to STEP-05 and signed off,
 #            while another agent's plan is drafted and rejected, each beat
@@ -83,7 +85,7 @@ for dir in "$scratch" "$old"; do
 done
 
 if [ "$command" = serve ]; then
-    exec env SCRATCH_DIR="$scratch" "$root/scripts/scratch-server.sh" --port "$port" \
+    exec env SCRATCH_DIR="$scratch" SCRATCH_STATUS_WORKFLOW=on "$root/scripts/scratch-server.sh" --port "$port" \
         --https-port "$https_port" ${serve_args[@]+"${serve_args[@]}"}
 fi
 

@@ -383,8 +383,22 @@ impl Play {
         drive::create(self.client(agent)?, args).await
     }
 
+    /// Sets and removes front matter keys on `id`, with no status change.
     async fn front(&self, agent: Agent, id: &str, set: Value, remove: &[&str]) -> Result<()> {
         drive::front(self.client(agent)?, id, set, remove).await
+    }
+
+    /// As [`Play::front`], for a write that changes the status: `summary`
+    /// is its reason, which the status workflow needs.
+    async fn status(
+        &self,
+        agent: Agent,
+        id: &str,
+        set: Value,
+        remove: &[&str],
+        summary: &str,
+    ) -> Result<()> {
+        drive::front_with(self.client(agent)?, id, set, remove, Some(summary)).await
     }
 
     async fn append(&self, agent: Agent, id: &str, content: &str) -> Result<()> {
@@ -426,11 +440,12 @@ impl Play {
         self.pause
             .wait(&format!("{idea} goes to review, waiting for your decision"))
             .await?;
-        self.front(
+        self.status(
             MAC_CLAUDE,
             &idea,
             json!({"status": "review", "attention": "Waiting for your decision"}),
             &[],
+            "Put to you",
         )
         .await?;
         self.beat(
@@ -438,11 +453,12 @@ impl Play {
             &format!("{idea} draft -> review, waiting for your decision"),
         )?;
         self.pause.wait(&format!("you accept {idea}")).await?;
-        self.front(
+        self.status(
             MAC_CLAUDE,
             &idea,
             json!({"status": "approved"}),
             &["attention"],
+            "Accepted by you",
         )
         .await?;
         self.beat(MAC_CLAUDE, &format!("{idea} accepted: review -> approved"))?;
@@ -482,11 +498,12 @@ impl Play {
         self.pause
             .half(&format!("{plan} goes to review, waiting for your approval"))
             .await?;
-        self.front(
+        self.status(
             LAPTOP_CLAUDE,
             &plan,
             json!({"status": "review", "attention": "Waiting for your approval"}),
             &[],
+            "Put to you",
         )
         .await?;
         self.beat(
@@ -512,11 +529,12 @@ impl Play {
             &format!("{other} plan drafted: {OTHER_PLAN_TITLE}"),
         )?;
         self.pause.wait(&format!("you approve {plan}")).await?;
-        self.front(
+        self.status(
             LAPTOP_CLAUDE,
             &plan,
             json!({"status": "approved", "build_ready": true}),
             &["attention"],
+            "Approved by you",
         )
         .await?;
         self.beat(
@@ -529,11 +547,12 @@ impl Play {
 
     /// B08: plan (3) is put to you, and stays lit while plan (2) is built.
     async fn other_plan(&self, other: &str) -> Result<()> {
-        self.front(
+        self.status(
             MAC_CODEX,
             other,
             json!({"status": "review", "attention": "Waiting for your approval"}),
             &[],
+            "Put to you",
         )
         .await?;
         self.beat(
@@ -564,8 +583,14 @@ impl Play {
         self.pause
             .half("laptop-opencode picks up the retry issue")
             .await?;
-        self.front(LAPTOP_OPENCODE, "PB-2", json!({"status": "review"}), &[])
-            .await?;
+        self.status(
+            LAPTOP_OPENCODE,
+            "PB-2",
+            json!({"status": "review"}),
+            &[],
+            "Investigating",
+        )
+        .await?;
         self.beat(
             LAPTOP_OPENCODE,
             "PB-2 retry issue: draft -> review (investigating)",
@@ -617,25 +642,33 @@ impl Play {
 
     /// B15 and B16: plan (2) and the idea are done; plan (3) is rejected.
     async fn close(&self, idea: &str, plan: &str, other: &str) -> Result<()> {
-        self.front(
+        self.status(
             LAPTOP_CLAUDE,
             plan,
             json!({"status": "done", "signed_off_by": "Joe Lee"}),
             &["attention"],
+            "Signed off by you",
         )
         .await?;
-        self.front(LAPTOP_CLAUDE, idea, json!({"status": "done"}), &[])
-            .await?;
+        self.status(
+            LAPTOP_CLAUDE,
+            idea,
+            json!({"status": "done"}),
+            &[],
+            "Signed off by you",
+        )
+        .await?;
         self.beat(
             LAPTOP_CLAUDE,
             &format!("{plan} signed off: approved -> done, and {idea} done"),
         )?;
         self.pause.wait(&format!("you reject {other}")).await?;
-        self.front(
+        self.status(
             MAC_CODEX,
             other,
             json!({"status": "rejected"}),
             &["attention"],
+            "Rejected by you",
         )
         .await?;
         self.beat(MAC_CODEX, &format!("{other} rejected: review -> rejected"))?;
