@@ -71,6 +71,12 @@ pub struct ProjectKeyFix {
     /// The documents the fix changed, with their new revisions; empty for
     /// a dry run.
     pub documents: Vec<KeyRenamedDocument>,
+    /// Each committed key file left out of the project's key list (the
+    /// server's or the project's), as `<path>: left out of the key list:
+    /// <why>`. While there is any, the project's keys are not checked
+    /// against the incomplete list and the fix writes nothing for it
+    /// (JD-128 AMD01-REQ-10).
+    pub left_out: Vec<String>,
 }
 
 /// One project's planned fix.
@@ -78,6 +84,7 @@ struct ProjectPlan {
     project: String,
     fixes: Vec<KeyFix>,
     plans: Vec<Plan>,
+    left_out: Vec<String>,
 }
 
 /// The commit subject, which is also each revision's summary.
@@ -219,6 +226,7 @@ fn plan_project(
         project: project.name.clone(),
         fixes: problems,
         plans,
+        left_out: Vec::new(),
     })
 }
 
@@ -236,11 +244,24 @@ impl Store {
         Ok(all)
     }
 
-    /// Plans the fix of `projects`, keeping those with a problem.
+    /// Plans the fix of `projects`, keeping those with a problem. A
+    /// project whose key list leaves out a committed key file is planned
+    /// with nothing to change: renaming keys against an incomplete list
+    /// would rename the keys that file lists (JD-128 AMD01-REQ-10).
     fn plan_key_fix(&self, projects: &[ProjectRow]) -> Result<Vec<ProjectPlan>, Error> {
         let mut planned = Vec::new();
         for project in projects {
-            let list = self.key_list(Some(&project.name))?;
+            let mut left_out = Vec::new();
+            let list = self.build_key_list_noting(Some(&project.name), &mut left_out)?;
+            if !left_out.is_empty() {
+                planned.push(ProjectPlan {
+                    project: project.name.clone(),
+                    fixes: Vec::new(),
+                    plans: Vec::new(),
+                    left_out: left_out.into_iter().map(|(_, why)| why).collect(),
+                });
+                continue;
+            }
             let plan = plan_project(&self.conn, &self.paths, &list, project)?;
             if !plan.fixes.is_empty() {
                 planned.push(plan);
@@ -270,6 +291,7 @@ impl Store {
                 project: plan.project,
                 fixes: plan.fixes,
                 documents: Vec::new(),
+                left_out: plan.left_out,
             })
             .collect())
     }
@@ -303,6 +325,7 @@ impl Store {
                 project: plan.project,
                 fixes: plan.fixes,
                 documents,
+                left_out: plan.left_out,
             });
         }
         Ok(done)

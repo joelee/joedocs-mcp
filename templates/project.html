@@ -158,6 +158,12 @@
   <div class="dialog-actions">
     <button type="button" commandfor="project-fix-keys" command="close" autofocus>Close</button>
   </div>
+  {% else if !fix.left_out.is_empty() %}
+  <p class="notice error" role="alert">The key list leaves out a key file, so the keys cannot be checked or fixed against it. Fix or rewrite the key file first.</p>
+  <ul class="fix-left-out">{% for why in fix.left_out %}<li><code>{{ why }}</code></li>{% endfor %}</ul>
+  <div class="dialog-actions">
+    <button type="button" commandfor="project-fix-keys" command="close" autofocus>Close</button>
+  </div>
   {% else if fix.rows.is_empty() %}
   <p>No front matter key problems in this project.</p>
   <div class="dialog-actions">

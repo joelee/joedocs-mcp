@@ -15236,3 +15236,76 @@ async fn the_project_page_shows_what_the_fix_leaves() -> TestResult<()> {
     );
     server.stop().await
 }
+
+/// A document whose `owner_team` a server key file lists, and that file
+/// committed as an older release could have written it, so it is left out
+/// of the key list (JD-128 AMD01-REQ-10).
+fn left_out_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::history::History as _;
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("fixes", "KF", Some("Fixes"))?;
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "fixes".into(),
+            doc_type: Some("notes".into()),
+            title: "Team".into(),
+            content: "Body\n".into(),
+            front_matter: serde_json::from_value(serde_json::json!({"owner_team": "ops"}))?,
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    let paths = store.paths().clone();
+    std::fs::write(
+        paths.home.join(".joedocs.toml"),
+        "version = 1\n[keys.owner_team]\ndescription = \"The team\"\n\
+         [keys.status_changed]\ndescription = \"When\"\n",
+    )?;
+    GitCli::new(paths.git_dir(), &paths.home).commit(&joedocs::history::Commit {
+        paths: vec![".joedocs.toml".into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100)?,
+        message: "Update .joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+    })?;
+    store.reindex()?;
+    Ok(())
+}
+
+/// JD-128 AMD01-REQ-10: the project page's preview names a left-out key
+/// file and offers no fix; a posted fix writes nothing.
+#[tokio::test]
+async fn the_project_page_offers_no_fix_while_a_key_file_is_left_out() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        left_out_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    assert!(
+        dialog.contains("<li><code>.joedocs.toml: left out of the key list: ")
+            && dialog.contains("Fix or rewrite the key file first.")
+            && !dialog.contains("type=\"submit\"")
+            && !dialog.contains("owner_team"),
+        "{dialog}"
+    );
+    let file = server.dir.path().join("vault/fixes/notes/Team/Team.md");
+    let text = std::fs::read_to_string(&file)?;
+    let fixed = server
+        .post_form(
+            "/admin/projects/fixes/front-matter/fix",
+            &cookie,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    let location = fixed.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(location, "/admin/projects/fixes?keys_fixed=none&left=1");
+    assert_eq!(std::fs::read_to_string(&file)?, text);
+    server.stop().await
+}

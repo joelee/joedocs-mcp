@@ -1448,43 +1448,18 @@ pub fn front_matter_check(
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     if fix {
-        let fixed = store.fix_front_matter_keys(actor, project)?;
-        let mut left = Vec::new();
-        for project in &fixed {
-            if !project.documents.is_empty() {
-                writeln!(
-                    out,
-                    "Fixed front matter keys in project {}:",
-                    project.project
-                )?;
-                for document in &project.documents {
-                    writeln!(
-                        out,
-                        "  {} revision {}",
-                        document.document_id, document.revision
-                    )?;
-                }
-            }
-            left.extend(project.fixes.iter().filter_map(|fix| {
-                left_reason(fix).map(|why| format!("  {}: {} ({why})", fix_place(fix), fix.problem))
-            }));
-        }
-        if fixed.is_empty() {
-            writeln!(out, "No front matter key problems.")?;
-        }
-        if !left.is_empty() {
-            writeln!(out, "Not fixed:")?;
-            for line in &left {
-                writeln!(out, "{line}")?;
-            }
-            return Err(Error::Problems(left.len()));
-        }
-        return Ok(());
+        return front_matter_fix(store, actor, project, out);
     }
     let found = store.check_front_matter_keys(project)?;
-    let (mut total, mut renames, mut skips, mut missing) = (0, 0, 0, 0);
+    let (mut total, mut renames, mut skips, mut missing, mut files) = (0, 0, 0, 0, 0);
     for project in &found {
         writeln!(out, "Project {}:", project.project)?;
+        for why in &project.left_out {
+            writeln!(out, "  {why}")?;
+            writeln!(out, "    {LEFT_OUT_FIX}")?;
+            total += 1;
+            files += 1;
+        }
         for fix in &project.fixes {
             writeln!(out, "  {}: {}", fix_place(fix), fix.problem)?;
             writeln!(out, "    {}", planned_change(fix))?;
@@ -1501,12 +1476,72 @@ pub fn front_matter_check(
         return Ok(());
     }
     let noun = if total == 1 { "problem" } else { "problems" };
+    let files = match files {
+        0 => String::new(),
+        1 => ", 1 key file left out".to_owned(),
+        n => format!(", {n} key files left out"),
+    };
+    // The same command with `--fix`, so the hint keeps the run's scope
+    // (JD-128 AMD01-REQ-06), whether it ran here, with `--server` or
+    // through the admin API.
     writeln!(
         out,
-        "{total} {noun}: {renames} to fix, {skips} skipped, {missing} to add by hand. \
-         Run `joedocs front-matter check --fix` to fix them."
+        "{total} {noun}: {renames} to fix, {skips} skipped, {missing} to add by hand{files}. \
+         Run the same command again with `--fix` to fix them."
     )?;
     Err(Error::Problems(total))
+}
+
+/// What `--fix` does about a project whose key list leaves out a key file.
+const LEFT_OUT_FIX: &str =
+    "--fix leaves this project unchanged until the key file merges again; fix or rewrite it first";
+
+/// `front-matter check --fix`: makes the changes as `actor`, prints each
+/// document's new revision, then what it left.
+fn front_matter_fix(
+    store: &mut Store,
+    actor: &Actor,
+    project: Option<&str>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let fixed = store.fix_front_matter_keys(actor, project)?;
+    let mut left = Vec::new();
+    for project in &fixed {
+        if !project.documents.is_empty() {
+            writeln!(
+                out,
+                "Fixed front matter keys in project {}:",
+                project.project
+            )?;
+            for document in &project.documents {
+                writeln!(
+                    out,
+                    "  {} revision {}",
+                    document.document_id, document.revision
+                )?;
+            }
+        }
+        left.extend(project.left_out.iter().map(|why| {
+            format!(
+                "  project {}: {why} (nothing in the project was changed; fix the key file first)",
+                project.project
+            )
+        }));
+        left.extend(project.fixes.iter().filter_map(|fix| {
+            left_reason(fix).map(|why| format!("  {}: {} ({why})", fix_place(fix), fix.problem))
+        }));
+    }
+    if fixed.is_empty() {
+        writeln!(out, "No front matter key problems.")?;
+    }
+    if !left.is_empty() {
+        writeln!(out, "Not fixed:")?;
+        for line in &left {
+            writeln!(out, "{line}")?;
+        }
+        return Err(Error::Problems(left.len()));
+    }
+    Ok(())
 }
 
 /// Runs a `project` subcommand.

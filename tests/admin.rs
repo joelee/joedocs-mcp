@@ -3132,7 +3132,7 @@ fn front_matter_check_reports_and_fix_fixes_key_problems() {
         "Project infra:\n  IN-1: \"colour\" {not_key}\n    --fix renames colour to x_colour\n\
          Project joedocs:\n  JD-1: \"legacy\" {not_key}\n    --fix renames legacy to x_legacy\n  \
          JD-2: \"legacy\" {not_key}\n    --fix skips it: x_legacy is already set; rename or remove one by hand\n\
-         3 problems: 2 to fix, 1 skipped, 0 to add by hand. Run `joedocs front-matter check --fix` to fix them.\n"
+         3 problems: 2 to fix, 1 skipped, 0 to add by hand. Run the same command again with `--fix` to fix them.\n"
     );
     cmd(root.path())
         .args(["front-matter", "check"])
@@ -3225,4 +3225,95 @@ fn front_matter_check_reports_keys_the_fix_cannot_leave_right() {
             "  JD-1: \"severity\" is required for an issues document (add the key by hand)\n",
         ))
         .stdout(predicate::str::contains(format!("({too_long})\n")));
+}
+
+/// JD-128 AMD01-REQ-10 and REQ-06: a committed server key file left out of
+/// the key list is reported for each project it covers and blocks `--fix`
+/// there, writing nothing; the closing hint names the same command, with
+/// `--fix`, whatever its scope.
+#[test]
+fn front_matter_check_reports_a_left_out_key_file_and_keeps_its_scope() {
+    use joedocs::history::History as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    for (name, key) in [("joedocs", "JD"), ("infra", "IN")] {
+        cmd(root.path())
+            .args(["project", "add", name, "--key", key])
+            .assert()
+            .success();
+    }
+    let mut store = unchecked_store(root.path()).unwrap();
+    store
+        .create(
+            &joedocs::store::Actor::new("laptop", "test"),
+            joedocs::store::NewDocument {
+                project: "infra".into(),
+                doc_type: Some("notes".into()),
+                title: "Team".into(),
+                content: "Body\n".into(),
+                front_matter: serde_json::from_value(serde_json::json!({"owner_team": "ops"}))
+                    .unwrap(),
+                multifile: true,
+                ..joedocs::store::NewDocument::default()
+            },
+        )
+        .unwrap();
+    // As an older release could have committed it: it lists the server
+    // key `status_changed`, so it no longer merges.
+    std::fs::write(
+        vault(root.path()).join(".joedocs.toml"),
+        "version = 1\n[keys.owner_team]\ndescription = \"The team\"\n\
+         [keys.status_changed]\ndescription = \"When\"\n",
+    )
+    .unwrap();
+    let git =
+        joedocs::history::GitCli::new(root.path().join("state/history.git"), vault(root.path()));
+    git.commit(&joedocs::history::Commit {
+        paths: vec![".joedocs.toml".into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+        message: "Update .joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+    })
+    .unwrap();
+    store.reindex().unwrap();
+    drop(store);
+    let left_out = ".joedocs.toml: left out of the key list: ";
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "infra"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with(format!("Project infra:\n  {left_out}")))
+        .stdout(predicate::str::contains(
+            "\n    --fix leaves this project unchanged until the key file merges again; fix or rewrite it first\n",
+        ))
+        .stdout(predicate::str::contains("IN-1").not())
+        .stdout(predicate::str::ends_with(
+            "1 problem: 0 to fix, 0 skipped, 0 to add by hand, 1 key file left out. \
+             Run the same command again with `--fix` to fix them.\n",
+        ));
+    cmd(root.path())
+        .args(["front-matter", "check"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains("Project joedocs:\n"))
+        .stdout(predicate::str::ends_with(
+            "2 problems: 0 to fix, 0 skipped, 0 to add by hand, 2 key files left out. \
+             Run the same command again with `--fix` to fix them.\n",
+        ));
+    let text =
+        std::fs::read_to_string(vault(root.path()).join("infra/notes/Team/Team.md")).unwrap();
+    cmd(root.path())
+        .args(["front-matter", "check", "--fix", "-p", "infra"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with(format!(
+            "Not fixed:\n  project infra: {left_out}"
+        )))
+        .stdout(predicate::str::ends_with(
+            " (nothing in the project was changed; fix the key file first)\n",
+        ));
+    assert_eq!(
+        std::fs::read_to_string(vault(root.path()).join("infra/notes/Team/Team.md")).unwrap(),
+        text
+    );
 }

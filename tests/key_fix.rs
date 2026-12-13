@@ -462,3 +462,60 @@ fn an_unusable_x_name_is_skipped_with_the_reason() {
     assert!(text.contains(&format!("\n{k64}: 64")), "{text}");
     assert!(text.contains("\nshade: dark"), "{text}");
 }
+
+// --- JD-128 amendment 01: left-out key files block the fix ----------------------
+
+/// Commits a server key file as an older release could have written it
+/// (one the current rules refuse: it lists the server key
+/// `status_changed`), beside the valid key `owner_team`, then reindexes.
+fn left_out_server_file(root: &Path, store: &mut Store) -> TestResult<()> {
+    let text = "version = 1\n[keys.owner_team]\ndescription = \"The team\"\n\
+                [keys.status_changed]\ndescription = \"When\"\n";
+    fs::write(paths(root).home.join(".joedocs.toml"), text)?;
+    git(root).commit(&joedocs::history::Commit {
+        paths: vec![".joedocs.toml".into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100)?,
+        message: "Update .joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+    })?;
+    store.reindex()?;
+    Ok(())
+}
+
+/// AMD01-REQ-10 (JD-129 MED-07): while a committed key file is left out of
+/// the key list, the check reports it, offers no rename of the keys it
+/// lists, and the fix writes nothing for the projects it covers.
+#[test]
+fn a_left_out_key_file_is_reported_and_blocks_the_fix() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open_in(dir.path(), FrontMatterKeys::Off).unwrap();
+    create(
+        &mut store,
+        ("infra", "notes"),
+        "Team",
+        json!({"owner_team": "ops", "stray": 1}),
+    )
+    .unwrap();
+    left_out_server_file(dir.path(), &mut store).unwrap();
+    let planned = store.check_front_matter_keys(Some("infra")).unwrap();
+    assert_eq!(planned.len(), 1);
+    assert_eq!(planned[0].fixes, [], "nothing offered: {planned:?}");
+    assert_eq!(planned[0].left_out.len(), 1, "{planned:?}");
+    assert!(
+        planned[0].left_out[0].starts_with(".joedocs.toml: left out of the key list: "),
+        "{planned:?}"
+    );
+    let before = state(dir.path()).unwrap();
+    let fixed = store.fix_front_matter_keys(&actor(), None).unwrap();
+    assert!(
+        fixed
+            .iter()
+            .all(|p| p.documents.is_empty() && !p.left_out.is_empty())
+    );
+    assert_eq!(state(dir.path()).unwrap(), before, "nothing was written");
+    assert!(
+        main_text(&store, "IN-1")
+            .unwrap()
+            .contains("\nowner_team: ops")
+    );
+}

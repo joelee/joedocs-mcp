@@ -293,13 +293,22 @@ struct FixView {
     renames: usize,
     skips: usize,
     missing: usize,
+    /// The key files left out of the project's key list: while there is
+    /// any, the fix is not offered (JD-128 AMD01-REQ-10).
+    left_out: Vec<String>,
     error: Option<String>,
 }
 
 impl FixView {
     /// The dry run of one project (`found` holds it, or nothing).
     fn of(found: &[ProjectKeyFix]) -> Self {
-        let mut view = Self::default();
+        let mut view = Self {
+            left_out: found
+                .iter()
+                .flat_map(|project| project.left_out.iter().cloned())
+                .collect(),
+            ..Self::default()
+        };
         for fix in found.iter().flat_map(|project| &project.fixes) {
             let (rename_to, taken) = match &fix.change {
                 KeyChange::Rename(to) => {
@@ -759,7 +768,11 @@ pub(crate) fn fix_keys(
                 .iter()
                 .flat_map(|project| &project.fixes)
                 .filter(|fix| !matches!(fix.change, KeyChange::Rename(_)))
-                .count();
+                .count()
+                + fixed
+                    .iter()
+                    .map(|project| project.left_out.len())
+                    .sum::<usize>();
             let more = documents.len().saturating_sub(FIXED_NAMED);
             let named = if documents.is_empty() {
                 "none".to_owned()
