@@ -346,8 +346,10 @@ Then check the plan by whether amendment NN's build has begun:
   amendment is still approved, with its approval revision proven (Approval
   revision, below); `builder/steps.md` has its `## Amendment NN` section and
   no other amendment's section has a step that is not `completed`; the
-  current branch is `execution_branch`; and the repository is in one of the
-  two Resume states (Feature branch). The plan's `status` is `in-progress`,
+  current branch is `execution_branch`; the commits since the amendment's
+  baseline are its recorded step commits (Commits since the baseline,
+  below); and the repository is in one of the two Resume states (Feature
+  branch). The plan's `status` is `in-progress`,
   or `approved` on a server without `in-progress`. Never take a resumed
   amendment's `fixing` for an unfinished plan build, nor ask for `completed`
   again.
@@ -408,16 +410,28 @@ repository, and only in a state described under Gates. A plan running on a
 branch that does not exist here may be running on another machine: stop and
 ask.
 
-**Baseline freshness.** The plan's `baseline_commit` is the code the planner
-inspected. `git merge-base --is-ancestor <baseline_commit> HEAD` must succeed,
-and `git diff --name-only <baseline_commit> HEAD` must be empty. If files
-changed since the baseline, list them and stop: the plan may be stale. Proceed
-only if the user explicitly confirms those changes do not affect the plan, and
-record that as a deviation in the work log. If the plan records
-`baseline_clean: false`, the uncommitted paths it lists must now be committed,
-and those must be the only paths that differ. For an amendment, the same
-checks use the amendment's own `baseline_commit` (the code when it was
-drafted, after the plan's build), not the plan's.
+**Baseline freshness**, at a plan's new execution and an amendment's first
+start only. The plan's `baseline_commit` is the code the planner inspected.
+`git merge-base --is-ancestor <baseline_commit> HEAD` must succeed, and
+`git diff --name-only <baseline_commit> HEAD` must be empty. If files changed
+since the baseline, list them and stop: the plan may be stale. Proceed only if
+the user explicitly confirms those changes do not affect the plan, and record
+that as a deviation in the work log. If the plan records
+`baseline_clean: false`, the uncommitted paths it lists must now be
+committed, and those must be the only paths that differ. For an amendment,
+the same checks use the amendment's own `baseline_commit` (the code when it
+was drafted, after the plan's build), not the plan's.
+
+**Commits since the baseline**, on every resume instead (a plan's build, or
+an amendment's, already begun, so its own step commits follow the
+baseline). `git merge-base --is-ancestor <baseline_commit> HEAD` must
+succeed, and every commit `git rev-list <baseline_commit>..HEAD` lists must
+be a step commit whose full hash the work log records: in `builder/log.md`,
+for this plan's steps and its built amendments' (an older plan: its work
+log), and for an amendment, its own steps. The baseline is the plan's for a
+plan's build and the amendment's for an amendment's. Any other commit (a
+merge, a rebase, a commit by hand, another plan's) stops the build: list it
+and ask. Never skip this check, nor run baseline freshness in its place.
 
 **Instructions and prerequisites.** Read the applicable `AGENTS.md` and the
 contribution, architecture, testing, security, migration and release
@@ -427,7 +441,9 @@ the result would change scope, behaviour, acceptance, security, data or order.
 
 ## Gates
 
-**Clean gate**, before a new execution and before each step:
+**Clean gate**, before a new execution, at an amendment's first start, and
+before each step begins: on a resume, only in the clean-between-steps state
+(a resume at a staged checkpoint passes the checkpoint gate instead):
 
 1. `git rev-parse --is-inside-work-tree` and `git rev-parse --show-toplevel`.
 2. `git status --porcelain=v1 --untracked-files=all` prints nothing.
@@ -481,14 +497,19 @@ the result is empty or unclear.
    status).
 4. Add a start event to the execution log.
 
-**Resume** in exactly one of two states:
+**Resume**, a plan's or an amendment's, once its validation passes (with
+the commits since the baseline in place of baseline freshness), goes
+straight to exactly one of two states, which the repository shows; never run
+the other state's gate, nor the New execution or first-start steps:
 
-1. **Clean between steps:** the earlier steps are committed and recorded, the
-   tree and index are clean, the branch is `execution_branch`, and the next
-   step's dependencies are complete. Begin the recorded `current_step`.
-2. **Staged checkpoint:** the current step is `in-progress` with verified,
-   staged work and the checkpoint gate passes. Commit it only on an explicit
-   continue.
+1. **Clean between steps:** the tree and index are empty, so the clean gate
+   applies and passes; the earlier steps are committed and recorded, the
+   branch is `execution_branch`, and the next step's dependencies are
+   complete. Begin the recorded `current_step`.
+2. **Staged checkpoint:** the index holds a step's work, so the checkpoint
+   gate applies (not the clean gate): the current step is `in-progress` with
+   verified, staged work and the checkpoint gate passes. Commit it only on an
+   explicit continue.
 
 Any other state (unstaged, partly staged, untracked, mixed steps, unexplained)
 is invalid: stop without touching it. A requested starting step is allowed only
@@ -497,8 +518,8 @@ when every dependency and earlier required step is recorded complete.
 **An amendment** is built on the plan's `execution_branch`, never a new
 branch: the plan's build is already on it.
 
-1. Pass the clean gate and validation (including the amendment's), on
-   `execution_branch`.
+1. Pass the clean gate and validation (including the amendment's first-start
+   checks and baseline freshness), on `execution_branch`.
 2. Add the amendment's section to `builder/steps.md` with
    `append_to_document` and `file: "builder/steps.md"`: a heading
    `## Amendment NN - <title>` and the same table as `## Plan`, one
@@ -513,8 +534,11 @@ branch: the plan's build is already on it.
    approval revision.
 
 Each amendment step then runs as a plan step does. Resume an amendment the
-same two ways as a plan, once its resume validation (Validation of the
-approved plan) passes; skip steps 2 to 4, which its first start did.
+same two ways as a plan (Resume, above), once its resume validation
+(Validation of the approved plan) passes. Steps 1 to 4 run only at its first
+start: on a resume, never run their clean gate (a staged checkpoint is not
+clean), baseline freshness, the `builder/steps.md` section, the front matter
+or the start event again.
 
 ## Step transaction
 
