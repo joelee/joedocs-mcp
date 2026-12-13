@@ -132,6 +132,23 @@ async fn main() -> Result<()> {
 /// The page the recording shows, in CSS pixels.
 const PAGE: (i64, i64) = (1920, 1080);
 
+/// After a resize, the page is read every `SETTLE_GAP` until two reads in
+/// a row agree (and, on Hyprland, it reports the window at the size and
+/// place asked for), or `SETTLE_MAX` has passed: with Hyprland's window
+/// animations on, a resize is still moving after a fixed wait (JD-136
+/// D-A01).
+const SETTLE_GAP: Duration = Duration::from_millis(150);
+const SETTLE_MAX: Duration = Duration::from_secs(3);
+
+/// The fit on Hyprland: within `NEAR` CSS pixels of the page's size on an
+/// axis, it steps the window one logical pixel at a time on that axis, up
+/// to `SEARCH` either side of its estimate, as one logical pixel is less
+/// than a CSS pixel at a scale of 1.25; `RESIZES` in all (JD-136 D-A02,
+/// D-A03).
+const NEAR: i64 = 8;
+const SEARCH: i64 = 6;
+const RESIZES: usize = 24;
+
 /// How long the last caption stays once it is fully typed, before it is
 /// hidden and the play ends (after the last beat, which comes sooner).
 const HOLD: Duration = Duration::from_secs(4);
@@ -409,6 +426,24 @@ impl HyprWindow {
         ))
     }
 
+    /// The window's size in Hyprland's logical pixels, rounded.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a window size, rounded, fits an i64"
+    )]
+    fn size_px(&self) -> [i64; 2] {
+        [self.size.0.round() as i64, self.size.1.round() as i64]
+    }
+
+    /// The window's top-left corner in Hyprland's logical pixels, rounded.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a window's place, rounded, fits an i64"
+    )]
+    fn corner_px(&self) -> [i64; 2] {
+        [self.at.0.round() as i64, self.at.1.round() as i64]
+    }
+
     /// Asks Hyprland for the window `width` x `height` (its logical
     /// pixels), keeping its top-left corner where it is: on Hyprland the
     /// browser cannot size a floating window itself, and the window keeps
@@ -580,29 +615,28 @@ impl Stage {
         Ok((at(0)?, at(1)?, size[2].as_f64().unwrap_or(1.0)))
     }
 
-    /// Resizes the window until the page is 1920 x 1080 CSS pixels (by
-    /// the difference measured, three times at most), and on Hyprland
-    /// checks that the window floats and is all on the screen: a tiled
-    /// window shows only part of the page, however large the browser
-    /// thinks it is. The window keeps its place: when the size it needs
-    /// would run off the screen from there, says how far to move it. When
-    /// the size or the window is wrong, says what to do and waits for a
-    /// key to try again, or `q` to stop (JD-134 D-05, JD-136 D-05). It is
-    /// the last that touches the window: nothing sizes or moves it after
-    /// the start prompt.
+    /// Sizes the window until the page is 1920 x 1080 CSS pixels, and on
+    /// Hyprland checks that the window floats and is all on the screen: a
+    /// tiled window shows only part of the page, however large the browser
+    /// thinks it is. A floating window on Hyprland is sized through
+    /// Hyprland alone, the browser's own resize left out, as Hyprland
+    /// applies that late, over its own (JD-136 amendment 01). The window
+    /// keeps its place: when the size it needs would run off the screen
+    /// from there, says how far to move it. When the size or the window is
+    /// wrong, says what to do and waits for a key to try again, or `q` to
+    /// stop (JD-134 D-05, JD-136 D-05). It is the last that touches the
+    /// window: nothing sizes or moves it after the start prompt.
     async fn fit(&self) -> Result<()> {
         loop {
-            self.resize().await?;
-            let hypr = hyprland_window(self.driver_pid);
-            let no_room = if let Some(window) = &hypr
-                && window.floating
-            {
+            let floating = hyprland_window(self.driver_pid).is_some_and(|window| window.floating);
+            let stopped = if floating {
                 self.resize_on_hyprland().await?
             } else {
+                self.resize().await?;
                 None
             };
             let (width, height, ratio) = self.page().await?;
-            let problem = if let Some(problem) = no_room {
+            let problem = if let Some(problem) = stopped {
                 Some(problem)
             } else if let Some(problem) =
                 hyprland_window(self.driver_pid).and_then(|window| window.problem())
@@ -631,13 +665,21 @@ impl Stage {
     }
 
     /// On Hyprland, with the window floating: sets its size through
-    /// Hyprland by the difference between the page's size and 1920 x 1080
-    /// (in screen pixels, then Hyprland's), six times at most, until they
-    /// match; a difference under a pixel moves it by one. Returns why it
-    /// stopped short when a size would run the window off the screen from
-    /// where it is (the window is then left as it was).
+    /// Hyprland until the page is 1920 x 1080, waiting for each resize to
+    /// settle before it measures (D-A01). Far from the size on an axis, it
+    /// moves by the difference measured (in screen pixels, then
+    /// Hyprland's); within `NEAR` CSS pixels, from that estimate one
+    /// logical pixel at a time towards the size, up to `SEARCH` either
+    /// side, as one logical pixel is less than a CSS pixel (D-A02, D-A03).
+    /// Says each try on one line. Returns why it stopped short: a size that
+    /// would run the window off the screen from where it is (the window is
+    /// then left as it was), no size near the estimate giving the exact
+    /// page, or `RESIZES` resizes made.
     async fn resize_on_hyprland(&self) -> Result<Option<String>> {
-        for _ in 0..6 {
+        // Per axis, once it is near: the estimate it started from and the
+        // window sizes measured since.
+        let mut near: [Option<(i64, Vec<i64>)>; 2] = [None, None];
+        for resizes in 0..=RESIZES {
             let (width, height, ratio) = self.page().await?;
             if (width, height) == PAGE {
                 return Ok(None);
@@ -645,43 +687,112 @@ impl Stage {
             let Some(window) = hyprland_window(self.driver_pid) else {
                 return Ok(None);
             };
-            let step = |have: f64, page: i64, want: i64| -> i64 {
+            if resizes == RESIZES {
+                return Ok(Some(format!(
+                    "after {RESIZES} resizes the page is {width} x {height} CSS pixels, not 1920 x 1080 (each try is above)"
+                )));
+            }
+            let have = window.size_px();
+            let (page, want) = ([width, height], [PAGE.0, PAGE.1]);
+            let mut next = have;
+            for axis in 0..2 {
+                let off = want[axis] - page[axis];
+                if off == 0 {
+                    continue;
+                }
                 #[expect(
                     clippy::cast_precision_loss,
-                    reason = "page sizes are a few thousand pixels"
+                    reason = "page and window sizes are a few thousand pixels"
                 )]
-                let by = (want - page) as f64 * ratio / window.scale;
+                let by = off as f64 * ratio / window.scale;
                 #[expect(
                     clippy::cast_possible_truncation,
+                    clippy::cast_precision_loss,
                     reason = "a window size, rounded, fits an i64"
                 )]
-                let moved = (have + by).round() as i64;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "a window size, rounded, fits an i64"
-                )]
-                let had = have.round() as i64;
-                if moved == had {
-                    had + (want - page).signum()
-                } else {
-                    moved
+                let estimate = match (have[axis] as f64 + by).round() as i64 {
+                    same if same == have[axis] => same + off.signum(),
+                    moved => moved,
+                };
+                if off.abs() > NEAR {
+                    near[axis] = None;
+                    next[axis] = estimate;
+                    continue;
                 }
-            };
-            let (want_w, want_h) = (
-                step(window.size.0, width, PAGE.0),
-                step(window.size.1, height, PAGE.1),
-            );
-            if let Some(problem) = window.no_room(want_w, want_h) {
+                next[axis] = match &mut near[axis] {
+                    None => {
+                        near[axis] = Some((estimate, vec![have[axis]]));
+                        estimate
+                    }
+                    Some((from, measured)) => {
+                        measured.push(have[axis]);
+                        let step = have[axis] + off.signum();
+                        if measured.contains(&step) || (step - *from).abs() > SEARCH {
+                            let axis_name = ["width", "height"][axis];
+                            return Ok(Some(format!(
+                                "no window {axis_name} within {SEARCH} logical pixels of {from} gives a page {axis_name} of exactly {} CSS pixels (tried {measured:?}; each try is above): the page is {width} x {height}",
+                                want[axis]
+                            )));
+                        }
+                        step
+                    }
+                };
+            }
+            if let Some(problem) = window.no_room(next[0], next[1]) {
                 return Ok(Some(problem));
             }
-            window.resize(want_w, want_h);
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            window.resize(next[0], next[1]);
+            let settled = self.settle(Some((next, window.corner_px()))).await?;
+            let (got_w, got_h, _) = self.page().await?;
+            let [now_w, now_h] = hyprland_window(self.driver_pid).map_or(next, |w| w.size_px());
+            say(&format!(
+                "fit, try {}: the page was {width} x {height} at a window of {} x {}; asked for {} x {}, got {now_w} x {now_h}, the page is {got_w} x {got_h} ({})",
+                resizes + 1,
+                have[0],
+                have[1],
+                next[0],
+                next[1],
+                settled.map_or_else(
+                    || format!("not settled in {:.0} s", SETTLE_MAX.as_secs_f64()),
+                    |after| format!("settled in {:.2} s", after.as_secs_f64())
+                )
+            ))?;
+        }
+        Ok(None)
+    }
+
+    /// Waits for a resize to settle (D-A01): until the page's size reads
+    /// the same twice, `SETTLE_GAP` apart, and, with `hyprland` (the size
+    /// and the top-left corner asked for), Hyprland reports the window
+    /// there both times. Hyprland may settle a pixel off the size asked
+    /// for (it resizes about the window's centre, so an odd change is
+    /// rounded): then three reads alike, Hyprland's report included, are
+    /// enough. `SETTLE_MAX` at most. How long it took, or `None` when it
+    /// did not settle in time (the page is then measured anyway).
+    async fn settle(&self, hyprland: Option<([i64; 2], [i64; 2])>) -> Result<Option<Duration>> {
+        let start = Instant::now();
+        let mut last = None;
+        let mut alike = 0;
+        while start.elapsed() < SETTLE_MAX {
+            tokio::time::sleep(SETTLE_GAP).await;
+            let report = hyprland.and_then(|_| {
+                hyprland_window(self.driver_pid)
+                    .map(|window| (window.size_px(), window.corner_px()))
+            });
+            let (width, height, _) = self.page().await?;
+            let reading = Some(((width, height), report));
+            alike = if reading == last { alike + 1 } else { 1 };
+            last = reading;
+            if alike >= 3 || (alike == 2 && report == hyprland) {
+                return Ok(Some(start.elapsed()));
+            }
         }
         Ok(None)
     }
 
     /// Sets the window's outer size by the difference between the page's
-    /// size and 1920 x 1080, three times at most, until they match.
+    /// size and 1920 x 1080, three times at most, until they match, each
+    /// resize let settle before the page is measured (D-A01).
     async fn resize(&self) -> Result<()> {
         for _ in 0..3 {
             let (width, height, _) = self.page().await?;
@@ -699,7 +810,7 @@ impl Stage {
             if self.session.window_size(want_w, want_h).await.is_err() {
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            self.settle(None).await?;
         }
         Ok(())
     }
