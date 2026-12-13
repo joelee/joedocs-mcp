@@ -507,6 +507,10 @@ dialog {
   padding: var(--space-6); max-width: min(32rem, calc(100vw - 2rem));
 }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+/* A dialog the server sends open (a refused form's, or Fix front matter
+   keys) sits at the page's end until app.js makes it modal; pinned to the
+   viewport, its autofocus never scrolls the page there (JD-128 AMD05). */
+dialog[open]:not(:modal) { position: fixed; inset: 0; margin: auto; }
 dialog.wide { width: 100%; max-width: min(48rem, calc(100vw - 2rem)); }
 /* A long dry run scrolls inside its dialog, keeping its actions in view
    (JD-128 REQ-08). */

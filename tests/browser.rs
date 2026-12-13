@@ -1513,3 +1513,82 @@ async fn firefox_fix_front_matter_keys_from_the_project_page() -> TestResult<()>
     )
     .await
 }
+
+// --- JD-128 AMD05-01: A dialog the server opens keeps the scroll ------------------
+
+/// The page's vertical scroll, in CSS pixels.
+const SCROLL_Y: &str = "return window.scrollY;";
+
+/// A dialog the server sends open (here Fix front matter keys, from
+/// `?fix=keys`) leaves the page at its top in a window short enough to
+/// scroll, while it is modal and after Escape closes it; the Actions
+/// button under the sticky top bar still takes a click.
+async fn a_dialog_the_server_opens_keeps_the_scroll(page: &Page) -> TestResult<()> {
+    page.server
+        .new_document_with(json!({ "title": "Old keys", "content": "Old.\n",
+                                    "front_matter": { "legacy": "kept" } }))
+        .await?;
+    let s = &page.session;
+    s.window_size(1280, 480).await?;
+    page.goto("/admin/projects/demo").await?;
+    let room = page
+        .number("return document.documentElement.scrollHeight - window.innerHeight;")
+        .await?;
+    ensure(room > 0.0, || {
+        format!("the project page must scroll in this window, but has {room}px to scroll")
+    })?;
+    page.goto("/admin/projects/demo?fix=keys").await?;
+    s.wait_for(
+        "the server-opened Fix front matter keys dialog to be modal, with focus in it",
+        "const d = document.getElementById('project-fix-keys'); return !!d && d.matches(':modal') && d.contains(document.activeElement);",
+        WAIT,
+    )
+    .await?;
+    let open = page.number(SCROLL_Y).await?;
+    ensure(open == 0.0, || {
+        format!("the open dialog scrolled the page to {open}px")
+    })?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the dialog",
+        "return !document.getElementById('project-fix-keys').open;",
+        WAIT,
+    )
+    .await?;
+    let closed = page.number(SCROLL_Y).await?;
+    ensure(closed == 0.0, || {
+        format!("after Escape the page was scrolled to {closed}px")
+    })?;
+    s.click(&s.find("#project-actions-button").await?).await?;
+    s.wait_for(
+        "the Actions menu to open",
+        "return document.getElementById('project-actions').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_dialog_the_server_opens_keeps_the_scroll() -> TestResult<()> {
+    in_browser_with(
+        Browser::Chrome,
+        "server-dialog-scroll",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        a_dialog_the_server_opens_keeps_the_scroll,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_dialog_the_server_opens_keeps_the_scroll() -> TestResult<()> {
+    in_browser_with(
+        Browser::Firefox,
+        "server-dialog-scroll",
+        &[("JOEDOCS__DOCUMENTS__FRONT_MATTER_KEYS", "off")],
+        a_dialog_the_server_opens_keeps_the_scroll,
+    )
+    .await
+}
