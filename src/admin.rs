@@ -1148,6 +1148,15 @@ fn report_key_checks(
             writeln!(out, "  {document}")?;
         }
     }
+    if !report.reserved_names.is_empty() {
+        writeln!(
+            out,
+            "Names starting with `~`, which JoeDocs keeps for itself since 0.7.2 (rename the document, or the file with `joedocs document move-file`):"
+        )?;
+        for name in &report.reserved_names {
+            writeln!(out, "  {name}")?;
+        }
+    }
     Ok(())
 }
 

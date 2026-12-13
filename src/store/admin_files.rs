@@ -227,7 +227,9 @@ impl Store {
                 format!("{} is a single-file document", target.id),
             ));
         }
-        let path = parse_path(&source, file, "file")?;
+        // An existing `~` file may be moved out (JD-137 D-04).
+        let path = crate::document::FilePath::parse(file, main_stem(&source))
+            .map_err(|message| Error::invalid("file", message))?;
         let source_live = db::live_files(&tx, &source.id)?;
         let mut moving = source_live
             .iter()
@@ -435,6 +437,9 @@ fn plan_restore(
             file: path.as_str(),
             at: format!(" at revision {version}"),
         })?;
+    // Never back to a name a client may not give (JD-137 D-04).
+    crate::document::FilePath::parse_client(&path_then, "")
+        .map_err(|message| Error::invalid("file", message))?;
     if !path_then.contains('/') && path_then.to_lowercase() == main_stem(row).to_lowercase() {
         return Err(Error::AlreadyExists(format!(
             "file {path_then} in {}: it is named like the main file; rename the document first",

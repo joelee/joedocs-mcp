@@ -10,10 +10,10 @@ pub mod keys;
 pub mod links;
 mod title;
 
-pub use file::{FilePath, INDEX_STEM, MAX_FILE_DEPTH, folder_case_clash};
+pub use file::{FilePath, INDEX_STEM, MAX_FILE_DEPTH, RESERVED_MARK, folder_case_clash};
 pub use front_matter::{FileHeader, FrontMatterError, Header};
 pub use id::{DocumentId, InvalidId, MAX_KEY_LEN, is_project_key};
-pub use title::{MAX_STEM_BYTES, MAX_TITLE_CHARS, check_title, file_stem};
+pub use title::{MAX_STEM_BYTES, MAX_TITLE_CHARS, check_document_title, check_title, file_stem};
 
 /// Longest accepted slug, in bytes.
 pub const MAX_SLUG_LEN: usize = 64;

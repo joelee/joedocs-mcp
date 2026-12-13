@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - The README shows the Board at work: an animation of agents taking an idea through planning, building, an amendment and sign-off.
+- Names starting with `~` are reserved for JoeDocs' own files, such as a document's comments in `~comments/`: every MCP tool that takes `file` or `new_file` (reads included), `write_document_files`, and the admin `move-file` and `restore-file` (as the name a file would get) refuse a path with a part starting with `~`, and `new_document` and `rename_document` refuse a title starting with `~`, with `invalid_argument`. `joedocs check` lists existing ones as problems; `move-file` can still move such a file out.
 
 ### Fixed
 

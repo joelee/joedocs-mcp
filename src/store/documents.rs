@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use crate::db::{self, Connection, DocumentRow, FileChange, ListAcrossQuery, RevisionRow, Sort};
 use crate::document::front_matter::{self, Fields};
-use crate::document::{DocumentId, Header, check_title, file_stem};
+use crate::document::{DocumentId, Header, check_document_title, file_stem};
 use crate::history::{Commit, History};
 
 /// Most items one listing page may return.
@@ -515,7 +515,7 @@ impl Store {
             .clone()
             .unwrap_or_else(|| self.settings.default_status.clone());
         check_member("status", &status, &self.settings.statuses)?;
-        let title = check_title(&request.title).map_err(|m| Error::invalid("title", m))?;
+        let title = check_document_title(&request.title).map_err(|m| Error::invalid("title", m))?;
         if request.front_matter.contains_key("status") {
             return Err(Error::invalid(
                 "front_matter",
@@ -610,7 +610,7 @@ impl Store {
         expected_revision: Option<u64>,
         options: super::RenameOptions,
     ) -> Result<super::Renamed, Error> {
-        let title = check_title(title).map_err(|m| Error::invalid("title", m))?;
+        let title = check_document_title(title).map_err(|m| Error::invalid("title", m))?;
         let edit = |draft: &mut Draft, _: &Settings, _: &WriteContext<'_>| {
             if draft.title == title {
                 return Err(Error::invalid("title", "is already the document's title"));

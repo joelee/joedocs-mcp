@@ -2537,3 +2537,92 @@ fn search_hits_carry_the_file_count() {
 fn legacy_problems(report: &joedocs::store::CheckReport) -> usize {
     report.problems() - report.single_file.len()
 }
+
+/// A store whose history, written by hand, holds JD-1 "Plan" with a
+/// sub-file `~x`, and JD-2 "~Odd": names a client can no longer give
+/// (JD-137 D-04), from before 0.7.2.
+fn tilde_store(root: &Path) -> TestResult<Store> {
+    let mut store = open(root)?;
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    let home = root.join("vault");
+    let main = |id: &str, title: &str| {
+        format!(
+            "---\nid: {id}\ntitle: {title}\nproject: joedocs\ntype: plans\nstatus: draft\n\
+             revision: 1\ncreated: \"2026-11-01T00:00:00Z\"\ncreated_by: laptop\n\
+             updated: \"2026-11-01T00:00:00Z\"\nupdated_by: laptop\nclient: claude-code\n---\nBody\n"
+        )
+    };
+    let sub = "---\ndocument: JD-1\nrevision: 1\nupdated: \"2026-11-01T00:00:00Z\"\n---\nOdd\n";
+    let docs = [
+        (
+            "JD-1",
+            "Plan",
+            vec![
+                ("joedocs/plans/Plan/Plan.md", main("JD-1", "Plan")),
+                ("joedocs/plans/Plan/~x.md", sub.to_owned()),
+            ],
+        ),
+        (
+            "JD-2",
+            "~Odd",
+            vec![("joedocs/plans/~Odd/~Odd.md", main("JD-2", "~Odd"))],
+        ),
+    ];
+    for (id, title, files) in docs {
+        let mut paths = Vec::new();
+        let mut trailers = String::new();
+        for (path, text) in files {
+            let full = home.join(path);
+            fs::create_dir_all(full.parent().ok_or("no folder")?)?;
+            fs::write(&full, text)?;
+            let name = path.rsplit('/').next().ok_or("no name")?;
+            trailers = format!("{trailers}JoeDocs-File: {name}\n");
+            paths.push(path.to_owned());
+        }
+        git(root).commit(&joedocs::history::Commit {
+            paths,
+            author: "laptop".into(),
+            at: "2026-11-01T00:00:00Z".parse()?,
+            message: format!(
+                "Create {id}: {title}\n\nJoeDocs-Document: {id}\nJoeDocs-Revision: 1\n\
+                 JoeDocs-Action: create\nJoeDocs-Client: claude-code\n{trailers}"
+            ),
+        })?;
+    }
+    store.reindex()?;
+    Ok(store)
+}
+
+/// JD-137 D-04: `check` lists a live sub-file and a title starting with
+/// `~` as problems; an admin may move such a file out, but never to a `~`
+/// name, and `restore-file` never brings one back.
+#[test]
+fn check_lists_tilde_names_and_an_admin_moves_them_out() {
+    let dir = TempDir::new().unwrap();
+    let mut store = tilde_store(dir.path()).unwrap();
+    let report = store.check().unwrap();
+    assert_eq!(
+        report.reserved_names,
+        vec!["JD-1 file ~x".to_owned(), "JD-2 title ~Odd".to_owned()]
+    );
+    assert_eq!(report.problems(), 2, "{report:?}");
+    let refused = store
+        .move_file(&actor(), "JD-1", "~x", "JD-2", Some("~y"))
+        .unwrap_err();
+    assert!(
+        matches!(&refused, Error::Invalid { field, message } if *field == "as" && message.contains("starting with `~` are reserved")),
+        "{refused}"
+    );
+    store
+        .move_file(&actor(), "JD-1", "~x", "JD-2", Some("x"))
+        .unwrap();
+    let refused = store.restore_file(&actor(), "JD-1", "~x", 1).unwrap_err();
+    assert!(
+        matches!(&refused, Error::Invalid { field, message } if *field == "file" && message.contains("starting with `~` are reserved")),
+        "{refused}"
+    );
+    assert_eq!(
+        store.check().unwrap().reserved_names,
+        vec!["JD-2 title ~Odd".to_owned()]
+    );
+}

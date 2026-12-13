@@ -324,7 +324,7 @@ fn multifile_row(row: &DocumentRow) -> Result<(), Error> {
 }
 
 fn file_path(row: &DocumentRow, file: &str) -> Result<FilePath, Error> {
-    FilePath::parse(file, main_stem(row)).map_err(|message| Error::invalid("file", message))
+    FilePath::parse_client(file, main_stem(row)).map_err(|message| Error::invalid("file", message))
 }
 
 impl Store {

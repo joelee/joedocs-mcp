@@ -426,6 +426,147 @@ async fn a_sub_file_cannot_set_the_approval_keys() {
     server.stop().await.unwrap();
 }
 
+/// The calls of [`names_starting_with_a_tilde_are_refused`] naming `bad`,
+/// each with the field its refusal names.
+fn tilde_calls(bad: &str) -> Vec<(&'static str, serde_json::Value, &'static str)> {
+    vec![
+        (
+            "get_document",
+            json!({"document_id": "JD-1", "file": bad}),
+            "file",
+        ),
+        (
+            "get_document_history",
+            json!({"document_id": "JD-1", "file": bad}),
+            "file",
+        ),
+        (
+            "diff_document",
+            json!({"document_id": "JD-1", "file": bad, "from": 1}),
+            "file",
+        ),
+        (
+            "new_document_file",
+            json!({"document_id": "JD-1", "file": bad, "content": "x\n"}),
+            "file",
+        ),
+        (
+            "update_document",
+            json!({"document_id": "JD-1", "file": bad, "content": "x\n",
+                   "expected_revision": 2}),
+            "file",
+        ),
+        (
+            "edit_document",
+            json!({"document_id": "JD-1", "file": bad,
+                   "edits": [{"old": "x", "new": "y"}]}),
+            "file",
+        ),
+        (
+            "append_to_document",
+            json!({"document_id": "JD-1", "file": bad, "content": "x\n"}),
+            "file",
+        ),
+        (
+            "change_document_front_matter",
+            json!({"document_id": "JD-1", "file": bad, "set": {"x_a": 1}}),
+            "file",
+        ),
+        (
+            "archive_document_file",
+            json!({"document_id": "JD-1", "file": bad}),
+            "file",
+        ),
+        (
+            "rename_document",
+            json!({"document_id": "JD-1", "file": bad, "new_file": "other"}),
+            "file",
+        ),
+        (
+            "rename_document",
+            json!({"document_id": "JD-1", "file": "notes", "new_file": bad}),
+            "new_file",
+        ),
+        (
+            "write_document_files",
+            json!({"document_id": "JD-1", "files": [{"file": bad, "content": "x\n"}]}),
+            "files",
+        ),
+    ]
+}
+
+/// JD-137 REQ-05 (D-04): names starting with `~` are the server's own (its
+/// comments live in `~comments/`), so every tool that takes a file path
+/// refuses one, reads included, and no title may start with `~`.
+#[tokio::test]
+async fn names_starting_with_a_tilde_are_refused() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    ok(
+        &client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": "Roadmap",
+               "content": "# Roadmap\n"}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &client,
+        "new_document_file",
+        json!({"document_id": "JD-1", "file": "notes", "content": "Notes\n"}),
+    )
+    .await
+    .unwrap();
+    for bad in ["~x", "a/~b", "~comments/1"] {
+        for (tool, args, field) in tilde_calls(bad) {
+            let refused = error(&client, tool, args).await.unwrap();
+            assert_eq!(
+                refused["code"], "invalid_argument",
+                "{tool} {bad}: {refused}"
+            );
+            assert_eq!(refused["field"], field, "{tool} {bad}: {refused}");
+            assert!(
+                refused["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("starting with `~` are reserved"),
+                "{tool} {bad}: {refused}"
+            );
+        }
+    }
+    for title in ["~Title", "  ~Title"] {
+        let calls = [
+            (
+                "new_document",
+                json!({"project": "joedocs", "type": "plans", "title": title,
+                       "content": "x\n"}),
+            ),
+            (
+                "rename_document",
+                json!({"document_id": "JD-1", "title": title}),
+            ),
+        ];
+        for (tool, args) in calls {
+            let refused = error(&client, tool, args).await.unwrap();
+            assert_eq!(refused["code"], "invalid_argument", "{tool}: {refused}");
+            assert_eq!(refused["field"], "title", "{tool}: {refused}");
+        }
+    }
+    let history = ok(
+        &client,
+        "get_document_history",
+        json!({"document_id": "JD-1"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        history["document"]["revision"], 2,
+        "nothing written: {history}"
+    );
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn multi_file_documents_round_trip() {
     let server = start().await.unwrap();

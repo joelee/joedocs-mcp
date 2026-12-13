@@ -106,6 +106,10 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.1 to 0.7.2
+
+- **Names starting with `~` are reserved:** a document's comments live in its folder's `~comments/`, so the tools refuse a file or folder name, or a title, starting with `~` (`invalid_argument`). After upgrading, `joedocs check` lists any existing sub-file or title that starts with `~` as a problem; rename the document, or move the file out with `joedocs document move-file`.
+
 ### 0.7.0 to 0.7.1
 
 - **Migration 14** runs on the first start, making the database version 14: it adds when each document's status last changed and who changed it, empty for existing documents. **Take the backup in step 1 first:** going back to 0.7.0 means restoring it, because 0.7.0 refuses a version 14 database (`database schema version 14 is newer than this build supports (13)`). Changes made after the backup are lost ([going back](#4-going-back)).

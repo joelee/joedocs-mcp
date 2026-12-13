@@ -142,12 +142,14 @@ pub(super) fn require_multifile(row: &DocumentRow, field: &'static str) -> Resul
     }
 }
 
+/// A sub-file path a client gives for `row`, refused on `field`; names
+/// starting with `~` are refused (JD-137 D-04).
 pub(super) fn parse_path(
     row: &DocumentRow,
     file: &str,
     field: &'static str,
 ) -> Result<FilePath, Error> {
-    FilePath::parse(file, main_stem(row)).map_err(|message| Error::invalid(field, message))
+    FilePath::parse_client(file, main_stem(row)).map_err(|message| Error::invalid(field, message))
 }
 
 /// Checks the main file and every live sub-file of `row` against the index.
@@ -815,7 +817,7 @@ fn plan_writes(
                 "is the main file; change it with update_document".into(),
             ));
         }
-        let path = FilePath::parse(&entry.file, main_stem(row)).map_err(entry_error)?;
+        let path = FilePath::parse_client(&entry.file, main_stem(row)).map_err(entry_error)?;
         if !seen.insert(path.key()) {
             return Err(entry_error(format!("{path} is given twice")));
         }

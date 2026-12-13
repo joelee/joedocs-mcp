@@ -13,6 +13,17 @@ pub const MAX_FILE_DEPTH: usize = 4;
 /// The generated file listing a folder, never a document file.
 pub const INDEX_STEM: &str = "INDEX";
 
+/// The first character of the names the server keeps for itself in a
+/// document's folder, such as its comments in `~comments/` (0.7.2): no
+/// client may name a file, a folder or a title so.
+pub const RESERVED_MARK: char = '~';
+
+/// Why a client may not use a name starting with [`RESERVED_MARK`].
+#[must_use]
+pub fn reserved_message(name: &str) -> String {
+    format!("\"{name}\": names starting with `~` are reserved for JoeDocs (its comments)")
+}
+
 /// A checked sub-file path, relative to the document folder.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FilePath {
@@ -74,6 +85,34 @@ impl FilePath {
         }
         if path.segments.len() == 1 && path.stem().to_lowercase() == main_stem.to_lowercase() {
             return Err(format!("\"{}\" is the main file's name", path.stem()));
+        }
+        Ok(path)
+    }
+
+    /// [`FilePath::parse`] for a path a client gives: a file or folder
+    /// whose name starts with [`RESERVED_MARK`] is refused too (JD-137
+    /// D-04). The server reads such names from its own history.
+    ///
+    /// # Errors
+    ///
+    /// As [`FilePath::parse`], and a reserved name.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use joedocs::document::FilePath;
+    ///
+    /// assert!(FilePath::parse_client("notes/~x", "Roadmap").is_err());
+    /// assert!(FilePath::parse("notes/~x", "Roadmap").is_ok());
+    /// ```
+    pub fn parse_client(raw: &str, main_stem: &str) -> Result<Self, String> {
+        let path = Self::parse(raw, main_stem)?;
+        if let Some(segment) = path
+            .segments
+            .iter()
+            .find(|segment| segment.starts_with(RESERVED_MARK))
+        {
+            return Err(reserved_message(segment));
         }
         Ok(path)
     }
