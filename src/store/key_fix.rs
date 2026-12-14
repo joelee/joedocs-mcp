@@ -81,6 +81,12 @@ pub struct ProjectKeyFix {
     /// against the incomplete list and the fix writes nothing for it
     /// (JD-128 AMD01-REQ-10).
     pub left_out: Vec<String>,
+    /// Each file pattern starting with `~` left out of a committed key
+    /// file that is otherwise in force, as `<path>: file pattern
+    /// types.<type>.files."<pattern>" left out of the key list: ...`. The
+    /// project's keys are still checked and fixed; the pattern is removed
+    /// from the key file by hand (JD-137 AMD01-REQ-06).
+    pub reserved_patterns: Vec<String>,
 }
 
 /// One project's planned fix.
@@ -89,6 +95,7 @@ struct ProjectPlan {
     fixes: Vec<KeyFix>,
     plans: Vec<Plan>,
     left_out: Vec<String>,
+    reserved_patterns: Vec<String>,
 }
 
 /// The digest of a planned fix, which a confirmation carries so it applies
@@ -102,6 +109,9 @@ pub fn key_fix_digest(found: &[ProjectKeyFix]) -> String {
     for project in found {
         for why in &project.left_out {
             hasher.update(format!("left-out\0{}\0{why}\n", project.project));
+        }
+        for why in &project.reserved_patterns {
+            hasher.update(format!("reserved\0{}\0{why}\n", project.project));
         }
         for fix in &project.fixes {
             let change = match &fix.change {
@@ -367,6 +377,7 @@ fn plan_project(
         fixes: problems,
         plans,
         left_out: Vec::new(),
+        reserved_patterns: Vec::new(),
     })
 }
 
@@ -392,18 +403,23 @@ impl Store {
         let mut planned = Vec::new();
         for project in projects {
             let mut left_out = Vec::new();
-            let list = self.build_key_list_noting(Some(&project.name), &mut left_out)?;
+            let mut reserved = Vec::new();
+            let list =
+                self.build_key_list_noting(Some(&project.name), &mut left_out, &mut reserved)?;
+            let reserved_patterns: Vec<String> = reserved.into_iter().map(|(_, why)| why).collect();
             if !left_out.is_empty() {
                 planned.push(ProjectPlan {
                     project: project.name.clone(),
                     fixes: Vec::new(),
                     plans: Vec::new(),
                     left_out: left_out.into_iter().map(|(_, why)| why).collect(),
+                    reserved_patterns,
                 });
                 continue;
             }
-            let plan = plan_project(&self.conn, &self.paths, &list, project)?;
-            if !plan.fixes.is_empty() {
+            let mut plan = plan_project(&self.conn, &self.paths, &list, project)?;
+            plan.reserved_patterns = reserved_patterns;
+            if !plan.fixes.is_empty() || !plan.reserved_patterns.is_empty() {
                 planned.push(plan);
             }
         }
@@ -432,6 +448,7 @@ impl Store {
                 fixes: plan.fixes,
                 documents: Vec::new(),
                 left_out: plan.left_out,
+                reserved_patterns: plan.reserved_patterns,
             })
             .collect())
     }
@@ -491,6 +508,7 @@ impl Store {
                     fixes: plan.fixes.clone(),
                     documents: Vec::new(),
                     left_out: plan.left_out.clone(),
+                    reserved_patterns: plan.reserved_patterns.clone(),
                 })
                 .collect();
             if key_fix_digest(&now) != digest {
@@ -509,6 +527,7 @@ impl Store {
                 fixes: plan.fixes,
                 documents,
                 left_out: plan.left_out,
+                reserved_patterns: plan.reserved_patterns,
             });
         }
         Ok(PreviewedKeyFix::Fixed(done))

@@ -1495,6 +1495,7 @@ pub fn front_matter_check(
     }
     let found = store.check_front_matter_keys(project)?;
     let (mut total, mut renames, mut skips, mut missing, mut files) = (0, 0, 0, 0, 0);
+    let mut patterns = 0;
     for project in &found {
         writeln!(out, "Project {}:", project.project)?;
         for why in &project.left_out {
@@ -1502,6 +1503,12 @@ pub fn front_matter_check(
             writeln!(out, "    {LEFT_OUT_FIX}")?;
             total += 1;
             files += 1;
+        }
+        for why in &project.reserved_patterns {
+            writeln!(out, "  {why}")?;
+            writeln!(out, "    {RESERVED_FIX}")?;
+            total += 1;
+            patterns += 1;
         }
         for fix in &project.fixes {
             writeln!(out, "  {}: {}", fix_place(fix), fix.problem)?;
@@ -1524,16 +1531,26 @@ pub fn front_matter_check(
         1 => ", 1 key file left out".to_owned(),
         n => format!(", {n} key files left out"),
     };
+    let patterns = match patterns {
+        0 => String::new(),
+        1 => ", 1 reserved file pattern to remove by hand".to_owned(),
+        n => format!(", {n} reserved file patterns to remove by hand"),
+    };
     // The same command with `--fix`, so the hint keeps the run's scope
     // (JD-128 AMD01-REQ-06), whether it ran here, with `--server` or
     // through the admin API.
     writeln!(
         out,
-        "{total} {noun}: {renames} to fix, {skips} skipped, {missing} to add by hand{files}. \
+        "{total} {noun}: {renames} to fix, {skips} skipped, {missing} to add by hand{files}{patterns}. \
          Run the same command again with `--fix` to fix them."
     )?;
     Err(Error::Problems(total))
 }
+
+/// What `--fix` does about a file pattern starting with `~` left out of a
+/// key file (JD-137 AMD01-REQ-06).
+const RESERVED_FIX: &str =
+    "--fix does not change key files; remove the pattern from the key file (front-matter put)";
 
 /// What `--fix` does about a project whose key list leaves out a key file.
 const LEFT_OUT_FIX: &str =
@@ -1570,6 +1587,12 @@ fn front_matter_fix(
                 project.project
             )
         }));
+        left.extend(
+            project
+                .reserved_patterns
+                .iter()
+                .map(|why| format!("  project {}: {why} (remove it by hand)", project.project)),
+        );
         left.extend(project.fixes.iter().filter_map(|fix| {
             left_reason(fix).map(|why| format!("  {}: {} ({why})", fix_place(fix), fix.problem))
         }));

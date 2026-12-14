@@ -428,28 +428,41 @@ impl Store {
     }
 
     fn build_key_list(&self, project: Option<&str>) -> Result<KeyList, Error> {
-        self.build_key_list_noting(project, &mut Vec::new())
+        self.build_key_list_noting(project, &mut Vec::new(), &mut Vec::new())
     }
 
     /// [`Store::build_key_list`], adding to `left_out` each committed key
-    /// file left out, as `(layer, "<path>: left out of the key list: <why>")`.
+    /// file left out, as `(layer, "<path>: left out of the key list: <why>")`,
+    /// and to `reserved` each file pattern starting with `~` left out of a
+    /// committed key file that is otherwise in force (JD-137 AMD01-REQ-06).
     pub(super) fn build_key_list_noting(
         &self,
         project: Option<&str>,
         left_out: &mut Vec<(Layer, String)>,
+        reserved: &mut Vec<(Layer, String)>,
     ) -> Result<KeyList, Error> {
         let built_in = built_in()?;
         let mut layers = vec![(Layer::BuiltIn, built_in)];
         let mut add = |layer: Layer, name: &str, text: Option<String>| {
             let Some(text) = text else { return };
-            let merged = KeyFile::parse(&text).and_then(|file| {
+            let merged = KeyFile::parse_committed(&text).and_then(|(file, patterns)| {
                 let mut trial: Vec<(Layer, &KeyFile)> =
                     layers.iter().map(|(l, f)| (*l, f)).collect();
                 trial.push((layer, &file));
-                KeyList::merge(&trial).map(|_| file)
+                KeyList::merge(&trial).map(|_| (file, patterns))
             });
             match merged {
-                Ok(file) => layers.push((layer, file)),
+                Ok((file, patterns)) => {
+                    for pattern in patterns {
+                        tracing::warn!(
+                            file = name,
+                            pattern,
+                            "reserved file pattern left out of the key list"
+                        );
+                        reserved.push((layer, reserved_note(name, &pattern)));
+                    }
+                    layers.push((layer, file));
+                }
                 Err(error) => {
                     tracing::warn!(file = name, %error, "key file left out of the key list");
                     left_out.push((
@@ -494,7 +507,8 @@ impl Store {
             Some(_) => self
                 .key_file(KeyScope::Server)?
                 .1
-                .and_then(|text| KeyFile::parse(&text).ok()),
+                .and_then(|text| KeyFile::parse_committed(&text).ok())
+                .map(|(file, _)| file),
             None => None,
         };
         if let Some(server) = &server {
@@ -524,7 +538,7 @@ impl Store {
             let Some(text) = self.key_file(KeyScope::Project(&project.name))?.1 else {
                 continue;
             };
-            let Ok(file) = KeyFile::parse(&text) else {
+            let Ok((file, _)) = KeyFile::parse_committed(&text) else {
                 continue;
             };
             let mut trial = layers.to_vec();
@@ -572,9 +586,11 @@ impl Store {
             problems.push(format!("{path}: {why}"));
         }
         let mut left_out = Vec::new();
-        self.build_key_list_noting(None, &mut left_out)?;
+        // Reserved patterns are reported by `front-matter check`.
+        let mut reserved = Vec::new();
+        self.build_key_list_noting(None, &mut left_out, &mut reserved)?;
         for project in db::list_projects(&self.conn)? {
-            self.build_key_list_noting(Some(&project.name), &mut left_out)?;
+            self.build_key_list_noting(Some(&project.name), &mut left_out, &mut reserved)?;
         }
         let mut server_seen = false;
         for (layer, problem) in left_out {
@@ -672,4 +688,13 @@ fn server_log(history: &dyn History) -> Result<Vec<ServerRevision>, Error> {
         })
         .map(|commit| ServerRevision { commit: commit.id })
         .collect())
+}
+
+/// The note for `pattern`, a file pattern of key file `name` left out of
+/// the key list because a part of it starts with `~`.
+fn reserved_note(name: &str, pattern: &str) -> String {
+    format!(
+        "{name}: file pattern {pattern} left out of the key list: names starting with `~` are \
+         reserved for JoeDocs; remove it from the key file"
+    )
 }

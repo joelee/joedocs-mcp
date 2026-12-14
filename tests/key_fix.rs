@@ -14,7 +14,7 @@ use joedocs::config::FrontMatterKeys;
 use joedocs::document::front_matter::Fields;
 use joedocs::history::{GitCli, History as _, Logged};
 use joedocs::store::{
-    Actor, Error, KeyChange, NewDocument, NewFile, Paths, ProjectKeyFix, Settings, Store,
+    Actor, Error, KeyChange, KeyScope, NewDocument, NewFile, Paths, ProjectKeyFix, Settings, Store,
 };
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -749,4 +749,93 @@ fn a_renamed_legacy_key_keeps_its_place() {
         fixed.contains("x_first: 1\nx_status_changed: \"2026-10-01\"\nx_last: 2\n"),
         "{fixed}"
     );
+}
+
+// --- JD-137 amendment 01: a reserved file pattern in a committed key file ------
+
+/// A key file as 0.7.1 could have committed it: a required key for specs,
+/// a file pattern starting with `~` (reserved from 0.7.2) and another
+/// pattern.
+const RESERVED_PATTERN: &str = "version = 1\n\
+    [types.specs.keys.owner_team]\nrequired = true\n\
+    [types.specs.files.\"~drafts/*\".keys.draft_of]\ndescription = \"A draft\"\n\
+    [types.specs.files.\"later/*\".keys.later_of]\ndescription = \"Kept\"\n";
+
+/// Commits `text` as the key file at `path` through the history, as an
+/// older release wrote it, then reindexes.
+fn committed_key_file(root: &Path, store: &mut Store, path: &str) -> TestResult<()> {
+    let full = paths(root).home.join(path);
+    if let Some(dir) = full.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(full, RESERVED_PATTERN)?;
+    git(root).commit(&joedocs::history::Commit {
+        paths: vec![path.into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100)?,
+        message: format!("Update {path}\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n"),
+    })?;
+    store.reindex()?;
+    Ok(())
+}
+
+/// AMD01-REQ-06 (JD-139 MED-05): a committed key file with a `~` pattern
+/// stays in force but for that pattern, which the check reports; writing
+/// such a key file is still refused. For the server's file and a project's.
+#[test]
+fn a_reserved_pattern_leaves_the_rest_of_its_key_file_in_force() {
+    for (path, scope) in [
+        ("infra/.joedocs.toml", KeyScope::Project("infra")),
+        (".joedocs.toml", KeyScope::Server),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open_in(dir.path(), FrontMatterKeys::Reject).unwrap();
+        committed_key_file(dir.path(), &mut store, path).unwrap();
+        // The layer is in force: its required key is required.
+        let refused = create(&mut store, ("infra", "specs"), "Team", json!({}));
+        assert!(
+            matches!(&refused, Err(Error::FrontMatterKey { key, .. }) if key == "owner_team"),
+            "{path}: {refused:?}"
+        );
+        let list = store.key_list(Some("infra")).unwrap();
+        assert!(
+            list.rules_for("specs", Some("later/a"))
+                .keys
+                .contains_key("later_of"),
+            "{path}"
+        );
+        assert!(
+            !list
+                .rules_for("specs", Some("~drafts/a"))
+                .keys
+                .contains_key("draft_of"),
+            "{path}"
+        );
+        create(
+            &mut store,
+            ("infra", "specs"),
+            "Team",
+            json!({"owner_team": "ops"}),
+        )
+        .unwrap();
+        // The check reports the pattern, and checks the project's keys.
+        let planned = store.check_front_matter_keys(Some("infra")).unwrap();
+        assert_eq!(planned.len(), 1, "{path}: {planned:?}");
+        assert_eq!(planned[0].left_out, Vec::<String>::new(), "{path}");
+        assert_eq!(
+            planned[0].reserved_patterns,
+            [format!(
+                "{path}: file pattern types.specs.files.\"~drafts/*\" left out of the key list: \
+                 names starting with `~` are reserved for JoeDocs; remove it from the key file"
+            )],
+            "{path}"
+        );
+        // Writing such a key file is still refused.
+        let (revision, _) = store.key_file(scope).unwrap();
+        let written = store.write_key_file(&actor(), scope, RESERVED_PATTERN, revision, None);
+        assert!(
+            matches!(&written, Err(Error::Invalid { field: "content", message }) if message.contains('~')),
+            "{path}: {written:?}"
+        );
+    }
 }

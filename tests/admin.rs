@@ -3411,3 +3411,66 @@ fn comments_are_removed_and_restored_by_an_administrator() {
         .success()
         .stdout("No problems found.\n");
 }
+
+/// JD-137 AMD01-05 (JD-139 MED-05): `front-matter check` reports a file
+/// pattern starting with `~` in a committed key file, while the rest of
+/// that file stays in force; `--fix` leaves it, and `front-matter put` of
+/// the same text is refused.
+#[test]
+fn front_matter_check_reports_a_reserved_pattern() {
+    use joedocs::history::History as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "infra", "--key", "IN"])
+        .assert()
+        .success();
+    let text =
+        "version = 1\n[types.specs.files.\"~drafts/*\".keys.draft_of]\ndescription = \"A draft\"\n";
+    let path = vault(root.path()).join("infra/.joedocs.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    let git =
+        joedocs::history::GitCli::new(root.path().join("state/history.git"), vault(root.path()));
+    git.commit(&joedocs::history::Commit {
+        paths: vec!["infra/.joedocs.toml".into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+        message: "Update infra/.joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+    })
+    .unwrap();
+    unchecked_store(root.path()).unwrap().reindex().unwrap();
+    let note = "infra/.joedocs.toml: file pattern types.specs.files.\"~drafts/*\" left out of the key list: \
+                names starting with `~` are reserved for JoeDocs; remove it from the key file";
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "infra"])
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "Project infra:\n  {note}\n    --fix does not change key files; remove the pattern from the key file (front-matter put)\n\
+             1 problem: 0 to fix, 0 skipped, 0 to add by hand, 1 reserved file pattern to remove by hand. \
+             Run the same command again with `--fix` to fix them.\n"
+        ));
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "infra", "--fix"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(format!(
+            "Not fixed:\n  project infra: {note} (remove it by hand)\n"
+        )));
+    let file = root.path().join("keys.toml");
+    std::fs::write(&file, text).unwrap();
+    cmd(root.path())
+        .args([
+            "front-matter",
+            "put",
+            "-p",
+            "infra",
+            "--expected-revision",
+            "1",
+        ])
+        .arg(&file)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("reserved for JoeDocs"));
+}

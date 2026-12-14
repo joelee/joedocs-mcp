@@ -812,7 +812,7 @@ pub(crate) fn fix_keys(
                 .count()
                 + fixed
                     .iter()
-                    .map(|project| project.left_out.len())
+                    .map(|project| project.left_out.len() + project.reserved_patterns.len())
                     .sum::<usize>();
             let more = documents.len().saturating_sub(FIXED_NAMED);
             let named = if documents.is_empty() {

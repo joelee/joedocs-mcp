@@ -306,6 +306,42 @@ impl KeyFile {
     /// Returns [`KeyFileError`] when the text is not TOML in this format,
     /// has another version, or breaks a naming rule (see [`KeyFile::check`]).
     pub fn parse(text: &str) -> Result<Self, KeyFileError> {
+        let file = Self::parse_unchecked(text)?;
+        file.check()?;
+        Ok(file)
+    }
+
+    /// Parses a key file already committed, which an older release could
+    /// have written under older rules: as [`KeyFile::parse`], but each file
+    /// pattern with a part starting with `~` (reserved from
+    /// 0.7.2) is left out rather than refusing the whole file, and named
+    /// in the list returned, as `types.<type>.files."<pattern>"` (JD-137
+    /// AMD01-REQ-06). Writing a key file still uses [`KeyFile::parse`].
+    ///
+    /// # Errors
+    ///
+    /// As [`KeyFile::parse`], for any other broken rule.
+    pub fn parse_committed(text: &str) -> Result<(Self, Vec<String>), KeyFileError> {
+        let mut file = Self::parse_unchecked(text)?;
+        let mut left_out = Vec::new();
+        for (doc_type, spec) in &mut file.types {
+            spec.files.retain(|pattern, _| {
+                let reserved = pattern
+                    .split('/')
+                    .any(|part| part.starts_with(super::RESERVED_MARK));
+                if reserved {
+                    left_out.push(format!("types.{doc_type}.files.\"{pattern}\""));
+                }
+                !reserved
+            });
+        }
+        file.check()?;
+        Ok((file, left_out))
+    }
+
+    /// The file as written, with its file patterns in their order, not yet
+    /// checked against the rules.
+    fn parse_unchecked(text: &str) -> Result<Self, KeyFileError> {
         let invalid = |message: String| {
             let first = message.lines().next().unwrap_or_default().to_owned();
             KeyFileError(format!("invalid key file: {first}"))
@@ -332,7 +368,6 @@ impl KeyFile {
             }
             spec.files.extend(files);
         }
-        file.check()?;
         Ok(file)
     }
 
