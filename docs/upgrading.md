@@ -110,6 +110,10 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 - **Names starting with `~` are reserved:** a document's comments live in its folder's `~comments/`, so the tools refuse a file or folder name, or a title, starting with `~` (`invalid_argument`). After upgrading, `joedocs check` lists any existing sub-file or title that starts with `~` as a problem; rename the document, or move the file out with `joedocs document move-file`.
 
+- **Migration 15** runs on the first start, making the database version 15: it adds the `comments` table, its search index and each document's comment counter, empty until the first comment. **Take the backup in step 1 first:** going back to 0.7.1 means restoring it, because 0.7.1 refuses a version 15 database, and once a comment is written 0.7.1 also refuses the history (a comment commit carries the new `JoeDocs-Comment` trailers, which its `reindex` does not know).
+- **Comments are files of their document's folder**, `~comments/<n>.md`, kept in the history like every other file; the whole-store `backup` holds them, `reindex` rebuilds their rows, and `joedocs check` reports a comment file changed or removed by hand. Only an administrator removes or restores one: `joedocs comment remove` and `restore`, the admin API, or the web interface.
+- **Reinstall the agent skills** to pick up 0.7.2's: `joedocs-builder`, `joedocs-planner`, `joedocs-code-review`, `joedocs-issue-log` and `joedocs-idea-architect` read and post comments, and need JoeDocs 0.7.2 or later, so **upgrade the server first**. The other skills still need 0.7.1. With the Claude Code plugin, update it.
+
 ### 0.7.0 to 0.7.1
 
 - **Migration 14** runs on the first start, making the database version 14: it adds when each document's status last changed and who changed it, empty for existing documents. **Take the backup in step 1 first:** going back to 0.7.0 means restoring it, because 0.7.0 refuses a version 14 database (`database schema version 14 is newer than this build supports (13)`). Changes made after the backup are lost ([going back](#4-going-back)).
