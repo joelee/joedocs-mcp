@@ -1415,7 +1415,7 @@ fn write_audit_on(
     outcome: &str,
     target_key_id: Option<&str>,
 ) {
-    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, target_key_id) {
+    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, target_key_id, None) {
         tracing::error!(%error, "cannot write the web interface audit entry");
     }
 }

@@ -2547,10 +2547,17 @@ fn admin_audit_rows_name_tokens_in_the_key_columns_and_leave_the_user_columns_em
         .unwrap();
     let who = super::Admin::Token(created.row.clone());
     fx.store
-        .audit_admin(Some(&who), "joedocs/0.5.1", "admin:status", "ok", None)
+        .audit_admin(
+            Some(&who),
+            "joedocs/0.5.1",
+            "admin:status",
+            "ok",
+            None,
+            None,
+        )
         .unwrap();
     fx.store
-        .audit_admin(None, "curl", "admin:status", "unauthorized", None)
+        .audit_admin(None, "curl", "admin:status", "unauthorized", None, None)
         .unwrap();
     let mut stmt = fx
         .store
@@ -2774,11 +2781,12 @@ fn a_keys_audit_lists_its_own_calls_and_the_admin_actions_on_it() {
             "admin:keys.rotate",
             "ok",
             Some(&created.key.id),
+            None,
         )
         .unwrap();
     fx.clock.advance(1);
     fx.store
-        .audit_admin(Some(&who), "web", "admin:status", "ok", None)
+        .audit_admin(Some(&who), "web", "admin:status", "ok", None, None)
         .unwrap();
     let tools: Vec<String> = fx
         .store

@@ -3317,3 +3317,97 @@ fn front_matter_check_reports_a_left_out_key_file_and_keeps_its_scope() {
         text
     );
 }
+
+/// JD-137 STEP-10: `joedocs comment remove` and `restore`, an
+/// administrator's, with exit 65 for the data errors of D-06 and D-07.
+#[test]
+fn comments_are_removed_and_restored_by_an_administrator() {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    let actor = Actor::new("laptop", "test").with_key("k1");
+    for title in ["Plan", "Old"] {
+        store
+            .create(
+                &actor,
+                NewDocument {
+                    project: "joedocs".into(),
+                    title: title.into(),
+                    content: "x".into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )
+            .unwrap();
+    }
+    for document_id in ["JD-1", "JD-2"] {
+        store
+            .add_comment(
+                &actor,
+                &NewComment {
+                    document_id,
+                    content: "Buy now!",
+                    reply_to: None,
+                },
+            )
+            .unwrap();
+    }
+    store.archive(&actor, "JD-2", "superseded").unwrap();
+    drop(store);
+    let file = vault(root.path()).join("joedocs/home/Plan/~comments/1.md");
+    let before = std::fs::read(&file).unwrap();
+
+    cmd(root.path())
+        .args(["comment", "remove", "JD-1-1"])
+        .assert()
+        .code(2);
+    cmd(root.path())
+        .args(["comment", "remove", "JD-1-1", "--reason", "spam"])
+        .assert()
+        .success()
+        .stdout("Removed comment JD-1-1 of JD-1: spam\n");
+    assert!(!file.exists());
+    for (args, message) in [
+        (
+            &["comment", "remove", "JD-1-1", "--reason", "spam"][..],
+            "comment JD-1-1 is removed",
+        ),
+        (
+            &["comment", "remove", "JD-1-9", "--reason", "x"],
+            "does not exist",
+        ),
+        (
+            &["comment", "remove", "JD-1", "--reason", "x"],
+            "comment_id",
+        ),
+        (&["comment", "remove", "JD-2-1", "--reason", "x"], "JD-2"),
+        (&["comment", "restore", "JD-2-1"], "JD-2"),
+    ] {
+        cmd(root.path())
+            .args(args)
+            .assert()
+            .code(65)
+            .stderr(predicate::str::contains(message));
+    }
+    cmd(root.path())
+        .args(["comment", "restore", "JD-1-1"])
+        .assert()
+        .success()
+        .stdout("Restored comment JD-1-1 of JD-1\n");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    cmd(root.path())
+        .args(["comment", "restore", "JD-1-1"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("is not removed"));
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+}

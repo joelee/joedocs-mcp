@@ -11,8 +11,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::Error;
 use crate::auth::{Grant, RandomSource};
 use crate::cli::{
-    AdminTokenCommand, ArchiveCommand, DocumentCommand, FrontMatterCommand, KeyCommand,
-    ProjectCommand, UserCommand,
+    AdminTokenCommand, ArchiveCommand, CommentCommand, DocumentCommand, FrontMatterCommand,
+    KeyCommand, ProjectCommand, UserCommand,
 };
 use crate::db::{AdminTokenRow, KeyRow};
 use crate::store::{
@@ -144,6 +144,40 @@ pub fn archive(
             for warning in &restored.warnings {
                 writeln!(out, "Warning: {warning}")?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Runs `joedocs comment`, as the administrator.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn comment(
+    store: &mut Store,
+    command: &CommentCommand,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+    match command {
+        CommentCommand::Remove { comment_id, reason } => {
+            let removed = store.remove_comment(&actor, comment_id, reason)?;
+            writeln!(
+                out,
+                "Removed comment {} of {}: {}",
+                removed.comment_id,
+                removed.document_id,
+                reason.trim()
+            )?;
+        }
+        CommentCommand::Restore { comment_id } => {
+            let restored = store.restore_comment(&actor, comment_id)?;
+            writeln!(
+                out,
+                "Restored comment {} of {}",
+                restored.comment_id, restored.document_id
+            )?;
         }
     }
     Ok(())

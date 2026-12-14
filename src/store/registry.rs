@@ -462,7 +462,8 @@ impl Store {
     /// Records an admin API or web interface call in the audit log: the
     /// caller's ID and name in the key columns (`unknown` when the
     /// credential was not valid), and, for a signed-in user, the user's ID
-    /// and name in the user columns. MCP calls use [`Store::audit`].
+    /// and name in the user columns, and the document the call acted on,
+    /// if any. MCP calls use [`Store::audit`].
     ///
     /// # Errors
     ///
@@ -474,6 +475,7 @@ impl Store {
         tool: &str,
         outcome: &str,
         target_key_id: Option<&str>,
+        document_id: Option<&str>,
     ) -> Result<(), Error> {
         let at = self.now();
         let (id, name) = who.map_or(("unknown", "unknown"), |w| (w.id(), w.name()));
@@ -486,7 +488,7 @@ impl Store {
                 key_name: actor.name(),
                 client: actor.client(),
                 tool,
-                document_id: None,
+                document_id,
                 outcome,
             },
             who.and_then(super::Admin::user)

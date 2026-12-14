@@ -215,6 +215,9 @@ struct Call {
     /// The name of the API key the call acts on, for the audit log's
     /// target (JD-102 D-02).
     target_key: Option<String>,
+    /// The document the call acts on, for the audit log (JD-137: the
+    /// comment routes).
+    target_document: Option<String>,
 }
 
 impl Call {
@@ -246,6 +249,7 @@ impl Call {
             device_days: state.device_days,
             token_login: state.token_login,
             target_key: None,
+            target_document: None,
         }
     }
 }
@@ -404,8 +408,14 @@ fn write_audit(
     outcome: &str,
     target_key_id: Option<&str>,
 ) {
-    if let Err(error) = store.audit_admin(who, &call.client, call.operation, outcome, target_key_id)
-    {
+    if let Err(error) = store.audit_admin(
+        who,
+        &call.client,
+        call.operation,
+        outcome,
+        target_key_id,
+        call.target_document.as_deref(),
+    ) {
         tracing::error!(%error, "cannot write the admin audit entry");
     }
 }
@@ -531,6 +541,8 @@ enum Route {
     KeysRename(String),
     ArchiveList,
     ArchiveRestore(String),
+    CommentRemove(String),
+    CommentRestore(String),
     Check,
     Reindex,
     DocumentsList,
@@ -598,6 +610,8 @@ impl Route {
             ["keys", name, "rename"] if post => Self::KeysRename(percent_decode(name)),
             ["archive"] if get => Self::ArchiveList,
             ["archive", id, "restore"] if post => Self::ArchiveRestore((*id).to_owned()),
+            ["comments", id, "remove"] if post => Self::CommentRemove(percent_decode(id)),
+            ["comments", id, "restore"] if post => Self::CommentRestore(percent_decode(id)),
             ["check"] if get => Self::Check,
             ["reindex"] if post => Self::Reindex,
             ["documents"] if get => Self::DocumentsList,
@@ -624,6 +638,18 @@ impl Route {
             | Self::KeysRevoke(name)
             | Self::KeysReactivate(name)
             | Self::KeysRename(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The document a comment route acts on, from the comment's ID.
+    fn target_document(&self) -> Option<String> {
+        match self {
+            Self::CommentRemove(id) | Self::CommentRestore(id) => id
+                .trim()
+                .parse::<store::CommentId>()
+                .ok()
+                .map(|id| id.document().to_string()),
             _ => None,
         }
     }
@@ -660,6 +686,8 @@ impl Route {
             Self::KeysRename(_) => "admin:keys.rename",
             Self::ArchiveList => "admin:archive.list",
             Self::ArchiveRestore(_) => "admin:archive.restore",
+            Self::CommentRemove(_) => "admin:comments.remove",
+            Self::CommentRestore(_) => "admin:comments.restore",
             Self::Check => "admin:check",
             Self::Reindex => "admin:reindex",
             Self::DocumentsList => "admin:documents.list",
@@ -723,6 +751,7 @@ async fn dispatch(State(state): State<Arc<ApiState>>, request: axum::extract::Re
     let route = Route::of(&parts.method, parts.uri.path());
     let mut call = Call::new(&state, route.operation(), &parts.headers);
     call.target_key = route.target_key().map(str::to_owned);
+    call.target_document = route.target_document();
     let deprecated = call.token.is_some() && !user_api::has_device(&call);
     let mut response = route_call(state, route, call, parts.uri, body).await;
     if deprecated {
@@ -778,6 +807,8 @@ async fn route_call(
         Route::KeysRename(name) => keys_rename(state, call, name, body).await,
         Route::ArchiveList => archive_list(state, call, uri).await,
         Route::ArchiveRestore(id) => archive_restore(state, call, id).await,
+        Route::CommentRemove(id) => comment_command(state, call, id, Some(body)).await,
+        Route::CommentRestore(id) => comment_command(state, call, id, None).await,
         Route::Check => check(state, call).await,
         Route::Reindex => reindex(state, call).await,
         Route::DocumentsList => documents_list(state, call, uri).await,
@@ -1520,6 +1551,27 @@ async fn archive_restore(state: Arc<ApiState>, call: Call, id: String) -> Respon
     authorized(state, call, move |store, _, _| {
         let command = crate::cli::ArchiveCommand::Restore { document_id: id };
         text(|out| crate::admin::archive(store, &command, out))
+    })
+    .await
+}
+
+/// `POST /admin/v1/comments/{id}/remove` with `{"reason"}` (`body`), and
+/// `.../restore` (no body).
+async fn comment_command(
+    state: Arc<ApiState>,
+    call: Call,
+    comment_id: String,
+    body: Option<Bytes>,
+) -> Response {
+    authorized(state, call, move |store, _, _| {
+        let command = match body {
+            Some(body) => crate::cli::CommentCommand::Remove {
+                comment_id,
+                reason: field(&body_json(&body)?, "reason")?,
+            },
+            None => crate::cli::CommentCommand::Restore { comment_id },
+        };
+        text(|out| crate::admin::comment(store, &command, out))
     })
     .await
 }
