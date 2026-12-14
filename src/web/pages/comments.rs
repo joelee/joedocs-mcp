@@ -8,6 +8,8 @@
 //! one (`403 user_required`, D-05). Every web session may remove and
 //! restore (Q-39), in dialogs.
 
+use std::collections::BTreeMap;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -142,6 +144,7 @@ pub(crate) fn list(
         .map(|c| c.row.number)
         .collect();
     let live = page.comments.len() - removed.len();
+    let mut texts = removed_texts(store, &document.id, &removed);
     let mut needs_pele = false;
     let comments = page
         .comments
@@ -154,7 +157,10 @@ pub(crate) fn list(
                     needs_pele |= rendered.needs_pele;
                     (rendered.html, None)
                 }
-                None => (String::new(), Some(removed_of(store, &comment.id, row))),
+                None => (
+                    String::new(),
+                    Some(removed_of(texts.remove(&row.number), &comment.id, row)),
+                ),
             };
             Shown {
                 number: row.number,
@@ -207,16 +213,35 @@ fn gone_or_mine(row: &CommentRow, user: Option<&str>) -> bool {
     row.removed_at.is_none() && user.is_some() && row.author_user.as_deref() == user
 }
 
-/// The placeholder of removed comment `id`.
-fn removed_of(store: &Store, id: &str, row: &CommentRow) -> Removed {
-    let text = match store.removed_comment_text(id) {
-        Ok(file) => front_matter::parse(&file)
+/// The texts of the removed comments `removed` of document `id`, read
+/// from the history in one pass (JD-137 AMD01-REQ-05); none read when
+/// there are none, and none at all when the history cannot be read.
+fn removed_texts(
+    store: &Store,
+    id: &str,
+    removed: &[u64],
+) -> BTreeMap<u64, Result<String, store::Error>> {
+    if removed.is_empty() {
+        return BTreeMap::new();
+    }
+    store.removed_comment_texts(id).unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the removed comments of {id} from the history");
+        BTreeMap::new()
+    })
+}
+
+/// The placeholder of removed comment `id`, with `file`, its text when
+/// removed, as the history gave it.
+fn removed_of(file: Option<Result<String, store::Error>>, id: &str, row: &CommentRow) -> Removed {
+    let text = match file {
+        Some(Ok(file)) => front_matter::parse(&file)
             .map(|parsed| parsed.body.to_owned())
             .ok(),
-        Err(error) => {
+        Some(Err(error)) => {
             tracing::warn!(%error, "cannot read removed comment {id} from the history");
             None
         }
+        None => None,
     };
     Removed {
         by: row.removed_by.clone().unwrap_or_default(),

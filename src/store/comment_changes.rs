@@ -6,6 +6,7 @@
 //! administrator's CLI and admin API. Each change is one commit with no
 //! document revision.
 
+use std::collections::BTreeMap;
 use std::fs;
 
 use super::comments::{
@@ -17,7 +18,7 @@ use super::journal::Journal;
 use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, CommentRow, DocumentRow};
 use crate::document::front_matter;
-use crate::history::{Change, Commit, History};
+use crate::history::{Change, Commit, History, Logged};
 
 /// What [`Store::edit_comment`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -333,6 +334,65 @@ impl Store {
         }
         removed_text(self.history.as_ref(), &id, &row, &comment)
     }
+
+    /// The text of every removed comment of document `document_id`, by
+    /// number, each as [`Store::removed_comment_text`] gives it, from one
+    /// pass over the history (JD-137 AMD01-REQ-05): the Comments tab's
+    /// Restore dialogs. A comment whose text cannot be read has its error;
+    /// with no removed comment, the history is not read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`], and history and storage errors.
+    pub fn removed_comment_texts(
+        &self,
+        document_id: &str,
+    ) -> Result<BTreeMap<u64, Result<String, Error>>, Error> {
+        let id = super::documents::parse_id(document_id)?;
+        let row = db::get_document(&self.conn, &id.to_string())?
+            .ok_or_else(|| Error::NotFound(id.to_string()))?;
+        let removed: Vec<CommentRow> = db::document_comments(&self.conn, &row.id)?
+            .into_iter()
+            .filter(|comment| comment.removed_at.is_some())
+            .collect();
+        if removed.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        // Each comment's latest removal: the log is oldest first.
+        let log = self.history.log()?;
+        let mut latest: BTreeMap<u64, &Logged> = BTreeMap::new();
+        for commit in log.iter().rev() {
+            if latest.len() == removed.len() {
+                break;
+            }
+            for comment in &removed {
+                if !latest.contains_key(&comment.number)
+                    && is_removal_of(commit, &comment_id_of(&row, comment.number))
+                {
+                    latest.insert(comment.number, commit);
+                }
+            }
+        }
+        Ok(removed
+            .iter()
+            .map(|comment| {
+                let removal = latest.get(&comment.number).copied();
+                let text = text_before(self.history.as_ref(), removal, &row, comment);
+                (comment.number, text)
+            })
+            .collect())
+    }
+}
+
+/// The ID of comment `number` of `row`, as its commits' trailer names it.
+fn comment_id_of(row: &DocumentRow, number: u64) -> String {
+    format!("{}-{number}", row.id)
+}
+
+/// Whether `commit` removed comment `wanted` (its ID).
+fn is_removal_of(commit: &Logged, wanted: &str) -> bool {
+    commit.trailer(COMMENT_TRAILER) == Some(wanted)
+        && commit.trailer(COMMENT_ACTION_TRAILER) == Some("remove")
 }
 
 /// The file of comment `id` as it was just before its latest removal,
@@ -344,24 +404,32 @@ fn removed_text(
     comment: &CommentRow,
 ) -> Result<String, Error> {
     let wanted = id.to_string();
+    let log = history.log()?;
+    let removal = log
+        .iter()
+        .rev()
+        .find(|commit| is_removal_of(commit, &wanted));
+    text_before(history, removal, row, comment)
+}
+
+/// The file of `comment` just before `removal`, its latest removal, which
+/// must hash as its row says.
+fn text_before(
+    history: &dyn History,
+    removal: Option<&Logged>,
+    row: &DocumentRow,
+    comment: &CommentRow,
+) -> Result<String, Error> {
     let integrity = |path: String| Error::Integrity {
         id: row.id.clone(),
         path,
     };
-    let removal = history
-        .log()?
-        .into_iter()
-        .rev()
-        .find(|commit| {
-            commit.trailer(COMMENT_TRAILER) == Some(wanted.as_str())
-                && commit.trailer(COMMENT_ACTION_TRAILER) == Some("remove")
-        })
-        .ok_or_else(|| integrity(comment_path(row, id.number())))?;
+    let removal = removal.ok_or_else(|| integrity(comment_path(row, comment.number)))?;
     let (_, path) = removal
         .changes
         .iter()
         .find(|(change, _)| *change == Change::Deleted)
-        .ok_or_else(|| integrity(comment_path(row, id.number())))?;
+        .ok_or_else(|| integrity(comment_path(row, comment.number)))?;
     let bytes = history.show(&format!("{}^", removal.id), path)?;
     if sha256(&bytes) != comment.content_sha256 {
         return Err(integrity(path.clone()));

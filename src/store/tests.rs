@@ -55,6 +55,8 @@ mod comment_integrity;
 struct Flaky {
     git: GitCli,
     fail: Arc<AtomicBool>,
+    /// How many times `log` was called.
+    logs: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl History for Flaky {
@@ -80,6 +82,7 @@ impl History for Flaky {
         self.git.show(id, path)
     }
     fn log(&self) -> Result<Vec<Logged>, HistoryError> {
+        self.logs.fetch_add(1, Ordering::SeqCst);
         self.git.log()
     }
     fn log_paths(&self, paths: &[String]) -> Result<Vec<Logged>, HistoryError> {
@@ -100,6 +103,8 @@ struct Fixture {
     paths: Paths,
     clock: Arc<FixedClock>,
     fail: Arc<AtomicBool>,
+    /// How many times the store's history was logged in full.
+    logs: Arc<std::sync::atomic::AtomicUsize>,
     store: Store,
 }
 
@@ -119,9 +124,11 @@ fn fixture() -> Fixture {
     );
     let clock = Arc::new(FixedClock::at(1_793_000_000));
     let fail = Arc::new(AtomicBool::new(false));
+    let logs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let history = Flaky {
         git: git_for(&paths),
         fail: Arc::clone(&fail),
+        logs: Arc::clone(&logs),
     };
     let mut store = Store::open(
         paths.clone(),
@@ -136,6 +143,7 @@ fn fixture() -> Fixture {
         paths,
         clock,
         fail,
+        logs,
         store,
     }
 }

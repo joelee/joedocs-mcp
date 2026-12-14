@@ -4,6 +4,7 @@
 use super::super::*;
 use super::{Fixture, actor, fixture, git_for, new_doc, read};
 use crate::document::front_matter::{self, Fields};
+use std::sync::atomic::Ordering;
 
 /// A multi-file plan titled `title`; returns its ID.
 fn plan(fx: &mut Fixture, title: &str) -> String {
@@ -700,4 +701,61 @@ fn restoring_is_refused_for_an_archived_document_or_an_unknown_file() {
     fx.store.restore_comment(&admin(), "JD-1-2").unwrap();
     assert!(path.exists());
     clean(&fx);
+}
+
+/// JD-137 AMD01-04 (JD-139 MED-04): the Comments tab's removed comments
+/// are read from one pass over the history, each as it was just before its
+/// latest removal, through renames of the document's folder.
+#[test]
+fn every_removed_comment_is_read_from_one_history_log() {
+    let mut fx = fixture();
+    let id = plan(&mut fx, "Plan");
+    for text in ["One.", "Two.", "Three.", "Four."] {
+        fx.store.add_comment(&keyed(), &comment(&id, text)).unwrap();
+    }
+    fx.store
+        .remove_comment(&admin(), "JD-1-1", "first")
+        .unwrap();
+    fx.store.rename(&actor(), "JD-1", "Renamed", None).unwrap();
+    fx.store
+        .remove_comment(&admin(), "JD-1-2", "second")
+        .unwrap();
+    fx.store.restore_comment(&admin(), "JD-1-1").unwrap();
+    fx.store
+        .edit_comment(&keyed(), "JD-1-1", "One, edited.")
+        .unwrap();
+    fx.store.rename(&actor(), "JD-1", "Again", None).unwrap();
+    fx.store
+        .remove_comment(&admin(), "JD-1-1", "again")
+        .unwrap();
+    fx.store
+        .remove_comment(&admin(), "JD-1-3", "third")
+        .unwrap();
+    let one_by_one: Vec<String> = ["JD-1-1", "JD-1-2", "JD-1-3"]
+        .into_iter()
+        .map(|c| fx.store.removed_comment_text(c).unwrap())
+        .collect();
+    fx.logs.store(0, Ordering::SeqCst);
+    let texts = fx.store.removed_comment_texts("JD-1").unwrap();
+    assert_eq!(fx.logs.load(Ordering::SeqCst), 1, "one history log");
+    assert_eq!(texts.keys().copied().collect::<Vec<_>>(), [1, 2, 3]);
+    for (n, expected) in (1..=3).zip(&one_by_one) {
+        let text = texts[&n].as_ref().unwrap();
+        assert_eq!(text, expected, "comment {n}");
+    }
+    let bodies: Vec<String> = (1..=3)
+        .map(|n| {
+            let text = texts[&n].as_ref().unwrap();
+            front_matter::parse(text).unwrap().body.to_owned()
+        })
+        .collect();
+    assert_eq!(bodies, ["One, edited.", "Two.", "Three."]);
+    // None removed: no history read at all.
+    let other = plan(&mut fx, "Other");
+    fx.store
+        .add_comment(&keyed(), &comment(&other, "Live."))
+        .unwrap();
+    fx.logs.store(0, Ordering::SeqCst);
+    assert!(fx.store.removed_comment_texts(&other).unwrap().is_empty());
+    assert_eq!(fx.logs.load(Ordering::SeqCst), 0);
 }
