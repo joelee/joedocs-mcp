@@ -3028,3 +3028,99 @@ async fn comments_round_trip() {
     }
     server.stop().await.unwrap();
 }
+
+/// JD-137 AMD01-02 (JD-139 MED-01): `title:` terms with `include_comments`
+/// match no comment and never fail the search.
+#[tokio::test]
+async fn title_terms_work_with_comments_included() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    for (title, body) in [
+        ("Lighthouse", "# Lighthouse\n\nThe keeper.\n"),
+        ("Harbour", "# Harbour\n\nA beacon on the pier.\n"),
+    ] {
+        ok(
+            &client,
+            "new_document",
+            json!({"project": "joedocs", "type": "plans", "title": title, "content": body}),
+        )
+        .await
+        .unwrap();
+    }
+    for id in ["JD-1", "JD-2"] {
+        ok(
+            &client,
+            "add_comment",
+            json!({"document_id": id, "content": "A beacon here too."}),
+        )
+        .await
+        .unwrap();
+    }
+    let search = |query: &str, more: Value| {
+        let mut request = json!({"project": "joedocs", "query": query, "include_comments": true});
+        for (key, value) in more.as_object().into_iter().flatten() {
+            request[key] = value.clone();
+        }
+        let client = &client;
+        async move { ok(client, "search_documents", request).await }
+    };
+    let found = |result: &Value| -> Vec<String> {
+        let mut hits: Vec<String> = result["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                item["comment"]
+                    .as_str()
+                    .or(item["id"].as_str())
+                    .unwrap_or("?")
+                    .to_owned()
+            })
+            .collect();
+        hits.sort();
+        hits
+    };
+    for (query, hits) in [
+        ("title:lighthouse", vec!["JD-1"]),
+        (
+            "title:lighthouse OR body:beacon",
+            vec!["JD-1", "JD-1-1", "JD-2", "JD-2-1"],
+        ),
+        ("beacon -title:lighthouse", vec!["JD-1-1", "JD-2", "JD-2-1"]),
+        ("title:lighthouse beacon", vec![]),
+    ] {
+        let result = search(query, json!({})).await.unwrap();
+        assert_eq!(found(&result), hits, "{query}: {result}");
+        assert_eq!(result["total"], hits.len(), "{query}: {result}");
+    }
+
+    // Paging covers the merged list.
+    let mut seen = Vec::new();
+    let mut start = Some(1);
+    while let Some(at) = start {
+        let page = search(
+            "title:lighthouse OR body:beacon",
+            json!({"start": at, "limit": 1}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(page["total"], 4, "{page}");
+        seen.extend(found(&page));
+        start = page["next_start"].as_u64();
+        assert!(seen.len() <= 4, "{page}");
+    }
+    seen.sort();
+    assert_eq!(seen, ["JD-1", "JD-1-1", "JD-2", "JD-2-1"]);
+
+    // Without comments, the same query finds the documents as before.
+    let plain = ok(
+        &client,
+        "search_documents",
+        json!({"project": "joedocs", "query": "title:lighthouse OR body:beacon"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found(&plain), ["JD-1", "JD-2"], "{plain}");
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}

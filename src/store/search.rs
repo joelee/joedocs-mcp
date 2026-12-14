@@ -122,9 +122,10 @@ impl Store {
                 format!("must be 1 to {MAX_SEARCH_LIMIT}"),
             ));
         }
-        let text = Query::parse(&request.query)
-            .map_err(|e| Error::invalid("query", e.0))?
-            .map(|query| query.to_fts5());
+        let parsed = Query::parse(&request.query).map_err(|e| Error::invalid("query", e.0))?;
+        let text = parsed.as_ref().map(Query::to_fts5);
+        // `title:` terms match no comment (JD-137 AMD01-REQ-02).
+        let comment_text = parsed.as_ref().and_then(Query::to_comment_fts5);
         let conditions =
             filter::parse(&request.filters).map_err(|e| Error::invalid("filters", e.0))?;
         let project_ids = self.project_ids(&request.projects)?;
@@ -147,7 +148,7 @@ impl Store {
             offset,
             limit: request.limit,
         };
-        let with_comments = include_comments && text.is_some();
+        let with_comments = include_comments && comment_text.is_some();
         if with_comments {
             // The best offset + limit of each, merged, then paged.
             query.offset = 0;
@@ -168,7 +169,12 @@ impl Store {
             })
             .collect::<Result<_, Error>>()?;
         if with_comments {
-            let (comments, comment_total) = db::search_comments(&self.conn, &query, query.limit)?;
+            let comment_query = SearchQuery {
+                text: comment_text.as_deref(),
+                ..query.clone()
+            };
+            let (comments, comment_total) =
+                db::search_comments(&self.conn, &comment_query, query.limit)?;
             total += comment_total;
             for hit in comments {
                 items.push(SearchHit {
