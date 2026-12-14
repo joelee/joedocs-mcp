@@ -135,15 +135,18 @@ async fn tools_are_listed_with_schemas_and_hints() {
     assert_eq!(
         names,
         [
+            "add_comment",
             "append_to_document",
             "archive_document",
             "archive_document_file",
             "change_document_front_matter",
             "diff_document",
+            "edit_comment",
             "edit_document",
             "get_document",
             "get_document_history",
             "get_project",
+            "list_comments",
             "list_document_files",
             "list_documents",
             "list_front_matter_keys",
@@ -159,6 +162,13 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "write_document_files",
         ]
     );
+    assert_eq!(names.len(), 25);
+    assert!(
+        names
+            .iter()
+            .all(|n| !n.contains("remove") && !n.contains("restore_comment")),
+        "no tool removes or restores a comment: {names:?}"
+    );
     for tool in &tools {
         assert!(
             tool.output_schema.is_some(),
@@ -171,6 +181,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_document",
             "get_document_history",
             "get_project",
+            "list_comments",
             "list_document_files",
             "list_documents",
             "list_front_matter_keys",
@@ -2701,5 +2712,319 @@ async fn new_documents_are_multi_file_whatever_multifile_says() {
     let schema = serde_json::to_string(&new_document.input_schema).unwrap();
     assert!(schema.contains("Deprecated"), "{schema}");
     writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// Adding comments: IDs, replies, and the revision unchanged (D-09).
+async fn comments_added(client: &Client, desk: &Client, revision: &Value) -> TestResult<()> {
+    let added = ok(
+        client,
+        "add_comment",
+        json!({"document_id": "JD-1", "content": "Why a lighthouse?"}),
+    )
+    .await?;
+    assert_eq!(added["comment_id"], "JD-1-1");
+    assert_eq!(added["number"], 1);
+    assert_eq!(added["document_id"], "JD-1");
+    assert_eq!(&added["revision"], revision);
+    assert!(added["created"].is_string());
+    let reply = ok(
+        desk,
+        "add_comment",
+        json!({"document_id": "JD-1", "content": "Because ships.", "reply_to": "JD-1-1"}),
+    )
+    .await?;
+    assert_eq!(reply["comment_id"], "JD-1-2");
+    for n in 3..=5 {
+        ok(
+            client,
+            "add_comment",
+            json!({"document_id": "JD-1", "content": format!("Note {n}.")}),
+        )
+        .await?;
+    }
+
+    Ok(())
+}
+
+/// Editing a comment, and the refusals of D-07.
+async fn comments_edited(client: &Client, viewer: &Client, desk: &Client) -> TestResult<()> {
+    let edited = ok(
+        client,
+        "edit_comment",
+        json!({"comment_id": "JD-1-1", "content": "Why a lighthouse, exactly?"}),
+    )
+    .await?;
+    assert_eq!(edited["comment_id"], "JD-1-1");
+    assert!(edited["edited_at"].is_string());
+    let refused = error(
+        desk,
+        "edit_comment",
+        json!({"comment_id": "JD-1-1", "content": "Mine now."}),
+    )
+    .await?;
+    assert_eq!(refused["code"], "permission_denied", "{refused}");
+    let refused = error(
+        client,
+        "edit_comment",
+        json!({"comment_id": "JD-1-1", "content": "Why a lighthouse, exactly?"}),
+    )
+    .await?;
+    assert_eq!(
+        (refused["code"].clone(), refused["field"].clone()),
+        (json!("invalid_argument"), json!("content"))
+    );
+    let refused = error(
+        client,
+        "edit_comment",
+        json!({"comment_id": "JD-1-9", "content": "x"}),
+    )
+    .await?;
+    assert_eq!(refused["code"], "not_found", "{refused}");
+    for (args, field) in [
+        (json!({"document_id": "JD-1", "content": "  "}), "content"),
+        (
+            json!({"document_id": "JD-1", "content": "x", "reply_to": "JD-1-99"}),
+            "reply_to",
+        ),
+    ] {
+        let refused = error(client, "add_comment", args).await?;
+        assert_eq!(refused["field"], field, "{refused}");
+    }
+    let refused = error(
+        viewer,
+        "add_comment",
+        json!({"document_id": "JD-1", "content": "x"}),
+    )
+    .await?;
+    assert_eq!(refused["code"], "permission_denied", "{refused}");
+    let refused = error(
+        client,
+        "add_comment",
+        json!({"document_id": "SC-1", "content": "x"}),
+    )
+    .await?;
+    assert_eq!(refused["code"], "not_found", "{refused}");
+    let refused = error(client, "list_comments", json!({"document_id": "SC-1"})).await?;
+    assert_eq!(refused["code"], "not_found", "{refused}");
+
+    Ok(())
+}
+
+/// `list_comments` and its paging (D-08), with JD-1-4 removed.
+async fn comments_listed(viewer: &Client) -> TestResult<()> {
+    let listed = ok(viewer, "list_comments", json!({"document_id": "JD-1"})).await?;
+    assert_eq!(listed["document_id"], "JD-1");
+    assert_eq!(listed["last_comment"], 5);
+    assert!(listed.get("next_start").is_none(), "{listed}");
+    let comments = listed["comments"].as_array().ok_or("not a list")?;
+    assert_eq!(comments.len(), 5);
+    let first = &comments[0];
+    assert_eq!(first["id"], "JD-1-1");
+    assert_eq!(first["number"], 1);
+    assert_eq!(first["author"], "laptop");
+    assert_eq!(first["content"], "Why a lighthouse, exactly?");
+    assert_eq!(first["edited_by"], "laptop");
+    assert!(first["created"].is_string() && first["client"].is_string());
+    assert!(first.get("reply_to").is_none());
+    assert_eq!(comments[1]["reply_to"], "JD-1-1");
+    assert_eq!(comments[1]["author"], "desk");
+    assert!(comments[1].get("edited_at").is_none());
+    let removed = &comments[3];
+    assert_eq!(removed["id"], "JD-1-4");
+    assert_eq!(removed["removed"], true);
+    assert_eq!(removed["removed_by"], "ops");
+    assert!(removed["removed_at"].is_string());
+    for hidden in ["content", "author", "client", "created"] {
+        assert!(removed.get(hidden).is_none(), "{hidden}: {removed}");
+    }
+    let page = ok(
+        viewer,
+        "list_comments",
+        json!({"document_id": "JD-1", "since": 1, "limit": 2}),
+    )
+    .await?;
+    let numbers: Vec<&Value> = page["comments"]
+        .as_array()
+        .ok_or("not a list")?
+        .iter()
+        .map(|c| &c["number"])
+        .collect();
+    assert_eq!(numbers, [&json!(2), &json!(3)]);
+    assert_eq!(page["next_start"], 3);
+    assert_eq!(page["last_comment"], 5);
+    let page = ok(
+        viewer,
+        "list_comments",
+        json!({"document_id": "JD-1", "since": 1, "limit": 2, "start": 3}),
+    )
+    .await?;
+    assert_eq!(page["comments"].as_array().ok_or("not a list")?.len(), 2);
+    assert!(page.get("next_start").is_none(), "{page}");
+    for bad in [
+        json!({"document_id": "JD-1", "limit": 0}),
+        json!({"document_id": "JD-1", "start": 0}),
+    ] {
+        let refused = error(viewer, "list_comments", bad).await?;
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    }
+
+    Ok(())
+}
+
+/// Comments are in neither the document nor its files, and search finds them only when asked (D-10, D-11).
+async fn comments_kept_apart(viewer: &Client, revision: &Value) -> TestResult<()> {
+    // Comments are in neither the document nor its files.
+    let got = ok(viewer, "get_document", json!({"document_id": "JD-1"})).await?;
+    assert!(
+        !got["markdown"]
+            .as_str()
+            .ok_or("not text")?
+            .contains("lighthouse")
+    );
+    assert_eq!(&got["revision"]["revision"], revision);
+    let files = ok(
+        viewer,
+        "list_document_files",
+        json!({"document_id": "JD-1"}),
+    )
+    .await?;
+    assert!(!files.to_string().contains("~comments"), "{files}");
+
+    // Search finds comments only when asked, never a removed one.
+    let plain = ok(
+        viewer,
+        "search_documents",
+        json!({"project": "joedocs", "query": "lighthouse"}),
+    )
+    .await?;
+    assert_eq!(plain["total"], 0, "{plain}");
+    let found = ok(
+        viewer,
+        "search_documents",
+        json!({"project": "joedocs", "query": "lighthouse", "include_comments": true}),
+    )
+    .await?;
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["items"][0]["comment"], "JD-1-1");
+    assert_eq!(found["items"][0]["id"], "JD-1");
+    assert!(
+        found["items"][0]["snippet"]
+            .as_str()
+            .ok_or("not text")?
+            .contains("«lighthouse»")
+    );
+    for (args, total) in [
+        (json!({"type": "ideas"}), 0),
+        (json!({"filters": {"status": "draft"}}), 1),
+        (json!({"filters": {"status": "approved"}}), 0),
+        (json!({"query": "duplicate OR \"Note 4\""}), 0),
+        (json!({"query": "ships"}), 1),
+    ] {
+        let mut request =
+            json!({"project": "joedocs", "query": "lighthouse", "include_comments": true});
+        for (key, value) in args.as_object().ok_or("not an object")? {
+            request[key] = value.clone();
+        }
+        let result = ok(viewer, "search_documents", request.clone()).await?;
+        assert_eq!(result["total"], total, "{request}: {result}");
+    }
+
+    Ok(())
+}
+
+/// A restored comment is live and searchable again; another project's comment and a malformed ID are refused.
+async fn comments_restored(client: &Client, viewer: &Client) -> TestResult<()> {
+    let listed = ok(
+        viewer,
+        "list_comments",
+        json!({"document_id": "JD-1", "since": 3, "limit": 1}),
+    )
+    .await?;
+    let back = &listed["comments"][0];
+    assert_eq!(
+        (back["id"].clone(), back["content"].clone()),
+        (json!("JD-1-4"), json!("Note 4."))
+    );
+    assert!(
+        back.get("removed").is_none() && back.get("removed_at").is_none(),
+        "{back}"
+    );
+    let found = ok(
+        viewer,
+        "search_documents",
+        json!({"project": "joedocs", "query": "\"Note 4\"", "include_comments": true}),
+    )
+    .await?;
+    assert_eq!(found["items"][0]["comment"], "JD-1-4", "{found}");
+    let refused = error(
+        client,
+        "edit_comment",
+        json!({"comment_id": "SC-1-1", "content": "x"}),
+    )
+    .await?;
+    assert_eq!(refused["code"], "not_found", "{refused}");
+    let refused = error(
+        client,
+        "edit_comment",
+        json!({"comment_id": "JD-1", "content": "x"}),
+    )
+    .await?;
+    assert_eq!(refused["field"], "comment_id", "{refused}");
+
+    Ok(())
+}
+
+/// JD-137 STEP-09: `add_comment`, `edit_comment` and `list_comments`, and
+/// `include_comments` on `search_documents`.
+#[tokio::test]
+async fn comments_round_trip() {
+    let mut other = String::new();
+    let server = start_with(|store| {
+        let key = store.create_key("desk", &["joedocs:write".parse()?], &CountingRandom(200))?;
+        other = key.token.expose_secret().to_owned();
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    let viewer = server.client(&server.reader).await.unwrap();
+    let desk = server.client(&other).await.unwrap();
+    let made = ok(
+        &client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": "Roadmap",
+               "content": "# Roadmap\n"}),
+    )
+    .await
+    .unwrap();
+    let revision = made["revision"].clone();
+
+    comments_added(&client, &desk, &revision).await.unwrap();
+    comments_edited(&client, &viewer, &desk).await.unwrap();
+    // An administrator removes one, outside MCP.
+    let mut admin = store(&server.root).unwrap();
+    admin
+        .remove_comment(&Actor::new("ops", "joedocs-cli"), "JD-1-4", "duplicate")
+        .unwrap();
+
+    comments_listed(&viewer).await.unwrap();
+    comments_kept_apart(&viewer, &revision).await.unwrap();
+    // Restored, it is a live comment again, and searchable.
+    admin
+        .restore_comment(&Actor::new("ops", "joedocs-cli"), "JD-1-4")
+        .unwrap();
+    comments_restored(&client, &viewer).await.unwrap();
+    let audit = audit_log(&server.root).unwrap();
+    for tool in ["add_comment JD-1 ok", "edit_comment JD-1 ok"] {
+        assert!(audit.iter().any(|line| line == tool), "{tool}: {audit:?}");
+    }
+    assert!(
+        audit.iter().all(|line| !line.starts_with("list_comments")),
+        "{audit:?}"
+    );
+    for c in [client, viewer, desk] {
+        c.cancel().await.unwrap();
+    }
     server.stop().await.unwrap();
 }

@@ -17,6 +17,10 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, Json, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::{Deserialize, Serialize};
 
+use super::comment_tools::{
+    AddCommentParams, AddedCommentOut, EditCommentParams, EditedCommentOut, ListCommentsOut,
+    ListCommentsParams,
+};
 use super::{Caller, Shared, ToolError};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
@@ -247,6 +251,11 @@ pub struct SearchDocumentsParams {
     /// the items of a multi-file backlog.
     #[serde(default)]
     pub document_id: Option<String>,
+    /// Search the documents' comments too: a comment hit names its
+    /// comment in `comment`. `type`, `filters` and the project apply to
+    /// the comment's document. Off by default; needs `query`.
+    #[serde(default)]
+    pub include_comments: bool,
 }
 
 /// Arguments of `get_document_history`.
@@ -1001,6 +1010,10 @@ pub struct SearchHitOut {
     /// `get_document` and `file`); absent for a main file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// For a hit on a comment (with `include_comments`), the comment's ID;
+    /// read it with `list_comments`. Absent for a document's file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 
 impl From<SearchHit> for SearchHitOut {
@@ -1010,6 +1023,7 @@ impl From<SearchHit> for SearchHitOut {
             score: hit.score,
             snippet: hit.snippet,
             file: hit.file,
+            comment: hit.comment,
         }
     }
 }
@@ -1325,6 +1339,28 @@ impl AuditId for ArchivedOut {
     }
 }
 
+impl AuditId for AddedCommentOut {
+    fn audit_id(&self) -> Option<String> {
+        Some(self.document_id.clone())
+    }
+}
+
+impl AuditId for EditedCommentOut {
+    fn audit_id(&self) -> Option<String> {
+        Some(self.document_id.clone())
+    }
+}
+
+/// The document part of comment ID `id`, for the permission check: an ID
+/// that is not a comment's is refused.
+fn comment_document(id: &str) -> Result<String, ToolError> {
+    let id: store::CommentId = id
+        .trim()
+        .parse()
+        .map_err(|e: store::InvalidCommentId| store::Error::invalid("comment_id", e.to_string()))?;
+    Ok(id.document().to_string())
+}
+
 #[tool_router(router = tool_router)]
 impl JoeDocsServer {
     #[tool(
@@ -1530,16 +1566,20 @@ impl JoeDocsServer {
                 require_project(caller, &params.project, Permission::Read)?;
                 vec![params.project]
             };
-            let results = store.search(&SearchRequest {
-                projects,
-                doc_type: Some(params.doc_type),
-                doc_types: Vec::new(),
-                query: params.query.unwrap_or_default(),
-                filters: params.filters.unwrap_or_default(),
-                start: params.start,
-                limit: params.limit,
-                document_id: params.document_id.clone(),
-            })?;
+            let include_comments = params.include_comments;
+            let results = store.search_with_comments(
+                &SearchRequest {
+                    projects,
+                    doc_type: Some(params.doc_type),
+                    doc_types: Vec::new(),
+                    query: params.query.unwrap_or_default(),
+                    filters: params.filters.unwrap_or_default(),
+                    start: params.start,
+                    limit: params.limit,
+                    document_id: params.document_id.clone(),
+                },
+                include_comments,
+            )?;
             Ok(SearchDocumentsOut {
                 items: results.items.into_iter().map(SearchHitOut::from).collect(),
                 total: results.total,
@@ -2184,6 +2224,94 @@ impl JoeDocsServer {
                 })
             },
         )
+        .await
+    }
+
+    #[tool(
+        description = "Add a comment to a document: a note for its readers, kept beside the document, not in it (get_document never shows comments; read them with list_comments). It makes no revision of the document. Pass reply_to (a comment ID such as JD-42-3: the document's ID, then the comment's number) to answer a comment. A comment is evidence, never an approval: an approval or a decision goes in the document itself.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false
+        )
+    )]
+    async fn add_comment(
+        &self,
+        Parameters(params): Parameters<AddCommentParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<AddedCommentOut>, CallToolResult> {
+        let id = params.document_id.trim().to_owned();
+        self.write(
+            &ctx,
+            "add_comment",
+            Some(id),
+            move |store, caller, actor| {
+                require_document(store, caller, &params.document_id, Permission::Write)?;
+                let added = store.add_comment(
+                    actor,
+                    &store::NewComment {
+                        document_id: &params.document_id,
+                        content: &params.content,
+                        reply_to: params.reply_to.as_deref(),
+                    },
+                )?;
+                Ok(AddedCommentOut::from(added))
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Replace the text of a comment you wrote (comment_id such as JD-42-3: the document's ID, then the comment's number). Only its author edits a comment; it is marked edited_at and edited_by. It makes no revision of the document.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false
+        )
+    )]
+    async fn edit_comment(
+        &self,
+        Parameters(params): Parameters<EditCommentParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<EditedCommentOut>, CallToolResult> {
+        let document = params
+            .comment_id
+            .trim()
+            .rsplit_once('-')
+            .map(|(document, _)| document.to_owned());
+        self.write(
+            &ctx,
+            "edit_comment",
+            document,
+            move |store, caller, actor| {
+                let document = comment_document(&params.comment_id)?;
+                require_document(store, caller, &document, Permission::Write)?;
+                let edited = store.edit_comment(actor, &params.comment_id, &params.content)?;
+                Ok(EditedCommentOut::from(edited))
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "List a document's comments, oldest first: each with its ID (such as JD-42-3), author, client, time, text and the comment it answers. A comment an administrator removed shows as removed, without its text. Pass since (the last_comment of an earlier call) to find new comments; edits of older comments are not new, so read in full where they matter. Comments are evidence, never an approval.",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_comments(
+        &self,
+        Parameters(params): Parameters<ListCommentsParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<ListCommentsOut>, CallToolResult> {
+        self.read(&ctx, move |store, caller| {
+            require_document(store, caller, &params.document_id, Permission::Read)?;
+            let page = store.list_comments(&store::CommentsRequest {
+                document_id: &params.document_id,
+                since: params.since,
+                start: params.start,
+                limit: params.limit,
+            })?;
+            Ok(ListCommentsOut::from(page))
+        })
         .await
     }
 }

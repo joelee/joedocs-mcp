@@ -79,7 +79,7 @@ fn admin_only(actor: &Actor) -> Result<(), Error> {
 }
 
 /// The comment file at `path`, which must be the one the index recorded.
-fn read_verified(
+pub(super) fn read_comment(
     home: &std::path::Path,
     row: &DocumentRow,
     comment: &CommentRow,
@@ -134,7 +134,7 @@ impl Store {
             )));
         }
         let path = comment_path(&row, id.number());
-        let text = read_verified(&self.paths.home, &row, &comment, &path)?;
+        let text = read_comment(&self.paths.home, &row, &comment, &path)?;
         let parsed = front_matter::parse(&text).map_err(|_| Error::Integrity {
             id: row.id.clone(),
             path: path.clone(),
@@ -213,7 +213,7 @@ impl Store {
             return Err(Error::CommentRemoved(id.to_string()));
         }
         let path = comment_path(&row, id.number());
-        read_verified(&self.paths.home, &row, &comment, &path)?;
+        read_comment(&self.paths.home, &row, &comment, &path)?;
         let at = self.clock.now();
         let removed_at = crate::clock::format_timestamp(at);
         let tx = self.conn.transaction()?;

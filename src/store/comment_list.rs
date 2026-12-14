@@ -1,0 +1,112 @@
+//! Listing a document's comments, a page at a time (JD-137 D-08).
+
+use super::comment_changes::read_comment;
+use super::comments::comment_path;
+use super::documents::{integrity, live_row, parse_id};
+use super::{Error, Store};
+use crate::db::{self, CommentRow};
+use crate::document::front_matter;
+
+/// Most comments one page may hold.
+pub const MAX_COMMENT_LIMIT: u64 = 200;
+
+/// Which of a document's comments to list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentsRequest<'a> {
+    /// The document's ID.
+    pub document_id: &'a str,
+    /// Only the comments numbered above this; 0 for all.
+    pub since: u64,
+    /// 1-based position of the first comment, among those above `since`.
+    pub start: u64,
+    /// Most comments to return, 1 to [`MAX_COMMENT_LIMIT`].
+    pub limit: u64,
+}
+
+/// One comment of a page: a live one with its text, or a removed one
+/// without.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListedComment {
+    /// The comment's row.
+    pub row: CommentRow,
+    /// Its ID, as `JD-89-12`.
+    pub id: String,
+    /// The comment it answers, as an ID.
+    pub reply_to: Option<String>,
+    /// Its text; `None` for a removed comment.
+    pub content: Option<String>,
+}
+
+/// One page of a document's comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentPage {
+    /// The document's ID.
+    pub document_id: String,
+    /// Oldest first.
+    pub comments: Vec<ListedComment>,
+    /// The highest comment number the document has given, removed
+    /// comments included.
+    pub last_comment: u64,
+    /// `start` for the next page, if there is one.
+    pub next_start: Option<u64>,
+}
+
+impl Store {
+    /// A page of the comments of live document `request.document_id`,
+    /// oldest first: live comments with their text, read from their files,
+    /// and removed ones as placeholders.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a malformed ID, a bad `start` or
+    /// `limit`, [`Error::NotFound`], [`Error::Archived`],
+    /// [`Error::Integrity`] for a comment file changed outside the server,
+    /// and database errors.
+    pub fn list_comments(&self, request: &CommentsRequest<'_>) -> Result<CommentPage, Error> {
+        if request.start == 0 {
+            return Err(Error::invalid("start", "must be 1 or more"));
+        }
+        if request.limit == 0 || request.limit > MAX_COMMENT_LIMIT {
+            return Err(Error::invalid(
+                "limit",
+                format!("must be 1 to {MAX_COMMENT_LIMIT}"),
+            ));
+        }
+        let row = live_row(&self.conn, &parse_id(request.document_id)?)?;
+        let newer: Vec<CommentRow> = db::document_comments(&self.conn, &row.id)?
+            .into_iter()
+            .filter(|comment| comment.number > request.since)
+            .collect();
+        let skip = usize::try_from(request.start - 1).unwrap_or(usize::MAX);
+        let take = usize::try_from(request.limit).unwrap_or(usize::MAX);
+        let shown = skip.saturating_add(take);
+        let next_start = (shown < newer.len()).then(|| shown as u64 + 1);
+        let comments = newer
+            .into_iter()
+            .skip(skip)
+            .take(take)
+            .map(|comment| {
+                let content = if comment.removed_at.is_some() {
+                    None
+                } else {
+                    let path = comment_path(&row, comment.number);
+                    let text = read_comment(&self.paths.home, &row, &comment, &path)?;
+                    let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+                    Some(parsed.body.to_owned())
+                };
+                Ok(ListedComment {
+                    id: format!("{}-{}", row.id, comment.number),
+                    reply_to: comment.reply_to.map(|n| format!("{}-{n}", row.id)),
+                    content,
+                    row: comment,
+                })
+            })
+            .collect::<Result<_, Error>>()?;
+        Ok(CommentPage {
+            last_comment: db::last_comment_seq(&self.conn, &row.id)?,
+            document_id: row.id,
+            comments,
+            next_start,
+        })
+    }
+}

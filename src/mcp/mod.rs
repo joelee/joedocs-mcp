@@ -13,6 +13,7 @@
 
 mod admin_api;
 mod auth;
+mod comment_tools;
 mod errors;
 pub(crate) mod tools;
 

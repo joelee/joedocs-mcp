@@ -25,6 +25,7 @@ mod audit;
 mod backup;
 mod check;
 mod comment_changes;
+mod comment_list;
 mod comment_replay;
 mod comments;
 mod convert_all;
@@ -74,6 +75,7 @@ pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use check::CheckReport;
 pub use comment_changes::{EditedComment, RemovedComment, RestoredComment};
+pub use comment_list::{CommentPage, CommentsRequest, ListedComment, MAX_COMMENT_LIMIT};
 pub use comments::{
     AddedComment, COMMENT_KEYS, COMMENTS_DIR, COMMENTS_PATTERN, CommentId, InvalidCommentId,
     NewComment,
