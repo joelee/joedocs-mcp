@@ -4,6 +4,7 @@
 mod archive;
 mod audit;
 mod board;
+mod comments;
 mod document;
 mod documents;
 mod filters;
@@ -296,6 +297,13 @@ pub(crate) fn page(
         Route::History(id) => history::history(store, state, request, session, id),
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
+        Route::Comments(id) => comments::list(store, state, request, session, id),
+        Route::CommentNew(id) => comments::new_page(store, request, session, id),
+        Route::CommentEditPage(id, n) => comments::edit_page(store, session, id, *n),
+        Route::CommentAdd(id) => comments::add(store, request, session, id),
+        Route::CommentEdit(id, n) => comments::edit(store, request, session, id, *n),
+        Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
+        Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         Route::Print(id) => document::print(store, state, request, id),
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),

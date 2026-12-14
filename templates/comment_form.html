@@ -1,0 +1,21 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="page-head doc-head">
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="/admin/documents/{{ document.id }}"><code>{{ document.id }}</code></a> / <a href="{{ back_href }}">Comments</a></p>
+  <h1>{{ heading }}</h1>
+  <p class="doc-meta"><span>{{ document.title }}</span></p>
+</div>
+{% if let Some(target) = reply %}<p>Replying to <a href="{{ back_href }}#c{{ target.number }}"><code>{{ target.id }}</code></a> by {{ target.author }}.</p>{% endif %}
+{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+<form method="post" action="{{ action }}" class="stack comment-form" data-busy="Saving…">
+  <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+  {% if let Some(target) = reply %}<input type="hidden" name="reply_to" value="{{ target.id }}">{% endif %}
+  {% if let Some(hash) = shown %}<input type="hidden" name="shown" value="{{ hash }}">{% endif %}
+  <label for="comment-text">Comment <span class="hint">Markdown</span></label>
+  <textarea id="comment-text" name="content" rows="10" required autofocus>{{ content }}</textarea>
+  <div class="form-actions">
+    <button type="submit">{{ submit }}</button>
+    <a class="button secondary" href="{{ back_href }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

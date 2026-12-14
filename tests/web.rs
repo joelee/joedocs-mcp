@@ -3939,6 +3939,7 @@ async fn every_route_writes_one_audit_row_with_its_documented_tool() -> TestResu
         let path = path
             .replace("{id}", "JD-1")
             .replace("{name}", "ci")
+            .replace("{n}", "1")
             .replace("{key}", &"0".repeat(40));
         let before = server.audit()?.len();
         let reply = match (method.as_str(), path.as_str()) {
@@ -10969,7 +10970,8 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    assert_eq!(dialogs, 25, "every dialog is checked");
+    // JD-137 added the Remove and Restore dialogs of a comment.
+    assert_eq!(dialogs, 27, "every dialog is checked");
     Ok(())
 }
 
@@ -15570,6 +15572,594 @@ async fn the_fix_confirms_only_the_preview_it_showed() -> TestResult<()> {
     assert!(
         after.contains("x_colour: red") && after.contains("\nlegacy: a"),
         "{after}"
+    );
+    server.stop().await
+}
+
+// --- JD-137 STEP-11: comments in the web interface ---------------------------
+
+/// `status_fixture`, plus a second document with no comments and three
+/// comments on JD-1 written by an agent's key: JD-1-1, an edited reply
+/// JD-1-2, and JD-1-3, removed by an administrator.
+fn comments_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    status_fixture(store)?;
+    let agent = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.create(
+        &agent,
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("notes".into()),
+            title: "Quiet note".into(),
+            content: "# Quiet\n".into(),
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    for (content, reply_to) in [
+        ("First **point**", None),
+        ("A reply", Some("JD-1-1")),
+        ("Removed text, for the record", None),
+    ] {
+        store.add_comment(
+            &agent,
+            &NewComment {
+                document_id: "JD-1",
+                content,
+                reply_to,
+            },
+        )?;
+    }
+    store.edit_comment(&agent, "JD-1-2", "A reply, edited")?;
+    let admin = Actor::new("admin", "joedocs-cli");
+    store.remove_comment(&admin, "JD-1-3", "Off topic")?;
+    Ok(())
+}
+
+/// A server with `comments_fixture`, and alice and bob's initial passwords.
+async fn comments_server(edit: impl FnOnce(&mut Config)) -> TestResult<(Server, String, String)> {
+    start_with_two_users_configured(edit, comments_fixture).await
+}
+
+/// `(author, subject)` of every history commit, newest first.
+fn commits(server: &Server) -> TestResult<Vec<(String, String)>> {
+    let output = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(server.dir.path().join("state/history.git"))
+        .args(["log", "--format=%an%x09%s"])
+        .output()?;
+    Ok(String::from_utf8(output.stdout)?
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(a, s)| (a.to_owned(), s.to_owned()))
+        .collect())
+}
+
+/// The outcomes of the audited requests to `tool`, in order.
+fn outcomes_of(server: &Server, tool: &str) -> TestResult<Vec<String>> {
+    Ok(server
+        .audit()?
+        .into_iter()
+        .filter(|(t, _, _)| t == tool)
+        .map(|(_, _, outcome)| outcome)
+        .collect())
+}
+
+#[tokio::test]
+async fn the_comments_tab_shows_only_with_comments_and_lists_them() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // No tab without comments.
+    let quiet = server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    assert_eq!(quiet.status, 200, "{}", quiet.body);
+    assert!(!quiet.body.contains("/comments\""), "{}", quiet.body);
+    // The tab, with the count of live comments, on the main page.
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    let tabs = segment(&page.body, "<nav class=\"tabs\"", "</nav>");
+    assert!(
+        tabs.contains("<a href=\"/admin/documents/JD-1/comments\">Comments (2)</a>"),
+        "{tabs}"
+    );
+    // Add new comment… in the Actions menu, for a signed-in user.
+    assert!(
+        page.body.contains(
+            "<a role=\"menuitem\" href=\"/admin/documents/JD-1/comments/new\">Add new comment…</a>"
+        ),
+        "{}",
+        page.body
+    );
+    // The tab's own page.
+    let tab = server
+        .get("/admin/documents/JD-1/comments", Some(&alice))
+        .await?;
+    assert_eq!(tab.status, 200, "{}", tab.body);
+    let tabs = segment(&tab.body, "<nav class=\"tabs\"", "</nav>");
+    assert!(
+        tabs.contains(
+            "<a href=\"/admin/documents/JD-1/comments\" aria-current=\"page\">Comments (2)</a>"
+        ),
+        "{tabs}"
+    );
+    assert!(
+        tabs.contains("href=\"/admin/documents/JD-1/history\""),
+        "{tabs}"
+    );
+    let first = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c1\"",
+        "</article>",
+    );
+    assert!(first.contains("<code>JD-1-1</code>"), "{first}");
+    assert!(first.contains("laptop-key"), "{first}");
+    assert!(first.contains("<time datetime=\"2026-"), "{first}");
+    assert!(first.contains("<strong>point</strong>"), "{first}");
+    assert!(
+        first.contains("href=\"/admin/documents/JD-1/comments/new?reply_to=JD-1-1\""),
+        "{first}"
+    );
+    // Edit is for the author only: alice wrote none of these.
+    assert!(!first.contains("/edit\""), "{first}");
+    // Remove, in a dialog with a reason, styled as danger.
+    let remove = segment(first, "<dialog id=\"remove-c1\"", "</dialog>");
+    assert!(
+        remove.contains("action=\"/admin/documents/JD-1/comments/1/remove\""),
+        "{remove}"
+    );
+    assert!(remove.contains("name=\"reason\" required"), "{remove}");
+    assert!(
+        remove.contains("type=\"submit\" class=\"danger\""),
+        "{remove}"
+    );
+    assert!(
+        first.contains("commandfor=\"remove-c1\" command=\"show-modal\""),
+        "{first}"
+    );
+    // The edited reply.
+    let reply = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c2\"",
+        "</article>",
+    );
+    assert!(
+        reply.contains("Reply to <a href=\"#c1\"><code>JD-1-1</code></a>"),
+        "{reply}"
+    );
+    assert!(reply.contains("edited"), "{reply}");
+    assert!(reply.contains("A reply, edited"), "{reply}");
+    // The removed one: a placeholder with Restore, whose dialog shows the
+    // removed text.
+    let removed = segment(
+        &tab.body,
+        "<article class=\"comment comment-removed\" id=\"c3\"",
+        "</article>",
+    );
+    assert!(removed.contains("Comment removed by admin on"), "{removed}");
+    assert!(!removed.contains("laptop-key"), "{removed}");
+    let restore = segment(removed, "<dialog id=\"restore-c3\"", "</dialog>");
+    assert!(
+        restore.contains("action=\"/admin/documents/JD-1/comments/3/restore\""),
+        "{restore}"
+    );
+    assert!(
+        restore.contains("Removed text, for the record"),
+        "{restore}"
+    );
+    assert!(restore.contains("Off topic"), "{restore}");
+    assert!(restore.contains("type=\"submit\" autofocus"), "{restore}");
+    // A file page shows the tab too.
+    let file = server
+        .get("/admin/documents/JD-1/history", Some(&alice))
+        .await?;
+    assert!(file.body.contains("Comments (2)"), "{}", file.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_tokens_comments_tab_offers_no_writing() -> TestResult<()> {
+    let (server, _, _) = comments_server(|_| {}).await?;
+    // An admin token's session: no Add, Reply or Edit; Remove and Restore
+    // stay.
+    let token = server.login().await?;
+    let tab = server
+        .get("/admin/documents/JD-1/comments", Some(&token))
+        .await?;
+    assert_eq!(tab.status, 200, "{}", tab.body);
+    assert!(!tab.body.contains("reply_to="), "{}", tab.body);
+    assert!(tab.body.contains("id=\"remove-c1\""), "{}", tab.body);
+    assert!(tab.body.contains("id=\"restore-c3\""), "{}", tab.body);
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
+    assert!(!page.body.contains("Add new comment"), "{}", page.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_user_adds_replies_to_and_edits_comments() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let new = server
+        .get("/admin/documents/JD-1/comments/new", Some(&alice))
+        .await?;
+    assert_eq!(new.status, 200, "{}", new.body);
+    assert!(
+        new.body
+            .contains("<form method=\"post\" action=\"/admin/documents/JD-1/comments\""),
+        "{}",
+        new.body
+    );
+    assert!(
+        new.body
+            .contains("<textarea id=\"comment-text\" name=\"content\""),
+        "{}",
+        new.body
+    );
+    let added = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", "Looks *good*"), ("reply_to", "")],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    assert_eq!(
+        added.header("location"),
+        Some("/admin/documents/JD-1/comments?done=added&comment=4#c4")
+    );
+    let tab = server
+        .get(
+            "/admin/documents/JD-1/comments?done=added&comment=4",
+            Some(&alice),
+        )
+        .await?;
+    assert!(
+        tab.body
+            .contains("<p class=\"notice ok\" role=\"status\">Comment JD-1-4 added.</p>"),
+        "{}",
+        tab.body
+    );
+    let mine = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c4\"",
+        "</article>",
+    );
+    assert!(mine.contains("alice"), "{mine}");
+    assert!(mine.contains("<em>good</em>"), "{mine}");
+    assert!(
+        mine.contains("href=\"/admin/documents/JD-1/comments/4/edit\""),
+        "{mine}"
+    );
+    // Reply carries reply_to.
+    let reply_page = server
+        .get(
+            "/admin/documents/JD-1/comments/new?reply_to=JD-1-1",
+            Some(&alice),
+        )
+        .await?;
+    assert_eq!(reply_page.status, 200, "{}", reply_page.body);
+    assert_eq!(reply_page.field("reply_to").as_deref(), Some("JD-1-1"));
+    let replied = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", "Agreed"), ("reply_to", "JD-1-1")],
+        )
+        .await?;
+    assert_eq!(replied.status, 303, "{}", replied.body);
+    let tab = server
+        .get("/admin/documents/JD-1/comments", Some(&alice))
+        .await?;
+    let reply = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c5\"",
+        "</article>",
+    );
+    assert!(reply.contains("Reply to <a href=\"#c1\">"), "{reply}");
+    let log = commits(&server)?;
+    assert_eq!(
+        log[..2],
+        [
+            ("alice".to_owned(), "Comment JD-1-5 on JD-1".to_owned()),
+            ("alice".to_owned(), "Comment JD-1-4 on JD-1".to_owned()),
+        ]
+    );
+    assert_eq!(outcomes_of(&server, "admin:comments.add")?, ["ok", "ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn only_its_author_edits_a_comment_from_the_web() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = comments_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let added = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", "Looks *good*"), ("reply_to", "")],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    // Edit, by the author only.
+    let edit = server
+        .get("/admin/documents/JD-1/comments/4/edit", Some(&alice))
+        .await?;
+    assert_eq!(edit.status, 200, "{}", edit.body);
+    assert!(
+        edit.body.contains("Looks *good*</textarea>"),
+        "{}",
+        edit.body
+    );
+    let shown = edit.field("shown").ok_or("no shown field")?;
+    let (bob, bob_csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let not_bobs = server
+        .get("/admin/documents/JD-1/comments/4/edit", Some(&bob))
+        .await?;
+    assert_eq!(not_bobs.status, 403, "{}", not_bobs.body);
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            &bob,
+            Some(&bob_csrf),
+            &[("content", "Bob was here"), ("shown", &shown)],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let edited = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            &alice,
+            Some(&csrf),
+            &[("content", "Looks good to me"), ("shown", &shown)],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    assert_eq!(
+        edited.header("location"),
+        Some("/admin/documents/JD-1/comments?done=edited&comment=4#c4")
+    );
+    let tab = server
+        .get("/admin/documents/JD-1/comments", Some(&alice))
+        .await?;
+    let mine = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c4\"",
+        "</article>",
+    );
+    assert!(mine.contains("Looks good to me"), "{mine}");
+    assert!(mine.contains("edited"), "{mine}");
+    // One commit, by alice, and the document's revision unchanged.
+    assert_eq!(
+        commits(&server)?[0],
+        ("alice".to_owned(), "Edit comment JD-1-4".to_owned())
+    );
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(page.body.contains("revision 1"), "{}", page.body);
+    assert!(page.body.contains("Comments (3)"), "{}", page.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:comments.edit")?,
+        ["permission_denied", "ok"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn refused_comments_show_the_message_and_keep_the_text() -> TestResult<()> {
+    let (server, alice_initial, _) =
+        comments_server(|c| c.server.max_document_bytes = 4096).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let post = async |fields: &[(&str, &str)]| {
+        server
+            .post_form(
+                "/admin/documents/JD-1/comments",
+                &alice,
+                Some(&csrf),
+                fields,
+            )
+            .await
+    };
+    let empty = post(&[("content", "  "), ("reply_to", "")]).await?;
+    assert_eq!(empty.status, 400, "{}", empty.body);
+    assert!(empty.body.contains("role=\"alert\""), "{}", empty.body);
+    assert!(
+        empty.body.contains("<textarea id=\"comment-text\""),
+        "{}",
+        empty.body
+    );
+    // A reply to a removed comment: refused, the text kept.
+    let removed = post(&[("content", "Still here?"), ("reply_to", "JD-1-3")]).await?;
+    assert_eq!(removed.status, 409, "{}", removed.body);
+    assert!(removed.body.contains("is removed"), "{}", removed.body);
+    assert!(
+        removed.body.contains("Still here?</textarea>"),
+        "{}",
+        removed.body
+    );
+    let big = "x".repeat(5000);
+    let large = post(&[("content", &big), ("reply_to", "")]).await?;
+    assert_eq!(large.status, 400, "{}", large.body);
+    assert!(
+        large.body.contains(&format!("{big}</textarea>")),
+        "{}",
+        large.body
+    );
+    // A stale edit: the comment changed since its edit page was shown.
+    let added = post(&[("content", "Draft"), ("reply_to", "")]).await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let edit = server
+        .get("/admin/documents/JD-1/comments/4/edit", Some(&alice))
+        .await?;
+    let shown = edit.field("shown").ok_or("no shown field")?;
+    let first = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            &alice,
+            Some(&csrf),
+            &[("content", "Second"), ("shown", &shown)],
+        )
+        .await?;
+    assert_eq!(first.status, 303, "{}", first.body);
+    let stale = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            &alice,
+            Some(&csrf),
+            &[("content", "Third"), ("shown", &shown)],
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(stale.body.contains("Third</textarea>"), "{}", stale.body);
+    assert!(stale.body.contains("changed since"), "{}", stale.body);
+    // An edit of a removed comment.
+    let gone = server
+        .get("/admin/documents/JD-1/comments/3/edit", Some(&alice))
+        .await?;
+    assert_eq!(gone.status, 409, "{}", gone.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:comments.add")?,
+        ["invalid_argument", "archived", "invalid_argument", "ok"]
+    );
+    assert_eq!(
+        outcomes_of(&server, "admin:comments.edit")?,
+        ["ok", "conflict"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_cannot_add_or_edit_a_comment() -> TestResult<()> {
+    let (server, _, _) = comments_server(|_| {}).await?;
+    let token = server.login().await?;
+    let csrf = server.csrf(&token).await?;
+    let add = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &token,
+            Some(&csrf),
+            &[("content", "From the token"), ("reply_to", "")],
+        )
+        .await?;
+    assert_eq!(add.status, 403, "{}", add.body);
+    assert!(add.body.contains("signed-in user"), "{}", add.body);
+    let page = server
+        .get("/admin/documents/JD-1/comments/new", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    let edit = server
+        .post_form(
+            "/admin/documents/JD-1/comments/1",
+            &token,
+            Some(&csrf),
+            &[("content", "Changed"), ("shown", "")],
+        )
+        .await?;
+    assert_eq!(edit.status, 403, "{}", edit.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:comments.add")?,
+        ["user_required"]
+    );
+    assert_eq!(
+        outcomes_of(&server, "admin:comments.edit")?,
+        ["user_required"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_removes_and_restores_a_comment() -> TestResult<()> {
+    let (server, _, _) = comments_server(|_| {}).await?;
+    let token = server.login().await?;
+    let csrf = server.csrf(&token).await?;
+    let forged = server
+        .post_form(
+            "/admin/documents/JD-1/comments/1/remove",
+            &token,
+            None,
+            &[("reason", "Spam")],
+        )
+        .await?;
+    assert_eq!(forged.status, 403, "{}", forged.body);
+    let no_reason = server
+        .post_form(
+            "/admin/documents/JD-1/comments/1/remove",
+            &token,
+            Some(&csrf),
+            &[("reason", " ")],
+        )
+        .await?;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    let removed = server
+        .post_form(
+            "/admin/documents/JD-1/comments/1/remove",
+            &token,
+            Some(&csrf),
+            &[("reason", "Spam")],
+        )
+        .await?;
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    assert_eq!(
+        removed.header("location"),
+        Some("/admin/documents/JD-1/comments?done=removed&comment=1#c1")
+    );
+    let tab = server
+        .get(
+            "/admin/documents/JD-1/comments?done=removed&comment=1",
+            Some(&token),
+        )
+        .await?;
+    assert!(tab.body.contains("Comment JD-1-1 removed."), "{}", tab.body);
+    assert!(tab.body.contains("id=\"restore-c1\""), "{}", tab.body);
+    let reply = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c2\"",
+        "</article>",
+    );
+    assert!(
+        reply.contains("Reply to a removed comment, <a href=\"#c1\"><code>JD-1-1</code></a>"),
+        "{reply}"
+    );
+    let restored = server
+        .post_form(
+            "/admin/documents/JD-1/comments/1/restore",
+            &token,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(restored.status, 303, "{}", restored.body);
+    let again = server
+        .post_form(
+            "/admin/documents/JD-1/comments/1/restore",
+            &token,
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(again.status, 400, "{}", again.body);
+    let tab = server
+        .get(
+            "/admin/documents/JD-1/comments?done=restored&comment=1",
+            Some(&token),
+        )
+        .await?;
+    assert!(
+        tab.body.contains("Comment JD-1-1 restored."),
+        "{}",
+        tab.body
+    );
+    let back = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c1\"",
+        "</article>",
+    );
+    assert!(back.contains("<strong>point</strong>"), "{back}");
+    assert_eq!(
+        outcomes_of(&server, "admin:comments.remove")?,
+        ["forbidden", "invalid_argument", "ok"]
+    );
+    assert_eq!(
+        outcomes_of(&server, "admin:comments.restore")?,
+        ["ok", "invalid_argument"]
     );
     server.stop().await
 }

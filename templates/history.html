@@ -10,6 +10,7 @@
   <a href="{{ view_href }}">Rendered</a>
   <a href="{{ source_href }}">Source</a>
   <a href="#main" aria-current="page">History</a>
+  {% if let Some(tab) = comments_tab %}<a href="{{ tab.href }}">Comments ({{ tab.live }})</a>{% endif %}
 </nav>
 
 {% if rows.is_empty() %}

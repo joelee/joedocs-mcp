@@ -3052,3 +3052,300 @@ async fn firefox_a_live_update_shows_no_old_caption_picture() -> TestResult<()> 
     )
     .await
 }
+
+// --- JD-137 STEP-11: comments in the web interface ---------------------------
+
+/// The Tab key, as the driver sends it.
+const TAB: &str = "\u{e004}";
+
+/// Adds a comment to document `id` over MCP, as the test's key, and
+/// returns its ID.
+async fn add_comment(server: &Server, id: &str, content: &str) -> TestResult<String> {
+    let added = server
+        .mcp(
+            "add_comment",
+            json!({ "document_id": id, "content": content }),
+        )
+        .await?;
+    Ok(added["comment_id"]
+        .as_str()
+        .ok_or_else(|| format!("no comment_id in {added}"))?
+        .to_owned())
+}
+
+/// On the comment page (focus in its text, as it opens), types `text`,
+/// moves to Post comment with Tab and posts with Enter, then waits for the
+/// tab to show comment `number` and announce it.
+async fn post_by_keyboard(page: &Page, text: &str, comment: &str, number: u64) -> TestResult<()> {
+    let s = &page.session;
+    s.wait_for(
+        "focus in the comment's text",
+        "return document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("#comment-text").await?, text).await?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "Tab to reach Post comment",
+        "return document.activeElement?.matches('.comment-form button[type=submit]') ?? false;",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the Comments tab at the new comment",
+        &format!(
+            "return location.hash === '#c{number}' && !!document.getElementById('c{number}') && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {comment} added.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A signed-in user opens the comment page from the Actions menu, posts by
+/// keyboard, then replies: Reply carries `reply_to`.
+async fn add_and_reply_from_the_document_page(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions a[role=\"menuitem\"][href$=\"/comments/new\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the comment page",
+        "return location.pathname.endsWith('/comments/new') && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    post_by_keyboard(page, "First comment", &format!("{id}-1"), 1).await?;
+    s.click(
+        &s.find("#c1 .comment-actions a[href*=\"reply_to=\"]")
+            .await?,
+    )
+    .await?;
+    let reply_to = s
+        .wait_across_pages(
+            "the reply page",
+            "return location.pathname.endsWith('/comments/new') && document.querySelector('input[name=reply_to]')?.value;",
+            WAIT,
+        )
+        .await?;
+    ensure(reply_to == json!(format!("{id}-1")), || {
+        format!("the reply page sends reply_to {reply_to}")
+    })?;
+    post_by_keyboard(page, "A reply", &format!("{id}-2"), 2).await?;
+    let says = s
+        .run(
+            "return document.querySelector('#c2 .comment-reply').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(says == json!(format!("Reply to {id}-1")), || {
+        format!("the reply reads {says}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_add_and_reply_from_the_document_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comment-add",
+        add_and_reply_from_the_document_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_add_and_reply_from_the_document_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comment-add",
+        add_and_reply_from_the_document_page,
+    )
+    .await
+}
+
+/// Opens dialog `dialog` with its button, waits for it to be open with
+/// focus on `focus` (a selector), then cancels it with Escape and checks
+/// that focus is back on the button.
+async fn open_then_escape(page: &Page, dialog: &str, focus: &str) -> TestResult<()> {
+    let s = &page.session;
+    let button = format!("[commandfor=\"{dialog}\"][command=\"show-modal\"]");
+    s.click(&s.find(&button).await?).await?;
+    s.wait_for(
+        &format!("{dialog} to open with focus on {focus}"),
+        &format!(
+            "const d = document.getElementById('{dialog}'); return d.open && d.matches(':modal') && document.activeElement.matches('{focus}');"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        &format!("Escape to close {dialog} and give focus back to its button"),
+        &format!(
+            "return !document.getElementById('{dialog}').open && document.activeElement.matches('{}');",
+            button.replace('"', "\\\"")
+        ),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find(&button).await?).await?;
+    s.wait_for(
+        &format!("{dialog} to open again"),
+        &format!("return document.getElementById('{dialog}').open;"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Remove and Restore are dialogs: Escape cancels and gives focus back to
+/// the button, Enter accepts (in the reason field, and on Restore, whose
+/// action has focus), and Restore shows the removed text.
+async fn remove_and_restore_a_comment(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    let comment = add_comment(&page.server, &id, "Worth keeping").await?;
+    page.goto(&format!("/admin/documents/{id}/comments"))
+        .await?;
+    open_then_escape(page, "remove-c1", "#remove-c1-reason").await?;
+    let s = &page.session;
+    s.type_into(&s.find("#remove-c1-reason").await?, "Off topic")
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the removed comment's placeholder",
+        &format!(
+            "return !!document.querySelector('#c1.comment-removed') && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {comment} removed.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    open_then_escape(page, "restore-c1", "#restore-c1 button[type=submit]").await?;
+    let shown = s
+        .run(
+            "return document.querySelector('#restore-c1 .comment-removed-text').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(shown == json!("Worth keeping"), || {
+        format!("the Restore dialog shows {shown}")
+    })?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the restored comment",
+        &format!(
+            "return !!document.querySelector('#c1.comment:not(.comment-removed)') && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {comment} restored.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_remove_and_restore_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comment-remove",
+        remove_and_restore_a_comment,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_remove_and_restore_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comment-remove",
+        remove_and_restore_a_comment,
+    )
+    .await
+}
+
+/// The Comments tab and the document page with its four tabs, in a
+/// 390 px window (Firefox: 500 px, its narrowest headless window), have no
+/// sideways scroll, with a long word, a table and a reply.
+async fn the_comments_tab_fits_a_narrow_window(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    let first = add_comment(
+        &page.server,
+        &id,
+        &format!(
+            "A long word: {}\n\n| Column one | Column two | Column three |\n|---|---|---|\n| a | b | c |\n",
+            "x".repeat(120)
+        ),
+    )
+    .await?;
+    page.server
+        .mcp(
+            "add_comment",
+            json!({ "document_id": id, "content": "A reply", "reply_to": first }),
+        )
+        .await?;
+    let s = &page.session;
+    s.window_size(390, 900).await?;
+    for path in [
+        format!("/admin/documents/{id}/comments"),
+        format!("/admin/documents/{id}"),
+    ] {
+        fits_narrow(page, &path).await?;
+    }
+    Ok(())
+}
+
+/// Page `path` in the narrow window has no sideways scroll.
+async fn fits_narrow(page: &Page, path: &str) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(path).await?;
+    let sizes = s
+        .run(
+            "const e = document.documentElement; return { scroll: e.scrollWidth, client: e.clientWidth, vw: window.innerWidth };",
+            &[],
+        )
+        .await?;
+    let firefox = s
+        .run("return navigator.userAgent.includes('Firefox');", &[])
+        .await?
+        == json!(true);
+    let narrowest = if firefox { 500 } else { 390 };
+    ensure(
+        sizes["vw"].as_u64().is_some_and(|vw| vw <= narrowest),
+        || format!("the window is not {narrowest} px or narrower: {sizes}"),
+    )?;
+    ensure(sizes["scroll"].as_u64() <= sizes["client"].as_u64(), || {
+        format!("{path} scrolls sideways: {sizes}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_comments_tab_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comments-narrow",
+        the_comments_tab_fits_a_narrow_window,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_comments_tab_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comments-narrow",
+        the_comments_tab_fits_a_narrow_window,
+    )
+    .await
+}

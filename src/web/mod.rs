@@ -53,6 +53,13 @@
 //! | `GET /admin/documents/{id}/print` | `admin:documents.get` |
 //! | `POST /admin/documents/{id}/star` | `admin:web.star`, only when refused |
 //! | `GET /admin/documents/{id}/stream` | `admin:documents.stream` |
+//! | `GET /admin/documents/{id}/comments` | `admin:web.comments` |
+//! | `GET /admin/documents/{id}/comments/new` | `admin:web.comment_page` |
+//! | `GET /admin/documents/{id}/comments/{n}/edit` | `admin:web.comment_page` |
+//! | `POST /admin/documents/{id}/comments` | `admin:comments.add` |
+//! | `POST /admin/documents/{id}/comments/{n}` | `admin:comments.edit` |
+//! | `POST /admin/documents/{id}/comments/{n}/remove` | `admin:comments.remove` |
+//! | `POST /admin/documents/{id}/comments/{n}/restore` | `admin:comments.restore` |
 //! | `GET /admin/diagrams/{key}.svg` | `admin:web.diagram` |
 //! | `GET /admin/search` | `admin:documents.search` |
 //! | `GET /admin/search/suggest` | `admin:documents.suggest`, only when refused |
@@ -308,6 +315,20 @@ pub(crate) enum Route {
     /// `GET /admin/documents/{id}/print` (JD-84).
     Print(String),
     DocumentStream(String),
+    /// `GET /admin/documents/{id}/comments`: the Comments tab (JD-137).
+    Comments(String),
+    /// `GET /admin/documents/{id}/comments/new`: the comment page.
+    CommentNew(String),
+    /// `GET /admin/documents/{id}/comments/{n}/edit`: the edit page.
+    CommentEditPage(String, u64),
+    /// `POST /admin/documents/{id}/comments`: a signed-in user's comment.
+    CommentAdd(String),
+    /// `POST /admin/documents/{id}/comments/{n}`: its author's edit.
+    CommentEdit(String, u64),
+    /// `POST /admin/documents/{id}/comments/{n}/remove`.
+    CommentRemove(String, u64),
+    /// `POST /admin/documents/{id}/comments/{n}/restore`.
+    CommentRestore(String, u64),
     Diagram(String),
     Search,
     /// `GET /admin/search/suggest?q=`: the top bar's suggestions (JD-112).
@@ -434,6 +455,9 @@ impl Route {
             (_, ["documents", id, "stream"]) if get && !id.is_empty() => {
                 Self::DocumentStream(percent_decode(id))
             }
+            (_, ["documents", id, "comments", rest @ ..]) if !id.is_empty() => {
+                Self::comment(get, post, percent_decode(id), rest)
+            }
             (_, ["diagrams", file]) if get => match file.strip_suffix(".svg") {
                 Some(key) if plantuml::is_key(key) => Self::Diagram(key.to_owned()),
                 _ => Self::Unknown,
@@ -510,6 +534,25 @@ impl Route {
         }
     }
 
+    /// A route under `/admin/documents/{id}/comments` (JD-137 D-15).
+    fn comment(get: bool, post: bool, id: String, rest: &[&str]) -> Self {
+        let number = |text: &str| text.parse::<u64>().ok().filter(|n| *n > 0);
+        match rest {
+            [] if get => Self::Comments(id),
+            [] if post => Self::CommentAdd(id),
+            ["new"] if get => Self::CommentNew(id),
+            [n] if post => number(n).map_or(Self::Unknown, |n| Self::CommentEdit(id, n)),
+            [n, "edit"] if get => number(n).map_or(Self::Unknown, |n| Self::CommentEditPage(id, n)),
+            [n, "remove"] if post => {
+                number(n).map_or(Self::Unknown, |n| Self::CommentRemove(id, n))
+            }
+            [n, "restore"] if post => {
+                number(n).map_or(Self::Unknown, |n| Self::CommentRestore(id, n))
+            }
+            _ => Self::Unknown,
+        }
+    }
+
     /// The API key an action on a key is done to, by the name in its path
     /// (JD-102 D-02): the audit log records it as the entry's target.
     fn target_key(&self) -> Option<&str> {
@@ -555,6 +598,12 @@ impl Route {
             Self::History(_) => "admin:documents.history",
             Self::Diff(_) => "admin:documents.diff",
             Self::DocumentStream(_) => "admin:documents.stream",
+            Self::Comments(_) => "admin:web.comments",
+            Self::CommentNew(_) | Self::CommentEditPage(..) => "admin:web.comment_page",
+            Self::CommentAdd(_) => "admin:comments.add",
+            Self::CommentEdit(..) => "admin:comments.edit",
+            Self::CommentRemove(..) => "admin:comments.remove",
+            Self::CommentRestore(..) => "admin:comments.restore",
             Self::Diagram(_) => "admin:web.diagram",
             Self::Search => "admin:documents.search",
             Self::SearchSuggest => "admin:documents.suggest",

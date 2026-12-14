@@ -15,8 +15,14 @@
 //! sub-files' links, a hub, an issue with one link, long and wide-character
 //! titles, and a link to `sandbox`, outside a set of `demo` alone.
 //!
-//! `SCRATCH_ONLY=links` writes only the link map's documents, to add them to
-//! a store seeded before they existed.
+//! Then a document with comments (JD-137): comments, a reply, an edited
+//! one, and two that the script removes (and restores one of) with
+//! `joedocs comment`, as only an administrator may; their IDs go to
+//! standard output as `comments to remove: <removed> <restored>`.
+//!
+//! `SCRATCH_ONLY=links` writes only the link map's documents, and
+//! `SCRATCH_ONLY=comments` only the comments' document, to add them to a
+//! store seeded before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -63,7 +69,8 @@ async fn main() -> Result<()> {
     .serve(transport)
     .await?;
 
-    if std::env::var("SCRATCH_ONLY").as_deref() != Ok("links") {
+    let only = std::env::var("SCRATCH_ONLY").unwrap_or_default();
+    if only.is_empty() {
         bulk(&client).await?;
         showcase(&client).await?;
         histories(&client).await?;
@@ -74,7 +81,12 @@ async fn main() -> Result<()> {
         builds(&client).await?;
         project_files(&client).await?;
     }
-    links(&client).await?;
+    if only.is_empty() || only == "links" {
+        links(&client).await?;
+    }
+    if only.is_empty() || only == "comments" {
+        comments(&client).await?;
+    }
 
     client.cancel().await?;
     say("sample data written")?;
@@ -740,4 +752,78 @@ async fn hub_links(client: &Client, hub: &str) -> Result<()> {
         .await?;
     }
     Ok(())
+}
+
+/// Adds comment `content` to `id`, answering `reply_to` when given, and
+/// returns its ID.
+async fn comment(
+    client: &Client,
+    id: &str,
+    content: &str,
+    reply_to: Option<&str>,
+) -> Result<String> {
+    let mut args = json!({ "document_id": id, "content": content });
+    if let Some(reply_to) = reply_to {
+        args["reply_to"] = json!(reply_to);
+    }
+    let added = call(client, "add_comment", args).await?;
+    Ok(added["comment_id"]
+        .as_str()
+        .ok_or("add_comment returned no comment_id")?
+        .to_owned())
+}
+
+/// A plan in review with comments (JD-137): a question, its reply, an
+/// edited comment, and two more the script removes, one of them restored.
+/// Prints their IDs for the script.
+async fn comments(client: &Client) -> Result<()> {
+    let (id, _) = create(
+        client,
+        "demo",
+        ("plans", "review"),
+        "Delivery plan - Comments sample",
+        "# Delivery plan - Comments sample\n\nA plan to comment on: see the **Comments** tab.\n",
+        json!({}),
+    )
+    .await?;
+    let question = comment(
+        client,
+        &id,
+        "Question on STEP-02: does the migration need a backup first?",
+        None,
+    )
+    .await?;
+    comment(
+        client,
+        &id,
+        "Yes: `docs/upgrading.md` says so, and the step now names it.",
+        Some(&question),
+    )
+    .await?;
+    let typo = comment(client, &id, "Typo in the scope: \"recieve\".", None).await?;
+    call(
+        client,
+        "edit_comment",
+        json!({ "comment_id": typo, "content": "Typo in the scope: \"recieve\" should be \"receive\"." }),
+    )
+    .await?;
+    let removed = comment(
+        client,
+        &id,
+        "An off-topic comment, removed by an administrator.",
+        None,
+    )
+    .await?;
+    let restored = comment(
+        client,
+        &id,
+        "A comment removed by mistake, then restored.",
+        None,
+    )
+    .await?;
+    writeln!(
+        std::io::stdout(),
+        "comments to remove: {removed} {restored}"
+    )?;
+    say(&format!("comments on {id}"))
 }

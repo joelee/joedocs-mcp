@@ -116,6 +116,8 @@ struct DocumentPage<'a> {
     star: Option<String>,
     /// The link map, on the latest revision only (JD-122).
     link_map: Option<LinkMap>,
+    /// The Comments tab, while the document has any comment (JD-137).
+    comments_tab: Option<super::comments::CommentsTab>,
 }
 
 /// The Actions menu of the page shown.
@@ -129,6 +131,9 @@ pub(crate) struct Menu {
     /// main page, to a signed-in user, while the status workflow is on
     /// (JD-128 D-05); empty for no action.
     pub(crate) statuses: Vec<String>,
+    /// Add new comment…, to a signed-in user on a multi-file document
+    /// (JD-137 REQ-13); the page it opens, when offered.
+    pub(crate) comment: Option<String>,
 }
 
 impl Menu {
@@ -142,6 +147,8 @@ impl Menu {
     ) -> Self {
         let main_latest = pinned.is_none() && file.is_none();
         Self {
+            comment: (document.multifile && session.admin.user().is_some())
+                .then(|| format!("/admin/documents/{}/comments/new", document.id)),
             archive: main_latest,
             statuses: if main_latest && session.admin.user().is_some() {
                 store.status_choices(&document.doc_type, &document.status)
@@ -405,6 +412,7 @@ pub(crate) fn view(
         }),
         star: star_toggle(store, session, &document.id, file),
         link_map,
+        comments_tab: super::comments::tab(store, &document.id),
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;
@@ -475,6 +483,22 @@ fn page_link_map(
 
 /// `markdown` rendered, with its `PlantUML` sources saved for the image
 /// cache when the server draws them.
+/// `markdown` (a comment's text) rendered as the body of `document` is,
+/// its links resolved in its project and folder (JD-137 REQ-13).
+pub(crate) fn render_markdown(
+    store: &Store,
+    state: &WebState,
+    document: &store::DocumentInfo,
+    markdown: &str,
+) -> markdown::Rendered {
+    let resolver = StoreResolver {
+        store,
+        project: &document.project,
+        folder: document.multifile.then_some(document.id.as_str()),
+    };
+    render_body(store, state, markdown, &resolver)
+}
+
 fn render_body(
     store: &Store,
     state: &WebState,
