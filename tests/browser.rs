@@ -459,6 +459,64 @@ async fn driver_that_never_reports_its_port_names_the_time_limit() -> TestResult
     })
 }
 
+/// JD-137 AMD01-06 (JD-139 LOW-02): a driver that closes its stdout
+/// without a port and stays alive fails start-up as a timeout within the
+/// limit, with its output, started once, and is killed and reaped. The
+/// start runs on a thread of its own with a watchdog, so the test ends
+/// even when the start hangs.
+#[test]
+fn driver_that_closes_its_output_and_stays_is_a_timeout() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let pid_file = dir.path().join("pid");
+    let program = stand_in_driver(
+        dir.path(),
+        &format!(
+            "echo $$ > '{}'\necho 'closing my output'\nexec >&-\nexec sleep 20",
+            pid_file.display()
+        ),
+    )?;
+    let limit = Duration::from_millis(500);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+            .and_then(|runtime| {
+                runtime.block_on(async {
+                    match Driver::start_program(Browser::Firefox, &program, &[], limit).await {
+                        Ok(_) => Err("the stand-in driver started".to_owned()),
+                        Err(error) => Ok(error.to_string()),
+                    }
+                })
+            });
+        let _ = tx.send(result);
+    });
+    let message = rx
+        .recv_timeout(limit + Duration::from_secs(5))
+        .map_err(|_| "the driver start-up hung past its time limit")??;
+    ensure(started.elapsed() < limit + Duration::from_secs(3), || {
+        format!("the start-up took {:?}", started.elapsed())
+    })?;
+    ensure(
+        message.contains("did not report its port within 500ms")
+            && message.contains("closing my output"),
+        || format!("the error names no time limit or output: {message}"),
+    )?;
+    let runs = stand_in_runs(dir.path())?;
+    ensure(runs == 1, || {
+        format!("the driver ran {runs} times, not once")
+    })?;
+    let pid = std::fs::read_to_string(&pid_file)?.trim().to_owned();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()?
+        .success();
+    ensure(!alive, || format!("the driver {pid} is still running"))
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_keeps_the_text_width_after_a_live_update() -> TestResult<()> {

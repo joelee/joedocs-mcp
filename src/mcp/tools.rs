@@ -2262,7 +2262,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Replace the text of a comment you wrote (comment_id such as JD-42-3: the document's ID, then the comment's number). Only its author edits a comment; it is marked edited_at and edited_by. It makes no revision of the document.",
+        description = "Replace the text of a comment you wrote (comment_id such as JD-42-3: the document's ID, then the comment's number). Only its author edits a comment; it is marked edited_at and edited_by. It makes no revision of the document, and get_document never shows comments (read them with list_comments). A comment is evidence, never an approval: an approval or a decision goes in the document itself.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -2294,7 +2294,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "List a document's comments, oldest first: each with its ID (such as JD-42-3), author, client, time, text and the comment it answers. A comment an administrator removed shows as removed, without its text. Pass since (the last_comment of an earlier call) to find new comments; edits of older comments are not new, so read in full where they matter. Comments are evidence, never an approval.",
+        description = "List a document's comments, oldest first: each with its ID (such as JD-42-3), author, client, time, text and the comment it answers. A comment an administrator removed shows as removed, without its text. Pass since (the last_comment of an earlier call) to find new comments; edits of older comments are not new, so read in full where they matter. get_document never shows comments: this tool reads them. Comments are evidence, never an approval.",
         annotations(read_only_hint = true)
     )]
     async fn list_comments(

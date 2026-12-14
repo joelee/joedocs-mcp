@@ -636,3 +636,26 @@ fn the_skills_that_change_a_status_give_a_reason() -> TestResult<()> {
     }
     Ok(())
 }
+
+/// JD-137 AMD01-06 (JD-139 LOW-03): the code review skill names its one
+/// write to a plan, a comment, wherever it limits its writes, and still
+/// forbids changing a plan's content or front matter.
+#[test]
+fn the_code_review_skill_allows_its_one_plan_comment() -> TestResult<()> {
+    let text = skill("joedocs-code-review")?;
+    let exceptions = text.matches("a comment on the related plan").count()
+        + text
+            .matches("a comment\n  on the plan with `add_comment`")
+            .count();
+    assert_eq!(
+        exceptions, 3,
+        "the writable surface, the JoeDocs writes and the plan step each name the exception"
+    );
+    assert!(
+        text.contains("changes\nneither its body nor its front matter")
+            && text.contains("Never change\n  plans, ideas or other documents")
+            && text.contains("Never write to plans or amendments"),
+        "the plan's content and front matter stay forbidden"
+    );
+    Ok(())
+}

@@ -251,13 +251,31 @@ fn launch(browser: Browser, program: &Path, args: &[&str], limit: Duration) -> T
     let printed = |out: &Printed, err: &Printed| {
         format!("stdout: {:?}; stderr: {:?}", out.text(), err.text())
     };
+    let deadline = Instant::now() + limit;
+    let timed_out = |child: &mut Child, out: &Printed, err: &Printed| {
+        let _ = child.kill();
+        let _ = child.wait();
+        Ok(Launch::TimedOut(format!(
+            "{name} did not report its port within {limit:?}; {}",
+            printed(out, err)
+        )))
+    };
     match rx.recv_timeout(limit) {
         Ok(port) => Ok(Launch::Started(child, port)),
         Err(mpsc::RecvTimeoutError::Disconnected) => {
-            // Its stdout closed without a port: it exited, or is exiting.
-            let status = child
-                .wait()
-                .map_or_else(|e| format!("unknown ({e})"), |status| status.to_string());
+            // Its stdout closed without a port: it exited, is exiting, or
+            // closed it and stays (JD-137 AMD01-REQ-08), so it is waited
+            // for only until the deadline, then killed as a timeout.
+            let status = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.to_string(),
+                    Ok(None) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(None) => return timed_out(&mut child, &out, &err),
+                    Err(e) => break format!("unknown ({e})"),
+                }
+            };
             let started = Instant::now();
             while !err_thread.is_finished() && started.elapsed() < Duration::from_secs(2) {
                 std::thread::sleep(Duration::from_millis(10));
@@ -267,14 +285,7 @@ fn launch(browser: Browser, program: &Path, args: &[&str], limit: Duration) -> T
                 printed(&out, &err)
             )))
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            Ok(Launch::TimedOut(format!(
-                "{name} did not report its port within {limit:?}; {}",
-                printed(&out, &err)
-            )))
-        }
+        Err(mpsc::RecvTimeoutError::Timeout) => timed_out(&mut child, &out, &err),
     }
 }
 

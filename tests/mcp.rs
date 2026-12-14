@@ -3124,3 +3124,32 @@ async fn title_terms_work_with_comments_included() {
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
+
+/// JD-137 AMD01-06 (JD-139 LOW-04, REQ-10): each comment tool's advertised
+/// description names the comment ID form, that `get_document` never shows
+/// comments, and that a comment is evidence, never an approval.
+#[tokio::test]
+async fn tools_are_listed_with_the_comment_guidance() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    let tools = client.list_all_tools().await.unwrap();
+    for name in ["add_comment", "edit_comment", "list_comments"] {
+        let tool = tools
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap_or_else(|| panic!("{name} is not listed"));
+        let description = tool.description.as_deref().unwrap_or_default();
+        for part in [
+            "JD-42-3",
+            "get_document never shows comments",
+            "evidence, never an approval",
+        ] {
+            assert!(
+                description.contains(part),
+                "{name}'s description does not say {part:?}: {description}"
+            );
+        }
+    }
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}

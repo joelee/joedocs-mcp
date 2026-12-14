@@ -3474,3 +3474,56 @@ fn front_matter_check_reports_a_reserved_pattern() {
         .failure()
         .stderr(predicate::str::contains("reserved for JoeDocs"));
 }
+
+/// JD-137 AMD01-06 (JD-139 LOW-01): a file the index does not know at a
+/// removed comment's path makes `comment restore` exit `70`, as other
+/// integrity faults do, and leaves the file's bytes as they are.
+#[test]
+fn restoring_a_comment_onto_an_unknown_file_exits_70() {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    let actor = Actor::new("laptop", "test").with_key("k1");
+    store
+        .create(
+            &actor,
+            NewDocument {
+                project: "joedocs".into(),
+                title: "Plan".into(),
+                content: "x".into(),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )
+        .unwrap();
+    store
+        .add_comment(
+            &actor,
+            &NewComment {
+                document_id: "JD-1",
+                content: "Buy now!",
+                reply_to: None,
+            },
+        )
+        .unwrap();
+    store
+        .remove_comment(&Actor::new("admin", "cli"), "JD-1-1", "spam")
+        .unwrap();
+    drop(store);
+    let file = vault(root.path()).join("joedocs/home/Plan/~comments/1.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "Someone else's file\n").unwrap();
+    cmd(root.path())
+        .args(["comment", "restore", "JD-1-1"])
+        .assert()
+        .code(70);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"Someone else's file\n".to_vec()
+    );
+}
