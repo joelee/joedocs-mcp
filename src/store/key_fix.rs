@@ -340,7 +340,7 @@ fn plan_project(
         let mut files = Vec::new();
         if row.multifile {
             let live = db::live_files(conn, &row.id)?;
-            verify_all(&paths.home, &row, &live)?;
+            verify_all(conn, &paths.home, &row, &live)?;
             for file in live {
                 let text = read_verified_file(&paths.home, &row, &file)?;
                 let mut draft = FileDraft::of(&text).ok_or_else(|| integrity(&row))?;

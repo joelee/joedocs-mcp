@@ -1066,6 +1066,7 @@ impl Store {
         let text = read_verified(&paths.home, &row)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
+            super::comments::verify_comments(&tx, &paths.home, &row)?;
         }
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
         super::legacy_keys::refuse_main(&row, &parsed.fields)?;

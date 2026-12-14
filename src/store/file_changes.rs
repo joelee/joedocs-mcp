@@ -152,13 +152,20 @@ pub(super) fn parse_path(
     FilePath::parse_client(file, main_stem(row)).map_err(|message| Error::invalid(field, message))
 }
 
-/// Checks the main file and every live sub-file of `row` against the index.
-pub(super) fn verify_all(home: &Path, row: &DocumentRow, live: &[FileRow]) -> Result<(), Error> {
+/// Checks the main file, every live sub-file and every live comment of
+/// `row` against the index, so a revision never commits a file changed by
+/// hand (JD-137 AMD01-REQ-01).
+pub(super) fn verify_all(
+    conn: &Connection,
+    home: &Path,
+    row: &DocumentRow,
+    live: &[FileRow],
+) -> Result<(), Error> {
     read_verified(home, row)?;
     for file in live {
         read_verified_file(home, row, file)?;
     }
-    Ok(())
+    super::comments::verify_comments(conn, home, row)
 }
 
 /// Renders a sub-file at `row`'s revision and checks its size.
@@ -507,7 +514,7 @@ impl Store {
                 at: String::new(),
             })?;
         check_file_revision(&row, &file, request.expected)?;
-        verify_all(&paths.home, &row, &live)?;
+        verify_all(&tx, &paths.home, &row, &live)?;
         let old_vault = vault_path(&row, &file.path);
         let text = read_verified_file(&paths.home, &row, &file)?;
         let mut draft = FileDraft::of(&text).ok_or_else(|| Error::Integrity {
@@ -642,7 +649,7 @@ impl Store {
         }
         let live = db::live_files(&tx, &row.id)?;
         let planned = plan_writes(&paths.home, settings, &row, &live, request, &vars)?;
-        verify_all(&paths.home, &row, &live)?;
+        verify_all(&tx, &paths.home, &row, &live)?;
 
         bump(&tx, &mut row, actor, &now)?;
         let mut rendered = Vec::with_capacity(planned.len());

@@ -461,7 +461,7 @@ impl Store {
                 at: String::new(),
             })?;
         check_file_revision(&row, &target, expected_revision)?;
-        verify_all(&paths.home, &row, &live)?;
+        verify_all(&tx, &paths.home, &row, &live)?;
         let text = read_verified_file(&paths.home, &row, &target)?;
         let current = FileDraft::of(&text).ok_or_else(|| integrity(&row))?;
         super::legacy_keys::refuse_file(&row, &target.path, &current.extra)?;
@@ -539,7 +539,7 @@ impl Store {
         let current = read_verified(&paths.home, &row)?;
         let parsed = front_matter::parse(&current).map_err(|_| integrity(&row))?;
         super::legacy_keys::refuse_main(&row, &parsed.fields)?;
-        verify_all(&paths.home, &row, &live)?;
+        verify_all(&tx, &paths.home, &row, &live)?;
         let (status, extra, body) = restored_main(
             (&tx, history.as_ref()),
             (&row, &then),

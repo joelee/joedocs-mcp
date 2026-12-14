@@ -217,6 +217,7 @@ fn check_new_file(
     for file in &db::live_files(conn, &row.id)? {
         read_verified_file(home, row, file)?;
     }
+    super::comments::verify_comments(conn, home, row)?;
     Ok(path)
 }
 

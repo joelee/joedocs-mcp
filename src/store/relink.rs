@@ -157,7 +157,7 @@ pub(super) fn plan(
         }
         // Nothing is written over a file someone changed by hand.
         if plan.row.multifile {
-            verify_all(home, &plan.row, &live)?;
+            verify_all(conn, home, &plan.row, &live)?;
         } else {
             read_verified(home, &plan.row)?;
         }

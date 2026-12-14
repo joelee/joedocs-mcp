@@ -265,8 +265,8 @@ impl Store {
                 format!("{} already has the most files allowed", target.id),
             ));
         }
-        verify_all(&paths.home, &source, &source_live)?;
-        verify_all(&paths.home, &target, &target_live)?;
+        verify_all(&tx, &paths.home, &source, &source_live)?;
+        verify_all(&tx, &paths.home, &target, &target_live)?;
         let old_vault = vault_path(&source, &moving.path);
         let text = read_verified_file(&paths.home, &source, &moving)?;
         let draft = FileDraft::of(&text).ok_or_else(|| integrity(&source))?;
@@ -447,7 +447,7 @@ fn plan_restore(
         )));
     }
     let live = db::live_files(conn, &row.id)?;
-    verify_all(home, row, &live)?;
+    verify_all(conn, home, row, &live)?;
     super::files::refuse_folder_case("file", row, &path_then, super::files::live_paths(&live))?;
     let mut draft = draft_then(history, row, &then, &path_then)?;
     let rules = list.rules_for(&row.doc_type, Some(&path_then));
