@@ -1562,12 +1562,55 @@
     }
   };
 
-  // A form marked `data-busy` shows it is working: the button that sent it
-  // is disabled and says so until the next page arrives. A submission that
-  // only closes a dialog (`method="dialog"`) is not work.
+  // A form marked `data-max-bytes` (the comment page, JD-137 AMD01-REQ-04)
+  // is not sent when its body would be over the server's request limit,
+  // counted as the browser sends it: `application/x-www-form-urlencoded`,
+  // UTF-8, with line breaks as CRLF. The page says so in the form's
+  // `data-too-long` alert and keeps the draft and the focus in its text;
+  // the busy state below never starts. Registered before it, so it runs
+  // first.
+  const lineBreaks = (text) => text.replace(/\r\n|\r|\n/g, "\r\n");
+  const encodedSize = (form, submitter) => {
+    const pairs = new URLSearchParams();
+    for (const [name, value] of new FormData(form, submitter)) {
+      if (typeof value === "string") {
+        pairs.append(lineBreaks(name), lineBreaks(value));
+      }
+    }
+    return pairs.toString().length;
+  };
   document.addEventListener("submit", (event) => {
     const form = event.target instanceof HTMLFormElement ? event.target : null;
-    if (!form || !form.dataset.busy) {
+    const limit = Number(form?.dataset.maxBytes);
+    if (!form || !limit) {
+      return;
+    }
+    const alert = form.querySelector("[data-too-long]");
+    const size = encodedSize(form, event.submitter);
+    if (size <= limit) {
+      if (alert) {
+        alert.hidden = true;
+      }
+      return;
+    }
+    event.preventDefault();
+    if (alert) {
+      alert.textContent =
+        `This is too long to send: ${size} bytes once encoded, over the limit of ${limit} bytes (${Math.floor(limit / 1024)} KiB). ` +
+        "Text other than plain letters and digits takes more: up to 9 bytes a character. " +
+        "Your text is kept here: shorten it, then send it again.";
+      alert.hidden = false;
+    }
+    form.querySelector("textarea")?.focus();
+  });
+
+  // A form marked `data-busy` shows it is working: the button that sent it
+  // is disabled and says so until the next page arrives. A submission that
+  // only closes a dialog (`method="dialog"`) is not work, nor one a check
+  // above stopped.
+  document.addEventListener("submit", (event) => {
+    const form = event.target instanceof HTMLFormElement ? event.target : null;
+    if (!form || !form.dataset.busy || event.defaultPrevented) {
       return;
     }
     const button = event.submitter instanceof HTMLButtonElement ? event.submitter : null;

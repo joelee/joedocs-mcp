@@ -7,7 +7,8 @@
 </div>
 {% if let Some(target) = reply %}<p>Replying to <a href="{{ back_href }}#c{{ target.number }}"><code>{{ target.id }}</code></a> by {{ target.author }}.</p>{% endif %}
 {% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
-<form method="post" action="{{ action }}" class="stack comment-form" data-busy="Saving…">
+<form method="post" action="{{ action }}" class="stack comment-form" data-busy="Saving…" data-max-bytes="{{ max_bytes }}">
+  <p class="notice error" role="alert" data-too-long hidden></p>
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
   {% if let Some(target) = reply %}<input type="hidden" name="reply_to" value="{{ target.id }}">{% endif %}
   {% if let Some(hash) = shown %}<input type="hidden" name="shown" value="{{ hash }}">{% endif %}

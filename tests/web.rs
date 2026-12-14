@@ -16163,3 +16163,115 @@ async fn an_admin_token_removes_and_restores_a_comment() -> TestResult<()> {
     );
     server.stop().await
 }
+
+/// JD-137 AMD01-03 (JD-139 MED-02): the author's edit of a comment removed
+/// after its edit page opened is refused with the form and the draft kept,
+/// and writes nothing; anyone else still gets the bare `403`.
+#[tokio::test]
+async fn an_edit_of_a_comment_removed_meanwhile_keeps_the_draft() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = comments_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let added = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", "Draft"), ("reply_to", "")],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let edit = server
+        .get("/admin/documents/JD-1/comments/4/edit", Some(&alice))
+        .await?;
+    let shown = edit.field("shown").ok_or("no shown field")?;
+    // Another session removes it.
+    let (bob, bob_csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let removed = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4/remove",
+            &bob,
+            Some(&bob_csrf),
+            &[("reason", "Off topic")],
+        )
+        .await?;
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    let before = commits(&server)?;
+    let draft = "Better: <b> & \"quoted\"";
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            &alice,
+            Some(&csrf),
+            &[("content", draft), ("shown", &shown)],
+        )
+        .await?;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("role=\"alert\""), "{}", refused.body);
+    assert!(refused.body.contains("is removed"), "{}", refused.body);
+    assert!(
+        refused.body.contains(
+            "<textarea id=\"comment-text\" name=\"content\" rows=\"10\" required autofocus>Better: &#60;b&#62; &#38; &#34;quoted&#34;</textarea>"
+        ),
+        "{}",
+        refused.body
+    );
+    assert!(
+        refused
+            .body
+            .contains("action=\"/admin/documents/JD-1/comments/4\""),
+        "{}",
+        refused.body
+    );
+    // Bob is not its author: the bare refusal.
+    let not_bobs = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            &bob,
+            Some(&bob_csrf),
+            &[("content", "Bob was here"), ("shown", &shown)],
+        )
+        .await?;
+    assert_eq!(not_bobs.status, 403, "{}", not_bobs.body);
+    assert!(!not_bobs.body.contains("<textarea"), "{}", not_bobs.body);
+    // Nothing was written: the history and the removed placeholder stand.
+    assert_eq!(commits(&server)?, before);
+    let tab = server
+        .get("/admin/documents/JD-1/comments", Some(&alice))
+        .await?;
+    assert!(
+        tab.body
+            .contains("<article class=\"comment comment-removed\" id=\"c4\""),
+        "{}",
+        tab.body
+    );
+    server.stop().await
+}
+
+/// JD-137 AMD01-03 (JD-139 MED-03): the comment page's form carries the
+/// server's request limit, for the page's own size check.
+#[tokio::test]
+async fn the_comment_form_carries_the_request_limit() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let limit = format!("data-max-bytes=\"{}\"", joedocs::mcp::BODY_LIMIT);
+    for path in [
+        "/admin/documents/JD-1/comments/new",
+        "/admin/documents/JD-1/comments/new?reply_to=JD-1-1",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let form = segment(
+            &page.body,
+            "<form method=\"post\" action=\"/admin/documents/JD-1/comments\"",
+            ">",
+        );
+        assert!(form.contains(&limit), "{path}: {form}");
+        assert!(
+            page.body
+                .contains("<p class=\"notice error\" role=\"alert\" data-too-long hidden></p>"),
+            "{path}: {}",
+            page.body
+        );
+    }
+    server.stop().await
+}

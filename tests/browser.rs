@@ -3349,3 +3349,186 @@ async fn firefox_the_comments_tab_fits_a_narrow_window() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-137 AMD01-03: the comment page checks the request size --------------
+
+/// `text`'s size in a form body, as `application/x-www-form-urlencoded`
+/// sends it: line breaks as CRLF, a space as `+`, letters, digits and
+/// `*-._` as they are, every other byte of its UTF-8 as `%XX`.
+fn form_size(text: &str) -> usize {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"*-._ ".contains(&b) {
+                1
+            } else {
+                3
+            }
+        })
+        .sum()
+}
+
+/// A draft whose text takes `bytes` in the form body: plain letters, or
+/// lines of `é€` (each line 21 bytes encoded, 3 characters) padded with
+/// letters.
+fn draft(bytes: usize, plain: bool) -> TestResult<String> {
+    let text = if plain {
+        "a".repeat(bytes)
+    } else {
+        format!("{}{}", "é€\n".repeat(bytes / 21), "a".repeat(bytes % 21))
+    };
+    ensure(form_size(&text) == bytes, || {
+        format!("the draft takes {} bytes, not {bytes}", form_size(&text))
+    })?;
+    Ok(text)
+}
+
+/// The comment page's limit, and what its form sends besides the text
+/// (`csrf=...&shown=...&content=`), which the test reads from the page.
+async fn form_room(page: &Page) -> TestResult<(usize, usize)> {
+    let room = page
+        .session
+        .run(
+            "const f = document.querySelector('.comment-form'); \
+             const hidden = [...f.querySelectorAll('input[type=hidden]')]; \
+             if (!hidden.every((i) => /^[A-Za-z0-9_.-]*$/.test(i.name + i.value))) { return null; } \
+             return { limit: Number(f.dataset.maxBytes), \
+                      other: hidden.map((i) => `${i.name}=${i.value}&`).join('').length + 'content='.length };",
+            &[],
+        )
+        .await?;
+    let limit = room["limit"]
+        .as_u64()
+        .ok_or_else(|| format!("no limit: {room}"))?;
+    let other = room["other"]
+        .as_u64()
+        .ok_or_else(|| format!("no fields: {room}"))?;
+    Ok((usize::try_from(limit)?, usize::try_from(other)?))
+}
+
+/// Puts `text` in the comment page's text area and clicks its submit
+/// button.
+async fn submit_draft(page: &Page, text: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "window.joedocsStayed = true; document.getElementById('comment-text').value = arguments[0];",
+        &[json!(text)],
+    )
+    .await?;
+    s.click(&s.find(".comment-form button[type=submit]").await?)
+        .await
+}
+
+/// A draft over the limit is not sent: the page stays, says why in its
+/// alert, keeps the draft and the focus in the text area, and its button
+/// is not busy.
+async fn refused_in_the_page(page: &Page, text: &str, what: &str) -> TestResult<()> {
+    submit_draft(page, text).await?;
+    page.session
+        .wait_for(
+            &format!("the page to refuse {what}"),
+            "return document.querySelector('[data-too-long]')?.hidden === false;",
+            WAIT,
+        )
+        .await?;
+    let state = page
+        .session
+        .run(
+            "const alert = document.querySelector('[data-too-long]'); \
+             const button = document.querySelector('.comment-form button[type=submit]'); \
+             const area = document.getElementById('comment-text'); \
+             return { stayed: window.joedocsStayed === true, shown: !alert.hidden, \
+                      says: alert.textContent, same: area.value === arguments[0], \
+                      focus: document.activeElement === area, \
+                      idle: !button.disabled && button.getAttribute('aria-busy') !== 'true' };",
+            &[json!(text)],
+        )
+        .await?;
+    ensure(
+        state["stayed"] == json!(true)
+            && state["shown"] == json!(true)
+            && state["says"]
+                .as_str()
+                .is_some_and(|s| s.contains("too long"))
+            && state["same"] == json!(true)
+            && state["focus"] == json!(true)
+            && state["idle"] == json!(true),
+        || format!("{what} was not refused in the page: {state}"),
+    )
+}
+
+/// The add page and the edit page refuse, in the page, a plain and a
+/// non-ASCII draft one byte over the server's limit once encoded, and send
+/// one that fills it exactly.
+async fn the_comment_page_checks_the_request_size(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    let (limit, other) = form_room(page).await?;
+    let room = limit - other;
+    for plain in [true, false] {
+        let what = if plain {
+            "a plain draft"
+        } else {
+            "a non-ASCII draft"
+        };
+        refused_in_the_page(page, &draft(room + 1, plain)?, what).await?;
+    }
+    submit_draft(page, &draft(room, false)?).await?;
+    s.wait_across_pages(
+        "the full non-ASCII comment to be saved",
+        &format!(
+            "return location.hash === '#c1' && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {id}-1 added.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    page.goto(&format!("/admin/documents/{id}/comments/1/edit"))
+        .await?;
+    let (limit, other) = form_room(page).await?;
+    let room = limit - other;
+    for plain in [true, false] {
+        let what = if plain {
+            "a plain edit"
+        } else {
+            "a non-ASCII edit"
+        };
+        refused_in_the_page(page, &draft(room + 1, plain)?, what).await?;
+    }
+    submit_draft(page, &draft(room, true)?).await?;
+    s.wait_across_pages(
+        "the full plain edit to be saved",
+        &format!(
+            "return location.hash === '#c1' && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {id}-1 edited.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_comment_page_checks_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comment-size",
+        the_comment_page_checks_the_request_size,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_comment_page_checks_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comment-size",
+        the_comment_page_checks_the_request_size,
+    )
+    .await
+}

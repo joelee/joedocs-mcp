@@ -258,6 +258,9 @@ struct CommentForm<'a> {
     error: Option<String>,
     submit: &'static str,
     back_href: String,
+    /// The largest request body the server reads, which the page checks
+    /// before it sends the form (JD-137 AMD01-REQ-04).
+    max_bytes: usize,
 }
 
 /// The comment a reply answers, on the comment page.
@@ -296,6 +299,7 @@ fn form_page(
         error,
         submit: parts.submit,
         back_href: tab_href(&document.id),
+        max_bytes: crate::mcp::BODY_LIMIT,
         document,
     };
     render(status, &page)
@@ -479,10 +483,23 @@ fn edit_parts(
     document: &DocumentInfo,
     row: &CommentRow,
 ) -> Result<FormParts, WebError> {
-    let id = format!("{}-{}", document.id, row.number);
     if row.removed_at.is_some() {
-        return Err(WebError::from_store(&store::Error::CommentRemoved(id)));
+        return Err(WebError::from_store(&store::Error::CommentRemoved(
+            format!("{}-{}", document.id, row.number),
+        )));
     }
+    author_parts(session, document, row)
+}
+
+/// The edit page's parts for comment `row` of `document`, refusing anyone
+/// but its author; a removed comment's author still gets them, so a
+/// refused edit keeps its draft (JD-137 AMD01-REQ-03).
+fn author_parts(
+    session: &Session,
+    document: &DocumentInfo,
+    row: &CommentRow,
+) -> Result<FormParts, WebError> {
+    let id = format!("{}-{}", document.id, row.number);
     let user = session.admin.user().map(|user| user.id.as_str());
     if row.author_user.is_none() || row.author_user.as_deref() != user {
         return Err(WebError::from_store(&store::Error::CommentDenied(format!(
@@ -555,6 +572,9 @@ pub(crate) fn edit(
     let content = sent_text(request);
     let comment_id = format!("{}-{number}", document.id);
     let row = comment_row(store, &document, number)?;
+    // Anyone but the author gets the bare refusal; the author's refusals
+    // below show the edit page again with the draft.
+    let mut parts = author_parts(session, &document, &row)?;
     let shown = request.form("shown").unwrap_or("");
     let edited = if row.removed_at.is_none() && crate::auth::hex(&row.content_sha256) != shown {
         Err(WebError::new(
@@ -572,10 +592,6 @@ pub(crate) fn edit(
     match edited {
         Ok(_) => Ok(redirect(&shown_at(&document.id, "edited", number))),
         Err(refusal) => {
-            let parts = edit_parts(session, &document, &row);
-            let Ok(mut parts) = parts else {
-                return Err(refusal);
-            };
             parts.shown = Some(shown.to_owned());
             let page = form_page(
                 session,
