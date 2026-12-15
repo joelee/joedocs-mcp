@@ -100,7 +100,8 @@ pub(crate) struct Card {
     pub(crate) id: String,
     /// `None` outside the project set: the card then says so.
     pub(crate) title: Option<String>,
-    pub(crate) multifile: bool,
+    /// Its live comments: 💬 beside its ID when any (JD-138 D-11).
+    pub(crate) comments: u64,
     pub(crate) doc_type: Option<String>,
     pub(crate) status: Option<String>,
     /// The last change, as stored (the script shows it relative).
@@ -261,12 +262,21 @@ pub(crate) fn build(
         }
     }
     let sizes: Vec<usize> = members.iter().map(|(_, _, m)| m.len()).collect();
+    // Live comment counts for the cards, in one query (JD-138 D-11).
+    let shown_ids: Vec<String> = seen
+        .iter()
+        .filter_map(|(_, vis)| match vis {
+            Visibility::Full(info) => Some(info.id.clone()),
+            _ => None,
+        })
+        .collect();
+    let comments = store.comment_counts(&shown_ids)?;
     let mut groups: Vec<Group> = Vec::new();
     let mut cards = Vec::new();
     for ((side, doc_type, group), (drawn, listed)) in members.into_iter().zip(allot(&sizes)) {
         let mut nodes = Vec::new();
         for (node, vis) in &group[..drawn] {
-            let (map_node, card) = describe(store, node, vis, cards.len())?;
+            let (map_node, card) = describe(store, node, vis, cards.len(), &comments)?;
             nodes.push(map_node);
             cards.push(card);
         }
@@ -378,6 +388,7 @@ fn describe(
     node: &Node,
     vis: &Visibility,
     n: usize,
+    comments: &HashMap<String, u64>,
 ) -> Result<(MapNode, Card), store::Error> {
     let key = format!("lm-card-{n}");
     let ways: Vec<String> = node.ways.iter().map(|w| words(w, node)).collect();
@@ -404,7 +415,7 @@ fn describe(
                     key,
                     id: info.id.clone(),
                     title: Some(info.title.clone()),
-                    multifile: info.multifile,
+                    comments: comments.get(&info.id).copied().unwrap_or(0),
                     doc_type: Some(info.doc_type.clone()),
                     status: Some(info.status.clone()),
                     updated: Some(info.updated.clone()),
@@ -429,7 +440,7 @@ fn describe(
                 key,
                 id: node.id.clone(),
                 title: None,
-                multifile: false,
+                comments: 0,
                 doc_type: None,
                 status: None,
                 updated: None,

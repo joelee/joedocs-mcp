@@ -205,3 +205,30 @@ pub fn save_comment(conn: &Connection, row: &CommentRow) -> rusqlite::Result<()>
     )?;
     Ok(())
 }
+
+/// How many live comments (removed ones not counted) each of
+/// `document_ids` has, for the documents that have any (JD-138 D-11): one
+/// grouped query, served by the `UNIQUE (document_id, number)` index.
+/// Callers keep `document_ids` well under SQLite's limit on bound values.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn live_comment_counts(
+    conn: &Connection,
+    document_ids: &[String],
+) -> rusqlite::Result<Vec<(String, u64)>> {
+    if document_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let places = vec!["?"; document_ids.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT document_id, count(*) FROM comments
+         WHERE removed_at IS NULL AND document_id IN ({places})
+         GROUP BY document_id"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(document_ids), |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })?;
+    rows.collect()
+}

@@ -208,8 +208,9 @@ struct Card {
     building: Option<Building>,
     /// The key of the row the card sits in.
     row: String,
-    /// A multi-file document: 🗃️ beside its ID (JD-88 REQ-07).
-    multifile: bool,
+    /// How many live comments it has: 💬 beside its ID when any, and
+    /// `data-comments` for the live refresh (JD-138 D-11).
+    comments: u64,
     /// Starred by the signed-in user: ★ beside its ID.
     starred: bool,
 }
@@ -566,6 +567,20 @@ fn starred_among(
     Ok(starred)
 }
 
+/// The stars `user` put on `found` and their live comment counts, read
+/// only for the cards listed (JD-88 REQ-06, JD-138 D-11).
+fn stars_and_comments(
+    store: &Store,
+    user: Option<&str>,
+    found: &[DocumentInfo],
+) -> Result<(HashSet<String>, HashMap<String, u64>), WebError> {
+    let stars = match user {
+        Some(user) => starred_among(store, user, found)?,
+        None => HashSet::new(),
+    };
+    Ok((stars, super::comment_counts(store, found)?))
+}
+
 fn grid(
     store: &Store,
     chosen: &Chosen<'_>,
@@ -607,11 +622,7 @@ fn grid(
                 .filter(|d| statuses.contains(&d.status) && types.contains(&d.doc_type)),
         );
     }
-    // Stars are read only for the cards listed (JD-88 REQ-06).
-    let stars = match user {
-        Some(user) => starred_among(store, user, &found)?,
-        None => HashSet::new(),
-    };
+    let (stars, comments) = stars_and_comments(store, user, &found)?;
     let mut cards = Vec::new();
     for d in found {
         // A closed card is never lit: the work is over.
@@ -629,7 +640,8 @@ fn grid(
             .get(&d.id)
             .filter(|build| build.shows_on(&d.status))
             .cloned();
-        cards.push(card(d, reason, built, starred, view.group, names));
+        let count = comments.get(&d.id).copied().unwrap_or(0);
+        cards.push(card(d, reason, built, starred, count, view.group, names));
     }
     sort_cards(&mut cards, view);
     let lit = cards.iter().filter(|c| c.attention.is_some()).count();
@@ -705,6 +717,7 @@ fn card(
     attention: Option<String>,
     building: Option<Building>,
     starred: bool,
+    comments: u64,
     group: &str,
     names: &KeyNames,
 ) -> Card {
@@ -726,7 +739,7 @@ fn card(
         attention,
         building,
         row,
-        multifile: d.multifile,
+        comments,
         starred,
     }
 }

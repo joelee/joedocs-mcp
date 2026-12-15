@@ -9876,28 +9876,132 @@ fn segment<'a>(body: &'a str, start: &str, end: &str) -> &'a str {
     })
 }
 
+/// [`converted_fixture`] with comments: two live on JD-3, one on JD-2, and
+/// JD-1's only one removed; JD-3 asks for attention and JD-1 links to
+/// JD-2 and JD-3 (JD-138 STEP-05).
+fn comments_mark_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment};
+    converted_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    for (id, content) in [
+        ("JD-3", "First."),
+        ("JD-3", "Second."),
+        ("JD-2", "Only one."),
+        ("JD-1", "Removed next."),
+    ] {
+        store.add_comment(
+            &actor,
+            &NewComment {
+                document_id: id,
+                content,
+                reply_to: None,
+            },
+        )?;
+    }
+    store.remove_comment(&Actor::new("ops", "joedocs-cli"), "JD-1-1", "off topic")?;
+    let fields = |value: serde_json::Value| -> joedocs::document::front_matter::Fields {
+        match value {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            _ => joedocs::document::front_matter::Fields::new(),
+        }
+    };
+    store.change_front_matter(
+        &actor,
+        "JD-3",
+        &fields(serde_json::json!({"attention": "Read the comments"})),
+        &[],
+        None,
+    )?;
+    store.change_front_matter(
+        &actor,
+        "JD-1",
+        &fields(serde_json::json!({"x_related": ["JD-2", "JD-3"]})),
+        &[],
+        None,
+    )?;
+    Ok(())
+}
+
+/// The 💬 mark with its count, or none.
+fn comments_mark(count: u64) -> String {
+    let label = if count == 1 {
+        "1 comment".to_owned()
+    } else {
+        format!("{count} comments")
+    };
+    format!(
+        "<span class=\"comments-mark\" role=\"img\" aria-label=\"{label}\" title=\"{label}\">💬</span>"
+    )
+}
+
 #[tokio::test]
-async fn a_multi_file_document_is_marked_beside_its_id() -> TestResult<()> {
-    let server = start_full(|_| {}, structure_fixture).await?;
+async fn a_document_with_comments_is_marked_beside_its_id() -> TestResult<()> {
+    let server = start_full(|_| {}, comments_mark_fixture).await?;
     let cookie = server.login().await?;
-    let mark = "role=\"img\" aria-label=\"Multi-file document\"";
-    // The Board's cards (JD-88 REQ-07): JD-3 is multi-file, JD-1 is not.
-    let board = server.get("/admin/board", Some(&cookie)).await?;
-    assert_eq!(board.status, 200, "{}", board.body);
-    let multi = segment(&board.body, "id=\"card-JD-3\"", "</article>");
-    let single = segment(&board.body, "id=\"card-JD-1\"", "</article>");
-    assert!(!multi.is_empty() && !single.is_empty(), "{}", board.body);
-    assert!(multi.contains(mark), "{multi}");
-    assert!(multi.contains("&#128451;&#65039;"), "{multi}");
-    assert!(!single.contains(mark), "{single}");
+    let marked = |part: &str, count: u64| part.contains(&comments_mark(count));
+    // The Board's cards, which carry the count for the live refresh.
+    for address in ["/admin/board", "/admin/board?fragment=1"] {
+        let board = server.get(address, Some(&cookie)).await?;
+        assert_eq!(board.status, 200, "{}", board.body);
+        let three = segment(&board.body, "id=\"card-JD-3\"", "</article>");
+        let two = segment(&board.body, "id=\"card-JD-2\"", "</article>");
+        let one = segment(&board.body, "id=\"card-JD-1\"", "</article>");
+        assert!(
+            marked(three, 2) && three.contains("data-comments=\"2\""),
+            "{three}"
+        );
+        assert!(
+            marked(two, 1) && two.contains("data-comments=\"1\""),
+            "{two}"
+        );
+        assert!(!one.is_empty(), "{}", board.body);
+        assert!(
+            !one.contains("comments-mark") && !one.contains("data-comments"),
+            "{one}"
+        );
+        assert!(
+            !board.body.contains("Multi-file document"),
+            "{}",
+            board.body
+        );
+    }
     // The Documents rows.
     let list = server.get("/admin/documents", Some(&cookie)).await?;
     assert_eq!(list.status, 200, "{}", list.body);
-    let multi = segment(&list.body, "<code>JD-3</code>", "</tr>");
-    let single = segment(&list.body, "<code>JD-1</code>", "</tr>");
-    assert!(!multi.is_empty() && !single.is_empty(), "{}", list.body);
-    assert!(multi.contains(mark), "{multi}");
-    assert!(!single.contains(mark), "{single}");
+    let row = |id: &str| segment(&list.body, &format!("<code>{id}</code>"), "</tr>").to_owned();
+    assert!(marked(&row("JD-3"), 2), "{}", list.body);
+    assert!(marked(&row("JD-2"), 1), "{}", list.body);
+    assert!(!row("JD-1").contains("comments-mark"), "{}", list.body);
+    assert!(!list.body.contains("Multi-file document"), "{}", list.body);
+    // The Overview's tables: JD-3 needs attention.
+    let overview = server.get("/admin/", Some(&cookie)).await?;
+    let attention = segment(
+        &overview.body,
+        "aria-labelledby=\"attention-heading\"",
+        "</section>",
+    );
+    assert!(marked(attention, 2), "{attention}");
+    assert!(
+        !overview.body.contains("Multi-file document"),
+        "{}",
+        overview.body
+    );
+    // The link map's cards.
+    let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    let card = |id: &str| {
+        let at = page
+            .body
+            .find(&format!("<span class=\"bcard-id\">{id}"))
+            .unwrap_or(page.body.len());
+        page.body[at..]
+            .split("</p>")
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert!(marked(&card("JD-3"), 2), "{}", page.body);
+    assert!(marked(&card("JD-2"), 1), "{}", page.body);
+    assert!(!page.body.contains("Multi-file document"), "{}", page.body);
     server.stop().await
 }
 
@@ -10141,14 +10245,13 @@ async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<
     assert!(!attention.contains("JD-2"), "{attention}");
     // One lit document: no View more... (AMD01-REQ-04).
     assert!(!attention.contains("<tfoot>"), "{attention}");
-    // Starred (REQ-01): alice's own, with the multi-file mark (REQ-07).
+    // Starred (REQ-01): alice's own; no multi-file mark since 0.7.2, and
+    // no comments to mark (JD-138 D-11).
     let starred = panel("starred");
     assert!(starred.contains("<code>JD-3</code>"), "{starred}");
     assert!(!starred.contains("<code>JD-1</code>"), "{starred}");
-    assert!(
-        starred.contains("aria-label=\"Multi-file document\""),
-        "{starred}"
-    );
+    assert!(!starred.contains("Multi-file document"), "{starred}");
+    assert!(!starred.contains("comments-mark"), "{starred}");
     assert!(!starred.contains("<tfoot>"), "{starred}");
     // Recently viewed (REQ-03): newest first.
     let viewed = panel("viewed");

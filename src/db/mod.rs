@@ -28,7 +28,7 @@ pub use admin::{
 };
 pub use comments::{
     CommentRow, document_comments, get_comment, index_comment, insert_comment, last_comment_seq,
-    save_comment, set_last_comment_seq, unindex_comment,
+    live_comment_counts, save_comment, set_last_comment_seq, unindex_comment,
 };
 pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,

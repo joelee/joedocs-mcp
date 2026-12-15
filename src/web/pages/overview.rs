@@ -3,6 +3,8 @@
 //! (JD-88), the projects and the latest audit entries, each linking to its
 //! workspace.
 
+use std::collections::HashMap;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -60,6 +62,15 @@ struct OverviewPage<'a> {
     /// and the History card's last change, which may be another
     /// project's, are then left out (JD-100 REQ-12).
     set: Option<&'a str>,
+    /// The listed documents' live comment counts, for 💬 (JD-138 D-11).
+    comments: HashMap<String, u64>,
+}
+
+impl OverviewPage<'_> {
+    /// How many live comments `id` has: 💬 beside its ID when any.
+    fn comments(&self, id: &str) -> u64 {
+        self.comments.get(id).copied().unwrap_or(0)
+    }
 }
 
 /// The empty rows that bring a shown list up to [`PANEL_ROWS`]; none for
@@ -70,6 +81,24 @@ fn pad(docs: &[DocumentInfo]) -> usize {
     } else {
         PANEL_ROWS.saturating_sub(docs.len())
     }
+}
+
+/// The live comment counts of the documents the three tables list, in
+/// one query (JD-138 D-11).
+fn listed_comments(
+    store: &Store,
+    attention: &[(DocumentInfo, String)],
+    starred: &[DocumentInfo],
+    viewed: &[DocumentInfo],
+) -> Result<HashMap<String, u64>, WebError> {
+    let listed: Vec<DocumentInfo> = attention
+        .iter()
+        .map(|(d, _)| d)
+        .chain(starred)
+        .chain(viewed)
+        .cloned()
+        .collect();
+    super::comment_counts(store, &listed)
 }
 
 /// `GET /admin/`.
@@ -156,6 +185,7 @@ pub(crate) fn page(
         .map(super::projects::NoticeView::elsewhere)
         .collect();
     let page = OverviewPage {
+        comments: listed_comments(store, &attention, &starred, &viewed)?,
         notices,
         title: "Overview",
         assets: assets::urls(&session.look),

@@ -1599,6 +1599,73 @@ async fn the_built_mark_comes_with_the_live_refresh(page: &Page) -> TestResult<(
     Ok(())
 }
 
+/// A script giving card `id`'s 💬 mark as `label|text`, or `null`.
+fn comments_mark(id: &str) -> String {
+    format!(
+        "const card = document.getElementById('card-{id}'); const mark = card && card.querySelector('.comments-mark'); return mark ? mark.getAttribute('aria-label') + '|' + mark.textContent.trim() : null;"
+    )
+}
+
+/// JD-138 STEP-05: a comment added to a document on an open Board brings
+/// 💬 with the live refresh, and removing it takes the mark away, though
+/// neither changes the document's revision.
+async fn the_comments_mark_comes_and_goes_with_the_live_refresh(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Commented", "A note.\n").await?;
+    page.goto("/admin/board").await?;
+    let before = page.session.run(&comments_mark(&id), &[]).await?;
+    ensure(before == Value::Null, || {
+        format!("a document with no comments has a mark: {before}")
+    })?;
+    page.server
+        .mcp(
+            "add_comment",
+            json!({ "document_id": id, "content": "A first comment." }),
+        )
+        .await?;
+    let want = json!("1 comment|\u{1f4ac}");
+    let script = format!("return (() => {{ {} }})() === {want};", comments_mark(&id));
+    page.session
+        .wait_for("the comments mark after the live refresh", &script, WAIT)
+        .await?;
+    cli(
+        page.server.dir.path(),
+        &[
+            "comment",
+            "remove",
+            &format!("{id}-1"),
+            "--reason",
+            "off topic",
+        ],
+    )?;
+    let gone = format!("return (() => {{ {} }})() === null;", comments_mark(&id));
+    page.session
+        .wait_for("the comments mark gone after the removal", &gone, WAIT)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_comments_mark_comes_and_goes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comments-mark",
+        the_comments_mark_comes_and_goes_with_the_live_refresh,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_comments_mark_comes_and_goes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comments-mark",
+        the_comments_mark_comes_and_goes_with_the_live_refresh,
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_the_built_mark_comes_with_the_live_refresh() -> TestResult<()> {

@@ -258,6 +258,18 @@ pub(crate) fn actor(session: &Session) -> crate::store::Actor {
     crate::store::Actor::new(session.admin.name(), super::CLIENT)
 }
 
+/// The live comment counts of `docs`, for 💬 beside their IDs (JD-138
+/// D-11): one query per 500 documents.
+pub(crate) fn comment_counts(
+    store: &Store,
+    docs: &[crate::store::DocumentInfo],
+) -> Result<std::collections::HashMap<String, u64>, WebError> {
+    let ids: Vec<String> = docs.iter().map(|d| d.id.clone()).collect();
+    store
+        .comment_counts(&ids)
+        .map_err(|e| WebError::from_store(&e))
+}
+
 /// The refusal for a store error, shown with a link back to `href`.
 pub(crate) fn refused_with_link(error: &crate::store::Error, href: &str, label: &str) -> WebError {
     WebError::from_store(error).with_link("Refused", (href, label), None)

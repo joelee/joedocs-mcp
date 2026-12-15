@@ -3,7 +3,7 @@
 //! (JD-81), paged as `joedocs list` does, and sorted from the View menu or
 //! any column header across every page.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -255,6 +255,8 @@ struct DocumentsResults {
     /// Which of the listed documents the signed-in user starred, for the ★
     /// on their rows.
     stars: HashSet<String>,
+    /// The listed documents' live comment counts, for 💬 (JD-138 D-11).
+    comments: HashMap<String, u64>,
     /// The key names for the rows' authors (JD-108); empty when
     /// `admin.web_current_key_names` is off.
     names: KeyNames,
@@ -274,6 +276,11 @@ impl DocumentsResults {
     /// Whether the user starred `id` (the ★ on its row).
     fn is_starred(&self, id: &str) -> bool {
         self.stars.contains(id)
+    }
+
+    /// How many live comments `id` has: 💬 beside its ID when any.
+    fn comments(&self, id: &str) -> u64 {
+        self.comments.get(id).copied().unwrap_or(0)
     }
 }
 
@@ -498,6 +505,7 @@ pub(crate) fn list(
         },
         names: KeyNames::load_with_writers(store, state.options.current_key_names)
             .map_err(|e| WebError::from_store(&e))?,
+        comments: super::comment_counts(store, &listing.items)?,
         items: listing.items,
         empty_set,
     };
@@ -627,6 +635,7 @@ fn empty(session: &Session) -> Response {
             items: Vec::new(),
             empty_set: false,
             stars: HashSet::new(),
+            comments: HashMap::new(),
             names: KeyNames::default(),
             total: 0,
             start: 1,
