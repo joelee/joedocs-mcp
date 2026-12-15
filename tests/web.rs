@@ -15576,6 +15576,182 @@ async fn the_fix_confirms_only_the_preview_it_showed() -> TestResult<()> {
     server.stop().await
 }
 
+// --- JD-137 amendment 02: reserved key file patterns in the fix dialog -------
+
+/// A key file as 0.7.1 could have committed it: a file pattern starting
+/// with `~` (reserved from 0.7.2) beside a pattern that merges.
+const RESERVED_PATTERN: &str = "version = 1\n\
+    [types.notes.files.\"~drafts/*\".keys.draft_of]\ndescription = \"A draft\"\n\
+    [types.notes.files.\"later/*\".keys.later_of]\ndescription = \"Kept\"\n";
+
+/// Commits [`RESERVED_PATTERN`] as the key file at `path` through the
+/// history, as an older release wrote it, then reindexes.
+fn committed_reserved_pattern(store: &mut Store, path: &str) -> TestResult<()> {
+    use joedocs::history::History as _;
+    let paths = store.paths().clone();
+    let full = paths.home.join(path);
+    if let Some(dir) = full.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(full, RESERVED_PATTERN)?;
+    GitCli::new(paths.git_dir(), &paths.home).commit(&joedocs::history::Commit {
+        paths: vec![path.into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100)?,
+        message: format!("Update {path}\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n"),
+    })?;
+    store.reindex()?;
+    Ok(())
+}
+
+/// Project `fixes` with a document whose `owner_team` the key list refuses
+/// and the fix renames, and a project key file holding a `~` pattern.
+fn reserved_pattern_fixture(store: &mut Store) -> TestResult<()> {
+    team_document(store)?;
+    committed_reserved_pattern(store, "fixes/.joedocs.toml")
+}
+
+/// Project `fixes` with a document holding `owner_team`, which no key
+/// file lists.
+fn team_document(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("fixes", "KF", Some("Fixes"))?;
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "fixes".into(),
+            doc_type: Some("notes".into()),
+            title: "Team".into(),
+            content: "Body\n".into(),
+            front_matter: serde_json::from_value(serde_json::json!({"owner_team": "ops"}))?,
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The removal guidance the dialog gives for a reserved pattern.
+const RESERVED_GUIDANCE: [&str; 3] = [
+    "Edit front matter keys",
+    "<a href=\"/admin/front-matter\">Front matter keys</a>",
+    "<code>joedocs front-matter put</code>",
+];
+
+/// JD-137 AMD02-REQ-01 (JD-139 R2-LOW-01): the Fix front matter keys
+/// dialog lists a reserved key file pattern, with how to remove it, not as
+/// an error, and counts it as `front-matter check` does; after the fix the
+/// message and the reopened dialog agree on what is left.
+#[tokio::test]
+async fn the_project_page_lists_a_reserved_key_file_pattern() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        reserved_pattern_fixture,
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let note = "<code>fixes/.joedocs.toml: file pattern types.notes.files.&#34;~drafts/*&#34; left out of the key list: \
+                names starting with `~` are reserved for JoeDocs; remove it from the key file</code>";
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    for part in [
+        note,
+        "Rename to <code>x_owner_team</code>",
+        "2 problems: 1 to fix, 0 skipped, 0 to add by hand, 1 reserved file pattern to remove by hand.",
+        "Fix 1 key</button>",
+    ]
+    .into_iter()
+    .chain(RESERVED_GUIDANCE)
+    {
+        assert!(dialog.contains(part), "{part}: {dialog}");
+    }
+    assert!(
+        !dialog.contains("notice error") && !dialog.contains("role=\"alert\""),
+        "{dialog}"
+    );
+    // The pattern's section comes before the rows.
+    assert!(dialog.find(note) < dialog.find("x_owner_team"), "{dialog}");
+    let digest = asked.field("digest").ok_or("no digest")?;
+    let fixed = server
+        .post_form(
+            "/admin/projects/fixes/front-matter/fix",
+            &cookie,
+            Some(&csrf),
+            &[("digest", &digest)],
+        )
+        .await?;
+    let location = fixed.header("location").ok_or("no location")?.to_owned();
+    assert!(location.ends_with("&left=1"), "{location}");
+    let after = server.get(&location, Some(&cookie)).await?;
+    assert!(
+        after.body.contains(
+            "Fixed front matter keys: KF-1 revision 2. 1 problem is left: see Fix front matter keys in the Actions menu."
+        ),
+        "{}",
+        segment(&after.body, "<main", "</h1>")
+    );
+    let again = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&again.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    for part in [
+        note,
+        "1 problem: 0 to fix, 0 skipped, 0 to add by hand, 1 reserved file pattern to remove by hand.",
+        "command=\"close\" autofocus>Close</button>",
+    ]
+    .into_iter()
+    .chain(RESERVED_GUIDANCE)
+    {
+        assert!(dialog.contains(part), "{part}: {dialog}");
+    }
+    assert!(
+        !dialog.contains("No front matter key problems in this project.")
+            && !dialog.contains("type=\"submit\"")
+            && !dialog.contains("<table>"),
+        "{dialog}"
+    );
+    server.stop().await
+}
+
+/// JD-137 AMD02-REQ-01: a reserved pattern in the server's key file is
+/// listed once, with how to remove it, in a project with nothing to fix.
+#[tokio::test]
+async fn the_project_page_lists_the_servers_reserved_pattern_once() -> TestResult<()> {
+    let server = start_full(
+        |c| c.documents.front_matter_keys = joedocs::config::FrontMatterKeys::Off,
+        |store| {
+            store.add_project("fixes", "KF", Some("Fixes"))?;
+            committed_reserved_pattern(store, ".joedocs.toml")
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let asked = server
+        .get("/admin/projects/fixes?fix=keys", Some(&cookie))
+        .await?;
+    let dialog = segment(&asked.body, "<dialog id=\"project-fix-keys\"", "</dialog>");
+    let note = "<code>.joedocs.toml: file pattern types.notes.files.&#34;~drafts/*&#34; left out of the key list: ";
+    assert_eq!(dialog.matches(note).count(), 1, "{dialog}");
+    for part in [
+        "1 problem: 0 to fix, 0 skipped, 0 to add by hand, 1 reserved file pattern to remove by hand.",
+        "command=\"close\" autofocus>Close</button>",
+    ]
+    .into_iter()
+    .chain(RESERVED_GUIDANCE)
+    {
+        assert!(dialog.contains(part), "{part}: {dialog}");
+    }
+    assert!(
+        !dialog.contains("No front matter key problems in this project.")
+            && !dialog.contains("role=\"alert\""),
+        "{dialog}"
+    );
+    server.stop().await
+}
+
 // --- JD-137 STEP-11: comments in the web interface ---------------------------
 
 /// `status_fixture`, plus a second document with no comments and three

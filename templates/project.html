@@ -161,18 +161,26 @@
   <div class="dialog-actions">
     <button type="button" commandfor="project-fix-keys" command="close" autofocus>Close</button>
   </div>
-  {% else if !fix.left_out.is_empty() %}
+  {% else %}
+  {% if !fix.left_out.is_empty() %}
   <p class="notice error" role="alert">The key list leaves out a key file, so the keys cannot be checked or fixed against it. Fix or rewrite the key file first.</p>
   <ul class="fix-left-out">{% for why in fix.left_out %}<li><code>{{ why }}</code></li>{% endfor %}</ul>
+  {% endif %}
+  {% if !fix.patterns.is_empty() %}
+  <p class="hint">A key file holds a file pattern with a part starting with <code>~</code>, which JoeDocs reserves, so the key list leaves that pattern out. The fix does not change key files: remove the pattern with Edit front matter keys in this page's Actions menu (the project's <code>.joedocs.toml</code>), on the <a href="/admin/front-matter">Front matter keys</a> page (the server's), or with <code>joedocs front-matter put</code>.</p>
+  <ul class="fix-reserved">{% for why in fix.patterns %}<li><code>{{ why }}</code></li>{% endfor %}</ul>
+  {% endif %}
+  {% if !fix.left_out.is_empty() %}
   <div class="dialog-actions">
     <button type="button" commandfor="project-fix-keys" command="close" autofocus>Close</button>
   </div>
-  {% else if fix.rows.is_empty() %}
+  {% else if fix.count() == 0 %}
   <p>No front matter key problems in this project.</p>
   <div class="dialog-actions">
     <button type="button" commandfor="project-fix-keys" command="close" autofocus>Close</button>
   </div>
   {% else %}
+  {% if !fix.rows.is_empty() %}
   <p class="hint">Each key the key list refuses is renamed <code>x_</code> and its name, keeping its value, in one revision of each document. A key whose <code>x_</code> name is already set is skipped, and a missing required key is left to add by hand.</p>
   <div class="table-wrap fix-list">
     <table>
@@ -180,7 +188,8 @@
       <tbody>{% for row in fix.rows %}<tr><td><a href="/admin/documents/{{ row.id }}">{{ row.id }}</a>{% if let Some(file) = row.file %} <span class="hint">{{ file }}</span>{% endif %}</td><td><code>{{ row.key }}</code></td><td>{{ row.problem }}</td><td>{% if let Some(to) = row.rename_to %}Rename to <code>{{ to }}</code>{% else if let Some(taken) = row.taken %}Skip: <code>{{ taken }}</code> is already set{% else if let Some(why) = row.unusable %}Skip: {{ why }}{% else %}Add it by hand{% endif %}</td></tr>{% endfor %}</tbody>
     </table>
   </div>
-  <p>{{ fix.rows.len() }} {{ fix.noun() }}: {{ fix.renames }} to fix, {{ fix.skips }} skipped, {{ fix.missing }} to add by hand.</p>
+  {% endif %}
+  <p>{{ fix.count() }} {{ fix.noun() }}: {{ fix.renames }} to fix, {{ fix.skips }} skipped, {{ fix.missing }} to add by hand{% if !fix.patterns.is_empty() %}, {{ fix.patterns.len() }} reserved file {% if fix.patterns.len() == 1 %}pattern{% else %}patterns{% endif %} to remove by hand{% endif %}.</p>
   {% if fix.renames > 0 %}
   <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter/fix">
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
@@ -194,6 +203,7 @@
   <div class="dialog-actions">
     <button type="button" commandfor="project-fix-keys" command="close" autofocus>Close</button>
   </div>
+  {% endif %}
   {% endif %}
   {% endif %}
   {% endif %}

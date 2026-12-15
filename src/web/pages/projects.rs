@@ -298,6 +298,9 @@ struct FixView {
     /// The key files left out of the project's key list: while there is
     /// any, the fix is not offered (JD-128 AMD01-REQ-10).
     left_out: Vec<String>,
+    /// The file patterns left out of a key file because a part starts
+    /// with `~`, to remove by hand (JD-137 AMD02-REQ-01).
+    patterns: Vec<String>,
     /// The preview's [`crate::store::key_fix_digest`], which the
     /// confirmation posts so it applies only this fix (AMD01-REQ-09).
     digest: String,
@@ -314,6 +317,10 @@ impl FixView {
             left_out: found
                 .iter()
                 .flat_map(|project| project.left_out.iter().cloned())
+                .collect(),
+            patterns: found
+                .iter()
+                .flat_map(|project| project.reserved_patterns.iter().cloned())
                 .collect(),
             ..Self::default()
         };
@@ -345,9 +352,15 @@ impl FixView {
         view
     }
 
+    /// The problems the dialog counts, as `front-matter check` counts
+    /// them: its rows and its reserved patterns.
+    fn count(&self) -> usize {
+        self.rows.len() + self.patterns.len()
+    }
+
     /// `N problem(s)`.
     fn noun(&self) -> &'static str {
-        if self.rows.len() == 1 {
+        if self.count() == 1 {
             "problem"
         } else {
             "problems"
