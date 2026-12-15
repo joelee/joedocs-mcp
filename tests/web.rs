@@ -16451,3 +16451,138 @@ async fn the_comment_form_carries_the_request_limit() -> TestResult<()> {
     }
     server.stop().await
 }
+
+// --- JD-138: quick links -----------------------------------------------------
+
+/// `fixture` (JD-1 Rollout plan, JD-2 Second doc, JD-3 Backlog with
+/// `items/one`, JD-4 archived), plus quick links in JD-5's body, in a new
+/// sub-file of the backlog, in a comment on JD-2, and in the project's
+/// `ABOUT.md`.
+fn quick_link_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile, ProjectFile, ProjectWrite};
+    converted_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.create(
+        &actor,
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("notes".into()),
+            title: "Quick links".into(),
+            content: "Plan ((JD-1)), its first draft ((JD-1r1)), the item \
+                      ((JD-3/items/one)), a comment ((JD-2-1)), gone ((JD-4)) \
+                      and `((JD-1))` in code.\n"
+                .into(),
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    store.create_file(
+        &actor,
+        &NewFile {
+            document_id: "JD-3".into(),
+            file: "items/two".into(),
+            content: "After ((JD-3/items/one)); missing ((JD-3/items/nine)).\n".into(),
+            front_matter: joedocs::document::front_matter::Fields::new(),
+            expected_revision: None,
+            summary: None,
+        },
+    )?;
+    store.add_comment(
+        &actor,
+        &NewComment {
+            document_id: "JD-2",
+            content: "See ((JD-1r2)) and ((JD-2-1)).",
+            reply_to: None,
+        },
+    )?;
+    store.write_project_file(
+        &actor,
+        &ProjectWrite {
+            project: "joedocs",
+            file: ProjectFile::About,
+            content: "Start at ((JD-1)).\n",
+            expected_revision: 0,
+            summary: None,
+        },
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn quick_links_render_wherever_markdown_is_rendered() -> TestResult<()> {
+    let server = start_full(|_| {}, quick_link_fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-5", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for part in [
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-1\">JD-1: Rollout plan</a>",
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-1?version=1\">JD-1 r1: Rollout plan</a>",
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-3?file=items%2Fone\">JD-3 › items/one</a>",
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-2/comments#c1\">JD-2-1: comment on Second doc</a>",
+        "<span class=\"quicklink unresolved\" title=\"JD-4 is archived\">((JD-4))</span>",
+        "<code>((JD-1))</code>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    // An older revision and the print page render them too.
+    let old = server
+        .get("/admin/documents/JD-5?version=1", Some(&cookie))
+        .await?;
+    assert!(
+        old.body
+            .contains("href=\"/admin/documents/JD-1\">JD-1: Rollout plan</a>"),
+        "{}",
+        old.body
+    );
+    let print = server
+        .get("/admin/documents/JD-5/print", Some(&cookie))
+        .await?;
+    assert!(print.body.contains("class=\"quicklink\""), "{}", print.body);
+    // A sub-file.
+    let file = server
+        .get("/admin/documents/JD-3?file=items/two", Some(&cookie))
+        .await?;
+    assert!(
+        file.body
+            .contains("href=\"/admin/documents/JD-3?file=items%2Fone\">JD-3 › items/one</a>"),
+        "{}",
+        file.body
+    );
+    assert!(
+        file.body.contains(
+            "<span class=\"quicklink unresolved\" title=\"JD-3 has no file items/nine\">((JD-3/items/nine))</span>"
+        ),
+        "{}",
+        file.body
+    );
+    // A comment.
+    let comments = server
+        .get("/admin/documents/JD-2/comments", Some(&cookie))
+        .await?;
+    assert!(
+        comments
+            .body
+            .contains("href=\"/admin/documents/JD-1?version=2\">JD-1 r2: Rollout plan</a>"),
+        "{}",
+        comments.body
+    );
+    assert!(
+        comments.body.contains(
+            "href=\"/admin/documents/JD-2/comments#c1\">JD-2-1: comment on Second doc</a>"
+        ),
+        "{}",
+        comments.body
+    );
+    // A project's ABOUT.md.
+    let project = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    let about = segment(
+        &project.body,
+        "aria-labelledby=\"about-heading\"",
+        "</section>",
+    );
+    assert!(
+        about.contains("href=\"/admin/documents/JD-1\">JD-1: Rollout plan</a>"),
+        "{about}"
+    );
+    server.stop().await
+}

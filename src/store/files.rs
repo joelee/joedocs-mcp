@@ -56,6 +56,19 @@ pub struct FileInfo {
     pub updated: String,
 }
 
+/// A document's files as a quick link resolves a path against them
+/// (JD-138 D-12): at the latest revision or at an earlier one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkFiles {
+    /// The main file's stem (then).
+    pub main: String,
+    /// The sub-files' paths (then), without `.md`, sorted.
+    pub files: Vec<String>,
+    /// At the latest revision, the paths of archived sub-files no live file
+    /// has (ignoring case); empty at an earlier revision.
+    pub archived: Vec<String>,
+}
+
 /// The folder of a multi-file document's main file `row.path`, e.g.
 /// `joedocs/plans/Roadmap`.
 pub(super) fn folder(row: &DocumentRow) -> &str {
@@ -520,6 +533,56 @@ impl Store {
     fn committed_file(&self, row: &DocumentRow, commit: &str, path: &str) -> Result<String, Error> {
         let bytes = self.history.show(commit, path)?;
         String::from_utf8(bytes).map_err(|_| integrity(row))
+    }
+
+    /// The files of the live document `id` at the latest revision, or at
+    /// revision `version` (replayed from the recorded file changes, never
+    /// the history), for a quick link (JD-138 D-12). Reads no file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`], [`Error::Archived`], an invalid ID, and
+    /// database errors.
+    pub fn link_files(&self, id: &str, version: Option<u64>) -> Result<LinkFiles, Error> {
+        let row = live_row(&self.conn, &parse_id(id)?)?;
+        let stem = if row.multifile {
+            main_stem(&row).to_owned()
+        } else {
+            super::documents::stem_of(&row.path).to_owned()
+        };
+        match version.filter(|v| *v != row.revision) {
+            None => {
+                let mut files = Vec::new();
+                let mut archived = Vec::new();
+                for file in db::files_of(&self.conn, &row.id)? {
+                    if file.archived_at.is_none() {
+                        files.push(file.path);
+                    } else {
+                        archived.push(file.path);
+                    }
+                }
+                files.sort();
+                archived.retain(|gone| !files.iter().any(|f| f.eq_ignore_ascii_case(gone)));
+                archived.sort();
+                archived.dedup();
+                Ok(LinkFiles {
+                    main: stem,
+                    files,
+                    archived,
+                })
+            }
+            Some(wanted) => {
+                let changes = db::revision_files(&self.conn, &row.id)?;
+                let at = files_at(&changes, wanted);
+                let mut files: Vec<String> = at.files.into_values().map(|(path, _)| path).collect();
+                files.sort();
+                Ok(LinkFiles {
+                    main: at.main.map_or(stem, |(main, _)| main),
+                    files,
+                    archived: Vec::new(),
+                })
+            }
+        }
     }
 
     /// Lists a document's live files: the main file first, then the

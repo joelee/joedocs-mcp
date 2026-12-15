@@ -24,7 +24,83 @@ impl Resolver for Fixed {
     }
 
     fn document(&self, id: &str) -> bool {
-        matches!(id, "JD-1" | "JD-2" | "NT-14")
+        matches!(id, "JD-1" | "JD-2" | "JD-5" | "JD-9" | "NT-14")
+    }
+
+    fn quick_document(&self, id: &str) -> QuickDocument {
+        let live = |title: &str, revision| QuickDocument::Live {
+            title: title.into(),
+            revision,
+        };
+        match id {
+            "JD-1" => live("First plan", 3),
+            "JD-2" => live("Other plan", 5),
+            "JD-5" => live("Backlog", 4),
+            "JD-9" => live("<b>Bold</b> & \"co\"", 1),
+            "NT-14" => live("A note", 1),
+            "JD-7" => QuickDocument::Archived,
+            _ => QuickDocument::Missing,
+        }
+    }
+
+    fn comment(&self, id: &str, number: u64) -> CommentState {
+        match (id, number) {
+            // 3 was removed and restored: live again.
+            ("JD-2", 1 | 3) => CommentState::Live,
+            ("JD-2", 2) => CommentState::Removed,
+            _ => CommentState::Missing,
+        }
+    }
+
+    fn files(&self, id: &str, revision: Option<u64>) -> LinkFiles {
+        let paths = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
+        match (id, revision) {
+            ("JD-5", None) => LinkFiles {
+                main: "Backlog".into(),
+                files: paths(&["items/one", "notes/x (draft)"]),
+                archived: paths(&["old/gone"]),
+            },
+            // Revision 2, before `notes/x (draft)` existed.
+            ("JD-5", Some(_)) => LinkFiles {
+                main: "Backlog".into(),
+                files: paths(&["items/one"]),
+                archived: Vec::new(),
+            },
+            (_, _) => LinkFiles {
+                main: "Main".into(),
+                files: Vec::new(),
+                archived: Vec::new(),
+            },
+        }
+    }
+}
+
+/// [`Fixed`], counting the reads of each document's files.
+#[derive(Default)]
+struct Counting {
+    reads: RefCell<Vec<(String, Option<u64>)>>,
+}
+
+impl Resolver for Counting {
+    fn wiki(&self, target: &str) -> Option<Target> {
+        Fixed.wiki(target)
+    }
+
+    fn document(&self, id: &str) -> bool {
+        Fixed.document(id)
+    }
+
+    fn quick_document(&self, id: &str) -> QuickDocument {
+        Fixed.quick_document(id)
+    }
+
+    fn comment(&self, id: &str, number: u64) -> CommentState {
+        Fixed.comment(id, number)
+    }
+
+    fn files(&self, id: &str, revision: Option<u64>) -> LinkFiles {
+        self.reads.borrow_mut().push((id.to_owned(), revision));
+        Fixed.files(id, revision)
     }
 }
 
@@ -486,6 +562,217 @@ fn hostile_fixtures_render_inert() {
         .collect();
     assert_eq!(images.len(), 1, "{out}");
     assert!(images[0].contains("src=\"https://p.example/svg/"), "{out}");
+}
+
+#[test]
+fn quick_links_name_a_document_a_revision_or_a_comment() {
+    let out = html("See ((JD-2)), ((JD-2r2)) and ((JD-2-1)).");
+    assert!(
+        out.contains("<a class=\"quicklink\" href=\"/admin/documents/JD-2\">JD-2: Other plan</a>"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-2?version=2\">JD-2 r2: Other plan</a>"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-2/comments#c1\">JD-2-1: comment on Other plan</a>"
+        ),
+        "{out}"
+    );
+    // The latest revision itself is a revision too.
+    assert!(
+        html("((JD-2r5))").contains("href=\"/admin/documents/JD-2?version=5\""),
+        "the latest"
+    );
+    // No ID inside a quick link is linked a second time.
+    assert!(!out.contains("docid"), "{out}");
+    assert_eq!(out.matches("<a ").count(), 3, "{out}");
+}
+
+#[test]
+fn a_removed_comment_still_links_and_says_so() {
+    let removed = html("((JD-2-2))");
+    assert!(
+        removed.contains(
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-2/comments#c2\">JD-2-2: removed comment on Other plan</a>"
+        ),
+        "{removed}"
+    );
+    let restored = html("((JD-2-3))");
+    assert!(
+        restored.contains(">JD-2-3: comment on Other plan</a>"),
+        "{restored}"
+    );
+}
+
+#[test]
+fn unresolved_quick_links_stay_as_written_with_the_reason() {
+    for (written, reason) in [
+        ("((JD-404))", "No document JD-404"),
+        ("((JD-7))", "JD-7 is archived"),
+        ("((JD-7r1))", "JD-7 is archived"),
+        ("((JD-2r6))", "JD-2 has no revision 6"),
+        ("((JD-2r0))", "JD-2 has no revision 0"),
+        ("((JD-2-4))", "JD-2 has no comment 4"),
+        ("((JD-404-1))", "No document JD-404"),
+    ] {
+        let out = html(&format!("A {written} here"));
+        assert!(
+            out.contains(&format!(
+                "<span class=\"quicklink unresolved\" title=\"{reason}\">{written}</span>"
+            )),
+            "{written}: {out}"
+        );
+        assert!(!out.contains("<a "), "{written}: {out}");
+    }
+}
+
+#[test]
+fn quick_links_in_code_and_link_text_and_other_cases_stay_text() {
+    let out = html("`((JD-2))` and [see ((JD-2))](https://x.test)\n\n```\n((JD-2))\n```\n");
+    assert!(!out.contains("quicklink"), "{out}");
+    assert!(out.contains("<code>((JD-2))</code>"), "{out}");
+    assert!(out.contains(">see ((JD-2))</a>"), "{out}");
+    for written in ["((jd-2))", "((JD-2R2))"] {
+        let out = html(written);
+        assert!(!out.contains("quicklink"), "{written}: {out}");
+        assert!(!out.contains("docid"), "{written}: {out}");
+        assert!(out.contains(written), "{written}: {out}");
+    }
+}
+
+#[test]
+fn a_quick_links_label_is_escaped() {
+    let out = html("((JD-9))");
+    assert!(
+        out.contains(">JD-9: &lt;b&gt;Bold&lt;/b&gt; &amp; &quot;co&quot;</a>"),
+        "{out}"
+    );
+    assert_inert(&out);
+}
+
+#[test]
+fn sub_file_quick_links_link_the_file_at_the_latest_revision_or_one() {
+    let out = html("((JD-5/items/one)) and ((JD-5r2/items/one.md))");
+    assert!(
+        out.contains(
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-5?file=items%2Fone\">JD-5 › items/one</a>"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-5?file=items%2Fone&amp;version=2\">JD-5 r2 › items/one</a>"
+        ),
+        "{out}"
+    );
+    let spaced = html("((JD-5/notes/x (draft))) after");
+    assert!(
+        spaced.contains(
+            "href=\"/admin/documents/JD-5?file=notes%2Fx+%28draft%29\">JD-5 › notes/x (draft)</a> after"
+        ),
+        "{spaced}"
+    );
+    // Without the exact path, the same path in another case.
+    let case = html("((JD-5/ITEMS/One))");
+    assert!(
+        case.contains("href=\"/admin/documents/JD-5?file=items%2Fone\">JD-5 › items/one</a>"),
+        "{case}"
+    );
+    // The main file's own stem links the document.
+    let main = html("((JD-5/Backlog)) and ((JD-5r2/backlog.md))");
+    assert!(
+        main.contains("href=\"/admin/documents/JD-5\">JD-5: Backlog</a>"),
+        "{main}"
+    );
+    assert!(
+        main.contains("href=\"/admin/documents/JD-5?version=2\">JD-5 r2: Backlog</a>"),
+        "{main}"
+    );
+}
+
+#[test]
+fn unresolved_sub_file_quick_links_give_the_reason() {
+    for (written, reason) in [
+        ("((JD-5/items/two))", "JD-5 has no file items/two"),
+        ("((JD-5/old/gone))", "old/gone of JD-5 is archived"),
+        (
+            "((JD-5r2/notes/x (draft)))",
+            "JD-5 had no file notes/x (draft) at revision 2",
+        ),
+        ("((JD-5r9/items/one))", "JD-5 has no revision 9"),
+        ("((JD-404/items/one))", "No document JD-404"),
+    ] {
+        let out = html(written);
+        assert!(
+            out.contains(&format!(
+                "<span class=\"quicklink unresolved\" title=\"{reason}\">{written}</span>"
+            )),
+            "{written}: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_sub_file_quick_link_that_can_never_be_one_stays_text() {
+    for written in [
+        "((JD-5/items/one#Scope))",
+        "((JD-5/~comments/1))",
+        "((JD-5/../x))",
+        "((JD-5/a|b))",
+        "((JD-2-1/items/one))",
+    ] {
+        let out = html(&format!("A {written} here"));
+        assert!(!out.contains("quicklink"), "{written}: {out}");
+        assert!(!out.contains("docid"), "{written}: {out}");
+        assert!(!out.contains("<a "), "{written}: {out}");
+    }
+    // Formatting splits the text run: the path stays text.
+    let out = html("((JD-5/notes/_x_))");
+    assert!(!out.contains("quicklink"), "{out}");
+}
+
+#[test]
+fn each_documents_files_are_read_once_per_render() {
+    let counting = Counting::default();
+    let rendered = render(
+        "((JD-5/items/one)), ((JD-5/ITEMS/ONE)), ((JD-5/items/two)), \
+         ((JD-5r2/items/one)) and ((JD-5r2/notes/x (draft)))",
+        &counting,
+        "",
+    );
+    assert_eq!(rendered.html.matches("class=\"quicklink\"").count(), 3);
+    assert_eq!(
+        *counting.reads.borrow(),
+        [("JD-5".to_owned(), None), ("JD-5".to_owned(), Some(2))]
+    );
+}
+
+#[test]
+fn quick_links_are_listed_for_the_link_map_as_mentions() {
+    let rendered = render(
+        "((JD-2)), ((JD-1r1)), ((JD-2-1)), ((JD-5/items/one)), ((JD-404)) and `((NT-14))`",
+        &Fixed,
+        "",
+    );
+    let links: Vec<(&str, bool)> = rendered
+        .links
+        .iter()
+        .map(|l| (l.target.as_str(), l.wiki))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("JD-2", false),
+            ("JD-1", false),
+            ("JD-2", false),
+            ("JD-5", false)
+        ]
+    );
 }
 
 #[test]

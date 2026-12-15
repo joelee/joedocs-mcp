@@ -20,9 +20,14 @@
 //! `joedocs comment`, as only an administrator may; their IDs go to
 //! standard output as `comments to remove: <removed> <restored>`.
 //!
-//! `SCRATCH_ONLY=links` writes only the link map's documents, and
-//! `SCRATCH_ONLY=comments` only the comments' document, to add them to a
-//! store seeded before they existed.
+//! Last, quick links (JD-138): a plan with files for them to name, and a
+//! note that uses every form, resolved and not, with a comment that links
+//! the plan's amendment.
+//!
+//! `SCRATCH_ONLY=links` writes only the link map's documents,
+//! `SCRATCH_ONLY=comments` only the comments' document, and
+//! `SCRATCH_ONLY=quicklinks` only the quick links' documents, to add them
+//! to a store seeded before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -86,6 +91,9 @@ async fn main() -> Result<()> {
     }
     if only.is_empty() || only == "comments" {
         comments(&client).await?;
+    }
+    if only.is_empty() || only == "quicklinks" {
+        quick_links(&client).await?;
     }
 
     client.cancel().await?;
@@ -826,4 +834,119 @@ async fn comments(client: &Client) -> Result<()> {
         "comments to remove: {removed} {restored}"
     )?;
     say(&format!("comments on {id}"))
+}
+
+/// Adds a sub-file to `id` with `content`.
+async fn add_text_file(client: &Client, id: &str, file: &str, content: &str) -> Result<()> {
+    call(
+        client,
+        "new_document_file",
+        json!({ "document_id": id, "file": file, "content": content, "summary": "Sample data" }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Quick links (JD-138): the plan "Delivery plan - Quick links sample",
+/// whose revisions, files and comment they name, and the note "Quick links
+/// sample", which uses every form, resolved and not, with a comment that
+/// links the plan's amendment.
+async fn quick_links(client: &Client) -> Result<()> {
+    let title = "Delivery plan - Quick links sample";
+    let (plan, _) = create(
+        client,
+        "demo",
+        ("plans", "approved"),
+        title,
+        &format!("# {title}\n\nA plan whose revisions, files and comment quick links name.\n"),
+        json!({}),
+    )
+    .await?;
+    call(
+        client,
+        "append_to_document",
+        json!({ "document_id": plan, "content": "A second revision.", "summary": "Sample data" }),
+    )
+    .await?;
+    // Revision 3, 4 and 5: the files; 6: one archived.
+    add_text_file(
+        client,
+        &plan,
+        "amendments/01-review-fixes",
+        "# Amendment 01 - Review fixes\n\nThe fixes a review asked for.\n",
+    )
+    .await?;
+    add_text_file(
+        client,
+        &plan,
+        "notes/x (draft)",
+        "# Draft notes (x)\n\nA file with brackets in its name.\n",
+    )
+    .await?;
+    add_text_file(client, &plan, "old/gone", "# Gone\n\nArchived next.\n").await?;
+    call(
+        client,
+        "archive_document_file",
+        json!({ "document_id": plan, "file": "old/gone", "reason": "Sample archived file" }),
+    )
+    .await?;
+    comment(client, &plan, "A comment that quick links name.", None).await?;
+    let (gone, _) = create(
+        client,
+        "demo",
+        ("notes", "done"),
+        "Quick links sample - archived target",
+        "# Archived target\n\nArchived, so links to it are unresolved.\n",
+        json!({}),
+    )
+    .await?;
+    call(
+        client,
+        "archive_document",
+        json!({ "document_id": gone, "reason": "Sample archived document" }),
+    )
+    .await?;
+    let p = &plan;
+    let content = format!(
+        "# Quick links sample\n\n\
+         Every form of quick link (JD-138), as the web interface renders them.\n\n\
+         ## Links\n\n\
+         - The plan: (({p}))\n\
+         - Its first revision: (({p}r1))\n\
+         - A comment on it: (({p}-1))\n\
+         - Its amendment by path: (({p}/amendments/01-review-fixes))\n\
+         - The amendment at revision 3: (({p}r3/amendments/01-review-fixes.md))\n\
+         - A file with brackets in its name: (({p}/notes/x (draft)))\n\
+         - The path in another case: (({p}/AMENDMENTS/01-Review-Fixes))\n\
+         - The main file by its name: (({p}/{title}))\n\n\
+         ## Unresolved (rest the pointer on one for the reason)\n\n\
+         - No such document: ((DEMO-99999))\n\
+         - An archived document: (({gone}))\n\
+         - A revision past the latest: (({p}r999))\n\
+         - A comment number never given: (({p}-99))\n\
+         - A file the plan does not have: (({p}/amendments/09-none))\n\
+         - An archived file: (({p}/old/gone))\n\
+         - A file before it existed: (({p}r1/notes/x (draft)))\n\n\
+         ## Text, never a link\n\n\
+         - In code: `(({p}))`\n\
+         - With a heading: (({p}/amendments/01-review-fixes#Scope))\n\
+         - Lower case: ((demo-1))\n"
+    );
+    let (note, _) = create(
+        client,
+        "demo",
+        ("notes", "draft"),
+        "Quick links sample",
+        &content,
+        json!({}),
+    )
+    .await?;
+    comment(
+        client,
+        &note,
+        &format!("This comment links the plan's amendment: (({p}/amendments/01-review-fixes))."),
+        None,
+    )
+    .await?;
+    say(&format!("quick links on {note}, naming {plan}"))
 }

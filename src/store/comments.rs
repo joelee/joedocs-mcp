@@ -273,6 +273,17 @@ impl Store {
         let id = parse_id(id)?.to_string();
         Ok(db::document_comments(&self.conn, &id)?)
     }
+
+    /// Comment `number` of document `id`, live or removed, if it was ever
+    /// given: for a quick link to it (JD-138 D-02).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a malformed ID, and database errors.
+    pub fn find_comment(&self, id: &str, number: u64) -> Result<Option<CommentRow>, Error> {
+        let id = parse_id(id)?.to_string();
+        Ok(db::get_comment(&self.conn, &id, number)?)
+    }
 }
 
 /// The comment `reply` names, which must be a comment of `document`.

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::super::assets::{self, Urls};
 use super::super::link_map::{self, LinkMap};
-use super::super::markdown::{self, Heading, Resolver, Target};
+use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
 use super::super::plantuml::Diagrams;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::{Chrome, Section, actor, link, refused_with_link};
@@ -44,6 +44,29 @@ impl Resolver for StoreResolver<'_> {
 
     fn document(&self, id: &str) -> bool {
         self.store.document_info(id).is_ok()
+    }
+
+    fn quick_document(&self, id: &str) -> QuickDocument {
+        match self.store.document_info(id) {
+            Ok(info) => QuickDocument::Live {
+                title: info.title,
+                revision: info.revision,
+            },
+            Err(store::Error::Archived(_)) => QuickDocument::Archived,
+            Err(_) => QuickDocument::Missing,
+        }
+    }
+
+    fn comment(&self, id: &str, number: u64) -> CommentState {
+        match self.store.find_comment(id, number) {
+            Ok(Some(row)) if row.removed_at.is_some() => CommentState::Removed,
+            Ok(Some(_)) => CommentState::Live,
+            Ok(None) | Err(_) => CommentState::Missing,
+        }
+    }
+
+    fn files(&self, id: &str, revision: Option<u64>) -> store::LinkFiles {
+        self.store.link_files(id, revision).unwrap_or_default()
     }
 }
 
