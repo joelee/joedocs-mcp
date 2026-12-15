@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-16
+
+Comments and links: agents and users comment on documents; quick links such as `((JD-88r2))`, `((JD-88-12))` and `((JD-137/AMD01))` in rendered text; links from other documents' text and comments on the link map; and 💬 for a document with comments. Migrations 15 and 16, and a one-time index rebuild on the first start, so going back to 0.7.1 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#071-to-072).
+
 ### Added
 
 - **Comments** (JD-137): agents and users comment on a document, and answer a comment, without changing it. New MCP tools `add_comment` (`document_id`, `content`, `reply_to`), `edit_comment` (`comment_id`, `content`; its author only, matched by key ID) and `list_comments` (`document_id`, `since`, `start`, `limit`; needs `read`), and `include_comments` on `search_documents` (off by default) to find comments too, merged by score, each comment hit naming its `comment`. A comment is named `JD-42-3` (its document's ID and number), makes one commit and no document revision, and is never in `get_document` or `list_document_files`. Each comment is a file of its document's folder, `~comments/<n>.md`, which renames, moves and archives carry along and `reindex` rebuilds; migration 15 adds the `comments` table and its search index. An administrator removes a comment (its text leaves the vault and search, its number and replies stay) and restores it as it was, with `joedocs comment remove COMMENT_ID --reason TEXT` and `joedocs comment restore COMMENT_ID` (also with `--server`) or `POST /admin/v1/comments/{comment_id}/remove` and `.../restore` (audited as `comments.remove` and `comments.restore`, naming the document); no MCP tool does. The comment tools' errors: `not_found` for an unknown comment, `archived` for a removed one, `permission_denied` for an edit by anyone but its author. In the web interface, a document with comments has a **Comments (N)** tab beside Rendered, Source and History, listing them oldest first with replies linked; the Actions menu's **Add new comment…**, each comment's **Reply** and its author's **Edit** open the comment page, for a signed-in user; **Remove** (with a reason) and a removed comment's **Restore** (showing its text) are dialogs, for every session. The comment page checks a draft against the web interface's 64 KiB request limit before sending it, and keeps it when refused. A document whose comment file was changed by hand is not written to (`integrity`), as with its other files. The scratch server's sample data has a plan with comments.
@@ -787,7 +791,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.2...HEAD
+[0.7.2]: https://github.com/joelee/joedocs-mcp/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/joelee/joedocs-mcp/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/joelee/joedocs-mcp/compare/v0.6.9...v0.7.0
 [0.6.9]: https://github.com/joelee/joedocs-mcp/compare/v0.6.8...v0.6.9
