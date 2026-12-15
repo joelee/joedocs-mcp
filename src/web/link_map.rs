@@ -391,7 +391,17 @@ fn describe(
     comments: &HashMap<String, u64>,
 ) -> Result<(MapNode, Card), store::Error> {
     let key = format!("lm-card-{n}");
-    let ways: Vec<String> = node.ways.iter().map(|w| words(w, node)).collect();
+    // A node outside the set says only how it links and this document's
+    // file (JD-138 AMD01-REQ-04): its own files and comments stay out.
+    let full = matches!(vis, Visibility::Full(_));
+    let mut ways: Vec<String> = Vec::new();
+    for way in &node.ways {
+        let said = words(way, node, full);
+        // Two ways that differ only in what is left out read as one.
+        if full || !ways.contains(&said) {
+            ways.push(said);
+        }
+    }
     let how = ways.join("; ");
     let (map_node, card) = match vis {
         Visibility::Full(info) => {
@@ -454,8 +464,12 @@ fn describe(
 
 /// One way a node is linked, in words, for its card and its name: how,
 /// the file of the other end a quick link names (JD-138 D-15), and where
-/// the link is, a file or a comment (D-04).
-fn words(way: &Way, node: &Node) -> String {
+/// the link is, a file or a comment (D-04). For a node outside the
+/// session's project set (`full` false), only this document's own file:
+/// an incoming way keeps the file it names here and drops where it is
+/// written; an outgoing way keeps where it is written here and drops the
+/// file it names there (AMD01-REQ-04).
+fn words(way: &Way, node: &Node, full: bool) -> String {
     let mut what = match (&way.kind, way.direction) {
         (LinkKind::Field(key), _) if succession(key).is_some() => match node.side {
             Side::Incoming => format!("Predecessor ({key})"),
@@ -466,9 +480,14 @@ fn words(way: &Way, node: &Node) -> String {
         (LinkKind::Wiki, _) => "Linked in the text".to_owned(),
         (LinkKind::Mention, _) => "Mentioned in the text".to_owned(),
     };
-    if let Some(file) = &way.target_file {
+    if let Some(file) = &way.target_file
+        && (full || way.direction == Direction::Incoming)
+    {
         what.push_str(", links to ");
         what.push_str(file);
+    }
+    if !full && way.direction == Direction::Incoming {
+        return what;
     }
     match (&way.file, way.comment) {
         (_, Some(n)) => format!("{what}, in comment {}-{n}", node.id),

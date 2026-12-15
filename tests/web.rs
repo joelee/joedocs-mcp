@@ -14021,6 +14021,120 @@ async fn ac12_a_document_outside_the_set_is_a_muted_id_only_node() -> TestResult
     server.stop().await
 }
 
+/// JD-1 (project `joedocs`) and two documents of `zz-out` (`ZZ`): ZZ-1
+/// links to JD-1's file from its own sub-file and from a comment, and JD-1
+/// links to ZZ-2's sub-file.
+fn outside_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile};
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    store.add_project("zz-out", "ZZ", Some("Outside"))?;
+    let new = |project: &str, title: &str, content: &str| NewDocument {
+        project: project.into(),
+        doc_type: Some("plans".into()),
+        title: title.into(),
+        content: content.into(),
+        multifile: true,
+        ..NewDocument::default()
+    };
+    let file = |id: &str, path: &str, content: &str| NewFile {
+        document_id: id.into(),
+        file: path.into(),
+        content: content.into(),
+        ..NewFile::default()
+    };
+    store.create(
+        &actor,
+        new("joedocs", "Hub", "Out to ((ZZ-2/hidden/topic)).\n"),
+    )?;
+    store.create_file(&actor, &file("JD-1", "amendments/01-fixes", "# Fixes\n"))?;
+    store.create(&actor, new("zz-out", "Secret source", "Body.\n"))?;
+    store.create_file(
+        &actor,
+        &file("ZZ-1", "secret/plan-a", "((JD-1/amendments/01-fixes))\n"),
+    )?;
+    store.add_comment(
+        &actor,
+        &NewComment {
+            document_id: "ZZ-1",
+            content: "See ((JD-1)).",
+            reply_to: None,
+        },
+    )?;
+    store.create(&actor, new("zz-out", "Secret target", "Body.\n"))?;
+    store.create_file(&actor, &file("ZZ-2", "hidden/topic", "No heading.\n"))?;
+    Ok(())
+}
+
+/// The link map's section of a document page.
+fn link_map_section(body: &str) -> &str {
+    let start = body
+        .find("<section class=\"link-map\"")
+        .unwrap_or(body.len());
+    let end = body[start..]
+        .find("</section>")
+        .map_or(body.len(), |e| start + e);
+    &body[start..end]
+}
+
+#[tokio::test]
+async fn an_outside_node_names_nothing_of_the_outside_document() -> TestResult<()> {
+    // JD-138 AMD01-REQ-04 (JD-140 MED-04): in both layouts' names and on
+    // the cards, an outside node says how it links and this document's
+    // file, never the outside document's file or comment.
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets_on(outside_fixture, SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let map = link_map_section(&view.body);
+    for secret in ["secret/plan-a", "ZZ-1-1", "in comment", "hidden/topic"] {
+        assert!(!map.contains(secret), "{secret}: {map}");
+    }
+    for name in ["w", "n"] {
+        let nodes = map_nodes(drawing(map, name));
+        let label = |id: &str| {
+            nodes
+                .iter()
+                .find(|t| node_id(t) == id)
+                .and_then(|t| t.get("aria-label"))
+                .map(unescaped)
+        };
+        assert_eq!(
+            label("ZZ-1").as_deref(),
+            Some(
+                "ZZ-1, outside your project set. Mentioned in the text, links to \
+                 amendments/01-fixes; Mentioned in the text"
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            label("ZZ-2").as_deref(),
+            Some("ZZ-2, outside your project set. Mentioned in the text"),
+            "{name}"
+        );
+    }
+    assert!(
+        map.contains("<li>Mentioned in the text, links to amendments/01-fixes</li>"),
+        "{map}"
+    );
+    // All Projects shows every detail.
+    let admin = server.login().await?;
+    let full = server.get("/admin/documents/JD-1", Some(&admin)).await?;
+    let map = link_map_section(&full.body);
+    for detail in [
+        "Mentioned in the text, links to amendments/01-fixes, in secret/plan-a",
+        "Mentioned in the text, in comment ZZ-1-1",
+        "Mentioned in the text, links to hidden/topic",
+    ] {
+        assert!(
+            map.contains(&format!("<li>{detail}</li>")),
+            "{detail}: {map}"
+        );
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn ac12_archived_and_missing_documents_are_left_out() -> TestResult<()> {
     let server = start_full(|_| {}, map_fixture).await?;
