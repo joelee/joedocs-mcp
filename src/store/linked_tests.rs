@@ -147,14 +147,17 @@ fn the_documents_own_rows_and_values_that_are_not_live_ids_are_not_links() {
         TextLink {
             target: plan.clone(),
             wiki: true,
+            file: None,
         },
         TextLink {
             target: gone.clone(),
             wiki: false,
+            file: None,
         },
         TextLink {
             target: "JD-999".into(),
             wiki: false,
+            file: None,
         },
     ];
     assert_eq!(
@@ -189,10 +192,12 @@ fn text_links_are_outgoing_from_the_file_on_screen() {
         TextLink {
             target: a.clone(),
             wiki: true,
+            file: None,
         },
         TextLink {
             target: b.clone(),
             wiki: false,
+            file: None,
         },
     ];
     let edges = fx
@@ -212,7 +217,9 @@ fn edge(source: &str, target: &str, kind: LinkKind, direction: Direction) -> Edg
     Edge {
         source: source.into(),
         source_file: None,
+        source_comment: None,
         target: target.into(),
+        target_file: None,
         kind,
         direction,
     }
@@ -341,4 +348,160 @@ fn ids_are_recognised_as_the_properties_panel_does() {
     assert!(!is_document_id("jd-12"));
     assert!(!is_document_id("JD-"));
     assert!(!is_document_id("joedocs/plans/JD-1"));
+}
+
+/// Adds a document with `content` to `project`, and returns its ID.
+fn add_text(fx: &mut Fixture, project: &str, title: &str, content: &str, front: Value) -> String {
+    let mut doc = new_doc(title);
+    doc.project = project.into();
+    doc.content = content.into();
+    doc.front_matter = fields(front);
+    fx.store.create(&actor(), doc).unwrap().id
+}
+
+/// `(other, kind, direction, source file, comment, target file)` of each
+/// edge.
+type Place = (
+    String,
+    String,
+    Direction,
+    Option<String>,
+    Option<u64>,
+    Option<String>,
+);
+
+fn places(edges: &[Edge]) -> Vec<Place> {
+    summary(edges)
+        .into_iter()
+        .zip(edges)
+        .map(|((other, kind, direction, file), e)| {
+            (
+                other,
+                kind,
+                direction,
+                file,
+                e.source_comment,
+                e.target_file.clone(),
+            )
+        })
+        .collect()
+}
+
+fn text_in(
+    other: &str,
+    kind: &str,
+    file: Option<&str>,
+    comment: Option<u64>,
+    target_file: Option<&str>,
+) -> Place {
+    (
+        other.to_owned(),
+        kind.to_owned(),
+        Direction::Incoming,
+        file.map(str::to_owned),
+        comment,
+        target_file.map(str::to_owned),
+    )
+}
+
+/// JD-138 STEP-03 (D-04, D-15): the documents whose text links here, by
+/// wiki link (title or alias, resolved from the source's project), bare ID
+/// or quick link, in a main file, a sub-file or a comment.
+#[test]
+fn incoming_text_links_come_from_files_and_comments_of_other_documents() {
+    let mut fx = fixture();
+    fx.store.add_project("infra", "IN", None).unwrap();
+    let hub = add_multi(
+        &mut fx,
+        "Hub",
+        json!({"aliases": ["The hub"]}),
+        &[("amendments/01-fixes", json!({}))],
+    );
+    let by_title = add_text(&mut fx, "joedocs", "By title", "See [[hub]].\n", json!({}));
+    let by_alias = add_text(
+        &mut fx,
+        "joedocs",
+        "By alias",
+        "See [[The hub]].\n",
+        json!({}),
+    );
+    let by_id = add_text(
+        &mut fx,
+        "joedocs",
+        "By ID",
+        &format!("See {hub} and `{hub}` in code.\n"),
+        json!({}),
+    );
+    let quick = add_multi(&mut fx, "Quick", json!({}), &[]);
+    let request = NewFile {
+        document_id: quick.clone(),
+        file: "notes/one".into(),
+        content: format!(
+            "(({hub}/amendments/01-fixes)) (({hub}/AMD01)) (({hub}/gone)) (({hub}r1))\n"
+        ),
+        ..NewFile::default()
+    };
+    fx.store.create_file(&actor(), &request).unwrap();
+    // In another project, "Hub" is that project's own document.
+    add_text(&mut fx, "infra", "Hub", "Its own hub.\n", json!({}));
+    let elsewhere = add_text(&mut fx, "infra", "Elsewhere", "See [[Hub]].\n", json!({}));
+    let commenter = add_multi(&mut fx, "Commenter", json!({}), &[]);
+    let author = actor().with_key("k1");
+    for content in ["Nothing here.", &format!("About (({hub}-1)) and {hub}.")] {
+        fx.store
+            .add_comment(
+                &author,
+                &NewComment {
+                    document_id: &commenter,
+                    content,
+                    reply_to: None,
+                },
+            )
+            .unwrap();
+    }
+    // The hub's own text never counts.
+    fx.store
+        .update_file(
+            &actor(),
+            &hub,
+            "amendments/01-fixes",
+            &format!("{hub} and [[Hub]]\n"),
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+
+    let edges = fx.store.document_links(&hub, None, &[]).unwrap();
+    let from_quick = |file: Option<&str>| text_in(&quick, "mention", Some("notes/one"), None, file);
+    assert_eq!(
+        places(&edges),
+        [
+            text_in(&by_title, "[[wiki]]", None, None, None),
+            text_in(&by_alias, "[[wiki]]", None, None, None),
+            text_in(&by_id, "mention", None, None, None),
+            from_quick(Some("amendments/01-fixes")),
+            from_quick(Some("amendments/01-fixes")),
+            from_quick(Some("gone")),
+            from_quick(None),
+            text_in(&commenter, "mention", None, Some(2), None),
+            text_in(&commenter, "mention", None, Some(2), None),
+        ],
+        "{edges:#?}"
+    );
+    assert!(!edges.iter().any(|e| e.source == elsewhere));
+
+    // Archived sources and removed comments are left out.
+    fx.store.archive(&actor(), &by_id, "done").unwrap();
+    let admin = Actor::new("ops", "joedocs-cli");
+    fx.store
+        .remove_comment(&admin, &format!("{commenter}-2"), "off topic")
+        .unwrap();
+    let edges = fx.store.document_links(&hub, None, &[]).unwrap();
+    assert!(
+        !edges
+            .iter()
+            .any(|e| e.source == by_id || e.source == commenter),
+        "{edges:#?}"
+    );
 }

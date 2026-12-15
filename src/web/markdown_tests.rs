@@ -867,22 +867,23 @@ fn each_documents_files_are_read_once_per_render() {
 #[test]
 fn quick_links_are_listed_for_the_link_map_as_mentions() {
     let rendered = render(
-        "((JD-2)), ((JD-1r1)), ((JD-2-1)), ((JD-5/items/one)), ((JD-404)) and `((NT-14))`",
+        "((JD-2)), ((JD-1r1)), ((JD-2-1)), ((JD-5/ITEMS/ONE)), ((JD-404)) and `((NT-14))`",
         &Fixed,
         "",
     );
-    let links: Vec<(&str, bool)> = rendered
+    // A sub-file's link names the file it resolved to (JD-138 D-15).
+    let links: Vec<(&str, bool, Option<&str>)> = rendered
         .links
         .iter()
-        .map(|l| (l.target.as_str(), l.wiki))
+        .map(|l| (l.target.as_str(), l.wiki, l.file.as_deref()))
         .collect();
     assert_eq!(
         links,
         [
-            ("JD-2", false),
-            ("JD-1", false),
-            ("JD-2", false),
-            ("JD-5", false)
+            ("JD-2", false, None),
+            ("JD-1", false, None),
+            ("JD-2", false, None),
+            ("JD-5", false, Some("items/one"))
         ]
     );
 }

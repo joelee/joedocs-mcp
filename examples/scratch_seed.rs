@@ -851,8 +851,9 @@ async fn add_text_file(client: &Client, id: &str, file: &str, content: &str) -> 
 /// whose revisions, files and comment they name, and the note "Quick links
 /// sample", which uses every form, resolved and not, with a comment that
 /// links the plan's amendment.
-async fn quick_links(client: &Client) -> Result<()> {
-    let title = "Delivery plan - Quick links sample";
+/// The plan quick links name, with revisions, files (one archived, two
+/// fitting one short form) and a comment. Returns its ID.
+async fn quick_link_plan(client: &Client, title: &str) -> Result<String> {
     let (plan, _) = create(
         client,
         "demo",
@@ -890,7 +891,29 @@ async fn quick_links(client: &Client) -> Result<()> {
         json!({ "document_id": plan, "file": "old/gone", "reason": "Sample archived file" }),
     )
     .await?;
+    // Revision 7 and 8: two amendments numbered 02, so `AMD02` fits both;
+    // the second has no heading, so its links show its path.
+    add_text_file(
+        client,
+        &plan,
+        "amendments/02-scope",
+        "# Amendment 02 - Scope\n\nOne amendment numbered 02.\n",
+    )
+    .await?;
+    add_text_file(
+        client,
+        &plan,
+        "amendments/02-wording",
+        "Another amendment numbered 02, with no heading.\n",
+    )
+    .await?;
     comment(client, &plan, "A comment that quick links name.", None).await?;
+    Ok(plan)
+}
+
+async fn quick_links(client: &Client) -> Result<()> {
+    let title = "Delivery plan - Quick links sample";
+    let plan = quick_link_plan(client, title).await?;
     let (gone, _) = create(
         client,
         "demo",
@@ -918,7 +941,10 @@ async fn quick_links(client: &Client) -> Result<()> {
          - The amendment at revision 3: (({p}r3/amendments/01-review-fixes.md))\n\
          - A file with brackets in its name: (({p}/notes/x (draft)))\n\
          - The path in another case: (({p}/AMENDMENTS/01-Review-Fixes))\n\
-         - The main file by its name: (({p}/{title}))\n\n\
+         - The amendment by its short form: (({p}/AMD01))\n\
+         - A file with no heading, labelled by its path: (({p}/amendments/02-wording))\n\
+         - The main file by its name: (({p}/{title}))\n\
+         - The plan by wiki link: [[{title}]]\n\n\
          ## Unresolved (rest the pointer on one for the reason)\n\n\
          - No such document: ((DEMO-99999))\n\
          - An archived document: (({gone}))\n\
@@ -926,7 +952,8 @@ async fn quick_links(client: &Client) -> Result<()> {
          - A comment number never given: (({p}-99))\n\
          - A file the plan does not have: (({p}/amendments/09-none))\n\
          - An archived file: (({p}/old/gone))\n\
-         - A file before it existed: (({p}r1/notes/x (draft)))\n\n\
+         - A file before it existed: (({p}r1/notes/x (draft)))\n\
+         - A short form two files fit: (({p}/AMD02))\n\n\
          ## Text, never a link\n\n\
          - In code: `(({p}))`\n\
          - With a heading: (({p}/amendments/01-review-fixes#Scope))\n\
@@ -948,5 +975,7 @@ async fn quick_links(client: &Client) -> Result<()> {
         None,
     )
     .await?;
-    say(&format!("quick links on {note}, naming {plan}"))
+    say(&format!(
+        "quick links on {note}, naming {plan}; {plan}'s link map shows {note} linking in, from its text and its comment"
+    ))
 }

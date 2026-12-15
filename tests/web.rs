@@ -13712,6 +13712,115 @@ async fn ac10_succession_is_bold_front_matter_plain_and_mentions_dashed() -> Tes
     server.stop().await
 }
 
+/// JD-138 STEP-03: a hub (JD-1, a plan with `amendments/01-fixes`) that
+/// other documents link to in their text: by wiki link (JD-2), by a
+/// sub-file quick link in full and in short form (JD-3), to a file that is
+/// not there (JD-4), from a comment (JD-5), and by bare ID (JD-7 to JD-9);
+/// the hub itself links to the file `notes/x` of JD-6.
+fn incoming_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile, Update};
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    let new = |doc_type: &str, title: &str, content: &str| NewDocument {
+        project: "joedocs".into(),
+        doc_type: Some(doc_type.into()),
+        title: title.into(),
+        content: content.into(),
+        multifile: true,
+        ..NewDocument::default()
+    };
+    let file = |id: &str, path: &str, content: &str| NewFile {
+        document_id: id.into(),
+        file: path.into(),
+        content: content.into(),
+        ..NewFile::default()
+    };
+    store.create(&actor, new("plans", "Hub", "Body.\n"))?;
+    store.create_file(&actor, &file("JD-1", "amendments/01-fixes", "# Fixes\n"))?;
+    store.create(&actor, new("notes", "Wiki source", "See [[Hub]].\n"))?;
+    store.create(
+        &actor,
+        new(
+            "notes",
+            "Quick source",
+            "((JD-1/amendments/01-fixes)) and ((JD-1/AMD01)).\n",
+        ),
+    )?;
+    store.create(
+        &actor,
+        new("notes", "Gone source", "((JD-1/amendments/09-gone))\n"),
+    )?;
+    store.create(&actor, new("notes", "Commenter", "Body.\n"))?;
+    store.add_comment(
+        &actor,
+        &NewComment {
+            document_id: "JD-5",
+            content: "See ((JD-1)).",
+            reply_to: None,
+        },
+    )?;
+    store.create(&actor, new("notes", "Target", "Body.\n"))?;
+    store.create_file(&actor, &file("JD-6", "notes/x", "No heading.\n"))?;
+    for title in ["Mention one", "Mention two", "Mention three"] {
+        store.create(&actor, new("notes", title, "About JD-1.\n"))?;
+    }
+    store.update(
+        &actor,
+        Update {
+            id: "JD-1".into(),
+            content: "Out to ((JD-6/notes/x)).\n".into(),
+            expected_revision: 2,
+            ..Update::default()
+        },
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_text_links_join_the_map_naming_comments_and_files() -> TestResult<()> {
+    let server = start_full(|_| {}, incoming_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let body = &view.body;
+    // Each source is a node on the left, its accessible name saying how
+    // and where it links here.
+    for (id, how) in [
+        ("JD-2", "Linked in the text"),
+        (
+            "JD-3",
+            "Mentioned in the text, links to amendments/01-fixes",
+        ),
+        ("JD-4", "Mentioned in the text, links to amendments/09-gone"),
+        ("JD-5", "Mentioned in the text, in comment JD-5-1"),
+    ] {
+        let node = format!("href=\"/admin/documents/{id}\" aria-label=\"{id} ");
+        assert_eq!(body.matches(&node).count(), 2, "{id}: {body}");
+        let start = body.find(&node).ok_or("no node")? + node.len();
+        let label = &body[start..start + body[start..].find('"').ok_or("no end")?];
+        assert!(label.ends_with(&format!(". {how}")), "{id}: {label}");
+        // The card says the same, once: the short form and the full form
+        // name one file of one document.
+        assert_eq!(
+            body.matches(&format!("<li>{how}</li>")).count(),
+            1,
+            "{id}: {body}"
+        );
+    }
+    // The text style, in the notes group, with the rest under "+N more".
+    assert!(body.contains("lm-edge-text"), "{body}");
+    assert!(
+        body.contains("aria-label=\"notes: 2 more linking here\""),
+        "{body}"
+    );
+    // The outgoing sub-file quick link's card names the file.
+    assert!(
+        body.contains("<li>Mentioned in the text, links to notes/x</li>"),
+        "{body}"
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn ac11_a_group_past_five_shows_more_and_lists_the_rest_in_a_pop_up() -> TestResult<()> {
     let server = start_full(|_| {}, map_fixture).await?;

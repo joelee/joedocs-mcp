@@ -76,6 +76,52 @@ pub struct LinkFiles {
     pub headings: std::collections::BTreeMap<String, String>,
 }
 
+/// What a quick link's path names among a document's files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileMatch<'a> {
+    /// One file.
+    Found(&'a str),
+    /// A short form two or more files fit.
+    Ambiguous(Vec<&'a str>),
+    /// None.
+    Missing,
+}
+
+impl LinkFiles {
+    /// The file `path` names (JD-138 D-12): the file with exactly that
+    /// path, then, for a one-part path, the file a short form names
+    /// (D-14), then the file with that path in another case. The main
+    /// file's stem is not looked at.
+    #[must_use]
+    pub fn find(&self, path: &str) -> FileMatch<'_> {
+        if let Some(exact) = self.files.iter().find(|f| *f == path) {
+            return FileMatch::Found(exact);
+        }
+        if !path.contains('/')
+            && let Some((form, digits)) = self
+                .forms
+                .iter()
+                .find_map(|form| form.form.digits(path).map(|d| (form, d)))
+        {
+            let named: Vec<&str> = form
+                .files
+                .iter()
+                .filter(|f| form.form.names(digits, f))
+                .map(String::as_str)
+                .collect();
+            match named.as_slice() {
+                [] => {}
+                [one] => return FileMatch::Found(one),
+                _ => return FileMatch::Ambiguous(named),
+            }
+        }
+        self.files
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(path))
+            .map_or(FileMatch::Missing, |f| FileMatch::Found(f))
+    }
+}
+
 /// A short form and the files of its pattern.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkForm {

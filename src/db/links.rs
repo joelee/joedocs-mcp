@@ -235,3 +235,69 @@ pub fn file_headings(
     })?;
     rows.collect()
 }
+
+/// One link in the text of another live document that may name a
+/// document (JD-138 D-04).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncomingTextLink {
+    /// The document whose text holds it.
+    pub document_id: String,
+    /// That document's project.
+    pub project: String,
+    /// Its sub-file holding it, `None` for the main file or a comment.
+    pub file: Option<String>,
+    /// The number of its comment holding it.
+    pub comment: Option<u64>,
+    /// `wiki`, `id` or `quick`.
+    pub kind: String,
+    /// The target as stored: a wiki link's page name, or a document ID.
+    pub target: String,
+    /// A quick link's file, as written.
+    pub target_file: Option<String>,
+}
+
+/// The links in the text of other live documents' live files and live
+/// comments that name `document_id` by ID or quick link, or by a wiki link
+/// whose page is its title or one of its aliases, ignoring case (the
+/// caller checks each wiki link resolves to it from its source's project),
+/// in source order. One query, served by the links table's indexes.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn incoming_text_links(
+    conn: &Connection,
+    document_id: &str,
+) -> rusqlite::Result<Vec<IncomingTextLink>> {
+    let mut stmt = conn.prepare(
+        "SELECT l.document_id, p.name, df.path, c.number, l.kind, l.target, l.target_file
+         FROM doc_links l
+         JOIN documents d ON d.id = l.document_id
+         JOIN projects p ON p.id = d.project_id
+         LEFT JOIN document_files df ON df.id = l.file_id
+         LEFT JOIN comments c ON c.id = l.comment_id
+         WHERE l.document_id <> ?1 AND d.archived_at IS NULL
+           AND (l.file_id IS NULL OR df.archived_at IS NULL)
+           AND (l.comment_id IS NULL OR c.removed_at IS NULL)
+           AND (l.target_document = ?1
+                OR (l.kind = 'wiki'
+                    AND (l.target = (SELECT title FROM documents WHERE id = ?1)
+                         OR l.target IN (SELECT value FROM doc_fields
+                                         WHERE document_id = ?1 AND file_id IS NULL
+                                           AND key = 'aliases'))))
+         ORDER BY d.project_id, d.seq, l.comment_id IS NOT NULL, c.number,
+                  df.path IS NOT NULL, df.path, l.id",
+    )?;
+    let rows = stmt.query_map([document_id], |row| {
+        Ok(IncomingTextLink {
+            document_id: row.get(0)?,
+            project: row.get(1)?,
+            file: row.get(2)?,
+            comment: row.get(3)?,
+            kind: row.get(4)?,
+            target: row.get(5)?,
+            target_file: row.get(6)?,
+        })
+    })?;
+    rows.collect()
+}

@@ -380,7 +380,7 @@ fn describe(
     n: usize,
 ) -> Result<(MapNode, Card), store::Error> {
     let key = format!("lm-card-{n}");
-    let ways: Vec<String> = node.ways.iter().map(|w| words(w, node.side)).collect();
+    let ways: Vec<String> = node.ways.iter().map(|w| words(w, node)).collect();
     let how = ways.join("; ");
     let (map_node, card) = match vis {
         Visibility::Full(info) => {
@@ -441,10 +441,12 @@ fn describe(
     Ok((map_node, card))
 }
 
-/// One way a node is linked, in words, for its card and its name.
-fn words(way: &Way, side: Side) -> String {
-    let what = match (&way.kind, way.direction) {
-        (LinkKind::Field(key), _) if succession(key).is_some() => match side {
+/// One way a node is linked, in words, for its card and its name: how,
+/// the file of the other end a quick link names (JD-138 D-15), and where
+/// the link is, a file or a comment (D-04).
+fn words(way: &Way, node: &Node) -> String {
+    let mut what = match (&way.kind, way.direction) {
+        (LinkKind::Field(key), _) if succession(key).is_some() => match node.side {
             Side::Incoming => format!("Predecessor ({key})"),
             Side::Outgoing => format!("Successor ({key})"),
         },
@@ -453,9 +455,14 @@ fn words(way: &Way, side: Side) -> String {
         (LinkKind::Wiki, _) => "Linked in the text".to_owned(),
         (LinkKind::Mention, _) => "Mentioned in the text".to_owned(),
     };
-    match &way.file {
-        Some(file) => format!("{what}, in {file}"),
-        None => what,
+    if let Some(file) = &way.target_file {
+        what.push_str(", links to ");
+        what.push_str(file);
+    }
+    match (&way.file, way.comment) {
+        (_, Some(n)) => format!("{what}, in comment {}-{n}", node.id),
+        (Some(file), None) => format!("{what}, in {file}"),
+        (None, None) => what,
     }
 }
 

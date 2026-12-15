@@ -31,7 +31,7 @@ use pulldown_cmark::{
 use super::plantuml;
 use crate::document::front_matter;
 use crate::document::links::{QuickLink, QuickParse, QuickTarget, document_id_at, quick_link_at};
-use crate::store::{LinkFiles, TextLink};
+use crate::store::{FileMatch, LinkFiles, TextLink};
 
 /// Where a wiki link points.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,10 @@ pub enum CommentState {
     /// Never given.
     Missing,
 }
+
+/// A resolved quick link: its address, its label and the sub-file it
+/// names.
+type QuickResolved = (String, String, Option<String>);
 
 /// Resolves links against the store, for [`render`].
 pub trait Resolver {
@@ -374,6 +378,7 @@ impl<'a> Renderer<'_, 'a> {
         self.links.borrow_mut().push(TextLink {
             target: target.id.clone(),
             wiki: true,
+            file: None,
         });
         let mut href = format!("/admin/documents/{}", target.id);
         if let Some(file) = target.file {
@@ -544,6 +549,7 @@ impl<'a> Renderer<'_, 'a> {
                     self.links.borrow_mut().push(TextLink {
                         target: token.to_owned(),
                         wiki: false,
+                        file: None,
                     });
                     format!(
                         "<a class=\"docid\" href=\"/admin/documents/{0}\">{0}</a>",
@@ -570,10 +576,11 @@ impl<'a> Renderer<'_, 'a> {
     /// it names, or the text as written, marked unresolved with the reason.
     fn quick(&self, link: &QuickLink, written: &str) -> String {
         match self.resolve_quick(link) {
-            Ok((href, label)) => {
+            Ok((href, label, file)) => {
                 self.links.borrow_mut().push(TextLink {
                     target: link.id.clone(),
                     wiki: false,
+                    file,
                 });
                 format!(
                     "<a class=\"quicklink\" href=\"{}\">{}</a>",
@@ -589,8 +596,9 @@ impl<'a> Renderer<'_, 'a> {
         }
     }
 
-    /// Where a quick link points and its label, or why it cannot point.
-    fn resolve_quick(&self, link: &QuickLink) -> Result<(String, String), String> {
+    /// Where a quick link points, its label and the sub-file it names, or
+    /// why it cannot point.
+    fn resolve_quick(&self, link: &QuickLink) -> Result<QuickResolved, String> {
         let id = &link.id;
         let (title, latest) = match self.quick_document(id) {
             QuickDocument::Live { title, revision } => (title, revision),
@@ -598,14 +606,18 @@ impl<'a> Renderer<'_, 'a> {
             QuickDocument::Missing => return Err(format!("No document {id}")),
         };
         let page = format!("/admin/documents/{id}");
-        let at_revision = |n: u64| -> Result<(String, String), String> {
+        let at_revision = |n: u64| -> Result<QuickResolved, String> {
             if n == 0 || n > latest {
                 return Err(format!("{id} has no revision {n}"));
             }
-            Ok((format!("{page}?version={n}"), format!("{id} r{n}: {title}")))
+            Ok((
+                format!("{page}?version={n}"),
+                format!("{id} r{n}: {title}"),
+                None,
+            ))
         };
         match &link.target {
-            QuickTarget::Document => Ok((page.clone(), format!("{id}: {title}"))),
+            QuickTarget::Document => Ok((page.clone(), format!("{id}: {title}"), None)),
             QuickTarget::Revision(n) => at_revision(*n),
             QuickTarget::Comment(n) => {
                 let what = match self.resolver.comment(id, *n) {
@@ -616,6 +628,7 @@ impl<'a> Renderer<'_, 'a> {
                 Ok((
                     format!("{page}/comments#c{n}"),
                     format!("{id}-{n}: {what} on {title}"),
+                    None,
                 ))
             }
             QuickTarget::File { revision, path } => {
@@ -626,53 +639,29 @@ impl<'a> Renderer<'_, 'a> {
                 if path.eq_ignore_ascii_case(&files.main) {
                     return match revision {
                         Some(n) => at_revision(*n),
-                        None => Ok((page.clone(), format!("{id}: {title}"))),
+                        None => Ok((page.clone(), format!("{id}: {title}"), None)),
                     };
                 }
                 // The exact path, then a short form, then another case
                 // (D-12).
-                let short = || -> Result<Option<&String>, String> {
-                    if path.contains('/') {
-                        return Ok(None);
-                    }
-                    let Some((form, digits)) = files
-                        .forms
-                        .iter()
-                        .find_map(|form| form.form.digits(path).map(|d| (form, d)))
-                    else {
-                        return Ok(None);
-                    };
-                    let named: Vec<&String> = form
-                        .files
-                        .iter()
-                        .filter(|f| form.form.names(digits, f))
-                        .collect();
-                    match named.as_slice() {
-                        [] => Ok(None),
-                        [one] => Ok(Some(*one)),
-                        many => Err(format!(
+                let file = match files.find(path) {
+                    FileMatch::Found(file) => file,
+                    FileMatch::Ambiguous(named) => {
+                        return Err(format!(
                             "{path} matches {} files of {id}: {}",
-                            many.len(),
-                            many.iter()
-                                .map(|f| f.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )),
+                            named.len(),
+                            named.join(", ")
+                        ));
                     }
-                };
-                let found = match files.files.iter().find(|f| *f == path) {
-                    Some(exact) => Some(exact),
-                    None => short()?
-                        .or_else(|| files.files.iter().find(|f| f.eq_ignore_ascii_case(path))),
-                };
-                let Some(file) = found else {
-                    return Err(match revision {
-                        Some(n) => format!("{id} had no file {path} at revision {n}"),
-                        None if files.archived.iter().any(|a| a.eq_ignore_ascii_case(path)) => {
-                            format!("{path} of {id} is archived")
-                        }
-                        None => format!("{id} has no file {path}"),
-                    });
+                    FileMatch::Missing => {
+                        return Err(match revision {
+                            Some(n) => format!("{id} had no file {path} at revision {n}"),
+                            None if files.archived.iter().any(|a| a.eq_ignore_ascii_case(path)) => {
+                                format!("{path} of {id} is archived")
+                            }
+                            None => format!("{id} has no file {path}"),
+                        });
+                    }
                 };
                 let mut href = format!("{page}?file=");
                 href.extend(form_urlencoded::byte_serialize(file.as_bytes()));
@@ -689,8 +678,8 @@ impl<'a> Renderer<'_, 'a> {
                 let label = files
                     .headings
                     .get(&file.to_lowercase())
-                    .map_or(file.as_str(), String::as_str);
-                Ok((href, format!("{shown} › {label}")))
+                    .map_or(file, String::as_str);
+                Ok((href, format!("{shown} › {label}"), Some(file.to_owned())))
             }
         }
     }
