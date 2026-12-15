@@ -67,6 +67,19 @@ pub struct LinkFiles {
     /// At the latest revision, the paths of archived sub-files no live file
     /// has (ignoring case); empty at an earlier revision.
     pub archived: Vec<String>,
+    /// The short forms of the document's type in its project's key list as
+    /// it is now, each with the files (then) its pattern is the first to
+    /// match (JD-138 D-14).
+    pub forms: Vec<LinkForm>,
+}
+
+/// A short form and the files of its pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkForm {
+    /// The short form.
+    pub form: crate::document::keys::ShortForm,
+    /// The files whose first matching pattern is the form's.
+    pub files: Vec<String>,
 }
 
 /// The folder of a multi-file document's main file `row.path`, e.g.
@@ -550,6 +563,31 @@ impl Store {
         } else {
             super::documents::stem_of(&row.path).to_owned()
         };
+        let mut found = self.link_files_of(&row, stem, version)?;
+        let list = self.document_key_list(&row.id)?;
+        found.forms = list
+            .short_forms(&row.doc_type)
+            .into_iter()
+            .map(|(pattern, form)| LinkForm {
+                form: form.clone(),
+                files: found
+                    .files
+                    .iter()
+                    .filter(|f| list.pattern_for(&row.doc_type, f) == Some(pattern))
+                    .cloned()
+                    .collect(),
+            })
+            .collect();
+        Ok(found)
+    }
+
+    /// [`Store::link_files`] without the short forms.
+    fn link_files_of(
+        &self,
+        row: &DocumentRow,
+        stem: String,
+        version: Option<u64>,
+    ) -> Result<LinkFiles, Error> {
         match version.filter(|v| *v != row.revision) {
             None => {
                 let mut files = Vec::new();
@@ -569,6 +607,7 @@ impl Store {
                     main: stem,
                     files,
                     archived,
+                    forms: Vec::new(),
                 })
             }
             Some(wanted) => {
@@ -580,6 +619,7 @@ impl Store {
                     main: at.main.map_or(stem, |(main, _)| main),
                     files,
                     archived: Vec::new(),
+                    forms: Vec::new(),
                 })
             }
         }

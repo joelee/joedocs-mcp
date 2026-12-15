@@ -629,11 +629,42 @@ impl<'a> Renderer<'_, 'a> {
                         None => Ok((page.clone(), format!("{id}: {title}"))),
                     };
                 }
-                let found = files
-                    .files
-                    .iter()
-                    .find(|f| *f == path)
-                    .or_else(|| files.files.iter().find(|f| f.eq_ignore_ascii_case(path)));
+                // The exact path, then a short form, then another case
+                // (D-12).
+                let short = || -> Result<Option<&String>, String> {
+                    if path.contains('/') {
+                        return Ok(None);
+                    }
+                    let Some((form, digits)) = files
+                        .forms
+                        .iter()
+                        .find_map(|form| form.form.digits(path).map(|d| (form, d)))
+                    else {
+                        return Ok(None);
+                    };
+                    let named: Vec<&String> = form
+                        .files
+                        .iter()
+                        .filter(|f| form.form.names(digits, f))
+                        .collect();
+                    match named.as_slice() {
+                        [] => Ok(None),
+                        [one] => Ok(Some(*one)),
+                        many => Err(format!(
+                            "{path} matches {} files of {id}: {}",
+                            many.len(),
+                            many.iter()
+                                .map(|f| f.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )),
+                    }
+                };
+                let found = match files.files.iter().find(|f| *f == path) {
+                    Some(exact) => Some(exact),
+                    None => short()?
+                        .or_else(|| files.files.iter().find(|f| f.eq_ignore_ascii_case(path))),
+                };
                 let Some(file) = found else {
                     return Err(match revision {
                         Some(n) => format!("{id} had no file {path} at revision {n}"),

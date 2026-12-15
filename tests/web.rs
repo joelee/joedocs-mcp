@@ -16586,3 +16586,114 @@ async fn quick_links_render_wherever_markdown_is_rendered() -> TestResult<()> {
     );
     server.stop().await
 }
+
+/// A plan with amendments, a research document with the skills' numbered
+/// files, and a notes document whose project key file gives the built-in
+/// `*/*` pattern a short form; then a note linking them by short forms
+/// (JD-138 D-14).
+fn short_form_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, KeyScope, NewDocument, NewFile};
+    converted_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    let admin = Actor::new("admin", "joedocs-cli");
+    store.write_key_file(
+        &admin,
+        KeyScope::Project("joedocs"),
+        // On the built-in pattern `*/*`: a pattern of its own after it would
+        // never be a file's first match.
+        "version = 1\n[types.notes.files.\"*/*\"]\nshort_form = { form = \"ITEM-{n}\", file = \"{n}-*\" }\n",
+        // ABOUT.md and AGENTS.md are unwritten: the project's revision is 0.
+        0,
+        None,
+    )?;
+    let mut make = |doc_type: &str, title: &str, files: &[&str]| -> TestResult<String> {
+        let made = store.create(
+            &actor,
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some(doc_type.into()),
+                title: title.into(),
+                content: format!("# {title}\n"),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+        for file in files {
+            store.create_file(
+                &actor,
+                &NewFile {
+                    document_id: made.id.clone(),
+                    file: (*file).into(),
+                    content: format!("# {file}\n"),
+                    front_matter: joedocs::document::front_matter::Fields::new(),
+                    expected_revision: None,
+                    summary: None,
+                },
+            )?;
+        }
+        Ok(made.id)
+    };
+    // JD-5: revision 1 without files, then amendments/01-x (2) and the two
+    // amendments 02 (3, 4).
+    make(
+        "plans",
+        "Plan with amendments",
+        &["amendments/01-x", "amendments/02-a", "amendments/02-b"],
+    )?;
+    make(
+        "research",
+        "A research",
+        &[
+            "sources/S-001-a-paper",
+            "notes/RQ-01",
+            "responses/R1",
+            "amendments/01-scope",
+        ],
+    )?;
+    make("notes", "Shopping", &["items/7-tea"])?;
+    make("notes", "Short forms", &[])?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn short_forms_resolve_through_the_key_list() -> TestResult<()> {
+    use joedocs::store::Actor;
+    let server = start_full(
+        |_| {},
+        |store| {
+            short_form_fixture(store)?;
+            store.update(
+                &Actor::new("laptop-key", "claude-code"),
+                joedocs::store::Update {
+                    id: "JD-8".into(),
+                    content: "((JD-5/AMD01)) ((JD-5/AMD02)) ((JD-5r1/AMD01)) \
+                          ((JD-6/S-001)) ((JD-6/RQ-01)) ((JD-6/R1)) ((JD-6/AMD01)) \
+                          ((JD-7/ITEM-7)) ((JD-5/amd01))\n"
+                        .into(),
+                    expected_revision: 1,
+                    front_matter: joedocs::document::front_matter::Fields::new(),
+                    summary: None,
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-8", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for part in [
+        "href=\"/admin/documents/JD-5?file=amendments%2F01-x\">JD-5 › amendments/01-x</a>",
+        "<span class=\"quicklink unresolved\" title=\"AMD02 matches 2 files of JD-5: amendments/02-a, amendments/02-b\">((JD-5/AMD02))</span>",
+        "<span class=\"quicklink unresolved\" title=\"JD-5 had no file AMD01 at revision 1\">((JD-5r1/AMD01))</span>",
+        "href=\"/admin/documents/JD-6?file=sources%2FS-001-a-paper\">",
+        "href=\"/admin/documents/JD-6?file=notes%2FRQ-01\">",
+        "href=\"/admin/documents/JD-6?file=responses%2FR1\">",
+        "href=\"/admin/documents/JD-6?file=amendments%2F01-scope\">",
+        "href=\"/admin/documents/JD-7?file=items%2F7-tea\">",
+        "<span class=\"quicklink unresolved\" title=\"JD-5 has no file amd01\">((JD-5/amd01))</span>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    server.stop().await
+}

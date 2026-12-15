@@ -36,6 +36,7 @@ impl Resolver for Fixed {
             "JD-1" => live("First plan", 3),
             "JD-2" => live("Other plan", 5),
             "JD-5" => live("Backlog", 4),
+            "JD-6" => live("Plan with amendments", 6),
             "JD-9" => live("<b>Bold</b> & \"co\"", 1),
             "NT-14" => live("A note", 1),
             "JD-7" => QuickDocument::Archived,
@@ -59,19 +60,51 @@ impl Resolver for Fixed {
                 main: "Backlog".into(),
                 files: paths(&["items/one", "notes/x (draft)"]),
                 archived: paths(&["old/gone"]),
+                forms: Vec::new(),
             },
             // Revision 2, before `notes/x (draft)` existed.
             ("JD-5", Some(_)) => LinkFiles {
                 main: "Backlog".into(),
                 files: paths(&["items/one"]),
                 archived: Vec::new(),
+                forms: Vec::new(),
             },
+            ("JD-6", None) => amended(&[
+                "AMD03",
+                "amendments/01-x",
+                "amendments/02-a",
+                "amendments/02-b",
+                "amendments/03-c",
+            ]),
+            // Revision 2, before the amendments.
+            ("JD-6", Some(_)) => amended(&["AMD03"]),
             (_, _) => LinkFiles {
                 main: "Main".into(),
-                files: Vec::new(),
-                archived: Vec::new(),
+                ..LinkFiles::default()
             },
         }
+    }
+}
+
+/// A plan's files, with the built-in short form `AMD{n}` for its
+/// `amendments/*` ones.
+fn amended(files: &[&str]) -> LinkFiles {
+    let files: Vec<String> = files.iter().map(|f| (*f).to_owned()).collect();
+    LinkFiles {
+        main: "Plan with amendments".into(),
+        forms: vec![crate::store::LinkForm {
+            form: crate::document::keys::ShortForm {
+                form: "AMD{n}".into(),
+                file: "{n}-*".into(),
+            },
+            files: files
+                .iter()
+                .filter(|f| f.starts_with("amendments/"))
+                .cloned()
+                .collect(),
+        }],
+        files,
+        archived: Vec::new(),
     }
 }
 
@@ -734,6 +767,48 @@ fn a_sub_file_quick_link_that_can_never_be_one_stays_text() {
     // Formatting splits the text run: the path stays text.
     let out = html("((JD-5/notes/_x_))");
     assert!(!out.contains("quicklink"), "{out}");
+}
+
+#[test]
+fn a_short_form_names_a_file_after_an_exact_path_and_before_another_case() {
+    let out = html("((JD-6/AMD01)) and ((JD-6/AMD03))");
+    assert!(
+        out.contains(
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-6?file=amendments%2F01-x\">JD-6 › amendments/01-x</a>"
+        ),
+        "{out}"
+    );
+    // A file named exactly AMD03 wins over amendments/03-c.
+    assert!(
+        out.contains("href=\"/admin/documents/JD-6?file=AMD03\">JD-6 › AMD03</a>"),
+        "{out}"
+    );
+    for (written, reason) in [
+        (
+            "((JD-6/AMD02))",
+            "AMD02 matches 2 files of JD-6: amendments/02-a, amendments/02-b",
+        ),
+        ("((JD-6r2/AMD01))", "JD-6 had no file AMD01 at revision 2"),
+        ("((JD-6/amd01))", "JD-6 has no file amd01"),
+        ("((JD-6/AMD09))", "JD-6 has no file AMD09"),
+        ("((JD-6/AMD1))", "JD-6 has no file AMD1"),
+    ] {
+        let out = html(written);
+        assert!(
+            out.contains(&format!(
+                "<span class=\"quicklink unresolved\" title=\"{reason}\">{written}</span>"
+            )),
+            "{written}: {out}"
+        );
+    }
+    // A short form at a revision, of a file that existed then.
+    let then = html("((JD-6r2/amd03))");
+    assert!(
+        then.contains(
+            "href=\"/admin/documents/JD-6?file=AMD03&amp;version=2\">JD-6 r2 › AMD03</a>"
+        ),
+        "{then}"
+    );
 }
 
 #[test]
