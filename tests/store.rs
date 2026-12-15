@@ -11,7 +11,8 @@ use joedocs::clock::FixedClock;
 use joedocs::document::front_matter::{Fields, parse};
 use joedocs::history::{Commit, GitCli, History as _};
 use joedocs::store::{
-    Actor, Error, ListRequest, NewDocument, Paths, Replacement, Settings, Sort, Store, Update,
+    Actor, Error, KeyScope, ListRequest, NewDocument, Paths, Replacement, Settings, Sort, Store,
+    Update,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -238,6 +239,15 @@ fn legacy_store(root: &Path) -> Result<Store, Box<dyn std::error::Error>> {
 
 /// [`legacy_store`], with `main_keys` as the main file's last keys.
 fn legacy_store_with(root: &Path, main_keys: &str) -> Result<Store, Box<dyn std::error::Error>> {
+    legacy_store_files(root, main_keys, "status_changed_by: another\n")
+}
+
+/// [`legacy_store_with`], with `notes_keys` as the `notes` sub-file's keys.
+fn legacy_store_files(
+    root: &Path,
+    main_keys: &str,
+    notes_keys: &str,
+) -> Result<Store, Box<dyn std::error::Error>> {
     let mut store = open(root)?;
     let home = root.join("vault");
     let folder = "joedocs/plans/Legacy";
@@ -253,10 +263,7 @@ fn legacy_store_with(root: &Path, main_keys: &str) -> Result<Store, Box<dyn std:
                  {main_keys}---\nBody\n"
             ),
         ),
-        (
-            "notes.md",
-            format!("{header}status_changed_by: another\n---\nNotes\n"),
-        ),
+        ("notes.md", format!("{header}{notes_keys}---\nNotes\n")),
         ("clean.md", format!("{header}---\nClean\n")),
     ];
     let mut paths = Vec::new();
@@ -526,4 +533,155 @@ fn a_legacy_key_that_is_not_a_string_refuses_a_write() {
         }
         assert_eq!(log(dir.path()).unwrap(), before, "{keys}: nothing written");
     }
+}
+
+/// JD-131: a second handle on the store commits a project key file that
+/// makes `alias` an old name, after `store` has read (and cached) its key
+/// list.
+fn alias_from_another_handle(
+    root: &Path,
+    store: &Store,
+    alias: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    store.key_list(Some("joedocs"))?;
+    let mut other = open(root)?;
+    let file = format!("version = 1\n[keys.moved]\ndescription = \"m\"\naliases = [\"{alias}\"]\n");
+    other.write_key_file(
+        &Actor::new("cli", "cli"),
+        KeyScope::Project("joedocs"),
+        &file,
+        0,
+        None,
+    )?;
+    Ok(())
+}
+
+/// JD-131: restoring a single-file revision chooses the legacy key's name
+/// from the key rules in force when it writes, a key file committed by
+/// another handle included.
+#[test]
+fn a_single_file_restore_names_legacy_keys_by_the_rules_in_force() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let home = dir.path().join("vault");
+    std::fs::create_dir_all(home.join("joedocs/plans")).unwrap();
+    let path = "joedocs/plans/Single.md";
+    std::fs::write(
+        home.join(path),
+        "---\nid: JD-1\ntitle: Single\nproject: joedocs\ntype: plans\nstatus: draft\n\
+         revision: 1\ncreated: \"2026-11-01T00:00:00Z\"\ncreated_by: laptop\n\
+         updated: \"2026-11-01T00:00:00Z\"\nupdated_by: laptop\nclient: claude-code\n\
+         status_changed: \"2026-10-01\"\nx_status_changed: taken\n---\nBody\n",
+    )
+    .unwrap();
+    let git = GitCli::new(dir.path().join("state/history.git"), &home);
+    git.commit(&Commit {
+        paths: vec![path.into()],
+        author: "laptop".into(),
+        at: "2026-11-01T00:00:00Z".parse().unwrap(),
+        message: "Create JD-1: Single\n\nJoeDocs-Document: JD-1\nJoeDocs-Revision: 1\n\
+                  JoeDocs-Action: create\nJoeDocs-Client: claude-code\n"
+            .into(),
+    })
+    .unwrap();
+    store.reindex().unwrap();
+    let actor = Actor::new("laptop", "claude-code");
+    store
+        .fix_front_matter_keys(&actor, Some("joedocs"))
+        .unwrap();
+    let set = fields(&json!({"x_next": 1}));
+    store
+        .change_front_matter(&actor, "JD-1", &set, &[], None)
+        .unwrap();
+    alias_from_another_handle(dir.path(), &store, "x_status_changed_2").unwrap();
+    store
+        .restore_version(&actor, "JD-1", 1, None, None)
+        .unwrap();
+    let restored = store.get("JD-1", None).unwrap().markdown;
+    assert!(
+        restored.contains("x_status_changed_3: \"2026-10-01\"\nx_status_changed: taken\n"),
+        "{restored}"
+    );
+}
+
+/// JD-131: restoring a folder's revision names its legacy keys by the
+/// rules in force when it writes.
+#[test]
+fn a_folder_restore_names_legacy_keys_by_the_rules_in_force() {
+    let dir = TempDir::new().unwrap();
+    let mut store = legacy_store(dir.path()).unwrap();
+    let actor = Actor::new("laptop", "claude-code");
+    store
+        .fix_front_matter_keys(&actor, Some("joedocs"))
+        .unwrap();
+    let set = fields(&json!({"x_next": 1}));
+    store
+        .change_front_matter(&actor, "JD-1", &set, &[], None)
+        .unwrap();
+    alias_from_another_handle(dir.path(), &store, "x_status_changed").unwrap();
+    store
+        .restore_version(&actor, "JD-1", 1, None, None)
+        .unwrap();
+    let main = store.get("JD-1", None).unwrap().markdown;
+    assert!(
+        main.contains("x_status_changed_2: \"2026-10-01\"\nx_status_changed_by: someone\n"),
+        "{main}"
+    );
+}
+
+/// JD-131: unarchiving names the legacy keys by the rules in force when it
+/// writes.
+#[test]
+fn unarchiving_names_legacy_keys_by_the_rules_in_force() {
+    let dir = TempDir::new().unwrap();
+    let mut store = legacy_store(dir.path()).unwrap();
+    archive_as_0_7_0(dir.path(), &mut store).unwrap();
+    alias_from_another_handle(dir.path(), &store, "x_status_changed").unwrap();
+    let actor = Actor::new("laptop", "claude-code");
+    store.unarchive(&actor, "JD-1").unwrap();
+    let main = store.get("JD-1", None).unwrap().markdown;
+    assert!(
+        main.contains("x_status_changed_2: \"2026-10-01\"\nx_status_changed_by: someone\n"),
+        "{main}"
+    );
+}
+
+/// JD-130: restoring one sub-file to a revision that holds a legacy key
+/// brings it back under its free name, as a folder restore does, keeping
+/// both values when its `x_` name is taken; the file can then be written.
+#[test]
+fn restoring_one_sub_file_converts_its_legacy_keys() {
+    let dir = TempDir::new().unwrap();
+    let mut store = legacy_store_files(
+        dir.path(),
+        "",
+        "status_changed_by: another\nx_status_changed_by: taken\n",
+    )
+    .unwrap();
+    let actor = Actor::new("laptop", "claude-code");
+    store
+        .fix_front_matter_keys(&actor, Some("joedocs"))
+        .unwrap();
+    let edit = [Replacement {
+        old: "Notes".into(),
+        new: "Newer notes".into(),
+    }];
+    store
+        .edit_file(&actor, "JD-1", "notes", &edit, None, None)
+        .unwrap();
+    store.restore_file(&actor, "JD-1", "notes", 1).unwrap();
+    let notes = store.get_file("JD-1", "notes", None).unwrap().markdown;
+    assert!(
+        notes.contains("\nx_status_changed_by_2: another\nx_status_changed_by: taken\n"),
+        "{notes}"
+    );
+    assert!(!notes.contains("\nstatus_changed_by"), "{notes}");
+    assert!(notes.contains("\nNotes\n"), "{notes}");
+    let edit = [Replacement {
+        old: "Notes".into(),
+        new: "Notes again".into(),
+    }];
+    store
+        .edit_file(&actor, "JD-1", "notes", &edit, None, None)
+        .unwrap();
 }

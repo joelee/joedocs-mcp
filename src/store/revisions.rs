@@ -395,7 +395,8 @@ fn lineage(
             .map(|c| (c.revision, c.path.clone()))
             .collect());
     }
-    let path = FilePath::parse(file, main_stem(row)).map_err(|m| Error::invalid("file", m))?;
+    let path =
+        FilePath::parse_client(file, main_stem(row)).map_err(|m| Error::invalid("file", m))?;
     let mut name = path.key();
     let mut found = Vec::new();
     for change in newest.filter(|c| !c.main) {

@@ -217,7 +217,13 @@ impl Store {
         super::documents::check_member("type", doc_type, &self.settings.types)?;
         let file = file.map(str::trim).filter(|f| !f.is_empty());
         let list = self.key_list(project)?;
-        let (reserved, validated) = if file.is_some() {
+        // Comment files are the server's own (JD-137 D-02): no key may be
+        // written on them, and every key they hold is reserved.
+        let comment =
+            file.is_some_and(|f| keys::pattern_matches(super::comments::COMMENTS_PATTERN, f));
+        let (reserved, validated) = if comment {
+            (super::comments::COMMENT_KEYS.to_vec(), Vec::new())
+        } else if file.is_some() {
             let mut reserved = FILE_SERVER_OWNED.to_vec();
             reserved.extend(KEY_IDS);
             (reserved, vec!["tags", "aliases"])
@@ -235,13 +241,21 @@ impl Store {
             project: project.map(str::to_owned),
             doc_type: doc_type.to_owned(),
             file: file.map(str::to_owned),
-            pattern: file.and_then(|f| list.pattern_for(doc_type, f).map(str::to_owned)),
+            pattern: if comment {
+                Some(super::comments::COMMENTS_PATTERN.to_owned())
+            } else {
+                file.and_then(|f| list.pattern_for(doc_type, f).map(str::to_owned))
+            },
             patterns: list
                 .patterns(doc_type)
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            rules: list.rules_for(doc_type, file),
+            rules: if comment {
+                keys::Rules::default()
+            } else {
+                list.rules_for(doc_type, file)
+            },
             reserved,
             validated,
             mode: self.settings.front_matter_keys,
@@ -406,29 +420,49 @@ impl Store {
         Ok(list)
     }
 
+    /// [`Store::key_list`] of the project of document `id`, live or
+    /// archived; restores read it under the write lock (JD-131).
+    pub(super) fn document_key_list(&self, id: &str) -> Result<Arc<KeyList>, Error> {
+        let project = db::get_document(&self.conn, id)?.map(|row| row.project);
+        self.key_list(project.as_deref())
+    }
+
     fn build_key_list(&self, project: Option<&str>) -> Result<KeyList, Error> {
-        self.build_key_list_noting(project, &mut Vec::new())
+        self.build_key_list_noting(project, &mut Vec::new(), &mut Vec::new())
     }
 
     /// [`Store::build_key_list`], adding to `left_out` each committed key
-    /// file left out, as `(layer, "<path>: left out of the key list: <why>")`.
+    /// file left out, as `(layer, "<path>: left out of the key list: <why>")`,
+    /// and to `reserved` each file pattern starting with `~` left out of a
+    /// committed key file that is otherwise in force (JD-137 AMD01-REQ-06).
     pub(super) fn build_key_list_noting(
         &self,
         project: Option<&str>,
         left_out: &mut Vec<(Layer, String)>,
+        reserved: &mut Vec<(Layer, String)>,
     ) -> Result<KeyList, Error> {
         let built_in = built_in()?;
         let mut layers = vec![(Layer::BuiltIn, built_in)];
         let mut add = |layer: Layer, name: &str, text: Option<String>| {
             let Some(text) = text else { return };
-            let merged = KeyFile::parse(&text).and_then(|file| {
+            let merged = KeyFile::parse_committed(&text).and_then(|(file, patterns)| {
                 let mut trial: Vec<(Layer, &KeyFile)> =
                     layers.iter().map(|(l, f)| (*l, f)).collect();
                 trial.push((layer, &file));
-                KeyList::merge(&trial).map(|_| file)
+                KeyList::merge(&trial).map(|_| (file, patterns))
             });
             match merged {
-                Ok(file) => layers.push((layer, file)),
+                Ok((file, patterns)) => {
+                    for pattern in patterns {
+                        tracing::warn!(
+                            file = name,
+                            pattern,
+                            "reserved file pattern left out of the key list"
+                        );
+                        reserved.push((layer, reserved_note(name, &pattern)));
+                    }
+                    layers.push((layer, file));
+                }
                 Err(error) => {
                     tracing::warn!(file = name, %error, "key file left out of the key list");
                     left_out.push((
@@ -473,7 +507,8 @@ impl Store {
             Some(_) => self
                 .key_file(KeyScope::Server)?
                 .1
-                .and_then(|text| KeyFile::parse(&text).ok()),
+                .and_then(|text| KeyFile::parse_committed(&text).ok())
+                .map(|(file, _)| file),
             None => None,
         };
         if let Some(server) = &server {
@@ -503,7 +538,7 @@ impl Store {
             let Some(text) = self.key_file(KeyScope::Project(&project.name))?.1 else {
                 continue;
             };
-            let Ok(file) = KeyFile::parse(&text) else {
+            let Ok((file, _)) = KeyFile::parse_committed(&text) else {
                 continue;
             };
             let mut trial = layers.to_vec();
@@ -528,7 +563,10 @@ impl Store {
     /// Problems with the key files, for `check` (JD-124 REQ-07): the
     /// server key file missing, never committed or differing from the
     /// history (a project's is a project file, checked with the others),
-    /// and any committed key file the key list leaves out.
+    /// any committed key file the key list leaves out, and any file
+    /// pattern it leaves out of a committed key file because a part starts
+    /// with `~` (JD-137 AMD02-REQ-03). The server's key file is reported
+    /// once, not once for each project.
     ///
     /// # Errors
     ///
@@ -551,10 +589,13 @@ impl Store {
             problems.push(format!("{path}: {why}"));
         }
         let mut left_out = Vec::new();
-        self.build_key_list_noting(None, &mut left_out)?;
+        let mut reserved = Vec::new();
+        self.build_key_list_noting(None, &mut left_out, &mut reserved)?;
         for project in db::list_projects(&self.conn)? {
-            self.build_key_list_noting(Some(&project.name), &mut left_out)?;
+            self.build_key_list_noting(Some(&project.name), &mut left_out, &mut reserved)?;
         }
+        // Every project's list notes the server's key file again: its
+        // left-out note is kept once, and each of its patterns once.
         let mut server_seen = false;
         for (layer, problem) in left_out {
             if layer == Layer::Server {
@@ -562,6 +603,16 @@ impl Store {
                     continue;
                 }
                 server_seen = true;
+            }
+            problems.push(problem);
+        }
+        let mut server_patterns = Vec::new();
+        for (layer, problem) in reserved {
+            if layer == Layer::Server {
+                if server_patterns.contains(&problem) {
+                    continue;
+                }
+                server_patterns.push(problem.clone());
             }
             problems.push(problem);
         }
@@ -651,4 +702,13 @@ fn server_log(history: &dyn History) -> Result<Vec<ServerRevision>, Error> {
         })
         .map(|commit| ServerRevision { commit: commit.id })
         .collect())
+}
+
+/// The note for `pattern`, a file pattern of key file `name` left out of
+/// the key list because a part of it starts with `~`.
+fn reserved_note(name: &str, pattern: &str) -> String {
+    format!(
+        "{name}: file pattern {pattern} left out of the key list: names starting with `~` are \
+         reserved for JoeDocs; remove it from the key file"
+    )
 }

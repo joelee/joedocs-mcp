@@ -1774,3 +1774,106 @@ async fn the_fix_route_refuses_a_body_it_does_not_understand() -> TestResult<()>
     );
     server.stop().await
 }
+
+/// JD-137 STEP-10: the comment routes remove and restore a comment, are
+/// audited with the document's ID, and refuse an MCP key.
+#[tokio::test]
+async fn the_comment_routes_remove_and_restore_a_comment() -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    let mut key = String::new();
+    let server = start_seeded(true, Config::default(), |store| {
+        let actor = Actor::new("laptop", "test").with_key("k1");
+        store.add_project("joedocs", "JD", None)?;
+        store.create(
+            &actor,
+            NewDocument {
+                project: "joedocs".into(),
+                title: "Plan".into(),
+                content: "x".into(),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+        store.add_comment(
+            &actor,
+            &NewComment {
+                document_id: "JD-1",
+                content: "Buy now!",
+                reply_to: None,
+            },
+        )?;
+        let created = store.create_key(
+            "laptop",
+            &["joedocs:write".parse()?],
+            &joedocs::auth::OsRandom,
+        )?;
+        key = created.token.expose_secret().to_owned();
+        Ok(())
+    })
+    .await?;
+    let session = server.login().await?;
+    let auth = server.auth(Some(&session));
+    let remove = "/admin/v1/comments/JD-1-1/remove";
+    let restore = "/admin/v1/comments/JD-1-1/restore";
+    let mcp_key = format!("Authorization: Bearer {key}\r\n");
+    let refused = server
+        .send("POST", remove, &mcp_key, r#"{"reason":"spam"}"#)
+        .await?;
+    assert_eq!(refused.status, 401, "{:?}", refused.json);
+
+    let steps = [
+        (remove, "{}", 400, "invalid_argument"),
+        (remove, r#"{"reason":"spam"}"#, 200, ""),
+        (remove, r#"{"reason":"spam"}"#, 409, "archived"),
+        (restore, "", 200, ""),
+        (restore, "", 400, "invalid_argument"),
+        ("/admin/v1/comments/JD-1-9/restore", "", 404, "not_found"),
+    ];
+    for (path, body, status, code) in steps {
+        let response = server.send("POST", path, &auth, body).await?;
+        assert_eq!(response.status, status, "{path} {body}: {}", response.text);
+        assert_eq!(response.json["error"]["code"].as_str().unwrap_or(""), code);
+    }
+    let removed = server
+        .send("POST", remove, &auth, r#"{"reason":"spam"}"#)
+        .await?;
+    assert_eq!(
+        removed.json["output"],
+        "Removed comment JD-1-1 of JD-1: spam\n"
+    );
+    let restored = server.send("POST", restore, &auth, "").await?;
+    assert_eq!(restored.json["output"], "Restored comment JD-1-1 of JD-1\n");
+
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let mut stmt = conn.prepare(
+        "SELECT tool, coalesce(document_id, '-'), outcome, key_name FROM audit_log \
+         WHERE tool LIKE 'admin:comments.%' ORDER BY rowid",
+    )?;
+    let rows: Vec<(String, String, String, String)> = stmt
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let outcomes: Vec<(&str, &str, &str)> = rows
+        .iter()
+        .map(|(tool, document, outcome, _)| (tool.as_str(), document.as_str(), outcome.as_str()))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            ("admin:comments.remove", "JD-1", "unauthorized"),
+            ("admin:comments.remove", "JD-1", "invalid_argument"),
+            ("admin:comments.remove", "JD-1", "ok"),
+            ("admin:comments.remove", "JD-1", "archived"),
+            ("admin:comments.restore", "JD-1", "ok"),
+            ("admin:comments.restore", "JD-1", "invalid_argument"),
+            ("admin:comments.restore", "JD-1", "not_found"),
+            ("admin:comments.remove", "JD-1", "ok"),
+            ("admin:comments.restore", "JD-1", "ok"),
+        ]
+    );
+    assert!(rows[1..].iter().all(|row| row.3 == "laptop"), "{rows:?}");
+    drop(stmt);
+    drop(conn);
+    server.stop().await
+}

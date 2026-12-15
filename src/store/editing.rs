@@ -148,10 +148,9 @@ impl Store {
                 format!("{version} is already the latest revision"),
             ));
         }
-        let list = self.key_list(Some(&row.project))?;
         if row.multifile {
             let summary = tidy_line(summary);
-            return self.restore_folder(actor, (id, version), expected_revision, summary, &list);
+            return self.restore_folder(actor, (id, version), expected_revision, summary);
         }
         let reason = tidy_line(summary);
         let revision = revision_with_content(&self.conn, &row, version, "version")?;
@@ -164,9 +163,9 @@ impl Store {
             .map(str::to_owned);
         // Legacy keys come back under their `x_` names (JD-128 AMD02-D-02).
         let stamp = legacy_keys::stamp_at(&self.conn, self.history.as_ref(), &row, version)?;
-        let rules = list.rules_for(&row.doc_type, None);
-        let mut extra = legacy_keys::restored_main(&rules, &parsed.fields, &stamp)?;
+        let fields = parsed.fields.clone();
         let body = parsed.body.to_owned();
+        let doc_type = row.doc_type.clone();
         let summary = reason
             .clone()
             .unwrap_or_else(|| format!("revision {version}"));
@@ -174,7 +173,13 @@ impl Store {
             actor,
             (id, expected_revision),
             (summary, reason),
-            move |draft, settings, _| {
+            move |draft, settings, ctx| {
+                // Named by the rules read under the write lock (JD-131).
+                let list = ctx
+                    .restore_keys
+                    .ok_or_else(|| Error::invalid("version", "no key list for the restore"))?;
+                let rules = list.rules_for(&doc_type, None);
+                let mut extra = legacy_keys::restored_main(&rules, &fields, &stamp)?;
                 match draft.extra.get("aliases") {
                     Some(aliases) => {
                         extra.insert("aliases".to_owned(), aliases.clone());

@@ -31,6 +31,20 @@ pub fn check_title(raw: &str) -> Result<String, String> {
     Ok(title.to_owned())
 }
 
+/// [`check_title`] for a title a client gives a document: one starting
+/// with `~` is refused too, as the server keeps those names (JD-137 D-04).
+///
+/// # Errors
+///
+/// As [`check_title`], and a title starting with `~`.
+pub fn check_document_title(raw: &str) -> Result<String, String> {
+    let title = check_title(raw)?;
+    if title.starts_with(super::file::RESERVED_MARK) {
+        return Err(super::file::reserved_message(&title));
+    }
+    Ok(title)
+}
+
 /// The file stem for a title: ``* " \ / < > : | ? # ^ [ ]`` are dropped,
 /// runs of whitespace become one space, leading and trailing spaces and dots
 /// are trimmed, and the result is cut to [`MAX_STEM_BYTES`]. A title with

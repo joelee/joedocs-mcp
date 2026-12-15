@@ -11,8 +11,8 @@ use secrecy::{ExposeSecret as _, SecretString};
 use crate::Error;
 use crate::auth::{Grant, RandomSource};
 use crate::cli::{
-    AdminTokenCommand, ArchiveCommand, DocumentCommand, FrontMatterCommand, KeyCommand,
-    ProjectCommand, UserCommand,
+    AdminTokenCommand, ArchiveCommand, CommentCommand, DocumentCommand, FrontMatterCommand,
+    KeyCommand, ProjectCommand, UserCommand,
 };
 use crate::db::{AdminTokenRow, KeyRow};
 use crate::store::{
@@ -144,6 +144,40 @@ pub fn archive(
             for warning in &restored.warnings {
                 writeln!(out, "Warning: {warning}")?;
             }
+        }
+    }
+    Ok(())
+}
+
+/// Runs `joedocs comment`, as the administrator.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn comment(
+    store: &mut Store,
+    command: &CommentCommand,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
+    match command {
+        CommentCommand::Remove { comment_id, reason } => {
+            let removed = store.remove_comment(&actor, comment_id, reason)?;
+            writeln!(
+                out,
+                "Removed comment {} of {}: {}",
+                removed.comment_id,
+                removed.document_id,
+                reason.trim()
+            )?;
+        }
+        CommentCommand::Restore { comment_id } => {
+            let restored = store.restore_comment(&actor, comment_id)?;
+            writeln!(
+                out,
+                "Restored comment {} of {}",
+                restored.comment_id, restored.document_id
+            )?;
         }
     }
     Ok(())
@@ -1134,7 +1168,9 @@ fn report_key_checks(
             "  To discard a change, restore the committed file:\n    \
              git --git-dir '{}' --work-tree '{}' restore --source=HEAD -- '<path>'\n  \
              and move a file that was never committed out of the vault. \
-             To keep it, or to fix a file left out, write it with `joedocs front-matter put`.",
+             To keep it, or to fix a file left out, write it with `joedocs front-matter put`. \
+             To remove a file pattern with a part starting with `~`, write its key file again without it: \
+             `joedocs front-matter put`, or Edit front matter keys on the project's page (the Front matter keys page for the server's).",
             paths.git_dir().display(),
             paths.home.display()
         )?;
@@ -1146,6 +1182,15 @@ fn report_key_checks(
         )?;
         for document in &report.single_file {
             writeln!(out, "  {document}")?;
+        }
+    }
+    if !report.reserved_names.is_empty() {
+        writeln!(
+            out,
+            "Names starting with `~`, which JoeDocs keeps for itself since 0.7.2 (rename the document, or the file with `joedocs document move-file`):"
+        )?;
+        for name in &report.reserved_names {
+            writeln!(out, "  {name}")?;
         }
     }
     Ok(())
@@ -1452,6 +1497,7 @@ pub fn front_matter_check(
     }
     let found = store.check_front_matter_keys(project)?;
     let (mut total, mut renames, mut skips, mut missing, mut files) = (0, 0, 0, 0, 0);
+    let mut patterns = 0;
     for project in &found {
         writeln!(out, "Project {}:", project.project)?;
         for why in &project.left_out {
@@ -1459,6 +1505,12 @@ pub fn front_matter_check(
             writeln!(out, "    {LEFT_OUT_FIX}")?;
             total += 1;
             files += 1;
+        }
+        for why in &project.reserved_patterns {
+            writeln!(out, "  {why}")?;
+            writeln!(out, "    {RESERVED_FIX}")?;
+            total += 1;
+            patterns += 1;
         }
         for fix in &project.fixes {
             writeln!(out, "  {}: {}", fix_place(fix), fix.problem)?;
@@ -1481,16 +1533,26 @@ pub fn front_matter_check(
         1 => ", 1 key file left out".to_owned(),
         n => format!(", {n} key files left out"),
     };
+    let patterns = match patterns {
+        0 => String::new(),
+        1 => ", 1 reserved file pattern to remove by hand".to_owned(),
+        n => format!(", {n} reserved file patterns to remove by hand"),
+    };
     // The same command with `--fix`, so the hint keeps the run's scope
     // (JD-128 AMD01-REQ-06), whether it ran here, with `--server` or
     // through the admin API.
     writeln!(
         out,
-        "{total} {noun}: {renames} to fix, {skips} skipped, {missing} to add by hand{files}. \
+        "{total} {noun}: {renames} to fix, {skips} skipped, {missing} to add by hand{files}{patterns}. \
          Run the same command again with `--fix` to fix them."
     )?;
     Err(Error::Problems(total))
 }
+
+/// What `--fix` does about a file pattern starting with `~` left out of a
+/// key file (JD-137 AMD01-REQ-06).
+const RESERVED_FIX: &str =
+    "--fix does not change key files; remove the pattern from the key file (front-matter put)";
 
 /// What `--fix` does about a project whose key list leaves out a key file.
 const LEFT_OUT_FIX: &str =
@@ -1527,6 +1589,12 @@ fn front_matter_fix(
                 project.project
             )
         }));
+        left.extend(
+            project
+                .reserved_patterns
+                .iter()
+                .map(|why| format!("  project {}: {why} (remove it by hand)", project.project)),
+        );
         left.extend(project.fixes.iter().filter_map(|fix| {
             left_reason(fix).map(|why| format!("  {}: {} ({why})", fix_place(fix), fix.problem))
         }));

@@ -185,9 +185,19 @@ TOML
         --agent-profile "Sample data for trying JoeDocs: write freely." --owner dev >/dev/null
     token="$(token_for scratch-seed demo:write sandbox:write)"
     start_server "$scratch/seed-server.log"
-    (cd "$root" && SCRATCH_MCP_URL="http://127.0.0.1:$port/mcp" SCRATCH_TOKEN="$token" \
-        cargo run --locked --quiet --example scratch_seed)
+    local seeded
+    seeded="$(cd "$root" && SCRATCH_MCP_URL="http://127.0.0.1:$port/mcp" SCRATCH_TOKEN="$token" \
+        cargo run --locked --quiet --example scratch_seed)"
     stop_server
+    # Removal and restore are an administrator's, so they go through the
+    # CLI: the first comment named is removed, the second removed and
+    # restored (JD-137).
+    local remove
+    remove="$(printf '%s\n' "$seeded" | sed -n 's/^comments to remove: //p')"
+    [ -n "$remove" ] || fail "the sample data named no comments to remove"
+    jd comment remove "${remove%% *}" --reason "Sample: off topic" >/dev/null
+    jd comment remove "${remove##* }" --reason "Sample: removed by mistake" >/dev/null
+    jd comment restore "${remove##* }" >/dev/null
     touch "$scratch/seeded"
 }
 

@@ -168,6 +168,36 @@ impl Query {
         let excluded: Vec<String> = self.excluded.iter().map(Term::to_fts5).collect();
         format!("({wanted}) NOT ({})", excluded.join(" OR "))
     }
+
+    /// The FTS5 `MATCH` expression for `comment_fts`, whose one column is
+    /// the body (JD-137 AMD01-REQ-02). A comment has no title, so `title:`
+    /// terms are left out of their groups and of the exclusions. `None`
+    /// when a group is left with no term: no comment can match it, and
+    /// dropping the group would widen the match.
+    #[must_use]
+    pub fn to_comment_fts5(&self) -> Option<String> {
+        let body = |term: &&Term| term.column != Some(Column::Title);
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            let terms: Vec<String> = group.iter().filter(body).map(Term::to_fts5).collect();
+            if terms.is_empty() {
+                return None;
+            }
+            groups.push(one_of(&terms));
+        }
+        let wanted = groups.join(" AND ");
+        let excluded: Vec<String> = self
+            .excluded
+            .iter()
+            .filter(body)
+            .map(Term::to_fts5)
+            .collect();
+        if excluded.is_empty() {
+            Some(wanted)
+        } else {
+            Some(format!("({wanted}) NOT ({})", excluded.join(" OR ")))
+        }
+    }
 }
 
 /// How a term was quoted.
@@ -760,5 +790,29 @@ mod tests {
         assert!(Query::parse(&long).unwrap_err().0.contains("at most"));
         let many = vec!["w"; MAX_TERMS + 1].join(" ");
         assert!(Query::parse(&many).unwrap_err().0.contains("terms"));
+    }
+
+    fn comment(input: &str) -> Option<String> {
+        Query::parse(input)
+            .unwrap()
+            .and_then(|q| q.to_comment_fts5())
+    }
+
+    /// JD-137 AMD01-REQ-02: `comment_fts` has only `body`, so `title:`
+    /// terms match no comment; a group left with none finds no comment.
+    #[test]
+    fn the_comment_expression_leaves_out_title_terms() {
+        assert_eq!(comment("title:x"), None);
+        assert_eq!(comment("title:x OR body:y").unwrap(), r#"body : "y""#);
+        assert_eq!(comment("title:x y"), None);
+        assert_eq!(comment("y -title:x").unwrap(), r#""y""#);
+        assert_eq!(comment("y -z").unwrap(), r#"("y") NOT ("z")"#);
+        assert_eq!(comment("y -z -title:x").unwrap(), r#"("y") NOT ("z")"#);
+        assert_eq!(comment("title:a OR b c").unwrap(), r#""b" AND "c""#);
+        assert_eq!(
+            comment("a OR b c*").unwrap(),
+            fts("a OR b c*").unwrap(),
+            "without title terms it is the documents' expression"
+        );
     }
 }

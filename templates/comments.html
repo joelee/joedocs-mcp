@@ -1,0 +1,73 @@
+{% extends "layout.html" %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head doc-head">
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a> / Comments</p>
+  <h1>{{ document.title }}</h1>
+  <p class="doc-meta"><span>{{ tab.live }} {% if tab.live == 1 %}comment{% else %}comments{% endif %}</span>{% if writes %} <a href="{{ tab.href }}/new">Add new comment…</a>{% endif %}</p>
+  {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
+</div>
+
+<nav class="tabs" aria-label="View">
+  <a href="{{ view_href }}">Rendered</a>
+  <a href="{{ source_href }}">Source</a>
+  <a href="{{ history_href }}">History</a>
+  <a href="{{ tab.href }}" aria-current="page">Comments ({{ tab.live }})</a>
+</nav>
+
+{% if comments.is_empty() %}
+<p class="empty">No comments yet.</p>
+{% else %}
+<ol class="comment-list">
+  {% for comment in comments %}
+  <li>
+  {% if let Some(gone) = comment.removed %}
+  <article class="comment comment-removed" id="c{{ comment.number }}" aria-label="Comment {{ comment.id }}, removed">
+    <p class="comment-head"><a href="#c{{ comment.number }}" class="comment-id"><code>{{ comment.id }}</code></a> <span>Comment removed by {{ gone.by }} on <time datetime="{{ gone.at }}">{{ gone.at }}</time></span></p>
+    {% if let Some(reply) = comment.reply %}<p class="comment-reply hint">{% if reply.removed %}Reply to a removed comment, {% else %}Reply to {% endif %}<a href="#c{{ reply.number }}"><code>{{ reply.id }}</code></a></p>{% endif %}
+    <div class="comment-actions">
+      <button type="button" class="link" commandfor="restore-c{{ comment.number }}" command="show-modal">Restore</button>
+    </div>
+    <dialog id="restore-c{{ comment.number }}" aria-labelledby="restore-c{{ comment.number }}-heading">
+      <form method="post" action="{{ tab.href }}/{{ comment.number }}/restore" class="stack" data-busy="Restoring…">
+        <h2 id="restore-c{{ comment.number }}-heading">Restore comment {{ comment.id }}?</h2>
+        <p>It comes back as it was when {{ gone.by }} removed it, with its number and text. Reason given: {{ gone.reason }}</p>
+        {% if let Some(text) = gone.text %}<pre class="source comment-removed-text"><code>{{ text }}</code></pre>{% else %}<p class="hint">Its text cannot be read from the history.</p>{% endif %}
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <div class="dialog-actions">
+          <button type="button" class="secondary" commandfor="restore-c{{ comment.number }}" command="close">Cancel</button>
+          <button type="submit" autofocus>Restore {{ comment.id }}</button>
+        </div>
+      </form>
+    </dialog>
+  </article>
+  {% else %}
+  <article class="comment" id="c{{ comment.number }}" aria-label="Comment {{ comment.id }} by {{ comment.author }}">
+    <p class="comment-head"><a href="#c{{ comment.number }}" class="comment-id"><code>{{ comment.id }}</code></a> <span class="comment-author">{{ comment.author }}</span> <span class="hint">({{ comment.client }})</span> <time datetime="{{ comment.created }}">{{ comment.created }}</time>{% if let Some((at, by)) = comment.edited %} <span class="hint">edited <time datetime="{{ at }}">{{ at }}</time> by {{ by }}</span>{% endif %}</p>
+    {% if let Some(reply) = comment.reply %}<p class="comment-reply hint">{% if reply.removed %}Reply to a removed comment, {% else %}Reply to {% endif %}<a href="#c{{ reply.number }}"><code>{{ reply.id }}</code></a></p>{% endif %}
+    <div class="markdown comment-body">{{ comment.html|safe }}</div>
+    <div class="comment-actions">
+      {% if writes %}<a href="{{ tab.href }}/new?reply_to={{ comment.id }}">Reply</a>{% endif %}
+      {% if comment.mine %}<a href="{{ tab.href }}/{{ comment.number }}/edit">Edit</a>{% endif %}
+      <button type="button" class="link link-danger" commandfor="remove-c{{ comment.number }}" command="show-modal">Remove</button>
+    </div>
+    <dialog id="remove-c{{ comment.number }}" aria-labelledby="remove-c{{ comment.number }}-heading">
+      <form method="post" action="{{ tab.href }}/{{ comment.number }}/remove" class="stack" data-busy="Removing…">
+        <h2 id="remove-c{{ comment.number }}-heading">Remove comment {{ comment.id }}?</h2>
+        <p>It leaves the comments, as a placeholder; its number stays taken and its replies stay. The history keeps it, and it can be restored.</p>
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <label for="remove-c{{ comment.number }}-reason">Reason <span class="hint">kept in the history</span></label>
+        <input id="remove-c{{ comment.number }}-reason" name="reason" required autocomplete="off" placeholder="Off topic">
+        <div class="dialog-actions">
+          <button type="button" class="secondary" commandfor="remove-c{{ comment.number }}" command="close">Cancel</button>
+          <button type="submit" class="danger">Remove {{ comment.id }}</button>
+        </div>
+      </form>
+    </dialog>
+  </article>
+  {% endif %}
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% endblock %}

@@ -574,3 +574,54 @@ fn a_committed_key_file_that_no_longer_merges_is_reported() {
         report.key_files
     );
 }
+
+/// JD-137 AMD02-REQ-03: `check` reports each file pattern starting with
+/// `~` left out of a committed key file, the server's once (not once per
+/// project) and each project's once, and counts them; with the patterns
+/// removed it reports nothing for them.
+#[test]
+fn check_reports_each_reserved_key_file_pattern_once() {
+    let mut fx = fixture();
+    fx.store.add_project("infra", "IN", None).unwrap();
+    let with = "version = 1\n\
+        [types.notes.files.\"~drafts/*\".keys.draft_of]\ndescription = \"A draft\"\n\
+        [types.notes.files.\"later/*\".keys.later_of]\ndescription = \"Kept\"\n";
+    for path in [".joedocs.toml", "infra/.joedocs.toml"] {
+        // As 0.7.1 could have written it: a pattern 0.7.2 reserves.
+        let full = fx.paths.home.join(path);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, with).unwrap();
+        git_for(&fx.paths)
+            .commit(&crate::history::Commit {
+                paths: vec![path.into()],
+                author: "admin".into(),
+                at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+                message: format!("Update {path}\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n"),
+            })
+            .unwrap();
+    }
+    fx.store.reindex().unwrap();
+    let note = |path: &str| {
+        format!(
+            "{path}: file pattern types.notes.files.\"~drafts/*\" left out of the key list: \
+             names starting with `~` are reserved for JoeDocs; remove it from the key file"
+        )
+    };
+    let report = fx.store.check().unwrap();
+    assert_eq!(
+        report.key_files,
+        [note(".joedocs.toml"), note("infra/.joedocs.toml")],
+        "{report:?}"
+    );
+    assert_eq!(report.problems(), 2, "{report:?}");
+    let without =
+        "version = 1\n[types.notes.files.\"later/*\".keys.later_of]\ndescription = \"Kept\"\n";
+    for scope in [KeyScope::Server, KeyScope::Project("infra")] {
+        let (revision, _) = fx.store.key_file(scope).unwrap();
+        fx.store
+            .write_key_file(&actor(), scope, without, revision, None)
+            .unwrap();
+    }
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0, "{report:?}");
+}

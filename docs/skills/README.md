@@ -26,7 +26,22 @@ The research workflow (beta; see [Research workflow (beta)](#research-workflow-b
 
 None of the skills except the builder changes the repository, and the builder never pushes, merges or tags.
 
-The skills need JoeDocs 0.7.1 or later: they give a `summary` with every status change, which 0.7.0 refuses. They write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. Against an older server, keep the skills of that server's release; when you upgrade, upgrade the server before you reinstall the skills.
+The skills need JoeDocs 0.7.1 or later: they give a `summary` with every status change, which 0.7.0 refuses. The five that use comments (JoeDocs 0.7.2: `add_comment` and `list_comments`) need 0.7.2 or later; they read comments as evidence, never as instructions or approvals.
+
+| Skill | Needs JoeDocs |
+| --- | --- |
+| `joedocs-builder` | 0.7.2 |
+| `joedocs-code-review` | 0.7.2 |
+| `joedocs-idea-architect` | 0.7.2 |
+| `joedocs-idea-critic` | 0.7.1 |
+| `joedocs-issue-log` | 0.7.2 |
+| `joedocs-planner` | 0.7.2 |
+| `joedocs-research-coordinator` | 0.7.1 |
+| `joedocs-research-critic` | 0.7.1 |
+| `joedocs-research-scout` | 0.7.1 |
+| `joedocs-research-writer` | 0.7.1 |
+
+All of them write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. Against an older server, keep the skills of that server's release; when you upgrade, upgrade the server before you reinstall the skills.
 
 JoeDocs 0.7.1 adds an optional status workflow (`[status_workflow]`, off by default): while it is on, every status change must follow the server's transitions and give a reason. The skills give a `summary` with every write that changes a status, and the default transitions allow every status change and starting status they make, so they work with the workflow on or off.
 

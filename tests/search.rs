@@ -405,3 +405,152 @@ fn bad_requests_name_the_field() {
         Err(Error::ProjectNotFound(name)) if name == "nope"
     ));
 }
+
+/// A hit as (document, comment).
+type Hit = (String, Option<String>);
+
+/// Every hit of `request` with comments, page by page, and the total.
+fn all_pages(store: &Store, request: &SearchRequest) -> TestResult<(Vec<Hit>, u64)> {
+    let mut page = request.clone();
+    let mut hits = Vec::new();
+    loop {
+        let results = store.search_with_comments(&page, true)?;
+        hits.extend(
+            results
+                .items
+                .iter()
+                .map(|hit| (hit.document.id.clone(), hit.comment.clone())),
+        );
+        match results.next_start {
+            Some(next) => page.start = next,
+            None => return Ok((hits, results.total)),
+        }
+    }
+}
+
+/// The fixture vault converted to multi-file, with a comment on JD-1,
+/// IN-1 and JD-2.
+fn commented_vault() -> TestResult<Vault> {
+    let mut vault = vault()?;
+    vault.store.convert_all(&Actor::new("ops", "joedocs-cli"))?;
+    let actor = Actor::new("laptop", "test").with_key("k1");
+    for (document, content) in [
+        ("JD-1", "Redis Redis Redis, said twice and more."),
+        ("IN-1", "Is Redis really gone?"),
+        ("JD-2", "Valkey is the new name."),
+    ] {
+        vault.store.add_comment(
+            &actor,
+            &joedocs::store::NewComment {
+                document_id: document,
+                content,
+                reply_to: None,
+            },
+        )?;
+    }
+    Ok(vault)
+}
+
+/// JD-137 D-10: comments are searched only when asked, merged with the
+/// files' hits by rank, and paged as one list.
+#[test]
+fn comments_are_searched_on_request_and_merged_by_rank() {
+    let vault = commented_vault().unwrap();
+    let redis = request(BOTH, "redis", &Value::Null);
+    let without = vault.store.search(&redis).unwrap();
+    assert_eq!(ids(&without), ["IN-1", "JD-3", "JD-1"]);
+    assert_eq!(
+        vault.store.search_with_comments(&redis, false).unwrap(),
+        without
+    );
+
+    let merged = vault.store.search_with_comments(&redis, true).unwrap();
+    assert_eq!(merged.total, 5);
+    let scores: Vec<f64> = merged.items.iter().filter_map(|hit| hit.score).collect();
+    assert_eq!(scores.len(), 5);
+    assert!(scores.windows(2).all(|w| w[0] >= w[1]), "{scores:?}");
+    let comments: Vec<_> = merged
+        .items
+        .iter()
+        .filter_map(|hit| hit.comment.as_deref())
+        .collect();
+    assert_eq!(comments.len(), 2);
+    assert!(comments.contains(&"JD-1-1") && comments.contains(&"IN-1-1"));
+    let hit = merged
+        .items
+        .iter()
+        .find(|hit| hit.comment.as_deref() == Some("IN-1-1"))
+        .unwrap();
+    assert_eq!(hit.document.id, "IN-1");
+    assert_eq!(hit.file, None);
+    assert!(hit.snippet.as_deref().unwrap().contains("«Redis»"));
+
+    let mut paged = redis.clone();
+    paged.limit = 2;
+    let (hits, total) = all_pages(&vault.store, &paged).unwrap();
+    assert_eq!(total, 5);
+    let whole: Vec<Hit> = merged
+        .items
+        .iter()
+        .map(|hit| (hit.document.id.clone(), hit.comment.clone()))
+        .collect();
+    assert_eq!(hits, whole);
+
+    // No text: no comment hits.
+    let plain = request(BOTH, "", &Value::Null);
+    assert_eq!(
+        vault.store.search_with_comments(&plain, true).unwrap(),
+        vault.store.search(&plain).unwrap()
+    );
+}
+
+/// `type`, `filters`, `document_id` and the project apply to a comment's
+/// document; an archived document's comments are never found.
+#[test]
+fn comment_hits_follow_their_documents_filters() {
+    let mut vault = commented_vault().unwrap();
+    for (projects, filters, doc_type, expected) in [
+        (&["infra"][..], json!(null), None, 2),
+        (BOTH, json!({"status": "approved"}), None, 4),
+        (BOTH, json!(null), Some("reviews"), 1),
+        (BOTH, json!({"tags": {"contains": "cache"}}), None, 2),
+    ] {
+        let mut narrowed = request(projects, "redis", &filters);
+        narrowed.doc_type = doc_type.map(str::to_owned);
+        let results = vault.store.search_with_comments(&narrowed, true).unwrap();
+        assert_eq!(
+            results.total, expected,
+            "{projects:?} {filters} {doc_type:?}"
+        );
+    }
+    let only = SearchRequest {
+        document_id: Some("JD-1".into()),
+        ..request(BOTH, "redis", &Value::Null)
+    };
+    let results = vault.store.search_with_comments(&only, true).unwrap();
+    assert_eq!(
+        results
+            .items
+            .iter()
+            .map(|hit| hit.comment.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("JD-1-1"), None]
+    );
+
+    let valkey = request(BOTH, "valkey", &Value::Null);
+    assert_eq!(
+        vault
+            .store
+            .search_with_comments(&valkey, true)
+            .unwrap()
+            .total,
+        2
+    );
+    vault
+        .store
+        .archive(&Actor::new("laptop", "test"), "JD-2", "obsolete")
+        .unwrap();
+    let results = vault.store.search_with_comments(&valkey, true).unwrap();
+    assert_eq!(ids(&results), ["IN-1"]);
+    assert_eq!(results.items[0].comment, None);
+}

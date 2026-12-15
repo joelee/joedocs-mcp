@@ -59,6 +59,14 @@ fn seed(store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
             ..NewFile::default()
         },
     )?;
+    store.add_comment(
+        &actor.clone().with_key("k1"),
+        &joedocs::store::NewComment {
+            document_id: "JD-3",
+            content: "A comment.\n",
+            reply_to: None,
+        },
+    )?;
     store.create_key(
         "laptop",
         &["joedocs:write".parse()?],
@@ -636,6 +644,20 @@ fn parity_steps() -> Vec<Vec<&'static str>> {
     steps
 }
 
+/// The `comment` steps (JD-137): JD-3-1 removed, refused, restored.
+fn comment_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["comment", "remove", "JD-3-1", "--reason", "spam"],
+        vec!["comment", "remove", "JD-3-1", "--reason", "spam"],
+        vec!["comment", "remove", "JD-3-9", "--reason", "spam"],
+        vec!["comment", "remove", "JD-2-1", "--reason", "spam"],
+        vec!["comment", "remove", "JD-3", "--reason", "spam"],
+        vec!["comment", "restore", "JD-3-1"],
+        vec!["comment", "restore", "JD-3-1"],
+        vec!["check"],
+    ]
+}
+
 /// The `front-matter` steps (JD-124): `keys.toml` and `bad.toml` sit in
 /// both working directories.
 fn front_matter_steps() -> Vec<Vec<&'static str>> {
@@ -813,7 +835,7 @@ fn remote_commands_print_what_local_commands_print() {
         std::fs::write(dir.join("bad.toml"), "version = 2\n").unwrap();
     }
     std::fs::write(local.dir.path().join("vault/stray.md"), "x").unwrap();
-    let steps = [parity_steps(), project_set_steps()].concat();
+    let steps = [parity_steps(), project_set_steps(), comment_steps()].concat();
     let mut renamed = None;
     for step in &steps {
         let local_run = outcome(local.cmd(), step).unwrap();

@@ -61,8 +61,8 @@ impl ProjectFields {
     #[must_use]
     pub fn from_key_file(keys: Option<&str>) -> Self {
         let project = keys
-            .and_then(|text| KeyFile::parse(text).ok())
-            .map(|file| file.project)
+            .and_then(|text| KeyFile::parse_committed(text).ok())
+            .map(|(file, _)| file.project)
             .unwrap_or_default();
         Self {
             git_origin: project.git_origin,

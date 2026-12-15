@@ -3317,3 +3317,255 @@ fn front_matter_check_reports_a_left_out_key_file_and_keeps_its_scope() {
         text
     );
 }
+
+/// JD-137 STEP-10: `joedocs comment remove` and `restore`, an
+/// administrator's, with exit 65 for the data errors of D-06 and D-07.
+#[test]
+fn comments_are_removed_and_restored_by_an_administrator() {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    let actor = Actor::new("laptop", "test").with_key("k1");
+    for title in ["Plan", "Old"] {
+        store
+            .create(
+                &actor,
+                NewDocument {
+                    project: "joedocs".into(),
+                    title: title.into(),
+                    content: "x".into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )
+            .unwrap();
+    }
+    for document_id in ["JD-1", "JD-2"] {
+        store
+            .add_comment(
+                &actor,
+                &NewComment {
+                    document_id,
+                    content: "Buy now!",
+                    reply_to: None,
+                },
+            )
+            .unwrap();
+    }
+    store.archive(&actor, "JD-2", "superseded").unwrap();
+    drop(store);
+    let file = vault(root.path()).join("joedocs/home/Plan/~comments/1.md");
+    let before = std::fs::read(&file).unwrap();
+
+    cmd(root.path())
+        .args(["comment", "remove", "JD-1-1"])
+        .assert()
+        .code(2);
+    cmd(root.path())
+        .args(["comment", "remove", "JD-1-1", "--reason", "spam"])
+        .assert()
+        .success()
+        .stdout("Removed comment JD-1-1 of JD-1: spam\n");
+    assert!(!file.exists());
+    for (args, message) in [
+        (
+            &["comment", "remove", "JD-1-1", "--reason", "spam"][..],
+            "comment JD-1-1 is removed",
+        ),
+        (
+            &["comment", "remove", "JD-1-9", "--reason", "x"],
+            "does not exist",
+        ),
+        (
+            &["comment", "remove", "JD-1", "--reason", "x"],
+            "comment_id",
+        ),
+        (&["comment", "remove", "JD-2-1", "--reason", "x"], "JD-2"),
+        (&["comment", "restore", "JD-2-1"], "JD-2"),
+    ] {
+        cmd(root.path())
+            .args(args)
+            .assert()
+            .code(65)
+            .stderr(predicate::str::contains(message));
+    }
+    cmd(root.path())
+        .args(["comment", "restore", "JD-1-1"])
+        .assert()
+        .success()
+        .stdout("Restored comment JD-1-1 of JD-1\n");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    cmd(root.path())
+        .args(["comment", "restore", "JD-1-1"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("is not removed"));
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+}
+
+/// JD-137 AMD01-05 (JD-139 MED-05): `front-matter check` reports a file
+/// pattern starting with `~` in a committed key file, while the rest of
+/// that file stays in force; `--fix` leaves it, and `front-matter put` of
+/// the same text is refused.
+#[test]
+fn front_matter_check_reports_a_reserved_pattern() {
+    use joedocs::history::History as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "infra", "--key", "IN"])
+        .assert()
+        .success();
+    let text =
+        "version = 1\n[types.specs.files.\"~drafts/*\".keys.draft_of]\ndescription = \"A draft\"\n";
+    let path = vault(root.path()).join("infra/.joedocs.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    let git =
+        joedocs::history::GitCli::new(root.path().join("state/history.git"), vault(root.path()));
+    git.commit(&joedocs::history::Commit {
+        paths: vec!["infra/.joedocs.toml".into()],
+        author: "admin".into(),
+        at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+        message: "Update infra/.joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n".into(),
+    })
+    .unwrap();
+    unchecked_store(root.path()).unwrap().reindex().unwrap();
+    let note = "infra/.joedocs.toml: file pattern types.specs.files.\"~drafts/*\" left out of the key list: \
+                names starting with `~` are reserved for JoeDocs; remove it from the key file";
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "infra"])
+        .assert()
+        .code(1)
+        .stdout(format!(
+            "Project infra:\n  {note}\n    --fix does not change key files; remove the pattern from the key file (front-matter put)\n\
+             1 problem: 0 to fix, 0 skipped, 0 to add by hand, 1 reserved file pattern to remove by hand. \
+             Run the same command again with `--fix` to fix them.\n"
+        ));
+    cmd(root.path())
+        .args(["front-matter", "check", "-p", "infra", "--fix"])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(format!(
+            "Not fixed:\n  project infra: {note} (remove it by hand)\n"
+        )));
+    let file = root.path().join("keys.toml");
+    std::fs::write(&file, text).unwrap();
+    cmd(root.path())
+        .args([
+            "front-matter",
+            "put",
+            "-p",
+            "infra",
+            "--expected-revision",
+            "1",
+        ])
+        .arg(&file)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("reserved for JoeDocs"));
+}
+
+/// JD-137 AMD02-03 (AMD02-REQ-03): `joedocs check` lists a file pattern
+/// starting with `~` in a committed key file under its key files, with how
+/// to remove it, and exits 1.
+#[test]
+fn check_reports_a_reserved_key_file_pattern() {
+    use joedocs::history::History as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "infra", "--key", "IN"])
+        .assert()
+        .success();
+    let path = vault(root.path()).join("infra/.joedocs.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "version = 1\n[types.specs.files.\"~drafts/*\".keys.draft_of]\ndescription = \"A draft\"\n",
+    )
+    .unwrap();
+    joedocs::history::GitCli::new(root.path().join("state/history.git"), vault(root.path()))
+        .commit(&joedocs::history::Commit {
+            paths: vec!["infra/.joedocs.toml".into()],
+            author: "admin".into(),
+            at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+            message: "Update infra/.joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n"
+                .into(),
+        })
+        .unwrap();
+    unchecked_store(root.path()).unwrap().reindex().unwrap();
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "left out of the key list:\n  infra/.joedocs.toml: file pattern types.specs.files.\"~drafts/*\" \
+             left out of the key list: names starting with `~` are reserved for JoeDocs; remove it from the key file\n",
+        ))
+        .stdout(predicate::str::contains(
+            "To remove a file pattern with a part starting with `~`, write its key file again without it",
+        ));
+}
+
+/// JD-137 AMD01-06 (JD-139 LOW-01): a file the index does not know at a
+/// removed comment's path makes `comment restore` exit `70`, as other
+/// integrity faults do, and leaves the file's bytes as they are.
+#[test]
+fn restoring_a_comment_onto_an_unknown_file_exits_70() {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    let actor = Actor::new("laptop", "test").with_key("k1");
+    store
+        .create(
+            &actor,
+            NewDocument {
+                project: "joedocs".into(),
+                title: "Plan".into(),
+                content: "x".into(),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )
+        .unwrap();
+    store
+        .add_comment(
+            &actor,
+            &NewComment {
+                document_id: "JD-1",
+                content: "Buy now!",
+                reply_to: None,
+            },
+        )
+        .unwrap();
+    store
+        .remove_comment(&Actor::new("admin", "cli"), "JD-1-1", "spam")
+        .unwrap();
+    drop(store);
+    let file = vault(root.path()).join("joedocs/home/Plan/~comments/1.md");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "Someone else's file\n").unwrap();
+    cmd(root.path())
+        .args(["comment", "restore", "JD-1-1"])
+        .assert()
+        .code(70);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        b"Someone else's file\n".to_vec()
+    );
+}

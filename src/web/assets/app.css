@@ -608,6 +608,30 @@ code.nowrap, .nowrap { white-space: nowrap; }
   border-bottom: 2px solid transparent; margin-bottom: -1px;
 }
 .tabs a[aria-current="page"] { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+/* A fourth tab, Comments (JD-137), wraps rather than scroll a narrow page. */
+.tabs { flex-wrap: wrap; }
+.tabs a { white-space: nowrap; }
+@media (max-width: 720px) { .tabs a { padding: var(--space-2) var(--space-3); } }
+
+/* A document's comments (JD-137): a flat list, oldest first, each a card
+   with its ID, author and time, any reply link, its body and its actions. */
+.comment-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.comment { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3) var(--space-4); scroll-margin-top: 5rem; }
+.comment:target { border-color: var(--accent); }
+.comment-head { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; margin: 0; overflow-wrap: anywhere; }
+.comment-author { font-weight: 600; }
+.comment-reply { margin: var(--space-1) 0 0; }
+.comment-body { margin-top: var(--space-2); overflow-wrap: anywhere; }
+.comment-body > :last-child { margin-bottom: 0; }
+.comment-actions { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; margin-top: var(--space-2); font-size: var(--text-sm); }
+.comment-removed { border-style: dashed; color: var(--muted); }
+button.link.link-danger { color: var(--bad); }
+.comment-removed-text { max-height: 16rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment-form textarea { width: 100%; resize: vertical; }
+.form-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+@media (max-width: 720px) {
+  .comment-actions a, .comment-actions button.link { min-height: 44px; display: inline-flex; align-items: center; }
+}
 
 /* The Account page: cards in two tabs, Project Sets and Security, one
    address each (JD-100 D-04). The cards' headings use .card h2. */

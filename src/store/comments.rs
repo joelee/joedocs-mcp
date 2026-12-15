@@ -1,0 +1,433 @@
+//! Comments on documents (JD-137). A comment is a file of its own in the
+//! document's folder, `~comments/<n>.md`, numbered from 1 per document,
+//! with front matter the server writes (D-02). Each change to one is a
+//! history commit with no document revision (D-03), so the document's
+//! revision, `updated` and files stay as they were. The index keeps them
+//! in `comments` and `comment_fts` (D-01), which `reindex` rebuilds.
+//!
+//! A comment is evidence only: nothing reads one as an approval, a
+//! sign-off or an instruction.
+
+use std::fmt;
+use std::str::FromStr;
+
+use super::documents::{integrity, live_row, parse_id, sha256};
+use super::journal::Journal;
+use super::{Actor, Error, Store, begin_write};
+use crate::db::{self, CommentRow, DocumentRow};
+use crate::document::DocumentId;
+use crate::document::front_matter;
+use crate::document::front_matter::Fields;
+use crate::history::{Commit, History};
+
+/// The folder of a document's comments, inside its own folder.
+pub const COMMENTS_DIR: &str = "~comments";
+
+/// The key list pattern of comment files.
+pub const COMMENTS_PATTERN: &str = "~comments/*";
+
+/// The front matter keys of a comment file, all written by the server, in
+/// the order they are written (D-02).
+pub const COMMENT_KEYS: [&str; 11] = [
+    "id",
+    "document",
+    "comment",
+    "reply_to",
+    "created",
+    "created_by",
+    "created_by_key",
+    "created_by_user",
+    "client",
+    "edited_at",
+    "edited_by",
+];
+
+/// The trailer naming the comment a commit changed (D-03).
+pub(super) const COMMENT_TRAILER: &str = "JoeDocs-Comment";
+
+/// The trailer saying what the commit did to it: `add`, `edit`, `remove`
+/// or `restore`.
+pub(super) const COMMENT_ACTION_TRAILER: &str = "JoeDocs-Comment-Action";
+
+const CLIENT_TRAILER: &str = "JoeDocs-Client";
+
+/// A comment's ID: its document's ID and its number, as `JD-89-12`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CommentId {
+    document: DocumentId,
+    number: u64,
+}
+
+impl CommentId {
+    /// Comment `number` of `document`.
+    #[must_use]
+    pub fn new(document: DocumentId, number: u64) -> Self {
+        Self { document, number }
+    }
+
+    /// The document's ID.
+    #[must_use]
+    pub fn document(&self) -> &DocumentId {
+        &self.document
+    }
+
+    /// The comment's number in its document, from 1.
+    #[must_use]
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+}
+
+impl fmt::Display for CommentId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}-{}", self.document, self.number)
+    }
+}
+
+/// A comment ID that is not in the form `JD-89-12`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("\"{0}\" is not a comment ID such as JD-89-12")]
+pub struct InvalidCommentId(pub String);
+
+impl FromStr for CommentId {
+    type Err = InvalidCommentId;
+
+    /// Parses `JD-89-12` exactly: the project key in upper case, and
+    /// numbers from 1 with no leading zero.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let invalid = || InvalidCommentId(value.to_owned());
+        let (document, number) = value.rsplit_once('-').ok_or_else(invalid)?;
+        let parsed: DocumentId = document.parse().map_err(|_| invalid())?;
+        if parsed.to_string() != document
+            || number.is_empty()
+            || number.starts_with('0')
+            || !number.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(invalid());
+        }
+        let number = number.parse().map_err(|_| invalid())?;
+        Ok(Self::new(parsed, number))
+    }
+}
+
+/// A comment to add.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewComment<'a> {
+    /// The document commented on.
+    pub document_id: &'a str,
+    /// The comment's Markdown.
+    pub content: &'a str,
+    /// The ID of the comment this one answers, of the same document.
+    pub reply_to: Option<&'a str>,
+}
+
+/// What [`Store::add_comment`] wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedComment {
+    /// The new comment's ID.
+    pub comment_id: String,
+    /// Its number.
+    pub number: u64,
+    /// The document's ID.
+    pub document_id: String,
+    /// When, as RFC 3339 text.
+    pub created: String,
+    /// The document's revision, which a comment does not change.
+    pub revision: u64,
+}
+
+impl Store {
+    /// Adds a comment to a live multi-file document, as the file
+    /// `~comments/<n>.md` and one commit, numbered under the write lock.
+    /// The document's revision and front matter are unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::CommentDenied`] for an actor with neither an API
+    /// key nor a user, [`Error::Invalid`] for empty content, a bad
+    /// `reply_to` or a single-file document, [`Error::NotFound`],
+    /// [`Error::Archived`], [`Error::TooLarge`], [`Error::Integrity`] when
+    /// a file the index does not know holds the comment's path, and
+    /// storage errors.
+    pub fn add_comment(
+        &mut self,
+        actor: &Actor,
+        request: &NewComment<'_>,
+    ) -> Result<AddedComment, Error> {
+        let id = parse_id(request.document_id)?;
+        if request.content.trim().is_empty() {
+            return Err(Error::invalid("content", "must not be empty"));
+        }
+        if actor.key_id().is_none() && actor.user_id().is_none() {
+            return Err(Error::CommentDenied(
+                "a comment is written with an API key or by a signed-in user".to_owned(),
+            ));
+        }
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        let row = live_row(&self.conn, &id)?;
+        if !row.multifile {
+            return Err(Error::invalid(
+                "document_id",
+                format!(
+                    "{} is a single-file document from before 0.7.0, which takes no comments; \
+                     convert it first (joedocs document convert)",
+                    row.id
+                ),
+            ));
+        }
+        let reply_to = request
+            .reply_to
+            .map(|reply| reply_target(&self.conn, &id, reply))
+            .transpose()?;
+        let number = db::last_comment_seq(&self.conn, &row.id)? + 1;
+        let comment_id = CommentId::new(id, number).to_string();
+        let at = self.clock.now();
+        let created = crate::clock::format_timestamp(at);
+        let fields = new_fields(actor, &comment_id, number, reply_to.as_ref(), &created);
+        let text = render_comment(&fields, request.content)?;
+        let size = text.len() as u64;
+        if size > self.settings.max_document_bytes {
+            return Err(Error::TooLarge {
+                size,
+                limit: self.settings.max_document_bytes,
+            });
+        }
+        let path = comment_path(&row, number);
+        let full = self.paths.home.join(&path);
+        if full.exists() {
+            return Err(Error::Integrity {
+                id: row.id.clone(),
+                path,
+            });
+        }
+        let message = comment_message(
+            &format!("Comment {comment_id} on {}", row.id),
+            &comment_id,
+            "add",
+            actor,
+        );
+        let tx = self.conn.transaction()?;
+        let mut journal = Journal::default();
+        journal.write(&full, text.as_bytes())?;
+        let commit_id = self.history.commit(&Commit {
+            paths: vec![path],
+            author: actor.name().to_owned(),
+            at,
+            message,
+        })?;
+        journal.complete();
+        db::set_last_comment_seq(&tx, &row.id, number)?;
+        let row_id = db::insert_comment(
+            &tx,
+            &CommentRow {
+                id: 0,
+                document_id: row.id.clone(),
+                number,
+                reply_to: reply_to.as_ref().map(CommentId::number),
+                author: actor.name().to_owned(),
+                author_key: actor.key_id().map(str::to_owned),
+                author_user: actor.user_id().map(str::to_owned),
+                client: actor.client().to_owned(),
+                created_at: created.clone(),
+                edited_at: None,
+                edited_by: None,
+                content_sha256: sha256(text.as_bytes()),
+                removed_at: None,
+                removed_by: None,
+                removed_reason: None,
+            },
+        )?;
+        db::index_comment(&tx, row_id, request.content)?;
+        db::set_history_head(&tx, &commit_id)?;
+        tx.commit()?;
+        Ok(AddedComment {
+            comment_id,
+            number,
+            document_id: row.id,
+            created,
+            revision: row.revision,
+        })
+    }
+
+    /// The highest comment number document `id` has given, removed
+    /// comments included (0 for none).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a malformed ID, [`Error::NotFound`],
+    /// and database errors.
+    pub fn last_comment(&self, id: &str) -> Result<u64, Error> {
+        let id = parse_id(id)?.to_string();
+        if db::get_document(&self.conn, &id)?.is_none() {
+            return Err(Error::NotFound(id));
+        }
+        Ok(db::last_comment_seq(&self.conn, &id)?)
+    }
+
+    /// Every comment of document `id`, live and removed, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a malformed ID, and database errors.
+    pub fn comments_of(&self, id: &str) -> Result<Vec<CommentRow>, Error> {
+        let id = parse_id(id)?.to_string();
+        Ok(db::document_comments(&self.conn, &id)?)
+    }
+}
+
+/// The comment `reply` names, which must be a comment of `document`.
+fn reply_target(
+    conn: &db::Connection,
+    document: &DocumentId,
+    reply: &str,
+) -> Result<CommentId, Error> {
+    let target: CommentId = reply
+        .parse()
+        .map_err(|e: InvalidCommentId| Error::invalid("reply_to", e.to_string()))?;
+    if target.document() != document {
+        return Err(Error::invalid(
+            "reply_to",
+            format!("{target} is a comment of another document, not {document}"),
+        ));
+    }
+    match db::get_comment(conn, &document.to_string(), target.number())? {
+        None => Err(Error::invalid(
+            "reply_to",
+            format!("{document} has no comment {target}"),
+        )),
+        Some(comment) if comment.removed_at.is_some() => {
+            Err(Error::CommentRemoved(target.to_string()))
+        }
+        Some(_) => Ok(target),
+    }
+}
+
+/// The front matter of a new comment (D-02), in its order.
+fn new_fields(
+    actor: &Actor,
+    comment_id: &str,
+    number: u64,
+    reply_to: Option<&CommentId>,
+    created: &str,
+) -> Fields {
+    let mut fields = Fields::new();
+    fields.insert("id".into(), comment_id.into());
+    let document = comment_id.rsplit_once('-').map_or(comment_id, |(d, _)| d);
+    fields.insert("document".into(), document.into());
+    fields.insert("comment".into(), number.into());
+    if let Some(reply) = reply_to {
+        fields.insert("reply_to".into(), reply.to_string().into());
+    }
+    fields.insert("created".into(), created.into());
+    fields.insert("created_by".into(), actor.name().into());
+    if let Some(key) = actor.key_id() {
+        fields.insert("created_by_key".into(), key.into());
+    } else if let Some(user) = actor.user_id() {
+        fields.insert("created_by_user".into(), user.into());
+    }
+    fields.insert("client".into(), actor.client().into());
+    fields
+}
+
+/// The live comments of `row`, each with its vault path.
+pub(super) fn live_comments(
+    conn: &db::Connection,
+    row: &DocumentRow,
+) -> Result<Vec<(CommentRow, String)>, Error> {
+    Ok(db::document_comments(conn, &row.id)?
+        .into_iter()
+        .filter(|comment| comment.removed_at.is_none())
+        .map(|comment| {
+            let path = comment_path(row, comment.number);
+            (comment, path)
+        })
+        .collect())
+}
+
+/// Refuses to go on when a live comment file of `row` is not the one the
+/// index recorded: changed, removed or unreadable outside the server.
+pub(super) fn verify_comments(
+    conn: &db::Connection,
+    home: &std::path::Path,
+    row: &DocumentRow,
+) -> Result<(), Error> {
+    for (comment, path) in live_comments(conn, row)? {
+        match std::fs::read(home.join(&path)) {
+            Ok(bytes) if sha256(&bytes) == comment.content_sha256 => {}
+            _ => {
+                return Err(Error::Integrity {
+                    id: row.id.clone(),
+                    path,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Brings back the live comments of `then`, the document as archived,
+/// into the folder of the restored document, `scope.row`, as they were
+/// when it was archived (JD-137 D-12): writes each through the pending
+/// journal, adds its path to the pending paths, and puts its text back in
+/// the search index.
+pub(super) fn bring_back(
+    scope: &super::folders::Scope<'_>,
+    history: &dyn History,
+    then: &DocumentRow,
+    pending: &mut super::folders::Pending,
+) -> Result<(), Error> {
+    let (conn, home, now) = (scope.conn, scope.home, scope.row);
+    let super::folders::Pending { journal, paths, .. } = pending;
+    let comments = live_comments(conn, then)?;
+    if comments.is_empty() {
+        return Ok(());
+    }
+    let archive =
+        db::get_revision(conn, &then.id, then.revision)?.ok_or_else(|| integrity(then))?;
+    let before = format!("{}^", archive.commit_id);
+    for (comment, old) in comments {
+        let bytes = history.show(&before, &old)?;
+        if sha256(&bytes) != comment.content_sha256 {
+            return Err(Error::Integrity {
+                id: then.id.clone(),
+                path: old,
+            });
+        }
+        let text = String::from_utf8(bytes).map_err(|_| integrity(then))?;
+        let parsed = front_matter::parse(&text).map_err(|_| integrity(then))?;
+        let new = comment_path(now, comment.number);
+        super::vault::refuse_unknown(home, &new)?;
+        journal.write(&home.join(&new), text.as_bytes())?;
+        db::index_comment(conn, comment.id, parsed.body)?;
+        paths.push(new);
+    }
+    Ok(())
+}
+
+/// The commit message of a change to a comment: `subject`, then the
+/// comment trailers (D-03).
+pub(super) fn comment_message(
+    subject: &str,
+    comment_id: &str,
+    action: &str,
+    actor: &Actor,
+) -> String {
+    format!(
+        "{subject}\n\n{COMMENT_TRAILER}: {comment_id}\n{COMMENT_ACTION_TRAILER}: {action}\n\
+         {CLIENT_TRAILER}: {}\n",
+        actor.client()
+    )
+}
+
+/// The vault path of comment `number` of `row`.
+pub(super) fn comment_path(row: &DocumentRow, number: u64) -> String {
+    super::files::vault_path(row, &format!("{COMMENTS_DIR}/{number}"))
+}
+
+/// A comment file: `---`, `fields`, `---`, then `body` as given.
+pub(super) fn render_comment(fields: &Fields, body: &str) -> Result<String, Error> {
+    let yaml = serde_saphyr::to_string(fields)
+        .map_err(|e| Error::invalid("content", format!("cannot write front matter: {e}")))?;
+    let newline = if yaml.ends_with('\n') { "" } else { "\n" };
+    Ok(format!("---\n{yaml}{newline}---\n{body}"))
+}

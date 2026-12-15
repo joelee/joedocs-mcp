@@ -52,6 +52,8 @@ struct HistoryPage<'a> {
     next: Option<String>,
     view_href: String,
     source_href: String,
+    /// The Comments tab, while the document has any comment (JD-137).
+    comments_tab: Option<super::comments::CommentsTab>,
 }
 
 /// `GET /admin/documents/{id}/history`, for the document or `?file=`.
@@ -119,6 +121,7 @@ pub(crate) fn history(
         rows,
         view_href: href(&document.id, file, None, false),
         source_href: href(&document.id, file, None, true),
+        comments_tab: super::comments::tab(store, &document.id),
     };
     Ok(render(StatusCode::OK, &view))
 }

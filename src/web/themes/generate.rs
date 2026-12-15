@@ -234,7 +234,7 @@ pub(crate) const PAIRS: [Pair; 62] = [
     pair(T::Warn, On(T::Bg), TEXT, "the star beside a document's title"),
     pair(T::Warn, Callout(T::Warn), TEXT, "a question or warning callout's title"),
     pair(T::Bad, On(T::BadSoft), TEXT, ".badge-bad, the rejected and superseded badges and pills, .notice.error"),
-    pair(T::Bad, On(T::Surface), TEXT, ".menu-danger, .report h3.bad, .diagram-error"),
+    pair(T::Bad, On(T::Surface), TEXT, ".menu-danger, .report h3.bad, .diagram-error, a comment's Remove (button.link-danger)"),
     pair(T::Bad, On(T::AccentSoft), TEXT, ".menu-danger, hovered or focused"),
     pair(T::Bad, On(T::Surface2), TEXT, "code in .notice.error"),
     pair(T::Bad, On(T::Bg), TEXT, "no rule today: a status colour passes on all three surfaces"),

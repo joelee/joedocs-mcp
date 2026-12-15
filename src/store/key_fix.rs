@@ -81,6 +81,12 @@ pub struct ProjectKeyFix {
     /// against the incomplete list and the fix writes nothing for it
     /// (JD-128 AMD01-REQ-10).
     pub left_out: Vec<String>,
+    /// Each file pattern starting with `~` left out of a committed key
+    /// file that is otherwise in force, as `<path>: file pattern
+    /// types.<type>.files."<pattern>" left out of the key list: ...`. The
+    /// project's keys are still checked and fixed; the pattern is removed
+    /// from the key file by hand (JD-137 AMD01-REQ-06).
+    pub reserved_patterns: Vec<String>,
 }
 
 /// One project's planned fix.
@@ -89,6 +95,7 @@ struct ProjectPlan {
     fixes: Vec<KeyFix>,
     plans: Vec<Plan>,
     left_out: Vec<String>,
+    reserved_patterns: Vec<String>,
 }
 
 /// The digest of a planned fix, which a confirmation carries so it applies
@@ -102,6 +109,9 @@ pub fn key_fix_digest(found: &[ProjectKeyFix]) -> String {
     for project in found {
         for why in &project.left_out {
             hasher.update(format!("left-out\0{}\0{why}\n", project.project));
+        }
+        for why in &project.reserved_patterns {
+            hasher.update(format!("reserved\0{}\0{why}\n", project.project));
         }
         for fix in &project.fixes {
             let change = match &fix.change {
@@ -193,7 +203,10 @@ fn plan_file(
     );
     let mut fixes = Vec::new();
     // Each renamed key and its new name.
-    let mut renames: Vec<(String, String)> = Vec::new();
+    let mut renames: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // The names the file holds or the fix has chosen so far, built once
+    // per file (JD-132).
+    let mut held: std::collections::BTreeSet<String> = before.keys().cloned().collect();
     let fix = |key: String, problem: String, change, unusable| KeyFix {
         document_id: id.to_owned(),
         file: file.map(str::to_owned),
@@ -207,7 +220,7 @@ fn plan_file(
             fixes.push(fix(problem.key, problem.message, KeyChange::Missing, None));
             continue;
         }
-        let (to, why) = match new_name(&rules, &problem.key, legacy, before, &renames) {
+        let (to, why) = match new_name(&rules, &problem.key, legacy, &held) {
             Ok(to) => (to, None),
             Err((to, Some(why))) => (to, Some(why)),
             Err((to, None)) => {
@@ -224,7 +237,8 @@ fn plan_file(
                 Some(why),
             ));
         } else {
-            renames.push((problem.key.clone(), to.clone()));
+            held.insert(to.clone());
+            renames.insert(problem.key.clone(), to.clone());
             let required = rules.get(&problem.key).is_some_and(|rule| rule.required);
             let key = problem.key.clone();
             fixes.push(fix(
@@ -243,10 +257,7 @@ fn plan_file(
         before
             .iter()
             .map(|(key, value)| {
-                let key = renames
-                    .iter()
-                    .find(|(from, _)| from == key)
-                    .map_or_else(|| key.clone(), |(_, to)| to.clone());
+                let key = renames.get(key).unwrap_or(key).clone();
                 (key, value.clone())
             })
             .collect()
@@ -265,8 +276,8 @@ fn plan_file(
     (fixes, after)
 }
 
-/// Where the fix moves `key`, in a file holding `before` and renaming
-/// `renames` so far: `Ok(name)` to rename it, or `Err((name, why))` to skip
+/// Where the fix moves `key`, in a file whose keys and new names so far
+/// are `held`: `Ok(name)` to rename it, or `Err((name, why))` to skip
 /// it, `why` being `None` when the file already holds `name`. A legacy key
 /// (`legacy`) gets its free name (JD-128 AMD02-D-01); any other key
 /// `x_<key>`, or a skip (D-06).
@@ -274,17 +285,11 @@ fn new_name(
     rules: &keys::Rules,
     key: &str,
     legacy: &[String],
-    before: &Fields,
-    renames: &[(String, String)],
+    held: &std::collections::BTreeSet<String>,
 ) -> Result<String, (String, Option<String>)> {
-    let held: std::collections::BTreeSet<&str> = before
-        .keys()
-        .map(String::as_str)
-        .chain(renames.iter().map(|(_, to)| to.as_str()))
-        .collect();
     let first = format!("{}{key}", keys::CUSTOM_PREFIX);
     if legacy.iter().any(|k| k == key) {
-        return legacy_keys::free_name(rules, key, &held).ok_or_else(|| {
+        return legacy_keys::free_name(rules, key, held).ok_or_else(|| {
             let why =
                 format!("every \"{first}_<n>\" that fits a key name is taken; rename it by hand");
             (first, Some(why))
@@ -345,7 +350,7 @@ fn plan_project(
         let mut files = Vec::new();
         if row.multifile {
             let live = db::live_files(conn, &row.id)?;
-            verify_all(&paths.home, &row, &live)?;
+            verify_all(conn, &paths.home, &row, &live)?;
             for file in live {
                 let text = read_verified_file(&paths.home, &row, &file)?;
                 let mut draft = FileDraft::of(&text).ok_or_else(|| integrity(&row))?;
@@ -372,6 +377,7 @@ fn plan_project(
         fixes: problems,
         plans,
         left_out: Vec::new(),
+        reserved_patterns: Vec::new(),
     })
 }
 
@@ -397,18 +403,23 @@ impl Store {
         let mut planned = Vec::new();
         for project in projects {
             let mut left_out = Vec::new();
-            let list = self.build_key_list_noting(Some(&project.name), &mut left_out)?;
+            let mut reserved = Vec::new();
+            let list =
+                self.build_key_list_noting(Some(&project.name), &mut left_out, &mut reserved)?;
+            let reserved_patterns: Vec<String> = reserved.into_iter().map(|(_, why)| why).collect();
             if !left_out.is_empty() {
                 planned.push(ProjectPlan {
                     project: project.name.clone(),
                     fixes: Vec::new(),
                     plans: Vec::new(),
                     left_out: left_out.into_iter().map(|(_, why)| why).collect(),
+                    reserved_patterns,
                 });
                 continue;
             }
-            let plan = plan_project(&self.conn, &self.paths, &list, project)?;
-            if !plan.fixes.is_empty() {
+            let mut plan = plan_project(&self.conn, &self.paths, &list, project)?;
+            plan.reserved_patterns = reserved_patterns;
+            if !plan.fixes.is_empty() || !plan.reserved_patterns.is_empty() {
                 planned.push(plan);
             }
         }
@@ -437,6 +448,7 @@ impl Store {
                 fixes: plan.fixes,
                 documents: Vec::new(),
                 left_out: plan.left_out,
+                reserved_patterns: plan.reserved_patterns,
             })
             .collect())
     }
@@ -496,6 +508,7 @@ impl Store {
                     fixes: plan.fixes.clone(),
                     documents: Vec::new(),
                     left_out: plan.left_out.clone(),
+                    reserved_patterns: plan.reserved_patterns.clone(),
                 })
                 .collect();
             if key_fix_digest(&now) != digest {
@@ -514,6 +527,7 @@ impl Store {
                 fixes: plan.fixes,
                 documents,
                 left_out: plan.left_out,
+                reserved_patterns: plan.reserved_patterns,
             });
         }
         Ok(PreviewedKeyFix::Fixed(done))
@@ -585,4 +599,60 @@ fn commit(
         at,
         message,
     })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use serde_json::Value;
+
+    /// JD-132: a file with 5,000 unknown keys, every tenth of whose `x_`
+    /// names is taken, plus a legacy key whose `x_` name is taken, plans
+    /// exactly the renames and skips the fix chose before.
+    #[test]
+    fn a_file_with_many_unknown_keys_plans_the_same_renames() {
+        let list = KeyList::built_in().unwrap();
+        let mut before = Fields::new();
+        before.insert("title".into(), Value::String("t".into()));
+        before.insert("status_changed".into(), Value::String("old".into()));
+        before.insert("x_status_changed".into(), Value::String("taken".into()));
+        for n in 0..5_000 {
+            before.insert(format!("k{n}"), Value::from(n));
+            if n % 10 == 0 {
+                before.insert(format!("x_k{n}"), Value::String("taken".into()));
+            }
+        }
+        let legacy = vec!["status_changed".to_owned()];
+        let started = std::time::Instant::now();
+        let (fixes, after) = plan_file(&list, ("JD-1", "notes", Some("items/a")), &before, &legacy);
+        eprintln!("planned 5,000 keys in {:?}", started.elapsed());
+        let change = |key: &str| {
+            fixes
+                .iter()
+                .find(|fix| fix.key == key)
+                .map(|fix| fix.change.clone())
+        };
+        assert_eq!(
+            change("status_changed"),
+            Some(KeyChange::Rename("x_status_changed_2".into()))
+        );
+        for n in 0..5_000 {
+            let key = format!("k{n}");
+            let expected = if n % 10 == 0 {
+                KeyChange::Skip(format!("x_k{n}"))
+            } else {
+                KeyChange::Rename(format!("x_k{n}"))
+            };
+            assert_eq!(change(&key), Some(expected), "{key}");
+        }
+        let after = after.unwrap();
+        assert_eq!(after.len(), before.len());
+        assert_eq!(
+            after.get_index(1).map(|(k, _)| k.as_str()),
+            Some("x_status_changed_2")
+        );
+        assert_eq!(after.get("x_k1"), Some(&Value::from(1)));
+        assert_eq!(after.get("k10"), Some(&Value::from(10)));
+    }
 }

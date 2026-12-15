@@ -39,6 +39,10 @@ pub struct CheckReport {
     /// document is multi-file, and the upgrade converts the rest (JD-124
     /// REQ-12), so one left had its file changed by hand.
     pub single_file: Vec<String>,
+    /// Live sub-files and titles a client can no longer give, as `<ID>
+    /// file <path>` or `<ID> title <title>`: names starting with `~` are
+    /// the server's own since 0.7.2 (JD-137 D-04), so rename them.
+    pub reserved_names: Vec<String>,
 }
 
 impl CheckReport {
@@ -53,6 +57,7 @@ impl CheckReport {
             + self.key_problems.len()
             + self.key_files.len()
             + self.single_file.len()
+            + self.reserved_names.len()
     }
 }
 
@@ -73,16 +78,27 @@ impl Store {
             .collect();
         let mut known = HashSet::new();
         let mut single_file = Vec::new();
+        let mut reserved_names = Vec::new();
+        let reserved = |name: &str| name.starts_with(crate::document::RESERVED_MARK);
         for row in db::live_documents(&self.conn)? {
             if !row.multifile {
                 single_file.push(format!("{} {}", row.id, row.path));
+            }
+            if reserved(&row.title) {
+                reserved_names.push(format!("{} title {}", row.id, row.title));
             }
             if row.multifile {
                 // Never unknown, like a project's INDEX.md: one left from
                 // before 0.6.0 stays (JD-84 REQ-03).
                 known.insert(index_file::folder_index_path(&row));
                 for file in db::live_files(&self.conn, &row.id)? {
+                    if file.path.split('/').any(reserved) {
+                        reserved_names.push(format!("{} file {}", row.id, file.path));
+                    }
                     known.insert(super::files::vault_path(&row, &file.path));
+                }
+                for (_, path) in super::comments::live_comments(&self.conn, &row)? {
+                    known.insert(path);
                 }
             }
             known.insert(row.path);
@@ -110,6 +126,7 @@ impl Store {
             key_problems: self.document_key_problems()?,
             key_files: self.key_file_problems()?,
             single_file,
+            reserved_names,
         })
     }
 }

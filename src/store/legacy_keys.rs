@@ -78,7 +78,11 @@ fn custom_keys(stamp: &Stamp, fields: &Fields) -> (Fields, Vec<String>) {
 /// that `rules` allow (a key name, not a listed key or an old name). `None`
 /// only when no free name fits a key name: one of the first `held`, listed
 /// and old names plus one is always free, so the search ends there.
-pub(super) fn free_name(rules: &Rules, key: &str, held: &BTreeSet<&str>) -> Option<String> {
+pub(super) fn free_name<S: std::borrow::Borrow<str> + Ord>(
+    rules: &Rules,
+    key: &str,
+    held: &BTreeSet<S>,
+) -> Option<String> {
     let bound = held.len() + rules.keys.len() + rules.aliases.len() + 1;
     (1..=bound)
         .map(|n| {
@@ -369,7 +373,7 @@ mod tests {
     #[test]
     fn a_legacy_key_moves_to_the_first_free_name() {
         let mut rules = Rules::default();
-        let none = BTreeSet::new();
+        let none: BTreeSet<&str> = BTreeSet::new();
         assert_eq!(
             free_name(&rules, "status_changed", &none).as_deref(),
             Some("x_status_changed")

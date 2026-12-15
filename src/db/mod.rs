@@ -7,6 +7,7 @@
 //! `docs/plan.md` section 10.
 
 mod admin;
+mod comments;
 mod documents;
 mod files;
 mod keys;
@@ -24,6 +25,10 @@ pub use admin::{
     AdminSecrets, AdminTokenRow, SessionKind, SessionRow, admin_secrets, find_admin_token_by_id,
     find_admin_token_by_name, find_session, insert_admin_token, insert_session, list_admin_tokens,
     record_failed_login, record_login, revoke_admin_token, revoke_session, touch_session,
+};
+pub use comments::{
+    CommentRow, document_comments, get_comment, index_comment, insert_comment, last_comment_seq,
+    save_comment, set_last_comment_seq, unindex_comment,
 };
 pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,
@@ -52,8 +57,9 @@ pub use projects::{
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};
 pub use search::{
-    SearchQuery, SearchRow, clear_documents, file_fts_rowid, files_mentioning, fts_rowid,
-    index_document, index_file, main_writer_keys, search_documents, unindex_document, unindex_file,
+    CommentHitRow, SearchQuery, SearchRow, clear_documents, file_fts_rowid, files_mentioning,
+    fts_rowid, index_document, index_file, main_writer_keys, search_comments, search_documents,
+    unindex_document, unindex_file,
 };
 pub use settings::{
     MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,
@@ -90,6 +96,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0012_titles.sql"),
     include_str!("migrations/0013_project_owner.sql"),
     include_str!("migrations/0014_status_changed.sql"),
+    include_str!("migrations/0015_comments.sql"),
 ];
 
 /// The schema version this build expects.
@@ -623,7 +630,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 14);
+        assert_eq!(SCHEMA_VERSION, 15);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -716,7 +723,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, SCHEMA_VERSION);
         let project = find_project(&conn, "p").unwrap().unwrap();
         assert_eq!(project.owner_id, None);
         // The owner must be a user.
@@ -750,9 +757,42 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, SCHEMA_VERSION);
         let row = get_document(&conn, "JD-1").unwrap().unwrap();
         assert_eq!((row.status_changed_at, row.status_changed_by), (None, None));
+        assert_eq!((row.status.as_str(), row.revision), ("approved", 3));
+    }
+
+    #[test]
+    fn a_version_14_database_gains_comments_with_no_comment_numbers_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..14] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 14).unwrap();
+        tx.execute_batch(
+            "INSERT INTO projects (id, name, key, title, created_at)
+                 VALUES (1, 'joedocs', 'JD', 'JoeDocs', 't');
+             INSERT INTO documents (id, project_id, seq, type, title, path, status, revision,
+                 created_at, created_by, updated_at, updated_by, client, content_sha256)
+                 VALUES ('JD-1', 1, 1, 'plans', 'Plan', 'joedocs/plans/Plan/Plan.md',
+                 'approved', 3, 't', 'laptop', 'u', 'laptop', 'test', x'00');",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 15);
+        assert_eq!(last_comment_seq(&conn, "JD-1").unwrap(), 0);
+        assert_eq!(document_comments(&conn, "JD-1").unwrap(), []);
+        let row = get_document(&conn, "JD-1").unwrap().unwrap();
         assert_eq!((row.status.as_str(), row.revision), ("approved", 3));
     }
 

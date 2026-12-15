@@ -393,6 +393,130 @@ async fn text_width_after_a_live_update(page: &Page) -> TestResult<()> {
     })
 }
 
+/// A stand-in driver: a shell script in `dir` that counts its runs in
+/// `dir/runs`, then runs `body`.
+fn stand_in_driver(dir: &Path, body: &str) -> TestResult<PathBuf> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let script = dir.join("driver");
+    let runs = dir.join("runs");
+    std::fs::write(
+        &script,
+        format!("#!/bin/sh\necho run >> '{}'\n{body}\n", runs.display()),
+    )?;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+    Ok(script)
+}
+
+/// How many times the stand-in driver in `dir` ran.
+fn stand_in_runs(dir: &Path) -> TestResult<usize> {
+    Ok(std::fs::read_to_string(dir.join("runs"))?.lines().count())
+}
+
+// JD-133: these two run in `just test`, as they need no browser.
+#[tokio::test]
+async fn driver_that_exits_early_says_why_and_is_retried_once() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let program = stand_in_driver(
+        dir.path(),
+        "echo 'starting up'\necho 'no browser binary found' >&2\nexit 3",
+    )?;
+    let Err(error) = Driver::start_program(Browser::Chrome, &program, &[], WAIT).await else {
+        return Err("the stand-in driver started".into());
+    };
+    let message = error.to_string();
+    for part in [
+        "exited before reporting its port",
+        "exit status: 3",
+        "no browser binary found",
+        "starting up",
+    ] {
+        ensure(message.contains(part), || {
+            format!("the error has no {part:?}: {message}")
+        })?;
+    }
+    let runs = stand_in_runs(dir.path())?;
+    ensure(runs == 2, || {
+        format!("the driver ran {runs} times, not twice")
+    })
+}
+
+#[tokio::test]
+async fn driver_that_never_reports_its_port_names_the_time_limit() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let program = stand_in_driver(dir.path(), "echo 'waiting'\nexec sleep 30")?;
+    let limit = Duration::from_millis(500);
+    let Err(error) = Driver::start_program(Browser::Firefox, &program, &[], limit).await else {
+        return Err("the stand-in driver started".into());
+    };
+    let message = error.to_string();
+    ensure(
+        message.contains("did not report its port within 500ms") && message.contains("waiting"),
+        || format!("the error names no time limit or output: {message}"),
+    )?;
+    let runs = stand_in_runs(dir.path())?;
+    ensure(runs == 1, || {
+        format!("a timed-out driver ran {runs} times, not once")
+    })
+}
+
+/// JD-137 AMD01-06 (JD-139 LOW-02): a driver that closes its stdout
+/// without a port and stays alive fails start-up as a timeout within the
+/// limit, with its output, started once, and is killed and reaped. The
+/// start runs on a thread of its own with a watchdog, so the test ends
+/// even when the start hangs.
+#[test]
+fn driver_that_closes_its_output_and_stays_is_a_timeout() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let pid_file = dir.path().join("pid");
+    let program = stand_in_driver(
+        dir.path(),
+        &format!(
+            "echo $$ > '{}'\necho 'closing my output'\nexec >&-\nexec sleep 20",
+            pid_file.display()
+        ),
+    )?;
+    let limit = Duration::from_millis(500);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        let result = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+            .and_then(|runtime| {
+                runtime.block_on(async {
+                    match Driver::start_program(Browser::Firefox, &program, &[], limit).await {
+                        Ok(_) => Err("the stand-in driver started".to_owned()),
+                        Err(error) => Ok(error.to_string()),
+                    }
+                })
+            });
+        let _ = tx.send(result);
+    });
+    let message = rx
+        .recv_timeout(limit + Duration::from_secs(5))
+        .map_err(|_| "the driver start-up hung past its time limit")??;
+    ensure(started.elapsed() < limit + Duration::from_secs(3), || {
+        format!("the start-up took {:?}", started.elapsed())
+    })?;
+    ensure(
+        message.contains("did not report its port within 500ms")
+            && message.contains("closing my output"),
+        || format!("the error names no time limit or output: {message}"),
+    )?;
+    let runs = stand_in_runs(dir.path())?;
+    ensure(runs == 1, || {
+        format!("the driver ran {runs} times, not once")
+    })?;
+    let pid = std::fs::read_to_string(&pid_file)?.trim().to_owned();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid])
+        .stderr(std::process::Stdio::null())
+        .status()?
+        .success();
+    ensure(!alive, || format!("the driver {pid} is still running"))
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_keeps_the_text_width_after_a_live_update() -> TestResult<()> {
@@ -2983,6 +3107,517 @@ async fn firefox_a_live_update_shows_no_old_caption_picture() -> TestResult<()> 
         Browser::Firefox,
         "caption-no-ghost",
         a_live_update_shows_no_old_caption_picture,
+    )
+    .await
+}
+
+// --- JD-137 STEP-11: comments in the web interface ---------------------------
+
+/// The Tab key, as the driver sends it.
+const TAB: &str = "\u{e004}";
+
+/// Adds a comment to document `id` over MCP, as the test's key, and
+/// returns its ID.
+async fn add_comment(server: &Server, id: &str, content: &str) -> TestResult<String> {
+    let added = server
+        .mcp(
+            "add_comment",
+            json!({ "document_id": id, "content": content }),
+        )
+        .await?;
+    Ok(added["comment_id"]
+        .as_str()
+        .ok_or_else(|| format!("no comment_id in {added}"))?
+        .to_owned())
+}
+
+/// On the comment page (focus in its text, as it opens), types `text`,
+/// moves to Post comment with Tab and posts with Enter, then waits for the
+/// tab to show comment `number` and announce it.
+async fn post_by_keyboard(page: &Page, text: &str, comment: &str, number: u64) -> TestResult<()> {
+    let s = &page.session;
+    s.wait_for(
+        "focus in the comment's text",
+        "return document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("#comment-text").await?, text).await?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "Tab to reach Post comment",
+        "return document.activeElement?.matches('.comment-form button[type=submit]') ?? false;",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the Comments tab at the new comment",
+        &format!(
+            "return location.hash === '#c{number}' && !!document.getElementById('c{number}') && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {comment} added.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A signed-in user opens the comment page from the Actions menu, posts by
+/// keyboard, then replies: Reply carries `reply_to`.
+async fn add_and_reply_from_the_document_page(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions a[role=\"menuitem\"][href$=\"/comments/new\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the comment page",
+        "return location.pathname.endsWith('/comments/new') && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    post_by_keyboard(page, "First comment", &format!("{id}-1"), 1).await?;
+    s.click(
+        &s.find("#c1 .comment-actions a[href*=\"reply_to=\"]")
+            .await?,
+    )
+    .await?;
+    let reply_to = s
+        .wait_across_pages(
+            "the reply page",
+            "return location.pathname.endsWith('/comments/new') && document.querySelector('input[name=reply_to]')?.value;",
+            WAIT,
+        )
+        .await?;
+    ensure(reply_to == json!(format!("{id}-1")), || {
+        format!("the reply page sends reply_to {reply_to}")
+    })?;
+    post_by_keyboard(page, "A reply", &format!("{id}-2"), 2).await?;
+    let says = s
+        .run(
+            "return document.querySelector('#c2 .comment-reply').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(says == json!(format!("Reply to {id}-1")), || {
+        format!("the reply reads {says}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_add_and_reply_from_the_document_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comment-add",
+        add_and_reply_from_the_document_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_add_and_reply_from_the_document_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comment-add",
+        add_and_reply_from_the_document_page,
+    )
+    .await
+}
+
+/// Opens dialog `dialog` with its button, waits for it to be open with
+/// focus on `focus` (a selector), then cancels it with Escape and checks
+/// that focus is back on the button.
+async fn open_then_escape(page: &Page, dialog: &str, focus: &str) -> TestResult<()> {
+    let s = &page.session;
+    let button = format!("[commandfor=\"{dialog}\"][command=\"show-modal\"]");
+    s.click(&s.find(&button).await?).await?;
+    s.wait_for(
+        &format!("{dialog} to open with focus on {focus}"),
+        &format!(
+            "const d = document.getElementById('{dialog}'); return d.open && d.matches(':modal') && document.activeElement.matches('{focus}');"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        &format!("Escape to close {dialog} and give focus back to its button"),
+        &format!(
+            "return !document.getElementById('{dialog}').open && document.activeElement.matches('{}');",
+            button.replace('"', "\\\"")
+        ),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find(&button).await?).await?;
+    s.wait_for(
+        &format!("{dialog} to open again"),
+        &format!("return document.getElementById('{dialog}').open;"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Remove and Restore are dialogs: Escape cancels and gives focus back to
+/// the button, Enter accepts (in the reason field, and on Restore, whose
+/// action has focus), and Restore shows the removed text.
+async fn remove_and_restore_a_comment(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    let comment = add_comment(&page.server, &id, "Worth keeping").await?;
+    page.goto(&format!("/admin/documents/{id}/comments"))
+        .await?;
+    open_then_escape(page, "remove-c1", "#remove-c1-reason").await?;
+    let s = &page.session;
+    s.type_into(&s.find("#remove-c1-reason").await?, "Off topic")
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the removed comment's placeholder",
+        &format!(
+            "return !!document.querySelector('#c1.comment-removed') && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {comment} removed.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    open_then_escape(page, "restore-c1", "#restore-c1 button[type=submit]").await?;
+    let shown = s
+        .run(
+            "return document.querySelector('#restore-c1 .comment-removed-text').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(shown == json!("Worth keeping"), || {
+        format!("the Restore dialog shows {shown}")
+    })?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the restored comment",
+        &format!(
+            "return !!document.querySelector('#c1.comment:not(.comment-removed)') && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {comment} restored.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_remove_and_restore_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comment-remove",
+        remove_and_restore_a_comment,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_remove_and_restore_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comment-remove",
+        remove_and_restore_a_comment,
+    )
+    .await
+}
+
+/// The Comments tab and the document page with its four tabs, in a
+/// 390 px window (Firefox: 500 px, its narrowest headless window), have no
+/// sideways scroll, with a long word, a table and a reply.
+async fn the_comments_tab_fits_a_narrow_window(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    let first = add_comment(
+        &page.server,
+        &id,
+        &format!(
+            "A long word: {}\n\n| Column one | Column two | Column three |\n|---|---|---|\n| a | b | c |\n",
+            "x".repeat(120)
+        ),
+    )
+    .await?;
+    page.server
+        .mcp(
+            "add_comment",
+            json!({ "document_id": id, "content": "A reply", "reply_to": first }),
+        )
+        .await?;
+    let s = &page.session;
+    s.window_size(390, 900).await?;
+    for path in [
+        format!("/admin/documents/{id}/comments"),
+        format!("/admin/documents/{id}"),
+    ] {
+        fits_narrow(page, &path).await?;
+    }
+    Ok(())
+}
+
+/// Page `path` in the narrow window has no sideways scroll.
+async fn fits_narrow(page: &Page, path: &str) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(path).await?;
+    let sizes = s
+        .run(
+            "const e = document.documentElement; return { scroll: e.scrollWidth, client: e.clientWidth, vw: window.innerWidth };",
+            &[],
+        )
+        .await?;
+    let firefox = s
+        .run("return navigator.userAgent.includes('Firefox');", &[])
+        .await?
+        == json!(true);
+    let narrowest = if firefox { 500 } else { 390 };
+    ensure(
+        sizes["vw"].as_u64().is_some_and(|vw| vw <= narrowest),
+        || format!("the window is not {narrowest} px or narrower: {sizes}"),
+    )?;
+    ensure(sizes["scroll"].as_u64() <= sizes["client"].as_u64(), || {
+        format!("{path} scrolls sideways: {sizes}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_comments_tab_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comments-narrow",
+        the_comments_tab_fits_a_narrow_window,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_comments_tab_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comments-narrow",
+        the_comments_tab_fits_a_narrow_window,
+    )
+    .await
+}
+
+// --- JD-137 AMD01-03: the comment page checks the request size --------------
+
+/// `text`'s size in a form body, as `application/x-www-form-urlencoded`
+/// sends it: line breaks as CRLF, a space as `+`, letters, digits and
+/// `*-._` as they are, every other byte of its UTF-8 as `%XX`.
+fn form_size(text: &str) -> usize {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\n', "\r\n")
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"*-._ ".contains(&b) {
+                1
+            } else {
+                3
+            }
+        })
+        .sum()
+}
+
+/// What a test draft is made of.
+#[derive(Debug, Clone, Copy)]
+enum Draft {
+    /// Plain letters.
+    Plain,
+    /// Lines of `é€` (each line 21 bytes encoded, 3 characters).
+    Accented,
+    /// Lines of an emoji (a 4-byte character), `*-._`, which are sent as
+    /// they are, and `!?,`, which are escaped (each line 31 bytes encoded,
+    /// 10 characters; JD-137 AMD02-02).
+    Emoji,
+}
+
+/// A draft of `kind` whose text takes `bytes` in the form body, padded
+/// with letters.
+fn draft(bytes: usize, kind: Draft) -> TestResult<String> {
+    let line = |text: &str, size: usize| {
+        format!("{}{}", text.repeat(bytes / size), "a".repeat(bytes % size))
+    };
+    let text = match kind {
+        Draft::Plain => "a".repeat(bytes),
+        Draft::Accented => line("é€\n", 21),
+        Draft::Emoji => line("😀*-._!?,\n", 31),
+    };
+    ensure(form_size(&text) == bytes, || {
+        format!("the draft takes {} bytes, not {bytes}", form_size(&text))
+    })?;
+    Ok(text)
+}
+
+/// The comment page's limit, and what its form sends besides the text
+/// (`csrf=...&shown=...&content=`), which the test reads from the page.
+async fn form_room(page: &Page) -> TestResult<(usize, usize)> {
+    let room = page
+        .session
+        .run(
+            "const f = document.querySelector('.comment-form'); \
+             const hidden = [...f.querySelectorAll('input[type=hidden]')]; \
+             if (!hidden.every((i) => /^[A-Za-z0-9_.-]*$/.test(i.name + i.value))) { return null; } \
+             return { limit: Number(f.dataset.maxBytes), \
+                      other: hidden.map((i) => `${i.name}=${i.value}&`).join('').length + 'content='.length };",
+            &[],
+        )
+        .await?;
+    let limit = room["limit"]
+        .as_u64()
+        .ok_or_else(|| format!("no limit: {room}"))?;
+    let other = room["other"]
+        .as_u64()
+        .ok_or_else(|| format!("no fields: {room}"))?;
+    Ok((usize::try_from(limit)?, usize::try_from(other)?))
+}
+
+/// Puts `text` in the comment page's text area and clicks its submit
+/// button.
+async fn submit_draft(page: &Page, text: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "window.joedocsStayed = true; document.getElementById('comment-text').value = arguments[0];",
+        &[json!(text)],
+    )
+    .await?;
+    s.click(&s.find(".comment-form button[type=submit]").await?)
+        .await
+}
+
+/// How the comment page's alert describes the encoding (JD-137
+/// AMD02-REQ-02): per byte of UTF-8, true for every character.
+const ENCODING_SAYS: &str = "Spaces, ASCII letters and digits, and * - . _ take 1 byte each, a line \
+     break 6, and every other character 3 bytes for each byte of its UTF-8: é takes 6, € 9 and \
+     an emoji 12.";
+
+/// A draft over the limit is not sent: the page stays, says why in its
+/// alert (the form's encoded size, `size`, and how the text is counted),
+/// keeps the draft and the focus in the text area, and its button is not
+/// busy.
+async fn refused_in_the_page(page: &Page, text: &str, size: usize, what: &str) -> TestResult<()> {
+    submit_draft(page, text).await?;
+    page.session
+        .wait_for(
+            &format!("the page to refuse {what}"),
+            "return document.querySelector('[data-too-long]')?.hidden === false;",
+            WAIT,
+        )
+        .await?;
+    let state = page
+        .session
+        .run(
+            "const alert = document.querySelector('[data-too-long]'); \
+             const button = document.querySelector('.comment-form button[type=submit]'); \
+             const area = document.getElementById('comment-text'); \
+             return { stayed: window.joedocsStayed === true, shown: !alert.hidden, \
+                      says: alert.textContent, same: area.value === arguments[0], \
+                      focus: document.activeElement === area, \
+                      idle: !button.disabled && button.getAttribute('aria-busy') !== 'true' };",
+            &[json!(text)],
+        )
+        .await?;
+    ensure(
+        state["stayed"] == json!(true)
+            && state["shown"] == json!(true)
+            && state["says"].as_str().is_some_and(|s| {
+                s.starts_with(&format!(
+                    "This is too long to send: {size} bytes once encoded, "
+                )) && s.contains(ENCODING_SAYS)
+                    && !s.contains("up to 9 bytes")
+            })
+            && state["same"] == json!(true)
+            && state["focus"] == json!(true)
+            && state["idle"] == json!(true),
+        || format!("{what} was not refused in the page: {state}"),
+    )
+}
+
+/// The add page and the edit page refuse, in the page, a plain, an
+/// accented and an emoji draft one byte over the server's limit once
+/// encoded, and send one that fills it exactly.
+async fn the_comment_page_checks_the_request_size(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    let (limit, other) = form_room(page).await?;
+    let room = limit - other;
+    for kind in [Draft::Plain, Draft::Accented, Draft::Emoji] {
+        let what = format!("a {kind:?} draft");
+        refused_in_the_page(page, &draft(room + 1, kind)?, limit + 1, &what).await?;
+    }
+    submit_draft(page, &draft(room, Draft::Accented)?).await?;
+    s.wait_across_pages(
+        "the full non-ASCII comment to be saved",
+        &format!(
+            "return location.hash === '#c1' && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {id}-1 added.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    page.goto(&format!("/admin/documents/{id}/comments/1/edit"))
+        .await?;
+    let (limit, other) = form_room(page).await?;
+    let room = limit - other;
+    for kind in [Draft::Plain, Draft::Accented, Draft::Emoji] {
+        let what = format!("a {kind:?} edit");
+        refused_in_the_page(page, &draft(room + 1, kind)?, limit + 1, &what).await?;
+    }
+    submit_draft(page, &draft(room, Draft::Plain)?).await?;
+    s.wait_across_pages(
+        "the full plain edit to be saved",
+        &format!(
+            "return location.hash === '#c1' && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {id}-1 edited.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    // A draft of emoji and punctuation that fills the room exactly is sent:
+    // the count is exact for 4-byte characters and for `*-._`.
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    let (limit, other) = form_room(page).await?;
+    submit_draft(page, &draft(limit - other, Draft::Emoji)?).await?;
+    s.wait_across_pages(
+        "the full emoji comment to be saved",
+        &format!(
+            "return location.hash === '#c2' && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {id}-2 added.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_comment_page_checks_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comment-size",
+        the_comment_page_checks_the_request_size,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_comment_page_checks_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comment-size",
+        the_comment_page_checks_the_request_size,
     )
     .await
 }

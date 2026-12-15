@@ -41,8 +41,8 @@ use std::sync::Arc;
 
 pub use app_id::AppId;
 pub use cli::{
-    ArchiveCommand, AuthCommand, Cli, Command, ConfigCommand, DevicesCommand, DocumentCommand,
-    KeyCommand, ProjectCommand, SystemdCommand, UserCommand,
+    ArchiveCommand, AuthCommand, Cli, Command, CommentCommand, ConfigCommand, DevicesCommand,
+    DocumentCommand, KeyCommand, ProjectCommand, SystemdCommand, UserCommand,
 };
 pub use config::{Config, ConfigError, Resolved};
 
@@ -269,6 +269,7 @@ pub fn execute(
         Command::Archive { command } => {
             admin::archive(&mut open_store(loaded, ctx)?, command, out)?;
         }
+        Command::Comment { command } => comment(command, loaded, ctx, out)?,
         Command::Document { command } => {
             admin::document(&mut open_store(loaded, ctx)?, command, out)?;
         }
@@ -909,6 +910,24 @@ fn remote_admin(
             None,
             out,
         ),
+        Command::Comment {
+            command: CommentCommand::Remove { comment_id, reason },
+        } => remote_text(
+            remote,
+            &Method::POST,
+            &format!("comments/{}/remove", percent_encode(comment_id)),
+            Some(&serde_json::json!({"reason": reason})),
+            out,
+        ),
+        Command::Comment {
+            command: CommentCommand::Restore { comment_id },
+        } => remote_text(
+            remote,
+            &Method::POST,
+            &format!("comments/{}/restore", percent_encode(comment_id)),
+            None,
+            out,
+        ),
         Command::Document { command } => remote_document(remote, command, out),
         Command::FrontMatter { command } => remote_front_matter(remote, command, out),
         Command::Check => remote_text(remote, &Method::GET, "check", None, out),
@@ -1305,6 +1324,16 @@ fn remote_backup(
         skipped_links: downloaded.skipped_links,
     };
     admin::report_backup(file, &created, out)
+}
+
+/// Runs `joedocs comment` on the local store.
+fn comment(
+    command: &CommentCommand,
+    loaded: &Loaded,
+    ctx: &Context<'_>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    admin::comment(&mut open_store(loaded, ctx)?, command, out)
 }
 
 /// Runs `joedocs backup --restore`: extracts the archive into empty or

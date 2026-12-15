@@ -11,7 +11,7 @@ use joedocs::clock::FixedClock;
 use joedocs::document::front_matter::Fields;
 use joedocs::history::{Commit, GitCli, History as _};
 use joedocs::store::{
-    Actor, Error, NewDocument, NewFile, Paths, RenameOptions, Settings, Store, Update,
+    Actor, Error, NewComment, NewDocument, NewFile, Paths, RenameOptions, Settings, Store, Update,
 };
 use rusqlite::types::ValueRef;
 use serde_json::json;
@@ -121,6 +121,11 @@ fn snapshot(root: &Path) -> TestResult<Vec<String>> {
             "SELECT * FROM revision_files ORDER BY document_id, revision, path",
         ),
         ("meta", "SELECT * FROM meta ORDER BY key"),
+        ("comments", "SELECT * FROM comments ORDER BY id"),
+        (
+            "comment_fts",
+            "SELECT rowid, body FROM comment_fts ORDER BY rowid",
+        ),
     ] {
         let mut stmt = conn.prepare(sql)?;
         let columns = stmt.column_count();
@@ -996,4 +1001,78 @@ fn a_stamp_trailer_for_another_document_is_refused() {
         error.contains("JoeDocs-Status-Changed names JD-9, not the commit's document"),
         "{error}"
     );
+}
+
+fn comment(store: &mut Store, id: &str, content: &str, reply_to: Option<&str>) -> TestResult<()> {
+    store.add_comment(
+        &actor().with_key("k1"),
+        &NewComment {
+            document_id: id,
+            content,
+            reply_to,
+        },
+    )?;
+    Ok(())
+}
+
+/// JD-137 STEP-07: comments, and the moves, archive and unarchive that
+/// carry them, rebuild to the same rows, numbers and search entries.
+#[test]
+fn comments_are_replayed_through_moves_and_archives() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    store.add_project("joedocs", "JD", Some("JoeDocs")).unwrap();
+    let one = create(&mut store, "Plan", "Plan body\n", true).unwrap();
+    let two = create(&mut store, "Other", "Other body\n", true).unwrap();
+    add_file(&mut store, &one, "notes", "Notes\n").unwrap();
+    comment(&mut store, &one, "First on one.", None).unwrap();
+    comment(&mut store, &two, "First on two.", None).unwrap();
+    comment(&mut store, &one, "A reply.", Some("JD-1-1")).unwrap();
+    store.rename(&actor(), &one, "Renamed", None).unwrap();
+    store.move_document(&actor(), &one, "ideas", None).unwrap();
+    comment(&mut store, &one, "After the move.", None).unwrap();
+    let author = actor().with_key("k1");
+    let admin = Actor::new("ops", "joedocs-cli");
+    store
+        .edit_comment(&author, "JD-1-1", "First, edited.")
+        .unwrap();
+    store.remove_comment(&admin, "JD-1-2", "off topic").unwrap();
+    store.remove_comment(&admin, "JD-1-1", "for now").unwrap();
+    store.restore_comment(&admin, "JD-1-1").unwrap();
+    store.archive(&actor(), &two, "done").unwrap();
+    store.archive(&actor(), &one, "done").unwrap();
+    store.unarchive(&actor(), &one).unwrap();
+    assert_eq!(store.check().unwrap().problems(), 0);
+    let before = snapshot(dir.path()).unwrap();
+    assert_eq!(
+        before
+            .iter()
+            .filter(|l| l.starts_with("comments |"))
+            .count(),
+        4,
+        "{before:?}"
+    );
+    assert_eq!(
+        before
+            .iter()
+            .filter(|l| l.starts_with("comment_fts"))
+            .count(),
+        2,
+        "{before:?}"
+    );
+
+    let report = store.reindex().unwrap();
+    assert_eq!(report.skipped_commits, 0);
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(store.check().unwrap().problems(), 0);
+
+    // A lost comments table comes back from the history alone.
+    let conn = joedocs::db::open(&paths(dir.path()).db()).unwrap();
+    conn.execute_batch(
+        "DELETE FROM comment_fts; DELETE FROM comments; UPDATE documents SET last_comment_seq = 0;",
+    )
+    .unwrap();
+    drop(conn);
+    store.reindex().unwrap();
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
 }

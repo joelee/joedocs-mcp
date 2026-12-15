@@ -177,6 +177,7 @@ fn fts_title(name: &str, fields: &Fields) -> String {
 pub fn clear_documents(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM doc_fields; DELETE FROM doc_fts; DELETE FROM doc_titles; DELETE FROM revision_files;
+         DELETE FROM comment_fts; DELETE FROM comments;
          DELETE FROM document_files; DELETE FROM revisions; DELETE FROM documents;",
     )
 }
@@ -302,6 +303,91 @@ pub fn search_documents(
                 score: row.get(ROW_COLUMNS)?,
                 snippet: row.get(ROW_COLUMNS + 1)?,
                 file: row.get(ROW_COLUMNS + 2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((rows, total))
+}
+
+/// One comment that matched a search (JD-137 D-10).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CommentHitRow {
+    /// The comment's document.
+    pub document: DocumentRow,
+    /// Relevance, higher is better.
+    pub score: f64,
+    /// The best-matching part of the comment.
+    pub snippet: String,
+    /// The comment's number.
+    pub number: u64,
+}
+
+/// The best `limit` live comments of live documents matching `query`'s
+/// text, best first, and how many match in all; `query`'s projects, types,
+/// document and conditions apply to the comment's document, through its
+/// main file's front matter. Nothing without text.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn search_comments(
+    conn: &Connection,
+    query: &SearchQuery<'_>,
+    limit: u64,
+) -> rusqlite::Result<(Vec<CommentHitRow>, u64)> {
+    let Some(text) = query.text else {
+        return Ok((Vec::new(), 0));
+    };
+    if query.project_ids.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let mut params = vec![SqlValue::Text(text.to_owned())];
+    let mut filters = vec![
+        "comment_fts MATCH ?".to_owned(),
+        "c.removed_at IS NULL".to_owned(),
+        "d.archived_at IS NULL".to_owned(),
+    ];
+    let ids = vec!["?"; query.project_ids.len()].join(", ");
+    filters.push(format!("d.project_id IN ({ids})"));
+    params.extend(query.project_ids.iter().map(|id| SqlValue::Integer(*id)));
+    if !query.doc_types.is_empty() {
+        let types = vec!["?"; query.doc_types.len()].join(", ");
+        filters.push(format!("d.type IN ({types})"));
+        params.extend(query.doc_types.iter().map(|t| SqlValue::Text(t.clone())));
+    }
+    if let Some(id) = query.document_id {
+        filters.push("d.id = ?".to_owned());
+        params.push(SqlValue::Text(id.to_owned()));
+    }
+    for condition in query.conditions {
+        filters.push(condition.to_sql(&mut params));
+    }
+    // No `document_files` row: the conditions test the main file's keys.
+    let filter = format!(
+        "FROM comment_fts JOIN comments c ON c.id = comment_fts.rowid \
+         JOIN documents d ON d.id = c.document_id \
+         LEFT JOIN document_files df ON 0 \
+         JOIN projects p ON p.id = d.project_id WHERE {}",
+        filters.join(" AND ")
+    );
+    let total = conn.query_row(
+        &format!("SELECT count(*) {filter}"),
+        params_from_iter(&params),
+        |row| row.get(0),
+    )?;
+    params.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SELECT_COLUMNS}, -bm25(comment_fts), \
+             snippet(comment_fts, 0, '«', '»', '…', {SNIPPET_TOKENS}), c.number \
+         {filter} ORDER BY bm25(comment_fts), c.created_at DESC, c.id DESC LIMIT ?"
+    ))?;
+    let rows = stmt
+        .query_map(params_from_iter(&params), |row| {
+            Ok(CommentHitRow {
+                document: from_row(row)?,
+                score: row.get(ROW_COLUMNS)?,
+                snippet: row.get(ROW_COLUMNS + 1)?,
+                number: row.get(ROW_COLUMNS + 2)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

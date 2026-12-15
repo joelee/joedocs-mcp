@@ -217,6 +217,7 @@ fn check_new_file(
     for file in &db::live_files(conn, &row.id)? {
         read_verified_file(home, row, file)?;
     }
+    super::comments::verify_comments(conn, home, row)?;
     Ok(path)
 }
 
@@ -324,7 +325,7 @@ fn multifile_row(row: &DocumentRow) -> Result<(), Error> {
 }
 
 fn file_path(row: &DocumentRow, file: &str) -> Result<FilePath, Error> {
-    FilePath::parse(file, main_stem(row)).map_err(|message| Error::invalid("file", message))
+    FilePath::parse_client(file, main_stem(row)).map_err(|message| Error::invalid("file", message))
 }
 
 impl Store {
@@ -370,6 +371,7 @@ impl Store {
             actor,
             now: &now,
             keys: guard.as_ref(),
+            restore_keys: None,
         };
         let mut tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;

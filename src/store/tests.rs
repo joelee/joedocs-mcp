@@ -45,10 +45,18 @@ mod workflow;
 #[path = "provenance_tests.rs"]
 mod provenance;
 
+#[path = "comments_tests.rs"]
+mod comments;
+
+#[path = "comment_integrity_tests.rs"]
+mod comment_integrity;
+
 /// A history that delegates to git but can be told to fail commits.
 struct Flaky {
     git: GitCli,
     fail: Arc<AtomicBool>,
+    /// How many times `log` was called.
+    logs: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl History for Flaky {
@@ -74,6 +82,7 @@ impl History for Flaky {
         self.git.show(id, path)
     }
     fn log(&self) -> Result<Vec<Logged>, HistoryError> {
+        self.logs.fetch_add(1, Ordering::SeqCst);
         self.git.log()
     }
     fn log_paths(&self, paths: &[String]) -> Result<Vec<Logged>, HistoryError> {
@@ -94,6 +103,8 @@ struct Fixture {
     paths: Paths,
     clock: Arc<FixedClock>,
     fail: Arc<AtomicBool>,
+    /// How many times the store's history was logged in full.
+    logs: Arc<std::sync::atomic::AtomicUsize>,
     store: Store,
 }
 
@@ -113,9 +124,11 @@ fn fixture() -> Fixture {
     );
     let clock = Arc::new(FixedClock::at(1_793_000_000));
     let fail = Arc::new(AtomicBool::new(false));
+    let logs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let history = Flaky {
         git: git_for(&paths),
         fail: Arc::clone(&fail),
+        logs: Arc::clone(&logs),
     };
     let mut store = Store::open(
         paths.clone(),
@@ -130,6 +143,7 @@ fn fixture() -> Fixture {
         paths,
         clock,
         fail,
+        logs,
         store,
     }
 }
@@ -2544,10 +2558,17 @@ fn admin_audit_rows_name_tokens_in_the_key_columns_and_leave_the_user_columns_em
         .unwrap();
     let who = super::Admin::Token(created.row.clone());
     fx.store
-        .audit_admin(Some(&who), "joedocs/0.5.1", "admin:status", "ok", None)
+        .audit_admin(
+            Some(&who),
+            "joedocs/0.5.1",
+            "admin:status",
+            "ok",
+            None,
+            None,
+        )
         .unwrap();
     fx.store
-        .audit_admin(None, "curl", "admin:status", "unauthorized", None)
+        .audit_admin(None, "curl", "admin:status", "unauthorized", None, None)
         .unwrap();
     let mut stmt = fx
         .store
@@ -2771,11 +2792,12 @@ fn a_keys_audit_lists_its_own_calls_and_the_admin_actions_on_it() {
             "admin:keys.rotate",
             "ok",
             Some(&created.key.id),
+            None,
         )
         .unwrap();
     fx.clock.advance(1);
     fx.store
-        .audit_admin(Some(&who), "web", "admin:status", "ok", None)
+        .audit_admin(Some(&who), "web", "admin:status", "ok", None, None)
         .unwrap();
     let tools: Vec<String> = fx
         .store

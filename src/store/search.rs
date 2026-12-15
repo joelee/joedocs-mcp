@@ -47,6 +47,9 @@ pub struct SearchHit {
     /// The file that matched, for a file of a multi-file document (its path
     /// inside the folder); `None` for a main file.
     pub file: Option<String>,
+    /// The comment that matched, as `JD-89-12`, for a comment hit
+    /// ([`Store::search_with_comments`]); `None` for a document's file.
+    pub comment: Option<String>,
 }
 
 /// One page of search results.
@@ -85,6 +88,22 @@ impl Store {
     /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] for a bad type,
     /// query, filter, start or limit, and database errors.
     pub fn search(&self, request: &SearchRequest) -> Result<SearchResults, Error> {
+        self.search_with_comments(request, false)
+    }
+
+    /// [`Store::search`], with the live comments of the documents searched
+    /// too when `include_comments` is set and there is text to find
+    /// (JD-137 D-10): their hits are merged with the files' by relevance,
+    /// and `total` and paging cover both. A comment hit names its comment.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::search`].
+    pub fn search_with_comments(
+        &self,
+        request: &SearchRequest,
+        include_comments: bool,
+    ) -> Result<SearchResults, Error> {
         let mut doc_types = request.doc_types.clone();
         if let Some(doc_type) = request.doc_type.as_deref().filter(|t| *t != "all")
             && !doc_types.iter().any(|t| t == doc_type)
@@ -103,9 +122,10 @@ impl Store {
                 format!("must be 1 to {MAX_SEARCH_LIMIT}"),
             ));
         }
-        let text = Query::parse(&request.query)
-            .map_err(|e| Error::invalid("query", e.0))?
-            .map(|query| query.to_fts5());
+        let parsed = Query::parse(&request.query).map_err(|e| Error::invalid("query", e.0))?;
+        let text = parsed.as_ref().map(Query::to_fts5);
+        // `title:` terms match no comment (JD-137 AMD01-REQ-02).
+        let comment_text = parsed.as_ref().and_then(Query::to_comment_fts5);
         let conditions =
             filter::parse(&request.filters).map_err(|e| Error::invalid("filters", e.0))?;
         let project_ids = self.project_ids(&request.projects)?;
@@ -119,21 +139,24 @@ impl Store {
             })
             .transpose()?;
         let offset = request.start - 1;
-        let (rows, total) = db::search_documents(
-            &self.conn,
-            &SearchQuery {
-                project_ids: &project_ids,
-                doc_types: &doc_types,
-                text: text.as_deref(),
-                conditions: &conditions,
-                document_id: document_id.as_deref(),
-                offset,
-                limit: request.limit,
-            },
-        )?;
-        let shown = offset + rows.len() as u64;
+        let mut query = SearchQuery {
+            project_ids: &project_ids,
+            doc_types: &doc_types,
+            text: text.as_deref(),
+            conditions: &conditions,
+            document_id: document_id.as_deref(),
+            offset,
+            limit: request.limit,
+        };
+        let with_comments = include_comments && comment_text.is_some();
+        if with_comments {
+            // The best offset + limit of each, merged, then paged.
+            query.offset = 0;
+            query.limit = offset.saturating_add(request.limit);
+        }
+        let (rows, mut total) = db::search_documents(&self.conn, &query)?;
         // Each hit counts its document's files, as `get` and `list` do.
-        let items = rows
+        let mut items: Vec<SearchHit> = rows
             .into_iter()
             .map(|row| {
                 Ok(SearchHit {
@@ -141,9 +164,40 @@ impl Store {
                     score: row.score,
                     snippet: row.snippet,
                     file: row.file,
+                    comment: None,
                 })
             })
             .collect::<Result<_, Error>>()?;
+        if with_comments {
+            let comment_query = SearchQuery {
+                text: comment_text.as_deref(),
+                ..query.clone()
+            };
+            let (comments, comment_total) =
+                db::search_comments(&self.conn, &comment_query, query.limit)?;
+            total += comment_total;
+            for hit in comments {
+                items.push(SearchHit {
+                    comment: Some(format!("{}-{}", hit.document.id, hit.number)),
+                    document: document_info(&self.conn, &hit.document)?,
+                    score: Some(hit.score),
+                    snippet: Some(hit.snippet),
+                    file: None,
+                });
+            }
+            // Stable: on equal scores files stay before comments.
+            items.sort_by(|a, b| {
+                b.score
+                    .unwrap_or_default()
+                    .total_cmp(&a.score.unwrap_or_default())
+            });
+            items = items
+                .into_iter()
+                .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+                .take(usize::try_from(request.limit).unwrap_or(usize::MAX))
+                .collect();
+        }
+        let shown = offset + items.len() as u64;
         Ok(SearchResults {
             items,
             total,

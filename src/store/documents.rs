@@ -14,7 +14,7 @@ use std::fmt::Write as _;
 
 use crate::db::{self, Connection, DocumentRow, FileChange, ListAcrossQuery, RevisionRow, Sort};
 use crate::document::front_matter::{self, Fields};
-use crate::document::{DocumentId, Header, check_title, file_stem};
+use crate::document::{DocumentId, Header, check_document_title, file_stem};
 use crate::history::{Commit, History};
 
 /// Most items one listing page may return.
@@ -404,6 +404,7 @@ impl Store {
             actor,
             now: &now,
             keys: guard.as_ref(),
+            restore_keys: None,
         };
         let (doc_type, status, title, mut extra) = self.check_new(&request, &vars)?;
         if let Some(key) = actor.key_id() {
@@ -514,7 +515,7 @@ impl Store {
             .clone()
             .unwrap_or_else(|| self.settings.default_status.clone());
         check_member("status", &status, &self.settings.statuses)?;
-        let title = check_title(&request.title).map_err(|m| Error::invalid("title", m))?;
+        let title = check_document_title(&request.title).map_err(|m| Error::invalid("title", m))?;
         if request.front_matter.contains_key("status") {
             return Err(Error::invalid(
                 "front_matter",
@@ -609,7 +610,7 @@ impl Store {
         expected_revision: Option<u64>,
         options: super::RenameOptions,
     ) -> Result<super::Renamed, Error> {
-        let title = check_title(title).map_err(|m| Error::invalid("title", m))?;
+        let title = check_document_title(title).map_err(|m| Error::invalid("title", m))?;
         let edit = |draft: &mut Draft, _: &Settings, _: &WriteContext<'_>| {
             if draft.title == title {
                 return Err(Error::invalid("title", "is already the document's title"));
@@ -767,6 +768,7 @@ impl Store {
         super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
+            super::comments::verify_comments(&tx, &paths.home, &row)?;
         }
 
         row.revision += 1;
@@ -1010,6 +1012,20 @@ impl Store {
         }
     }
 
+    /// The key list a restore names legacy keys by, read under the write
+    /// lock (JD-131); none for any other write.
+    fn restore_key_list(
+        &self,
+        id: &str,
+        action: Action,
+    ) -> Result<Option<std::sync::Arc<crate::document::keys::KeyList>>, Error> {
+        if action == Action::Restore {
+            self.document_key_list(id).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// [`Store::revise`], rewriting the links to the document's old title
     /// in the same commit when `request.relink` (a rename).
     fn revise_with(
@@ -1028,9 +1044,11 @@ impl Store {
             whole_document,
         } = *request;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
-        // Under the write lock (JD-124 AMD01-REQ-06).
+        // Under the write lock (JD-124 AMD01-REQ-06), as is a restore's
+        // key list (JD-131).
         let guard = self.revision_guard(id, action)?;
         let id = parse_id(id)?;
+        let restore_keys = self.restore_key_list(&id.to_string(), action)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let Self {
@@ -1048,6 +1066,7 @@ impl Store {
         let text = read_verified(&paths.home, &row)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
+            super::comments::verify_comments(&tx, &paths.home, &row)?;
         }
         let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
         super::legacy_keys::refuse_main(&row, &parsed.fields)?;
@@ -1058,7 +1077,7 @@ impl Store {
             extra: front_matter::extras(&parsed.fields),
             body: parsed.body.to_owned(),
         };
-        let vars = (actor, now.as_str(), guard.as_ref());
+        let vars = (actor, now.as_str(), guard.as_ref(), restore_keys.as_deref());
         edit_checked(&mut draft, settings, vars, reason.as_deref(), edit)?;
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
@@ -1707,13 +1726,24 @@ pub(super) fn remove_empty_parent(file: &Path) {
 fn edit_checked(
     draft: &mut Draft,
     settings: &Settings,
-    (actor, now, keys): (&Actor, &str, Option<&super::key_files::KeyGuard>),
+    (actor, now, keys, restore_keys): (
+        &Actor,
+        &str,
+        Option<&super::key_files::KeyGuard>,
+        Option<&crate::document::keys::KeyList>,
+    ),
     reason: Option<&str>,
     edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let before = draft.extra.clone();
     let (doc_type, status) = (draft.doc_type.clone(), draft.status.clone());
-    edit(draft, settings, &WriteContext { actor, now, keys })?;
+    let ctx = WriteContext {
+        actor,
+        now,
+        keys,
+        restore_keys,
+    };
+    edit(draft, settings, &ctx)?;
     if let Some(guard) = keys {
         guard.check(&draft.doc_type, None, &before, &draft.extra, false)?;
     }

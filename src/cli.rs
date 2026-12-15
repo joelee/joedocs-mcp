@@ -65,6 +65,13 @@ pub enum Command {
         #[command(subcommand)]
         command: ArchiveCommand,
     },
+    /// Remove or restore a comment (administrator operations, not MCP
+    /// tools).
+    Comment {
+        /// What to do.
+        #[command(subcommand)]
+        command: CommentCommand,
+    },
     /// Convert a document to multi-file, and move or restore one of its
     /// files (administrator operations, not MCP tools).
     Document {
@@ -428,6 +435,7 @@ impl Command {
             Self::Archive {
                 command: ArchiveCommand::Restore { .. },
             } => "archive restore",
+            Self::Comment { command } => command.name(),
             Self::Document {
                 command: DocumentCommand::Convert { all: true, .. },
             } => "document convert --all",
@@ -757,6 +765,36 @@ pub enum ArchiveCommand {
         /// Document ID, e.g. JD-42.
         document_id: String,
     },
+}
+
+/// `comment` subcommands.
+#[derive(Debug, Subcommand, PartialEq, Eq)]
+pub enum CommentCommand {
+    /// Remove a comment: its text leaves the vault and search, and its
+    /// number and replies stay. The history keeps it.
+    Remove {
+        /// Comment ID, e.g. JD-42-3.
+        comment_id: String,
+        /// Why it is removed, for the history.
+        #[arg(long)]
+        reason: String,
+    },
+    /// Bring a removed comment back as it was when removed.
+    Restore {
+        /// Comment ID, e.g. JD-42-3.
+        comment_id: String,
+    },
+}
+
+impl CommentCommand {
+    /// The command's name, for the log.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Remove { .. } => "comment remove",
+            Self::Restore { .. } => "comment restore",
+        }
+    }
 }
 
 /// `key` subcommands.

@@ -1,0 +1,666 @@
+//! A document's comments (JD-137 REQ-13): the Comments tab, the comment
+//! page that adds one or a reply, the edit page, and removal and restore.
+//!
+//! The tab lists every comment, oldest first, as it was when the page
+//! loaded (D-11); each is an `<article id="c<n>">` (D-15). A signed-in user
+//! adds comments and replies, and edits their own; an admin token's
+//! session reads them and may remove and restore them, but cannot write
+//! one (`403 user_required`, D-05). Every web session may remove and
+//! restore (Q-39), in dialogs.
+
+use std::collections::BTreeMap;
+
+use askama::Template;
+use axum::http::StatusCode;
+use axum::response::Response;
+
+use super::super::assets::{self, Urls};
+use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
+use super::document::{href, refused, render_markdown, with_pele_policy};
+use super::{Chrome, Section, actor, link, refused_with_link};
+use crate::db::CommentRow;
+use crate::document::front_matter;
+use crate::store::{self, CommentsRequest, DocumentInfo, MAX_COMMENT_LIMIT, NewComment, Store};
+use crate::web::key_names::{Author, KeyNames};
+
+/// The Comments tab's link, shown while a document has any comment.
+pub(crate) struct CommentsTab {
+    pub(crate) href: String,
+    /// Its live comments; removed ones are not counted.
+    pub(crate) live: usize,
+}
+
+/// The tab of document `id`, or `None` when it has no comment (or they
+/// cannot be read: the page then shows without the tab).
+pub(crate) fn tab(store: &Store, id: &str) -> Option<CommentsTab> {
+    let rows = match store.comments_of(id) {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::warn!(%error, "cannot read the comments of {id}");
+            return None;
+        }
+    };
+    (!rows.is_empty()).then(|| CommentsTab {
+        href: tab_href(id),
+        live: rows.iter().filter(|row| row.removed_at.is_none()).count(),
+    })
+}
+
+fn tab_href(id: &str) -> String {
+    format!("/admin/documents/{id}/comments")
+}
+
+/// The comment a reply answers.
+pub(crate) struct ReplyLink {
+    pub(crate) id: String,
+    pub(crate) number: u64,
+    /// Whether that comment is removed.
+    pub(crate) removed: bool,
+}
+
+/// A removed comment's placeholder.
+pub(crate) struct Removed {
+    pub(crate) by: String,
+    pub(crate) at: String,
+    pub(crate) reason: String,
+    /// Its text when removed, from the history, for the Restore dialog.
+    pub(crate) text: Option<String>,
+}
+
+/// One comment as the tab shows it.
+pub(crate) struct Shown {
+    pub(crate) number: u64,
+    pub(crate) id: String,
+    pub(crate) author: Author,
+    pub(crate) client: String,
+    pub(crate) created: String,
+    /// `(edited_at, edited_by)` after an edit.
+    pub(crate) edited: Option<(String, String)>,
+    pub(crate) reply: Option<ReplyLink>,
+    /// The body rendered as documents are; empty for a removed comment.
+    pub(crate) html: String,
+    pub(crate) removed: Option<Removed>,
+    /// Whether the signed-in user wrote it, and so may edit it.
+    pub(crate) mine: bool,
+}
+
+#[derive(Template)]
+#[template(path = "comments.html")]
+struct CommentsPage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    document: &'a DocumentInfo,
+    tab: CommentsTab,
+    view_href: String,
+    source_href: String,
+    history_href: String,
+    comments: Vec<Shown>,
+    /// What the last action did, when the URL says.
+    notice: Option<String>,
+    /// Whether the session may write comments: a signed-in user's.
+    writes: bool,
+    needs_pele: bool,
+}
+
+/// Every comment of live document `id`, oldest first.
+fn all_comments(store: &Store, id: &str) -> Result<store::CommentPage, store::Error> {
+    let mut request = CommentsRequest {
+        document_id: id,
+        since: 0,
+        start: 1,
+        limit: MAX_COMMENT_LIMIT,
+    };
+    let mut page = store.list_comments(&request)?;
+    let mut next = page.next_start;
+    while let Some(start) = next {
+        request.start = start;
+        let more = store.list_comments(&request)?;
+        next = more.next_start;
+        page.comments.extend(more.comments);
+    }
+    Ok(page)
+}
+
+/// `GET /admin/documents/{id}/comments`: the Comments tab.
+pub(crate) fn list(
+    store: &Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let page = all_comments(store, id).map_err(|e| refused(&e))?;
+    let document = store
+        .document_info(&page.document_id)
+        .map_err(|e| refused(&e))?;
+    let names = KeyNames::load(store, state.options.current_key_names)
+        .map_err(|e| WebError::from_store(&e))?;
+    let user = session.admin.user().map(|user| user.id.as_str());
+    let removed: Vec<u64> = page
+        .comments
+        .iter()
+        .filter(|c| c.content.is_none())
+        .map(|c| c.row.number)
+        .collect();
+    let live = page.comments.len() - removed.len();
+    let mut texts = removed_texts(store, &document.id, &removed);
+    let mut needs_pele = false;
+    let comments = page
+        .comments
+        .into_iter()
+        .map(|comment| {
+            let row = &comment.row;
+            let (html, gone) = match &comment.content {
+                Some(text) => {
+                    let rendered = render_markdown(store, state, &document, text);
+                    needs_pele |= rendered.needs_pele;
+                    (rendered.html, None)
+                }
+                None => (
+                    String::new(),
+                    Some(removed_of(texts.remove(&row.number), &comment.id, row)),
+                ),
+            };
+            Shown {
+                number: row.number,
+                author: names.author(&row.author, row.author_key.as_deref()),
+                client: row.client.clone(),
+                created: row.created_at.clone(),
+                edited: row.edited_at.clone().zip(row.edited_by.clone()),
+                reply: row
+                    .reply_to
+                    .zip(comment.reply_to.clone())
+                    .map(|(number, id)| ReplyLink {
+                        id,
+                        number,
+                        removed: removed.contains(&number),
+                    }),
+                html,
+                removed: gone,
+                mine: gone_or_mine(row, user),
+                id: comment.id,
+            }
+        })
+        .collect();
+    let view = CommentsPage {
+        title: &document.title,
+        assets: assets::urls(&session.look),
+        chrome: Chrome::new(session, Section::Documents, ""),
+        tab: CommentsTab {
+            href: tab_href(&document.id),
+            live,
+        },
+        view_href: href(&document.id, None, None, false),
+        source_href: href(&document.id, None, None, true),
+        history_href: format!("/admin/documents/{}/history", document.id),
+        comments,
+        notice: notice(request, &document.id),
+        writes: user.is_some(),
+        needs_pele,
+        document: &document,
+    };
+    let response = render(StatusCode::OK, &view);
+    Ok(if needs_pele {
+        with_pele_policy(response, state)
+    } else {
+        response
+    })
+}
+
+/// Whether `user` wrote the live comment `row`.
+fn gone_or_mine(row: &CommentRow, user: Option<&str>) -> bool {
+    row.removed_at.is_none() && user.is_some() && row.author_user.as_deref() == user
+}
+
+/// The texts of the removed comments `removed` of document `id`, read
+/// from the history in one pass (JD-137 AMD01-REQ-05); none read when
+/// there are none, and none at all when the history cannot be read.
+fn removed_texts(
+    store: &Store,
+    id: &str,
+    removed: &[u64],
+) -> BTreeMap<u64, Result<String, store::Error>> {
+    if removed.is_empty() {
+        return BTreeMap::new();
+    }
+    store.removed_comment_texts(id).unwrap_or_else(|error| {
+        tracing::warn!(%error, "cannot read the removed comments of {id} from the history");
+        BTreeMap::new()
+    })
+}
+
+/// The placeholder of removed comment `id`, with `file`, its text when
+/// removed, as the history gave it.
+fn removed_of(file: Option<Result<String, store::Error>>, id: &str, row: &CommentRow) -> Removed {
+    let text = match file {
+        Some(Ok(file)) => front_matter::parse(&file)
+            .map(|parsed| parsed.body.to_owned())
+            .ok(),
+        Some(Err(error)) => {
+            tracing::warn!(%error, "cannot read removed comment {id} from the history");
+            None
+        }
+        None => None,
+    };
+    Removed {
+        by: row.removed_by.clone().unwrap_or_default(),
+        at: row.removed_at.clone().unwrap_or_default(),
+        reason: row.removed_reason.clone().unwrap_or_default(),
+        text,
+    }
+}
+
+/// The notice for `?done=<action>&comment=<n>`.
+fn notice(request: &WebRequest, id: &str) -> Option<String> {
+    let number: u64 = request.query("comment")?.parse().ok()?;
+    let done = match request.query("done")? {
+        "added" => "added",
+        "edited" => "edited",
+        "removed" => "removed",
+        "restored" => "restored",
+        _ => return None,
+    };
+    Some(format!("Comment {id}-{number} {done}."))
+}
+
+/// The comment page, to add a comment or a reply, or to edit one.
+#[derive(Template)]
+#[template(path = "comment_form.html")]
+struct CommentForm<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    document: &'a DocumentInfo,
+    heading: String,
+    action: String,
+    /// The comment being answered, when replying.
+    reply: Option<ReplyTarget>,
+    /// The hash of the comment being edited as shown (hex), so a stale edit
+    /// is refused.
+    shown: Option<String>,
+    content: &'a str,
+    error: Option<String>,
+    submit: &'static str,
+    back_href: String,
+    /// The largest request body the server reads, which the page checks
+    /// before it sends the form (JD-137 AMD01-REQ-04).
+    max_bytes: usize,
+}
+
+/// The comment a reply answers, on the comment page.
+pub(crate) struct ReplyTarget {
+    pub(crate) id: String,
+    pub(crate) number: u64,
+    pub(crate) author: String,
+}
+
+/// What a comment page shows besides its text.
+struct FormParts {
+    heading: String,
+    action: String,
+    reply: Option<ReplyTarget>,
+    shown: Option<String>,
+    submit: &'static str,
+}
+
+fn form_page(
+    session: &Session,
+    document: &DocumentInfo,
+    parts: FormParts,
+    content: &str,
+    error: Option<String>,
+    status: StatusCode,
+) -> Response {
+    let page = CommentForm {
+        title: &document.title,
+        assets: assets::urls(&session.look),
+        chrome: Chrome::new(session, Section::Documents, ""),
+        heading: parts.heading,
+        action: parts.action,
+        reply: parts.reply,
+        shown: parts.shown,
+        content,
+        error,
+        submit: parts.submit,
+        back_href: tab_href(&document.id),
+        max_bytes: crate::mcp::BODY_LIMIT,
+        document,
+    };
+    render(status, &page)
+}
+
+/// The live, multi-file document `id`, which can take comments.
+fn commentable(store: &Store, id: &str) -> Result<DocumentInfo, WebError> {
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    if !document.multifile {
+        return Err(WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!(
+                "{} is a single-file document from before 0.7.0, which cannot take comments: convert it first",
+                document.id
+            ),
+        ));
+    }
+    Ok(document)
+}
+
+/// The comment row numbered `number` of `document`.
+fn comment_row(
+    store: &Store,
+    document: &DocumentInfo,
+    number: u64,
+) -> Result<CommentRow, WebError> {
+    store
+        .comments_of(&document.id)
+        .map_err(|e| WebError::from_store(&e))?
+        .into_iter()
+        .find(|row| row.number == number)
+        .ok_or_else(|| {
+            WebError::from_store(&store::Error::CommentNotFound(format!(
+                "{}-{number}",
+                document.id
+            )))
+        })
+}
+
+/// The parts of the page that adds a comment, or a reply to `reply`.
+fn new_parts(
+    store: &Store,
+    document: &DocumentInfo,
+    reply: Option<&str>,
+) -> Result<FormParts, WebError> {
+    let reply = match reply {
+        None => None,
+        Some(text) => {
+            let target: store::CommentId =
+                text.trim().parse().map_err(|e: store::InvalidCommentId| {
+                    WebError::from_store(&store::Error::invalid("reply_to", e.to_string()))
+                })?;
+            if target.document().to_string() != document.id {
+                return Err(WebError::from_store(&store::Error::invalid(
+                    "reply_to",
+                    format!(
+                        "{target} is a comment of another document, not {}",
+                        document.id
+                    ),
+                )));
+            }
+            let row = comment_row(store, document, target.number())?;
+            Some(ReplyTarget {
+                id: target.to_string(),
+                number: row.number,
+                author: row.author,
+            })
+        }
+    };
+    Ok(FormParts {
+        heading: match &reply {
+            Some(target) => format!("Reply to {}", target.id),
+            None => format!("Comment on {}", document.id),
+        },
+        action: tab_href(&document.id),
+        reply,
+        shown: None,
+        submit: "Post comment",
+    })
+}
+
+/// `GET /admin/documents/{id}/comments/new[?reply_to=<comment>]`: the
+/// comment page, for a signed-in user.
+pub(crate) fn new_page(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let document = commentable(store, id)?;
+    let reply = request.query("reply_to").filter(|r| !r.trim().is_empty());
+    let parts = new_parts(store, &document, reply)?;
+    Ok(form_page(
+        session,
+        &document,
+        parts,
+        "",
+        None,
+        StatusCode::OK,
+    ))
+}
+
+/// The text a comment form sent, with the browser's line ends made `\n`.
+fn sent_text(request: &WebRequest) -> String {
+    request.form("content").unwrap_or("").replace("\r\n", "\n")
+}
+
+/// `POST /admin/documents/{id}/comments` with `content` and an optional
+/// `reply_to`: adds the comment as the signed-in user, then shows it on
+/// the tab. A refusal shows the comment page again with the text kept.
+pub(crate) fn add(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let user = session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let document = commentable(store, id)?;
+    let content = sent_text(request);
+    let reply = request.form("reply_to").filter(|r| !r.trim().is_empty());
+    let added = store.add_comment(
+        &actor(session).with_user(&user.id),
+        &NewComment {
+            document_id: &document.id,
+            content: &content,
+            reply_to: reply,
+        },
+    );
+    match added {
+        Ok(added) => Ok(redirect(&shown_at(
+            &added.document_id,
+            "added",
+            added.number,
+        ))),
+        Err(error) => {
+            let refusal = WebError::from_store(&error);
+            let parts = new_parts(store, &document, reply).unwrap_or(FormParts {
+                heading: format!("Comment on {}", document.id),
+                action: tab_href(&document.id),
+                reply: None,
+                shown: None,
+                submit: "Post comment",
+            });
+            let page = form_page(
+                session,
+                &document,
+                parts,
+                &content,
+                Some(refusal.message.clone()),
+                refusal.status,
+            );
+            Err(refusal.with_page(page))
+        }
+    }
+}
+
+/// The tab at comment `number`, saying what was `done`.
+fn shown_at(id: &str, done: &str, number: u64) -> String {
+    let number = number.to_string();
+    format!(
+        "{}#c{number}",
+        link(
+            &tab_href(id),
+            &[("done", Some(done)), ("comment", Some(&number))]
+        )
+    )
+}
+
+/// The edit page's parts for comment `row` of `document`, refusing a
+/// removed comment and anyone but its author.
+fn edit_parts(
+    session: &Session,
+    document: &DocumentInfo,
+    row: &CommentRow,
+) -> Result<FormParts, WebError> {
+    if row.removed_at.is_some() {
+        return Err(WebError::from_store(&store::Error::CommentRemoved(
+            format!("{}-{}", document.id, row.number),
+        )));
+    }
+    author_parts(session, document, row)
+}
+
+/// The edit page's parts for comment `row` of `document`, refusing anyone
+/// but its author; a removed comment's author still gets them, so a
+/// refused edit keeps its draft (JD-137 AMD01-REQ-03).
+fn author_parts(
+    session: &Session,
+    document: &DocumentInfo,
+    row: &CommentRow,
+) -> Result<FormParts, WebError> {
+    let id = format!("{}-{}", document.id, row.number);
+    let user = session.admin.user().map(|user| user.id.as_str());
+    if row.author_user.is_none() || row.author_user.as_deref() != user {
+        return Err(WebError::from_store(&store::Error::CommentDenied(format!(
+            "only its author can edit comment {id}"
+        ))));
+    }
+    Ok(FormParts {
+        heading: format!("Edit comment {id}"),
+        action: format!("{}/{}", tab_href(&document.id), row.number),
+        reply: None,
+        shown: Some(crate::auth::hex(&row.content_sha256)),
+        submit: "Save comment",
+    })
+}
+
+/// `GET /admin/documents/{id}/comments/{n}/edit`: the edit page, for the
+/// comment's author.
+pub(crate) fn edit_page(
+    store: &Store,
+    session: &Session,
+    id: &str,
+    number: u64,
+) -> Result<Response, WebError> {
+    session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    let row = comment_row(store, &document, number)?;
+    let parts = edit_parts(session, &document, &row)?;
+    let text = store
+        .list_comments(&CommentsRequest {
+            document_id: &document.id,
+            since: number - 1,
+            start: 1,
+            limit: 1,
+        })
+        .map_err(|e| WebError::from_store(&e))?
+        .comments
+        .into_iter()
+        .next()
+        .and_then(|comment| comment.content)
+        .unwrap_or_default();
+    Ok(form_page(
+        session,
+        &document,
+        parts,
+        &text,
+        None,
+        StatusCode::OK,
+    ))
+}
+
+/// `POST /admin/documents/{id}/comments/{n}` with `content` and `shown`
+/// (the hash the edit page was shown): the author's edit. A comment that
+/// changed since is refused (`409 conflict`), and a refusal shows the
+/// edit page again with the text kept.
+pub(crate) fn edit(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+    number: u64,
+) -> Result<Response, WebError> {
+    let user = session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    let content = sent_text(request);
+    let comment_id = format!("{}-{number}", document.id);
+    let row = comment_row(store, &document, number)?;
+    // Anyone but the author gets the bare refusal; the author's refusals
+    // below show the edit page again with the draft.
+    let mut parts = author_parts(session, &document, &row)?;
+    let shown = request.form("shown").unwrap_or("");
+    let edited = if row.removed_at.is_none() && crate::auth::hex(&row.content_sha256) != shown {
+        Err(WebError::new(
+            StatusCode::CONFLICT,
+            "conflict",
+            format!(
+                "comment {comment_id} changed since you opened it; open it again and reapply your change"
+            ),
+        ))
+    } else {
+        store
+            .edit_comment(&actor(session).with_user(&user.id), &comment_id, &content)
+            .map_err(|e| WebError::from_store(&e))
+    };
+    match edited {
+        Ok(_) => Ok(redirect(&shown_at(&document.id, "edited", number))),
+        Err(refusal) => {
+            parts.shown = Some(shown.to_owned());
+            let page = form_page(
+                session,
+                &document,
+                parts,
+                &content,
+                Some(refusal.message.clone()),
+                refusal.status,
+            );
+            Err(refusal.with_page(page))
+        }
+    }
+}
+
+/// `POST /admin/documents/{id}/comments/{n}/remove` with a `reason`: an
+/// administrator's removal, from any web session (Q-39).
+pub(crate) fn remove(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+    number: u64,
+) -> Result<Response, WebError> {
+    let reason = request.form("reason").unwrap_or("");
+    let removed = store
+        .remove_comment(&actor(session), &format!("{id}-{number}"), reason)
+        .map_err(|e| refused_with_link(&e, &tab_href(id), "Back to the comments"))?;
+    Ok(redirect(&shown_at(&removed.document_id, "removed", number)))
+}
+
+/// `POST /admin/documents/{id}/comments/{n}/restore`: an administrator's
+/// restore of a removed comment.
+pub(crate) fn restore(
+    store: &mut Store,
+    session: &Session,
+    id: &str,
+    number: u64,
+) -> Result<Response, WebError> {
+    let restored = store
+        .restore_comment(&actor(session), &format!("{id}-{number}"))
+        .map_err(|e| refused_with_link(&e, &tab_href(id), "Back to the comments"))?;
+    Ok(redirect(&shown_at(
+        &restored.document_id,
+        "restored",
+        number,
+    )))
+}

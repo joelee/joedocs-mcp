@@ -89,6 +89,12 @@ pub(super) fn write_main(
         moved.push(format!("{old_folder}/{}.md", file.path));
         moved.push(format!("{new_folder}/{}.md", file.path));
     }
+    // Comments move with the folder, in the same commit (JD-137 D-12).
+    for (comment, _) in super::comments::live_comments(conn, &row)? {
+        let name = format!("{}/{}.md", super::comments::COMMENTS_DIR, comment.number);
+        moved.push(format!("{old_folder}/{name}"));
+        moved.push(format!("{new_folder}/{name}"));
+    }
     if old_folder.eq_ignore_ascii_case(&new_folder) {
         super::vault::refuse_occupied(home, &old_folder, &new_folder)?;
         let mut journal = Journal::default();
@@ -228,6 +234,13 @@ pub(super) fn archive_files(
             change: FileChange::Removed,
             from: None,
         });
+        paths.push(vault);
+    }
+    // Comments leave the vault with the document, and its search, and
+    // keep their rows for `archive restore` (JD-137 D-12).
+    for (comment, vault) in super::comments::live_comments(conn, row)? {
+        db::unindex_comment(conn, comment.id)?;
+        journal.remove(&home.join(&vault))?;
         paths.push(vault);
     }
     Ok(paths)
@@ -448,7 +461,7 @@ impl Store {
                 at: String::new(),
             })?;
         check_file_revision(&row, &target, expected_revision)?;
-        verify_all(&paths.home, &row, &live)?;
+        verify_all(&tx, &paths.home, &row, &live)?;
         let text = read_verified_file(&paths.home, &row, &target)?;
         let current = FileDraft::of(&text).ok_or_else(|| integrity(&row))?;
         super::legacy_keys::refuse_file(&row, &target.path, &current.extra)?;
@@ -496,18 +509,19 @@ impl Store {
     /// revision.
     ///
     /// Legacy keys come back under their `x_` names (JD-128 AMD02-D-02),
-    /// named as `list` allows.
+    /// named as the key list read under the write lock allows (JD-131).
     pub(super) fn restore_folder(
         &mut self,
         actor: &Actor,
         (id, version): (&str, u64),
         expected_revision: Option<u64>,
         summary: Option<String>,
-        list: &KeyList,
     ) -> Result<Changed, Error> {
         let id = parse_id(id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        let list = self.document_key_list(&id.to_string())?;
         let Self {
             paths,
             settings,
@@ -515,7 +529,6 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
         let tx = conn.transaction()?;
         let mut row = live_row(&tx, &id)?;
         if let Some(expected) = expected_revision {
@@ -526,13 +539,13 @@ impl Store {
         let current = read_verified(&paths.home, &row)?;
         let parsed = front_matter::parse(&current).map_err(|_| integrity(&row))?;
         super::legacy_keys::refuse_main(&row, &parsed.fields)?;
-        verify_all(&paths.home, &row, &live)?;
+        verify_all(&tx, &paths.home, &row, &live)?;
         let (status, extra, body) = restored_main(
             (&tx, history.as_ref()),
             (&row, &then),
             &current,
             settings,
-            list,
+            &list,
         )?;
         super::workflow::check_change(
             settings,
@@ -541,7 +554,7 @@ impl Store {
             &status,
             summary.as_deref(),
         )?;
-        let mut wanted = files_then(&tx, history.as_ref(), &row, &then, list)?;
+        let mut wanted = files_then(&tx, history.as_ref(), &row, &then, &list)?;
         if let Some((path, _)) = wanted.get(&main_stem(&row).to_lowercase()) {
             return Err(Error::AlreadyExists(format!(
                 "file {path} in {}: it is named like the main file; rename the document first",
@@ -598,14 +611,19 @@ impl Store {
         for vault in &removed {
             remove_empty_dirs(&paths.home, &row, vault);
         }
-        Ok(Changed {
-            id: row.id.clone(),
-            revision: row.revision,
-            path: row.path.clone(),
-            file: None,
-            front_matter: fields,
-            warnings: Vec::new(),
-        })
+        Ok(changed_main(&row, fields))
+    }
+}
+
+/// What a write of `row`'s main file with `fields` changed.
+fn changed_main(row: &DocumentRow, fields: Fields) -> Changed {
+    Changed {
+        id: row.id.clone(),
+        revision: row.revision,
+        path: row.path.clone(),
+        file: None,
+        front_matter: fields,
+        warnings: Vec::new(),
     }
 }
 
