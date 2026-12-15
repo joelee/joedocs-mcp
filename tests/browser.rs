@@ -3428,14 +3428,29 @@ fn form_size(text: &str) -> usize {
         .sum()
 }
 
-/// A draft whose text takes `bytes` in the form body: plain letters, or
-/// lines of `é€` (each line 21 bytes encoded, 3 characters) padded with
-/// letters.
-fn draft(bytes: usize, plain: bool) -> TestResult<String> {
-    let text = if plain {
-        "a".repeat(bytes)
-    } else {
-        format!("{}{}", "é€\n".repeat(bytes / 21), "a".repeat(bytes % 21))
+/// What a test draft is made of.
+#[derive(Debug, Clone, Copy)]
+enum Draft {
+    /// Plain letters.
+    Plain,
+    /// Lines of `é€` (each line 21 bytes encoded, 3 characters).
+    Accented,
+    /// Lines of an emoji (a 4-byte character), `*-._`, which are sent as
+    /// they are, and `!?,`, which are escaped (each line 31 bytes encoded,
+    /// 10 characters; JD-137 AMD02-02).
+    Emoji,
+}
+
+/// A draft of `kind` whose text takes `bytes` in the form body, padded
+/// with letters.
+fn draft(bytes: usize, kind: Draft) -> TestResult<String> {
+    let line = |text: &str, size: usize| {
+        format!("{}{}", text.repeat(bytes / size), "a".repeat(bytes % size))
+    };
+    let text = match kind {
+        Draft::Plain => "a".repeat(bytes),
+        Draft::Accented => line("é€\n", 21),
+        Draft::Emoji => line("😀*-._!?,\n", 31),
     };
     ensure(form_size(&text) == bytes, || {
         format!("the draft takes {} bytes, not {bytes}", form_size(&text))
@@ -3479,10 +3494,17 @@ async fn submit_draft(page: &Page, text: &str) -> TestResult<()> {
         .await
 }
 
+/// How the comment page's alert describes the encoding (JD-137
+/// AMD02-REQ-02): per byte of UTF-8, true for every character.
+const ENCODING_SAYS: &str = "Spaces, ASCII letters and digits, and * - . _ take 1 byte each, a line \
+     break 6, and every other character 3 bytes for each byte of its UTF-8: é takes 6, € 9 and \
+     an emoji 12.";
+
 /// A draft over the limit is not sent: the page stays, says why in its
-/// alert, keeps the draft and the focus in the text area, and its button
-/// is not busy.
-async fn refused_in_the_page(page: &Page, text: &str, what: &str) -> TestResult<()> {
+/// alert (the form's encoded size, `size`, and how the text is counted),
+/// keeps the draft and the focus in the text area, and its button is not
+/// busy.
+async fn refused_in_the_page(page: &Page, text: &str, size: usize, what: &str) -> TestResult<()> {
     submit_draft(page, text).await?;
     page.session
         .wait_for(
@@ -3507,9 +3529,12 @@ async fn refused_in_the_page(page: &Page, text: &str, what: &str) -> TestResult<
     ensure(
         state["stayed"] == json!(true)
             && state["shown"] == json!(true)
-            && state["says"]
-                .as_str()
-                .is_some_and(|s| s.contains("too long"))
+            && state["says"].as_str().is_some_and(|s| {
+                s.starts_with(&format!(
+                    "This is too long to send: {size} bytes once encoded, "
+                )) && s.contains(ENCODING_SAYS)
+                    && !s.contains("up to 9 bytes")
+            })
             && state["same"] == json!(true)
             && state["focus"] == json!(true)
             && state["idle"] == json!(true),
@@ -3517,9 +3542,9 @@ async fn refused_in_the_page(page: &Page, text: &str, what: &str) -> TestResult<
     )
 }
 
-/// The add page and the edit page refuse, in the page, a plain and a
-/// non-ASCII draft one byte over the server's limit once encoded, and send
-/// one that fills it exactly.
+/// The add page and the edit page refuse, in the page, a plain, an
+/// accented and an emoji draft one byte over the server's limit once
+/// encoded, and send one that fills it exactly.
 async fn the_comment_page_checks_the_request_size(page: &Page) -> TestResult<()> {
     let id = page.server.new_document("Rollout", "# Rollout\n").await?;
     sign_in_as_a_user(page).await?;
@@ -3528,15 +3553,11 @@ async fn the_comment_page_checks_the_request_size(page: &Page) -> TestResult<()>
         .await?;
     let (limit, other) = form_room(page).await?;
     let room = limit - other;
-    for plain in [true, false] {
-        let what = if plain {
-            "a plain draft"
-        } else {
-            "a non-ASCII draft"
-        };
-        refused_in_the_page(page, &draft(room + 1, plain)?, what).await?;
+    for kind in [Draft::Plain, Draft::Accented, Draft::Emoji] {
+        let what = format!("a {kind:?} draft");
+        refused_in_the_page(page, &draft(room + 1, kind)?, limit + 1, &what).await?;
     }
-    submit_draft(page, &draft(room, false)?).await?;
+    submit_draft(page, &draft(room, Draft::Accented)?).await?;
     s.wait_across_pages(
         "the full non-ASCII comment to be saved",
         &format!(
@@ -3549,19 +3570,29 @@ async fn the_comment_page_checks_the_request_size(page: &Page) -> TestResult<()>
         .await?;
     let (limit, other) = form_room(page).await?;
     let room = limit - other;
-    for plain in [true, false] {
-        let what = if plain {
-            "a plain edit"
-        } else {
-            "a non-ASCII edit"
-        };
-        refused_in_the_page(page, &draft(room + 1, plain)?, what).await?;
+    for kind in [Draft::Plain, Draft::Accented, Draft::Emoji] {
+        let what = format!("a {kind:?} edit");
+        refused_in_the_page(page, &draft(room + 1, kind)?, limit + 1, &what).await?;
     }
-    submit_draft(page, &draft(room, true)?).await?;
+    submit_draft(page, &draft(room, Draft::Plain)?).await?;
     s.wait_across_pages(
         "the full plain edit to be saved",
         &format!(
             "return location.hash === '#c1' && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {id}-1 edited.';"
+        ),
+        WAIT,
+    )
+    .await?;
+    // A draft of emoji and punctuation that fills the room exactly is sent:
+    // the count is exact for 4-byte characters and for `*-._`.
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    let (limit, other) = form_room(page).await?;
+    submit_draft(page, &draft(limit - other, Draft::Emoji)?).await?;
+    s.wait_across_pages(
+        "the full emoji comment to be saved",
+        &format!(
+            "return location.hash === '#c2' && document.querySelector('.notice.ok')?.textContent.trim() === 'Comment {id}-2 added.';"
         ),
         WAIT,
     )

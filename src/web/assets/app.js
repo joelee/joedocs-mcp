@@ -1597,7 +1597,8 @@
     if (alert) {
       alert.textContent =
         `This is too long to send: ${size} bytes once encoded, over the limit of ${limit} bytes (${Math.floor(limit / 1024)} KiB). ` +
-        "Text other than plain letters and digits takes more: up to 9 bytes a character. " +
+        "Spaces, ASCII letters and digits, and * - . _ take 1 byte each, a line break 6, " +
+        "and every other character 3 bytes for each byte of its UTF-8: é takes 6, € 9 and an emoji 12. " +
         "Your text is kept here: shorten it, then send it again.";
       alert.hidden = false;
     }
