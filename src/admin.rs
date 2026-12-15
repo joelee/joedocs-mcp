@@ -1168,7 +1168,9 @@ fn report_key_checks(
             "  To discard a change, restore the committed file:\n    \
              git --git-dir '{}' --work-tree '{}' restore --source=HEAD -- '<path>'\n  \
              and move a file that was never committed out of the vault. \
-             To keep it, or to fix a file left out, write it with `joedocs front-matter put`.",
+             To keep it, or to fix a file left out, write it with `joedocs front-matter put`. \
+             To remove a file pattern with a part starting with `~`, write its key file again without it: \
+             `joedocs front-matter put`, or Edit front matter keys on the project's page (the Front matter keys page for the server's).",
             paths.git_dir().display(),
             paths.home.display()
         )?;

@@ -563,7 +563,10 @@ impl Store {
     /// Problems with the key files, for `check` (JD-124 REQ-07): the
     /// server key file missing, never committed or differing from the
     /// history (a project's is a project file, checked with the others),
-    /// and any committed key file the key list leaves out.
+    /// any committed key file the key list leaves out, and any file
+    /// pattern it leaves out of a committed key file because a part starts
+    /// with `~` (JD-137 AMD02-REQ-03). The server's key file is reported
+    /// once, not once for each project.
     ///
     /// # Errors
     ///
@@ -586,12 +589,13 @@ impl Store {
             problems.push(format!("{path}: {why}"));
         }
         let mut left_out = Vec::new();
-        // Reserved patterns are reported by `front-matter check`.
         let mut reserved = Vec::new();
         self.build_key_list_noting(None, &mut left_out, &mut reserved)?;
         for project in db::list_projects(&self.conn)? {
             self.build_key_list_noting(Some(&project.name), &mut left_out, &mut reserved)?;
         }
+        // Every project's list notes the server's key file again: its
+        // left-out note is kept once, and each of its patterns once.
         let mut server_seen = false;
         for (layer, problem) in left_out {
             if layer == Layer::Server {
@@ -599,6 +603,16 @@ impl Store {
                     continue;
                 }
                 server_seen = true;
+            }
+            problems.push(problem);
+        }
+        let mut server_patterns = Vec::new();
+        for (layer, problem) in reserved {
+            if layer == Layer::Server {
+                if server_patterns.contains(&problem) {
+                    continue;
+                }
+                server_patterns.push(problem.clone());
             }
             problems.push(problem);
         }

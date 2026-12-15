@@ -3475,6 +3475,48 @@ fn front_matter_check_reports_a_reserved_pattern() {
         .stderr(predicate::str::contains("reserved for JoeDocs"));
 }
 
+/// JD-137 AMD02-03 (AMD02-REQ-03): `joedocs check` lists a file pattern
+/// starting with `~` in a committed key file under its key files, with how
+/// to remove it, and exits 1.
+#[test]
+fn check_reports_a_reserved_key_file_pattern() {
+    use joedocs::history::History as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "infra", "--key", "IN"])
+        .assert()
+        .success();
+    let path = vault(root.path()).join("infra/.joedocs.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        "version = 1\n[types.specs.files.\"~drafts/*\".keys.draft_of]\ndescription = \"A draft\"\n",
+    )
+    .unwrap();
+    joedocs::history::GitCli::new(root.path().join("state/history.git"), vault(root.path()))
+        .commit(&joedocs::history::Commit {
+            paths: vec!["infra/.joedocs.toml".into()],
+            author: "admin".into(),
+            at: jiff::Timestamp::from_second(1_793_000_100).unwrap(),
+            message: "Update infra/.joedocs.toml\n\nJoeDocs-Revision: 1\nJoeDocs-Client: cli\n"
+                .into(),
+        })
+        .unwrap();
+    unchecked_store(root.path()).unwrap().reindex().unwrap();
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "left out of the key list:\n  infra/.joedocs.toml: file pattern types.specs.files.\"~drafts/*\" \
+             left out of the key list: names starting with `~` are reserved for JoeDocs; remove it from the key file\n",
+        ))
+        .stdout(predicate::str::contains(
+            "To remove a file pattern with a part starting with `~`, write its key file again without it",
+        ));
+}
+
 /// JD-137 AMD01-06 (JD-139 LOW-01): a file the index does not know at a
 /// removed comment's path makes `comment restore` exit `70`, as other
 /// integrity faults do, and leaves the file's bytes as they are.
