@@ -221,6 +221,165 @@ pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
     pages
 }
 
+/// How a body names a document, for the links table (JD-138 D-03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyLinkKind {
+    /// A wiki link or embed: its target is the page name as written,
+    /// resolved when read.
+    Wiki,
+    /// A bare document ID.
+    Id,
+    /// A quick link.
+    Quick,
+}
+
+impl BodyLinkKind {
+    /// The stored name: `wiki`, `id` or `quick`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wiki => "wiki",
+            Self::Id => "id",
+            Self::Quick => "quick",
+        }
+    }
+}
+
+/// One link in a body (JD-138 D-03, D-15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyLink {
+    /// How it names its target.
+    pub kind: BodyLinkKind,
+    /// A wiki link's page name; an ID or quick link's document ID.
+    pub target: String,
+    /// A sub-file quick link's path (or short form), as written.
+    pub file: Option<String>,
+}
+
+/// The links in `body`, in order: wiki links and embeds (their page name;
+/// none for a link to a heading of the same page), bare document IDs and
+/// quick links, found as the renderer finds them, so text in code, in a
+/// link's own text, or a quick link that stays text is never one. A quick
+/// link to a comment counts as a link to its document.
+#[must_use]
+pub fn body_links(body: &str) -> Vec<BodyLink> {
+    let mut links = Vec::new();
+    let mut in_code = false;
+    let mut in_link = 0_usize;
+    let parser = pulldown_cmark::TextMergeStream::new(Parser::new_ext(body, markdown_options()));
+    for event in parser {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(pulldown_cmark::TagEnd::CodeBlock) => in_code = false,
+            Event::Start(
+                Tag::Link {
+                    link_type: LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
+                }
+                | Tag::Image {
+                    link_type: LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
+                },
+            ) => {
+                in_link += 1;
+                let page = dest_url.split('#').next().unwrap_or_default().trim();
+                if !page.is_empty() {
+                    links.push(BodyLink {
+                        kind: BodyLinkKind::Wiki,
+                        target: page.to_owned(),
+                        file: None,
+                    });
+                }
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => in_link += 1,
+            Event::End(pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image) => {
+                in_link = in_link.saturating_sub(1);
+            }
+            Event::Text(text) if !in_code && in_link == 0 => text_links(&text, &mut links),
+            _ => {}
+        }
+    }
+    links
+}
+
+/// The bare IDs and quick links in one run of text, as the renderer's
+/// `words` finds them.
+fn text_links(text: &str, links: &mut Vec<BodyLink>) {
+    let mut at = 0;
+    let mut previous: Option<char> = None;
+    while let Some(c) = text[at..].chars().next() {
+        if c == '('
+            && let Some((parsed, len)) = quick_link_at(&text[at..])
+        {
+            if let QuickParse::Link(link) = parsed {
+                links.push(BodyLink {
+                    kind: BodyLinkKind::Quick,
+                    target: link.id,
+                    file: match link.target {
+                        QuickTarget::File { path, .. } => Some(path),
+                        _ => None,
+                    },
+                });
+            }
+            at += len;
+            previous = Some(')');
+            continue;
+        }
+        let boundary = previous.is_none_or(|p| !p.is_alphanumeric() && p != '_');
+        if c.is_ascii_uppercase()
+            && boundary
+            && let Some(id) = document_id_at(&text[at..])
+        {
+            links.push(BodyLink {
+                kind: BodyLinkKind::Id,
+                target: id.to_owned(),
+                file: None,
+            });
+            at += id.len();
+            previous = id.chars().last();
+            continue;
+        }
+        at += c.len_utf8();
+        previous = Some(c);
+    }
+}
+
+/// The longest heading [`first_heading`] keeps, in characters.
+pub const MAX_HEADING_CHARS: usize = 200;
+
+/// The first level-1 heading of `body` (`# Title` or a `===` underline,
+/// outside code), as plain text: inline markup dropped, spaces collapsed,
+/// cut at [`MAX_HEADING_CHARS`] characters. `None` when there is none, or
+/// it is empty (JD-138 D-13).
+#[must_use]
+pub fn first_heading(body: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut inside = false;
+    for event in Parser::new_ext(body, markdown_options()) {
+        match event {
+            Event::Start(Tag::Heading {
+                level: pulldown_cmark::HeadingLevel::H1,
+                ..
+            }) => inside = true,
+            Event::End(pulldown_cmark::TagEnd::Heading(pulldown_cmark::HeadingLevel::H1)) => {
+                let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if collapsed.is_empty() {
+                    text.clear();
+                    inside = false;
+                    continue;
+                }
+                return Some(collapsed.chars().take(MAX_HEADING_CHARS).collect());
+            }
+            Event::Text(t) | Event::Code(t) if inside => text.push_str(&t),
+            Event::SoftBreak | Event::HardBreak if inside => text.push(' '),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `text` with each of `ranges` (in order, not overlapping) replaced by
 /// `with`.
 #[must_use]
@@ -368,6 +527,68 @@ mod tests {
         assert_eq!(document_id_at("JD-1-2"), None);
         assert_eq!(document_id_at("JD-1/x"), Some("JD-1"));
         assert_eq!(document_id_at("jd-1"), None);
+    }
+
+    fn found(body: &str) -> Vec<(BodyLinkKind, String, Option<String>)> {
+        body_links(body)
+            .into_iter()
+            .map(|l| (l.kind, l.target, l.file))
+            .collect()
+    }
+
+    fn row(
+        kind: BodyLinkKind,
+        target: &str,
+        file: Option<&str>,
+    ) -> (BodyLinkKind, String, Option<String>) {
+        (kind, target.to_owned(), file.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_body_lists_its_wiki_id_and_quick_links_in_order() {
+        use BodyLinkKind::{Id, Quick, Wiki};
+        let body = "See [[Other plan|it]], ![[Embed#x]], [[#Here]], JD-1 and ((JD-2r3)), \
+                    ((JD-3-4)), ((JD-5/AMD01)) and ((JD-6/notes/x (draft))).\n";
+        assert_eq!(
+            found(body),
+            [
+                row(Wiki, "Other plan", None),
+                row(Wiki, "Embed", None),
+                row(Id, "JD-1", None),
+                row(Quick, "JD-2", None),
+                row(Quick, "JD-3", None),
+                row(Quick, "JD-5", Some("AMD01")),
+                row(Quick, "JD-6", Some("notes/x (draft)")),
+            ]
+        );
+    }
+
+    #[test]
+    fn links_in_code_link_text_or_left_as_text_are_not_listed() {
+        let body = "`JD-1 ((JD-2))` and\n\n```\n[[Old]] JD-3\n```\n\n    JD-4\n\n\
+                    [JD-5 ((JD-6))](https://x.test) ((JD-7/a#b)) JD-8x aJD-9 ((jd-10))\n";
+        assert_eq!(found(body), []);
+    }
+
+    #[test]
+    fn the_first_level_1_heading_is_plain_text() {
+        assert_eq!(
+            first_heading("Intro\n\n## Two\n\n# Amendment 01 - *Review* `fixes`\n\n# Later\n"),
+            Some("Amendment 01 - Review fixes".to_owned())
+        );
+        assert_eq!(
+            first_heading("Setext   title\n===\n"),
+            Some("Setext title".to_owned())
+        );
+        assert_eq!(first_heading("```\n# not\n```\n\n## Two\n"), None);
+        assert_eq!(first_heading("No heading\n"), None);
+        assert_eq!(first_heading("#\n\n# Real\n"), Some("Real".to_owned()));
+        let long = format!("# {}\n", "x".repeat(300));
+        assert_eq!(first_heading(&long).map(|h| h.chars().count()), Some(200));
+        assert_eq!(
+            first_heading("# [[Link]] and [text](https://x.test)\n"),
+            Some("Link and text".to_owned())
+        );
     }
 
     #[test]

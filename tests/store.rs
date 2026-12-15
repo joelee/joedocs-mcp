@@ -685,3 +685,221 @@ fn restoring_one_sub_file_converts_its_legacy_keys() {
         .edit_file(&actor, "JD-1", "notes", &edit, None, None)
         .unwrap();
 }
+
+/// The links table's rows, as `source | file | comment | kind | target |
+/// target document | target file`, and each sub-file's heading.
+fn link_rows(root: &Path) -> Result<(Vec<String>, Vec<String>), Box<dyn std::error::Error>> {
+    let conn = joedocs::db::open(&root.join("state/joedocs.db"))?;
+    let mut stmt = conn.prepare(
+        "SELECT l.document_id, coalesce(f.path, '-'), coalesce(c.number, '-'), l.kind, l.target,
+                coalesce(l.target_document, '-'), coalesce(l.target_file, '-')
+         FROM doc_links l
+         LEFT JOIN document_files f ON f.id = l.file_id
+         LEFT JOIN comments c ON c.id = l.comment_id
+         ORDER BY l.document_id, l.file_id, l.comment_id, l.id",
+    )?;
+    let links = stmt
+        .query_map([], |r| {
+            let mut parts = Vec::new();
+            for i in 0..7 {
+                parts.push(match r.get_ref(i)? {
+                    rusqlite::types::ValueRef::Integer(n) => n.to_string(),
+                    other => other.as_str().unwrap_or_default().to_owned(),
+                });
+            }
+            Ok(parts.join(" | "))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = conn.prepare(
+        "SELECT path || ': ' || coalesce(heading, '-') FROM document_files
+         WHERE archived_at IS NULL ORDER BY path",
+    )?;
+    let headings = stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((links, headings))
+}
+
+/// JD-138 STEP-02: every write that changes a live file's body or a
+/// comment writes its links in the same transaction, and every sub-file
+/// write its first heading.
+#[test]
+fn every_write_keeps_the_links_table_and_headings_current() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    store.add_project("joedocs", "JD", Some("JoeDocs")).unwrap();
+    let new = |title: &str, content: &str| NewDocument {
+        project: "joedocs".into(),
+        doc_type: Some("plans".into()),
+        title: title.into(),
+        content: content.into(),
+        ..NewDocument::default()
+    };
+    store.create(&actor(), new("Target", "Target\n")).unwrap();
+    store
+        .create(
+            &actor(),
+            new(
+                "Source",
+                "See [[Target]], JD-1 and ((JD-1r1)).\n\n`JD-1` and\n\n```\n((JD-1))\n```\n",
+            ),
+        )
+        .unwrap();
+    let (links, _) = link_rows(dir.path()).unwrap();
+    assert_eq!(
+        links,
+        [
+            "JD-2 | - | - | wiki | Target | - | -",
+            "JD-2 | - | - | id | JD-1 | JD-1 | -",
+            "JD-2 | - | - | quick | JD-1 | JD-1 | -",
+        ]
+    );
+
+    // Editing replaces them.
+    store
+        .update(
+            &actor(),
+            Update {
+                id: "JD-2".into(),
+                content: "Only ((JD-1-1)) now.\n".into(),
+                expected_revision: 1,
+                ..Update::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        link_rows(dir.path()).unwrap().0,
+        ["JD-2 | - | - | quick | JD-1 | JD-1 | -"]
+    );
+
+    // A sub-file: its links, with the target file as written, and its
+    // heading, set on create, change and rename.
+    store
+        .create_file(
+            &actor(),
+            &joedocs::store::NewFile {
+                document_id: "JD-1".into(),
+                file: "amendments/01-fixes".into(),
+                content: "Intro\n\n# Amendment 01 - *Fixes*\n\nOn ((JD-2/AMD01)).\n".into(),
+                ..joedocs::store::NewFile::default()
+            },
+        )
+        .unwrap();
+    let (links, headings) = link_rows(dir.path()).unwrap();
+    assert!(
+        links.contains(&"JD-1 | amendments/01-fixes | - | quick | JD-2 | JD-2 | AMD01".to_owned()),
+        "{links:?}"
+    );
+    assert_eq!(headings, ["amendments/01-fixes: Amendment 01 - Fixes"]);
+    store
+        .update_file(
+            &actor(),
+            "JD-1",
+            "amendments/01-fixes",
+            "# Fixed\n\nJD-2\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .rename_file(
+            &actor(),
+            "JD-1",
+            "amendments/01-fixes",
+            "amendments/01-done",
+            None,
+        )
+        .unwrap();
+    let (links, headings) = link_rows(dir.path()).unwrap();
+    assert!(
+        links.contains(&"JD-1 | amendments/01-done | - | id | JD-2 | JD-2 | -".to_owned()),
+        "{links:?}"
+    );
+    assert_eq!(links.len(), 2, "{links:?}");
+    assert_eq!(headings, ["amendments/01-done: Fixed"]);
+}
+
+/// JD-138 STEP-02: a comment's links follow it through an edit, a removal
+/// and a restore, and archiving a file or a document drops its rows.
+#[test]
+fn comments_and_archives_keep_the_links_table_current() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    store.add_project("joedocs", "JD", Some("JoeDocs")).unwrap();
+    for (title, content) in [("Target", "Target\n"), ("Source", "Only ((JD-1-1)) now.\n")] {
+        store
+            .create(
+                &actor(),
+                NewDocument {
+                    project: "joedocs".into(),
+                    doc_type: Some("plans".into()),
+                    title: title.into(),
+                    content: content.into(),
+                    ..NewDocument::default()
+                },
+            )
+            .unwrap();
+    }
+    store
+        .create_file(
+            &actor(),
+            &joedocs::store::NewFile {
+                document_id: "JD-1".into(),
+                file: "amendments/01-done".into(),
+                content: "# Fixed\n\nJD-2\n".into(),
+                ..joedocs::store::NewFile::default()
+            },
+        )
+        .unwrap();
+
+    // A comment: added, edited, removed and restored, with its number.
+    let author = actor().with_key("k1");
+
+    store
+        .add_comment(
+            &author,
+            &joedocs::store::NewComment {
+                document_id: "JD-1",
+                content: "See ((JD-2/notes)).",
+                reply_to: None,
+            },
+        )
+        .unwrap();
+    let in_comment = "JD-1 | - | 1 | quick | JD-2 | JD-2 | notes".to_owned();
+    assert!(link_rows(dir.path()).unwrap().0.contains(&in_comment));
+    store
+        .edit_comment(&author, "JD-1-1", "Now [[Source]].")
+        .unwrap();
+    let edited = "JD-1 | - | 1 | wiki | Source | - | -".to_owned();
+    let (links, _) = link_rows(dir.path()).unwrap();
+    assert!(
+        links.contains(&edited) && !links.contains(&in_comment),
+        "{links:?}"
+    );
+    let admin = Actor::new("ops", "joedocs-cli");
+    store.remove_comment(&admin, "JD-1-1", "off topic").unwrap();
+    assert!(!link_rows(dir.path()).unwrap().0.contains(&edited));
+    store.restore_comment(&admin, "JD-1-1").unwrap();
+    assert!(link_rows(dir.path()).unwrap().0.contains(&edited));
+
+    // Archiving a file or a document drops its rows; unarchiving brings
+    // them back.
+    store
+        .archive_file(&actor(), "JD-1", "amendments/01-done", None, Some("done"))
+        .unwrap();
+    let (links, headings) = link_rows(dir.path()).unwrap();
+    assert_eq!(links.iter().filter(|l| l.contains("01-done")).count(), 0);
+    assert_eq!(headings, Vec::<String>::new());
+    store.archive(&actor(), "JD-1", "done").unwrap();
+    assert_eq!(
+        link_rows(dir.path()).unwrap().0,
+        ["JD-2 | - | - | quick | JD-1 | JD-1 | -"]
+    );
+    store.unarchive(&actor(), "JD-1").unwrap();
+    assert!(link_rows(dir.path()).unwrap().0.contains(&edited));
+}
+
+fn actor() -> Actor {
+    Actor::new("laptop", "claude-code")
+}

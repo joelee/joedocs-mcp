@@ -91,16 +91,16 @@
 │   │   ├── documents.rs    Document, listing and revision queries
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
 │   │   ├── comments.rs     Comment rows and their search index (comments, comment_fts, last_comment_seq; JD-137)
-│   │   ├── links.rs        A document's front matter links: values shaped like IDs in its files, and other documents' values naming it (JD-122)
+│   │   ├── links.rs        A document's front matter links: values shaped like IDs in its files, and other documents' values naming it (JD-122); the links table of links in text, and sub-files' headings (JD-138)
 │   │   ├── search.rs       Search index upkeep (doc_fts and the title index doc_titles) and the search query
 │   │   ├── suggest.rs      The top bar's suggestion queries: by ID, by title (doc_titles), by text, the title word list (JD-112)
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner, 0014_status_changed, 0015_comments, 0016_doc_links)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
 │   │   ├── title.rs        Title rules and file stems
 │   │   ├── file.rs         FilePath: paths of files inside a multi-file document
-│   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options
+│   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options; quick links, every link in a body for the links table, and a file's first heading
 │   │   ├── front_matter.rs Key classes, parse, render, change rules (documents and their files)
 │   │   ├── keys.rs         The front matter key list: key files, merging the layers, checking a change, the project fields' rules (JD-124)
 │   │   └── keys_default.toml The built-in key list, compiled into the binary

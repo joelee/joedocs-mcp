@@ -2,8 +2,16 @@
 //! of `doc_fields` that may name another document, read from one
 //! document's files, and the rows of other live documents that name it.
 //! `store::linked` decides which of them are links.
+//!
+//! And the links in documents' text (JD-138 D-03): `doc_links`, written
+//! beside the search index at every point a live file's body or a comment
+//! is indexed, and read for a document's incoming links.
+
+use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
+
+use crate::document::links::{BodyLink, body_links, first_heading};
 
 /// One front matter value that may name a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,4 +91,147 @@ fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldLink> {
         key: row.get(2)?,
         value: row.get(3)?,
     })
+}
+
+/// Inserts the links of `body` for the source `document_id`, with its
+/// sub-file `file_id` or comment `comment_id`.
+fn insert_links(
+    conn: &Connection,
+    document_id: &str,
+    file_id: Option<i64>,
+    comment_id: Option<i64>,
+    links: &[BodyLink],
+) -> rusqlite::Result<()> {
+    let mut insert = conn.prepare(
+        "INSERT INTO doc_links (document_id, file_id, comment_id, kind, target,
+             target_document, target_file)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for link in links {
+        let target_document = match link.kind {
+            crate::document::links::BodyLinkKind::Wiki => None,
+            _ => Some(link.target.as_str()),
+        };
+        insert.execute(params![
+            document_id,
+            file_id,
+            comment_id,
+            link.kind.as_str(),
+            link.target,
+            target_document,
+            link.file,
+        ])?;
+    }
+    Ok(())
+}
+
+/// Replaces the links of the main file of `document_id` with those of
+/// `body`.
+///
+/// # Errors
+///
+/// Returns an error when a statement fails.
+pub fn index_main_links(conn: &Connection, document_id: &str, body: &str) -> rusqlite::Result<()> {
+    unindex_main_links(conn, document_id)?;
+    insert_links(conn, document_id, None, None, &body_links(body))
+}
+
+/// Removes the links of the main file of `document_id`.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn unindex_main_links(conn: &Connection, document_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM doc_links
+         WHERE document_id = ?1 AND file_id IS NULL AND comment_id IS NULL",
+        [document_id],
+    )?;
+    Ok(())
+}
+
+/// Replaces the links of sub-file `file_id` of `document_id` with those of
+/// `body`, and records its first heading (D-13).
+///
+/// # Errors
+///
+/// Returns an error when a statement fails.
+pub fn index_file_links(
+    conn: &Connection,
+    document_id: &str,
+    file_id: i64,
+    body: &str,
+) -> rusqlite::Result<()> {
+    unindex_file_links(conn, file_id)?;
+    conn.execute(
+        "UPDATE document_files SET heading = ?2 WHERE id = ?1",
+        params![file_id, first_heading(body)],
+    )?;
+    insert_links(conn, document_id, Some(file_id), None, &body_links(body))
+}
+
+/// Removes the links of sub-file `file_id`, and forgets its heading.
+///
+/// # Errors
+///
+/// Returns an error when a statement fails.
+pub fn unindex_file_links(conn: &Connection, file_id: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM doc_links WHERE file_id = ?1", [file_id])?;
+    conn.execute(
+        "UPDATE document_files SET heading = NULL WHERE id = ?1",
+        [file_id],
+    )?;
+    Ok(())
+}
+
+/// Replaces the links of comment row `comment_id` with those of `body`.
+///
+/// # Errors
+///
+/// Returns an error when a statement fails, or the comment has no row.
+pub fn index_comment_links(conn: &Connection, comment_id: i64, body: &str) -> rusqlite::Result<()> {
+    unindex_comment_links(conn, comment_id)?;
+    let document_id: String = conn.query_row(
+        "SELECT document_id FROM comments WHERE id = ?1",
+        [comment_id],
+        |row| row.get(0),
+    )?;
+    insert_links(
+        conn,
+        &document_id,
+        None,
+        Some(comment_id),
+        &body_links(body),
+    )
+}
+
+/// Removes the links of comment row `comment_id`.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn unindex_comment_links(conn: &Connection, comment_id: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM doc_links WHERE comment_id = ?1", [comment_id])?;
+    Ok(())
+}
+
+/// The first headings of the live sub-files of `document_id`, by their
+/// path in lower case (D-13). At most one live file has a path in any
+/// case.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn file_headings(
+    conn: &Connection,
+    document_id: &str,
+) -> rusqlite::Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare(
+        "SELECT path, heading FROM document_files
+         WHERE document_id = ?1 AND archived_at IS NULL AND heading IS NOT NULL",
+    )?;
+    let rows = stmt.query_map([document_id], |row| {
+        Ok((row.get::<_, String>(0)?.to_lowercase(), row.get(1)?))
+    })?;
+    rows.collect()
 }

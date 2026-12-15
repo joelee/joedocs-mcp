@@ -71,6 +71,9 @@ pub struct LinkFiles {
     /// it is now, each with the files (then) its pattern is the first to
     /// match (JD-138 D-14).
     pub forms: Vec<LinkForm>,
+    /// The first headings of the live sub-files as they are now, by their
+    /// path in lower case, at any revision (JD-138 D-13).
+    pub headings: std::collections::BTreeMap<String, String>,
 }
 
 /// A short form and the files of its pattern.
@@ -550,7 +553,8 @@ impl Store {
 
     /// The files of the live document `id` at the latest revision, or at
     /// revision `version` (replayed from the recorded file changes, never
-    /// the history), for a quick link (JD-138 D-12). Reads no file.
+    /// the history), for a quick link (JD-138 D-12), with the live files'
+    /// headings (D-13). Reads no file.
     ///
     /// # Errors
     ///
@@ -578,10 +582,13 @@ impl Store {
                     .collect(),
             })
             .collect();
+        found.headings = db::file_headings(&self.conn, &row.id)?
+            .into_iter()
+            .collect();
         Ok(found)
     }
 
-    /// [`Store::link_files`] without the short forms.
+    /// [`Store::link_files`] without the short forms and the headings.
     fn link_files_of(
         &self,
         row: &DocumentRow,
@@ -608,6 +615,7 @@ impl Store {
                     files,
                     archived,
                     forms: Vec::new(),
+                    headings: std::collections::BTreeMap::new(),
                 })
             }
             Some(wanted) => {
@@ -620,6 +628,7 @@ impl Store {
                     files,
                     archived: Vec::new(),
                     forms: Vec::new(),
+                    headings: std::collections::BTreeMap::new(),
                 })
             }
         }

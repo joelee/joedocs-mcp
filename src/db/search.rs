@@ -54,7 +54,7 @@ pub fn main_writer_keys(conn: &Connection) -> rusqlite::Result<Vec<(String, Stri
 }
 
 /// Replaces the main file's search entries with `fields` (its whole front
-/// matter) and `body`.
+/// matter) and `body`, and its text links (JD-138 D-03).
 ///
 /// # Errors
 ///
@@ -78,7 +78,8 @@ pub fn index_document(
         fts_rowid(row.project_id, row.seq),
         &fts_title(&row.title, fields),
         body,
-    )
+    )?;
+    super::links::index_main_links(conn, &row.id, body)
 }
 
 /// Adds the full-text row `rowid` to `doc_fts`, and its title to
@@ -112,11 +113,13 @@ pub fn unindex_document(conn: &Connection, row: &DocumentRow) -> rusqlite::Resul
         "DELETE FROM doc_fields WHERE document_id = ?1 AND file_id IS NULL",
         [&row.id],
     )?;
+    super::links::unindex_main_links(conn, &row.id)?;
     unindex_text(conn, fts_rowid(row.project_id, row.seq))
 }
 
 /// Replaces a sub-file's search entries with `fields` (its whole front
-/// matter) and `body`. Its full-text title is its path and aliases.
+/// matter) and `body`, its text links and its first heading (JD-138 D-03,
+/// D-13). Its full-text title is its path and aliases.
 ///
 /// # Errors
 ///
@@ -142,7 +145,8 @@ pub fn index_file(
         file_fts_rowid(file.id),
         &fts_title(&file.path, fields),
         body,
-    )
+    )?;
+    super::links::index_file_links(conn, &file.document_id, file.id, body)
 }
 
 /// Removes a sub-file from the search index.
@@ -152,6 +156,7 @@ pub fn index_file(
 /// Returns an error when a statement fails.
 pub fn unindex_file(conn: &Connection, file_id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM doc_fields WHERE file_id = ?1", [file_id])?;
+    super::links::unindex_file_links(conn, file_id)?;
     unindex_text(conn, file_fts_rowid(file_id))
 }
 
@@ -177,6 +182,7 @@ fn fts_title(name: &str, fields: &Fields) -> String {
 pub fn clear_documents(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM doc_fields; DELETE FROM doc_fts; DELETE FROM doc_titles; DELETE FROM revision_files;
+         DELETE FROM doc_links;
          DELETE FROM comment_fts; DELETE FROM comments;
          DELETE FROM document_files; DELETE FROM revisions; DELETE FROM documents;",
     )

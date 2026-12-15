@@ -684,7 +684,13 @@ impl<'a> Renderer<'_, 'a> {
                     }
                     None => id.clone(),
                 };
-                Ok((href, format!("{shown} › {file}")))
+                // The file's first heading as it is now, else its path
+                // (D-13).
+                let label = files
+                    .headings
+                    .get(&file.to_lowercase())
+                    .map_or(file.as_str(), String::as_str);
+                Ok((href, format!("{shown} › {label}")))
             }
         }
     }

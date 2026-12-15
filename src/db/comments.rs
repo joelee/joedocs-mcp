@@ -157,7 +157,8 @@ pub fn set_last_comment_seq(
     Ok(())
 }
 
-/// Puts the text of comment row `id` in the full-text index.
+/// Puts the text of comment row `id` in the full-text index, and its
+/// links in the links table (JD-138 D-03).
 ///
 /// # Errors
 ///
@@ -168,17 +169,17 @@ pub fn index_comment(conn: &Connection, id: i64, body: &str) -> rusqlite::Result
         "INSERT INTO comment_fts (rowid, body) VALUES (?1, ?2)",
         params![id, body],
     )?;
-    Ok(())
+    super::links::index_comment_links(conn, id, body)
 }
 
-/// Takes comment row `id` out of the full-text index.
+/// Takes comment row `id` out of the full-text index and the links table.
 ///
 /// # Errors
 ///
 /// Returns SQLite errors.
 pub fn unindex_comment(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM comment_fts WHERE rowid = ?1", [id])?;
-    Ok(())
+    super::links::unindex_comment_links(conn, id)
 }
 
 /// Saves the parts of `row` that change after it is added: its edit, its

@@ -16481,7 +16481,10 @@ fn quick_link_fixture(store: &mut Store) -> TestResult<()> {
         &NewFile {
             document_id: "JD-3".into(),
             file: "items/two".into(),
-            content: "After ((JD-3/items/one)); missing ((JD-3/items/nine)).\n".into(),
+            content:
+                "# The *second* item\n\nAfter ((JD-3/items/one)); missing ((JD-3/items/nine)); \
+                      itself ((JD-3/items/two)).\n"
+                    .into(),
             front_matter: joedocs::document::front_matter::Fields::new(),
             expected_revision: None,
             summary: None,
@@ -16552,6 +16555,13 @@ async fn quick_links_render_wherever_markdown_is_rendered() -> TestResult<()> {
         file.body.contains(
             "<span class=\"quicklink unresolved\" title=\"JD-3 has no file items/nine\">((JD-3/items/nine))</span>"
         ),
+        "{}",
+        file.body
+    );
+    // A file with a first heading is labelled by it (D-13).
+    assert!(
+        file.body
+            .contains("href=\"/admin/documents/JD-3?file=items%2Ftwo\">JD-3 › The second item</a>"),
         "{}",
         file.body
     );

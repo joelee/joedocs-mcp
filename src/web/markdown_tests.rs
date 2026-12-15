@@ -58,16 +58,19 @@ impl Resolver for Fixed {
         match (id, revision) {
             ("JD-5", None) => LinkFiles {
                 main: "Backlog".into(),
-                files: paths(&["items/one", "notes/x (draft)"]),
+                files: paths(&["items/headed", "items/one", "notes/x (draft)"]),
                 archived: paths(&["old/gone"]),
                 forms: Vec::new(),
+                headings: jd5_headings(),
             },
-            // Revision 2, before `notes/x (draft)` existed.
+            // Revision 2, before `notes/x (draft)` existed, with a file
+            // since archived. Headings are always the live files' (D-13).
             ("JD-5", Some(_)) => LinkFiles {
                 main: "Backlog".into(),
-                files: paths(&["items/one"]),
+                files: paths(&["items/headed", "items/one", "old/gone"]),
                 archived: Vec::new(),
                 forms: Vec::new(),
+                headings: jd5_headings(),
             },
             ("JD-6", None) => amended(&[
                 "AMD03",
@@ -84,6 +87,13 @@ impl Resolver for Fixed {
             },
         }
     }
+}
+
+/// JD-5's live files' first headings, by lower-case path.
+fn jd5_headings() -> std::collections::BTreeMap<String, String> {
+    [("items/headed".to_owned(), "Item <b> & co".to_owned())]
+        .into_iter()
+        .collect()
 }
 
 /// A plan's files, with the built-in short form `AMD{n}` for its
@@ -105,6 +115,7 @@ fn amended(files: &[&str]) -> LinkFiles {
         }],
         files,
         archived: Vec::new(),
+        headings: std::collections::BTreeMap::new(),
     }
 }
 
@@ -686,6 +697,32 @@ fn a_quick_links_label_is_escaped() {
         "{out}"
     );
     assert_inert(&out);
+}
+
+#[test]
+fn a_sub_file_is_labelled_by_its_current_first_heading_or_its_path() {
+    let out = html("((JD-5/items/headed)), ((JD-5/ITEMS/HEADED)) and ((JD-5r2/items/headed))");
+    assert!(
+        out.contains(
+            "href=\"/admin/documents/JD-5?file=items%2Fheaded\">JD-5 › Item &lt;b&gt; &amp; co</a>, "
+        ),
+        "{out}"
+    );
+    // Another case finds the same file and its heading.
+    assert_eq!(
+        out.matches(">JD-5 › Item &lt;b&gt; &amp; co</a>").count(),
+        2,
+        "{out}"
+    );
+    // At a revision, the heading the file has now.
+    assert!(
+        out.contains("version=2\">JD-5 r2 › Item &lt;b&gt; &amp; co</a>"),
+        "{out}"
+    );
+    // No heading, or no live file with that path now: the path.
+    let plain = html("((JD-5/items/one)) and ((JD-5r2/old/gone))");
+    assert!(plain.contains(">JD-5 › items/one</a>"), "{plain}");
+    assert!(plain.contains(">JD-5 r2 › old/gone</a>"), "{plain}");
 }
 
 #[test]
