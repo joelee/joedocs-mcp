@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::admin_files::{convert_locked, converted_row};
 use super::documents::{
@@ -24,6 +25,7 @@ use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionFileRow};
 use crate::document::FilePath;
 use crate::document::front_matter::{self, Fields, FileHeader};
+use crate::document::keys::KeyList;
 
 /// A request to add a file to a multi-file document.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -67,10 +69,9 @@ pub struct LinkFiles {
     /// At the latest revision, the paths of archived sub-files no live file
     /// has (ignoring case); empty at an earlier revision.
     pub archived: Vec<String>,
-    /// The short forms of the document's type in its project's key list as
-    /// it is now, each with the files (then) its pattern is the first to
-    /// match (JD-138 D-14).
-    pub forms: Vec<LinkForm>,
+    /// The document's type, whose short forms (JD-138 D-14) a one-part
+    /// path may be.
+    pub doc_type: String,
     /// The first headings of the live sub-files as they are now, by their
     /// path in lower case, at any revision (JD-138 D-13).
     pub headings: std::collections::BTreeMap<String, String>,
@@ -91,24 +92,23 @@ impl LinkFiles {
     /// The file `path` names (JD-138 D-12): the file with exactly that
     /// path, then, for a one-part path, the file a short form names
     /// (D-14), then the file with that path in another case. The main
-    /// file's stem is not looked at.
+    /// file's stem is not looked at. `key_list` gives the key list of the
+    /// document's project as it is now, for the short forms; it is called
+    /// only when a one-part path matches no file exactly (AMD01-REQ-02),
+    /// and `None` skips the short-form step.
     #[must_use]
-    pub fn find(&self, path: &str) -> FileMatch<'_> {
+    pub fn find(
+        &self,
+        path: &str,
+        key_list: impl FnOnce() -> Option<Arc<KeyList>>,
+    ) -> FileMatch<'_> {
         if let Some(exact) = self.files.iter().find(|f| *f == path) {
             return FileMatch::Found(exact);
         }
         if !path.contains('/')
-            && let Some((form, digits)) = self
-                .forms
-                .iter()
-                .find_map(|form| form.form.digits(path).map(|d| (form, d)))
+            && let Some(list) = key_list()
+            && let Some(named) = list.short_form_files(&self.doc_type, path, &self.files)
         {
-            let named: Vec<&str> = form
-                .files
-                .iter()
-                .filter(|f| form.form.names(digits, f))
-                .map(String::as_str)
-                .collect();
             match named.as_slice() {
                 [] => {}
                 [one] => return FileMatch::Found(one),
@@ -120,15 +120,6 @@ impl LinkFiles {
             .find(|f| f.eq_ignore_ascii_case(path))
             .map_or(FileMatch::Missing, |f| FileMatch::Found(f))
     }
-}
-
-/// A short form and the files of its pattern.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LinkForm {
-    /// The short form.
-    pub form: crate::document::keys::ShortForm,
-    /// The files whose first matching pattern is the form's.
-    pub files: Vec<String>,
 }
 
 /// The folder of a multi-file document's main file `row.path`, e.g.
@@ -600,7 +591,8 @@ impl Store {
     /// The files of the live document `id` at the latest revision, or at
     /// revision `version` (replayed from the recorded file changes, never
     /// the history), for a quick link (JD-138 D-12), with the live files'
-    /// headings (D-13). Reads no file.
+    /// headings (D-13). Reads no file and no history (AMD01-REQ-02): the
+    /// short forms come from [`Store::link_key_list`], only when needed.
     ///
     /// # Errors
     ///
@@ -614,27 +606,28 @@ impl Store {
             super::documents::stem_of(&row.path).to_owned()
         };
         let mut found = self.link_files_of(&row, stem, version)?;
-        let list = self.document_key_list(&row.id)?;
-        found.forms = list
-            .short_forms(&row.doc_type)
-            .into_iter()
-            .map(|(pattern, form)| LinkForm {
-                form: form.clone(),
-                files: found
-                    .files
-                    .iter()
-                    .filter(|f| list.pattern_for(&row.doc_type, f) == Some(pattern))
-                    .cloned()
-                    .collect(),
-            })
-            .collect();
+        found.doc_type.clone_from(&row.doc_type);
         found.headings = db::file_headings(&self.conn, &row.id)?
             .into_iter()
             .collect();
         Ok(found)
     }
 
-    /// [`Store::link_files`] without the short forms and the headings.
+    /// The key list of the project of the live document `id` as it is now,
+    /// for the short forms of its quick links (JD-138 D-14): the one step
+    /// of resolving a quick link's path that reads the history (A-02), so
+    /// callers ask only when a short form is needed, once per project.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`], [`Error::Archived`], an invalid ID, and
+    /// history and database errors.
+    pub fn link_key_list(&self, id: &str) -> Result<Arc<KeyList>, Error> {
+        let row = live_row(&self.conn, &parse_id(id)?)?;
+        self.document_key_list(&row.id)
+    }
+
+    /// [`Store::link_files`] without the type and the headings.
     fn link_files_of(
         &self,
         row: &DocumentRow,
@@ -660,8 +653,7 @@ impl Store {
                     main: stem,
                     files,
                     archived,
-                    forms: Vec::new(),
-                    headings: std::collections::BTreeMap::new(),
+                    ..LinkFiles::default()
                 })
             }
             Some(wanted) => {
@@ -672,9 +664,7 @@ impl Store {
                 Ok(LinkFiles {
                     main: at.main.map_or(stem, |(main, _)| main),
                     files,
-                    archived: Vec::new(),
-                    forms: Vec::new(),
-                    headings: std::collections::BTreeMap::new(),
+                    ..LinkFiles::default()
                 })
             }
         }

@@ -51,12 +51,19 @@ mod comments;
 #[path = "comment_integrity_tests.rs"]
 mod comment_integrity;
 
-/// A history that delegates to git but can be told to fail commits.
+/// A history that delegates to git but can be told to fail commits, or
+/// its `head`, and counts its reads.
 struct Flaky {
     git: GitCli,
     fail: Arc<AtomicBool>,
     /// How many times `log` was called.
     logs: Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether `head` fails.
+    fail_head: Arc<AtomicBool>,
+    /// How many times `head` was called.
+    heads: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many times `log`, `log_paths` or `show` was called.
+    reads: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl History for Flaky {
@@ -67,6 +74,13 @@ impl History for Flaky {
         self.git.init()
     }
     fn head(&self) -> Result<Option<String>, HistoryError> {
+        self.heads.fetch_add(1, Ordering::SeqCst);
+        if self.fail_head.load(Ordering::SeqCst) {
+            return Err(HistoryError::Failed {
+                command: "rev-parse".into(),
+                stderr: "injected".into(),
+            });
+        }
         self.git.head()
     }
     fn commit(&self, commit: &Commit) -> Result<String, HistoryError> {
@@ -79,13 +93,16 @@ impl History for Flaky {
         self.git.commit(commit)
     }
     fn show(&self, id: &str, path: &str) -> Result<Vec<u8>, HistoryError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         self.git.show(id, path)
     }
     fn log(&self) -> Result<Vec<Logged>, HistoryError> {
         self.logs.fetch_add(1, Ordering::SeqCst);
+        self.reads.fetch_add(1, Ordering::SeqCst);
         self.git.log()
     }
     fn log_paths(&self, paths: &[String]) -> Result<Vec<Logged>, HistoryError> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
         self.git.log_paths(paths)
     }
     fn diff(
@@ -105,6 +122,13 @@ struct Fixture {
     fail: Arc<AtomicBool>,
     /// How many times the store's history was logged in full.
     logs: Arc<std::sync::atomic::AtomicUsize>,
+    /// Makes the history's `head` fail.
+    fail_head: Arc<AtomicBool>,
+    /// How many times the history's `head` was read.
+    heads: Arc<std::sync::atomic::AtomicUsize>,
+    /// How many times the history was otherwise read (`log`, `log_paths`,
+    /// `show`).
+    reads: Arc<std::sync::atomic::AtomicUsize>,
     store: Store,
 }
 
@@ -125,10 +149,16 @@ fn fixture() -> Fixture {
     let clock = Arc::new(FixedClock::at(1_793_000_000));
     let fail = Arc::new(AtomicBool::new(false));
     let logs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fail_head = Arc::new(AtomicBool::new(false));
+    let heads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let history = Flaky {
         git: git_for(&paths),
         fail: Arc::clone(&fail),
         logs: Arc::clone(&logs),
+        fail_head: Arc::clone(&fail_head),
+        heads: Arc::clone(&heads),
+        reads: Arc::clone(&reads),
     };
     let mut store = Store::open(
         paths.clone(),
@@ -144,6 +174,9 @@ fn fixture() -> Fixture {
         clock,
         fail,
         logs,
+        fail_head,
+        heads,
+        reads,
         store,
     }
 }

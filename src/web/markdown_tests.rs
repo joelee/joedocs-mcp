@@ -60,7 +60,7 @@ impl Resolver for Fixed {
                 main: "Backlog".into(),
                 files: paths(&["items/headed", "items/one", "notes/x (draft)"]),
                 archived: paths(&["old/gone"]),
-                forms: Vec::new(),
+                doc_type: "notes".into(),
                 headings: jd5_headings(),
             },
             // Revision 2, before `notes/x (draft)` existed, with a file
@@ -69,7 +69,7 @@ impl Resolver for Fixed {
                 main: "Backlog".into(),
                 files: paths(&["items/headed", "items/one", "old/gone"]),
                 archived: Vec::new(),
-                forms: Vec::new(),
+                doc_type: "notes".into(),
                 headings: jd5_headings(),
             },
             ("JD-6", None) => amended(&[
@@ -87,6 +87,10 @@ impl Resolver for Fixed {
             },
         }
     }
+
+    fn key_list(&self, _id: &str) -> Option<Arc<KeyList>> {
+        Some(Arc::new(KeyList::built_in().unwrap()))
+    }
 }
 
 /// JD-5's live files' first headings, by lower-case path.
@@ -96,33 +100,23 @@ fn jd5_headings() -> std::collections::BTreeMap<String, String> {
         .collect()
 }
 
-/// A plan's files, with the built-in short form `AMD{n}` for its
+/// A plan's files: the built-in short form `AMD{n}` names its
 /// `amendments/*` ones.
 fn amended(files: &[&str]) -> LinkFiles {
-    let files: Vec<String> = files.iter().map(|f| (*f).to_owned()).collect();
     LinkFiles {
         main: "Plan with amendments".into(),
-        forms: vec![crate::store::LinkForm {
-            form: crate::document::keys::ShortForm {
-                form: "AMD{n}".into(),
-                file: "{n}-*".into(),
-            },
-            files: files
-                .iter()
-                .filter(|f| f.starts_with("amendments/"))
-                .cloned()
-                .collect(),
-        }],
-        files,
-        archived: Vec::new(),
-        headings: std::collections::BTreeMap::new(),
+        files: files.iter().map(|f| (*f).to_owned()).collect(),
+        doc_type: "plans".into(),
+        ..LinkFiles::default()
     }
 }
 
-/// [`Fixed`], counting the reads of each document's files.
+/// [`Fixed`], counting the reads of each document's files and of the
+/// key lists.
 #[derive(Default)]
 struct Counting {
     reads: RefCell<Vec<(String, Option<u64>)>>,
+    key_lists: RefCell<Vec<String>>,
 }
 
 impl Resolver for Counting {
@@ -145,6 +139,11 @@ impl Resolver for Counting {
     fn files(&self, id: &str, revision: Option<u64>) -> LinkFiles {
         self.reads.borrow_mut().push((id.to_owned(), revision));
         Fixed.files(id, revision)
+    }
+
+    fn key_list(&self, id: &str) -> Option<Arc<KeyList>> {
+        self.key_lists.borrow_mut().push(id.to_owned());
+        Fixed.key_list(id)
     }
 }
 
@@ -929,6 +928,34 @@ fn each_documents_files_are_read_once_per_render() {
         *counting.reads.borrow(),
         [("JD-5".to_owned(), None), ("JD-5".to_owned(), Some(2))]
     );
+    // Exact and other-case paths, and a missing path with `/`, need no
+    // key list (JD-138 AMD01-REQ-02).
+    assert!(counting.key_lists.borrow().is_empty());
+}
+
+#[test]
+fn a_projects_key_list_is_read_once_per_render_and_only_for_short_forms() {
+    // JD-138 AMD01-REQ-02 (JD-140 MED-02).
+    let counting = Counting::default();
+    let rendered = render(
+        "((JD-6/AMD01)), ((JD-6/amendments/03-c)), ((JD-6/AMD02)), ((JD-6r2/AMD03)), \
+         ((JD-1/AMD01)), ((JD-5/items/one)), ((NT-14/AMD01)) and ((NT-14/S-1))",
+        &counting,
+        "",
+    );
+    assert!(
+        rendered.html.contains("JD-6 › amendments/01-x</a>"),
+        "{}",
+        rendered.html
+    );
+    // An exact path first: `AMD03` is a file of JD-6 at revision 2.
+    assert!(
+        rendered.html.contains("JD-6 r2 › AMD03</a>"),
+        "{}",
+        rendered.html
+    );
+    // One load per project, by the first document that needed it.
+    assert_eq!(*counting.key_lists.borrow(), ["JD-6", "NT-14"]);
 }
 
 #[test]

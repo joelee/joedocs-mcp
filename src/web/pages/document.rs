@@ -66,7 +66,14 @@ impl Resolver for StoreResolver<'_> {
     }
 
     fn files(&self, id: &str, revision: Option<u64>) -> store::LinkFiles {
-        self.store.link_files(id, revision).unwrap_or_default()
+        self.store.link_files(id, revision).unwrap_or_else(|error| {
+            tracing::warn!(document = id, %error, "a quick link's files could not be read");
+            store::LinkFiles::default()
+        })
+    }
+
+    fn key_list(&self, id: &str) -> Option<std::sync::Arc<crate::document::keys::KeyList>> {
+        self.store.short_form_list(id)
     }
 }
 

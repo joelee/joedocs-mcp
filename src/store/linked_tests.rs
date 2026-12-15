@@ -505,3 +505,84 @@ fn incoming_text_links_come_from_files_and_comments_of_other_documents() {
         "{edges:#?}"
     );
 }
+
+#[test]
+fn quick_link_files_read_the_history_only_for_a_short_form() {
+    // JD-138 AMD01-REQ-02 (JD-140 MED-02): a document's files for a quick
+    // link come from the database; only a short form loads the key list,
+    // once per page, and a history error never hides an exact path.
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut fx = fixture();
+    let hub = add_multi(
+        &mut fx,
+        "Hub",
+        json!({}),
+        &[("amendments/01-fixes", json!({})), ("notes/one", json!({}))],
+    );
+    let exact = add_text(
+        &mut fx,
+        "joedocs",
+        "Exact",
+        &format!("(({hub}/notes/one)) and (({hub}/NOTES/ONE))\n"),
+        json!({}),
+    );
+    let calls = |fx: &Fixture| (fx.heads.load(SeqCst), fx.reads.load(SeqCst));
+    fx.heads.store(0, SeqCst);
+    fx.reads.store(0, SeqCst);
+    let now = fx.store.link_files(&hub, None).unwrap();
+    let then = fx.store.link_files(&hub, Some(2)).unwrap();
+    assert_eq!(now.files, ["amendments/01-fixes", "notes/one"]);
+    assert_eq!(then.files, ["amendments/01-fixes"]);
+    let edges = fx.store.document_links(&hub, None, &[]).unwrap();
+    assert_eq!(calls(&fx), (0, 0), "{edges:#?}");
+    let target = |edges: &[Edge], source: &str| -> Vec<Option<String>> {
+        edges
+            .iter()
+            .filter(|e| e.source == source)
+            .map(|e| e.target_file.clone())
+            .collect()
+    };
+    let notes = Some("notes/one".to_owned());
+    assert_eq!(target(&edges, &exact), [notes.clone(), notes.clone()]);
+
+    // Two short forms on one page: one key-list load.
+    let short = add_text(
+        &mut fx,
+        "joedocs",
+        "Short",
+        &format!("(({hub}/AMD01)) and (({hub}/AMD02))\n"),
+        json!({}),
+    );
+    // The first load after a write reads the key files; then the cache
+    // costs one `head` per page.
+    fx.store.document_links(&hub, None, &[]).unwrap();
+    fx.heads.store(0, SeqCst);
+    fx.reads.store(0, SeqCst);
+    let edges = fx.store.document_links(&hub, None, &[]).unwrap();
+    assert_eq!(calls(&fx), (1, 0));
+    assert_eq!(
+        target(&edges, &short),
+        [
+            Some("amendments/01-fixes".to_owned()),
+            Some("AMD02".to_owned())
+        ]
+    );
+
+    // With the history failing, exact paths still resolve; a short form is
+    // kept as written.
+    fx.fail_head.store(true, SeqCst);
+    let mut edges = Vec::new();
+    let logs = super::captured_logs(|| {
+        edges = fx.store.document_links(&hub, None, &[]).unwrap();
+    });
+    assert!(
+        logs.contains("WARN") && logs.contains("short forms could not be read"),
+        "{logs}"
+    );
+    assert_eq!(target(&edges, &exact), [notes.clone(), notes]);
+    assert_eq!(
+        target(&edges, &short),
+        [Some("AMD01".to_owned()), Some("AMD02".to_owned())]
+    );
+    assert!(fx.store.link_files(&hub, None).is_ok());
+}

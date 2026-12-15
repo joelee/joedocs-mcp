@@ -7,11 +7,13 @@
 //! of links for agents (JD-30) can reuse it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::documents::{live_row, parse_id};
 use super::{Error, FileMatch, LinkFiles, Store};
 use crate::db;
 use crate::document::is_project_key;
+use crate::document::keys::KeyList;
 
 /// How one document names another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -199,12 +201,16 @@ impl Store {
     /// and live comments (JD-138 D-04): one query of the links table; one
     /// title lookup per wiki page name and project, kept when it resolves
     /// to `id` from the source's project as the renderer resolves it; and,
-    /// when a quick link names a file, one read of `id`'s files, against
-    /// which each is resolved as it stands now, or kept as written (D-15).
+    /// when a quick link names a file, one read of `id`'s files (from the
+    /// database), against which each is resolved as it stands now, or kept
+    /// as written (D-15). The key list, for a short form, is loaded at most
+    /// once, and only when a short form is needed; an error loading it is
+    /// logged and the short forms skipped (AMD01-REQ-02).
     fn incoming_text(&self, id: &str, edges: &mut Vec<Edge>) -> Result<(), Error> {
         let rows = db::incoming_text_links(&self.conn, id)?;
         let mut resolves: HashMap<(String, String), bool> = HashMap::new();
         let mut files: Option<LinkFiles> = None;
+        let mut key_list: Option<Option<Arc<KeyList>>> = None;
         for row in rows {
             let kind = if row.kind == "wiki" {
                 let key = (row.project.clone(), row.target.to_lowercase());
@@ -232,7 +238,11 @@ impl Store {
                     match &files {
                         // The main file's own name is the document.
                         Some(f) if written.eq_ignore_ascii_case(&f.main) => None,
-                        Some(f) => match f.find(&written) {
+                        Some(f) => match f.find(&written, || {
+                            key_list
+                                .get_or_insert_with(|| self.short_form_list(id))
+                                .clone()
+                        }) {
                             FileMatch::Found(file) => Some(file.to_owned()),
                             FileMatch::Ambiguous(_) | FileMatch::Missing => Some(written),
                         },
@@ -251,6 +261,23 @@ impl Store {
             });
         }
         Ok(())
+    }
+
+    /// [`Store::link_key_list`], or `None` with a warning when it cannot be
+    /// read: a short form then stays unresolved, and every other path still
+    /// resolves (AMD01-REQ-02).
+    pub(crate) fn short_form_list(&self, id: &str) -> Option<Arc<KeyList>> {
+        match self.link_key_list(id) {
+            Ok(list) => Some(list),
+            Err(error) => {
+                tracing::warn!(
+                    document = id,
+                    %error,
+                    "the key list for quick link short forms could not be read"
+                );
+                None
+            }
+        }
     }
 
     /// The non-empty `attention` text of the live document `id`'s main

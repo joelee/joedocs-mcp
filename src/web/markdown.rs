@@ -23,11 +23,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
 use super::plantuml;
 use crate::document::front_matter;
+use crate::document::keys::KeyList;
 use crate::document::links::{
     QuickLink, QuickParse, QuickTarget, document_id_at, highlight_parts, quick_link_at, tag_at,
 };
@@ -88,6 +90,11 @@ pub trait Resolver {
     /// `revision` (one that exists). The renderer asks once per document
     /// and revision in a render.
     fn files(&self, id: &str, revision: Option<u64>) -> LinkFiles;
+    /// The key list of the live document `id`'s project as it is now, for
+    /// a short form (JD-138 D-14); `None` when it cannot be read. The
+    /// renderer asks only when a short form is needed, once per project in
+    /// a render (AMD01-REQ-02).
+    fn key_list(&self, id: &str) -> Option<Arc<KeyList>>;
 }
 
 /// A heading, for the "On this page" list.
@@ -155,6 +162,7 @@ pub fn render_with(
         links: RefCell::new(Vec::new()),
         quick_documents: RefCell::new(HashMap::new()),
         quick_files: RefCell::new(HashMap::new()),
+        key_lists: RefCell::new(HashMap::new()),
     };
     renderer.run(events.into_iter().map(Item::Md).collect());
     let mut html = String::new();
@@ -205,6 +213,9 @@ struct Renderer<'r, 'a> {
     /// Each document's files at a revision (`None`: the latest), read
     /// once per render (JD-138 D-12).
     quick_files: RefCell<HashMap<FilesAt, Rc<LinkFiles>>>,
+    /// Each project's key list, by project key, read once per render and
+    /// only for a short form (AMD01-REQ-02).
+    key_lists: RefCell<HashMap<String, Option<Arc<KeyList>>>>,
 }
 
 impl<'a> Renderer<'_, 'a> {
@@ -637,7 +648,7 @@ impl<'a> Renderer<'_, 'a> {
                 }
                 // The exact path, then a short form, then another case
                 // (D-12).
-                let file = match files.find(path) {
+                let file = match files.find(path, || self.quick_key_list(id)) {
                     FileMatch::Found(file) => file,
                     FileMatch::Ambiguous(named) => {
                         return Err(format!(
@@ -687,6 +698,19 @@ impl<'a> Renderer<'_, 'a> {
             .borrow_mut()
             .insert(id.to_owned(), found.clone());
         found
+    }
+
+    /// The key list of `id`'s project, read once per project in a render.
+    fn quick_key_list(&self, id: &str) -> Option<Arc<KeyList>> {
+        let project = id.split_once('-').map_or(id, |(key, _)| key);
+        if let Some(known) = self.key_lists.borrow().get(project) {
+            return known.clone();
+        }
+        let list = self.resolver.key_list(id);
+        self.key_lists
+            .borrow_mut()
+            .insert(project.to_owned(), list.clone());
+        list
     }
 
     /// The files of `id` at `revision`, read once per render.
