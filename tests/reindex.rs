@@ -1108,7 +1108,9 @@ fn links_and_headings_rebuild_identically() {
             &actor(),
             &one,
             "notes",
-            "# Notes\n\nNow ((JD-2/old)).\n",
+            // Hidden text and a tag link nothing, as on the page (JD-138
+            // AMD01-REQ-03).
+            "# Notes %%draft%%\n\nNow ((JD-2/old)). %%((JD-2))%% #JD-2\n",
             &Fields::new(),
             None,
             None,

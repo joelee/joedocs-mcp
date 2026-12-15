@@ -372,6 +372,45 @@ fn highlights_tags_and_comments() {
 }
 
 #[test]
+fn the_page_and_the_index_read_the_same_links() {
+    // JD-138 AMD01-REQ-03 (JD-140 MED-03): one comment filter, one tag
+    // rule and one highlight split for the page and the links table.
+    for body in [
+        "%%((JD-2))%%",
+        "a %%JD-2%% b",
+        "%%a *JD-2* b%%",
+        "#JD-2",
+        "x #JD-2",
+        "x ==#JD-2==",
+        "JD-2",
+        "(JD-2)",
+        "a#JD-2",
+        "((JD-2))",
+        "an %%open JD-2",
+        "x ==JD-2== and #tag JD-1",
+        "# Title %%draft%% JD-2\n\n`JD-1` [JD-2](https://x.test)",
+    ] {
+        let rendered = render(body, &Fixed, "");
+        let page: Vec<&str> = rendered.links.iter().map(|l| l.target.as_str()).collect();
+        let index: Vec<String> = crate::document::links::body_links(body)
+            .into_iter()
+            .map(|l| l.target)
+            .collect();
+        assert_eq!(page, index, "{body}");
+    }
+    let out = html("x #JD-2 and %%JD-1%% ==JD-2==");
+    assert!(
+        out.contains("<span class=\"chip tag\">#JD-2</span>"),
+        "{out}"
+    );
+    assert!(!out.contains("JD-1"), "{out}");
+    assert!(
+        out.contains("<mark><a class=\"docid\" href=\"/admin/documents/JD-2\">JD-2</a></mark>"),
+        "{out}"
+    );
+}
+
+#[test]
 fn headings_get_prefixed_unique_ids_and_a_contents_list() {
     let rendered = render(
         "# Intro\n## Next steps\n## Next steps\n### Code `x`\n",

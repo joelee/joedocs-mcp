@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
 
 use super::{FilePath, MAX_KEY_LEN, is_project_key};
 
@@ -179,6 +179,145 @@ pub fn markdown_options() -> Options {
         | Options::ENABLE_WIKILINKS
 }
 
+/// The events of `body` as the renderer reads them (JD-138 D-03,
+/// AMD01-REQ-03): parsed with its options, each run of text merged, and
+/// `%%comments%%` dropped. The links table and the file headings read the
+/// same events, so the index sees what the page shows.
+#[must_use]
+pub fn visible_events(body: &str) -> Vec<Event<'_>> {
+    let events: Vec<Event<'_>> =
+        TextMergeStream::new(Parser::new_ext(body, markdown_options())).collect();
+    drop_comments(&events)
+}
+
+/// A run of text cut at its `==highlights==`, as the renderer reads it:
+/// each part with whether it is highlighted. A `==` with no closing pair
+/// (or an empty pair) stays in the text.
+#[must_use]
+pub fn highlight_parts(text: &str) -> Vec<(&str, bool)> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("==") {
+        let after = &rest[start + 2..];
+        match after.find("==") {
+            Some(end) if end > 0 => {
+                parts.push((&rest[..start], false));
+                parts.push((&after[..end], true));
+                rest = &after[end + 2..];
+            }
+            _ => break,
+        }
+    }
+    parts.push((rest, false));
+    parts
+}
+
+/// A `#tag` at the start of `text`: letters, digits, `_`, `-` and `/`, not
+/// only digits. The renderer shows it as a tag chip, never a link, and
+/// reads one where `#` starts a run of text or follows whitespace.
+#[must_use]
+pub fn tag_at(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('#')?;
+    let len: usize = rest
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+        .map(char::len_utf8)
+        .sum();
+    let name = &rest[..len];
+    (!name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).then(|| &text[..=len])
+}
+
+/// Removes `%%comments%%` that open and close within one paragraph (or
+/// heading, list item or table cell), outside code. A comment that does not
+/// close there, or would cut formatting in half, stays as written.
+#[must_use]
+pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
+    let mut out = Vec::with_capacity(events.len());
+    let mut in_code = false;
+    let mut i = 0;
+    while i < events.len() {
+        match &events[i] {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Text(text) if !in_code && text.contains("%%") => {
+                let (replaced, next) = comment_span(events, i);
+                out.extend(replaced);
+                i = next;
+                continue;
+            }
+            _ => {}
+        }
+        out.push(events[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// The events that replace the text at `events[i]` with its comments
+/// removed, and the index to go on from.
+fn comment_span<'a>(events: &[Event<'a>], i: usize) -> (Vec<Event<'a>>, usize) {
+    let Event::Text(text) = &events[i] else {
+        return (vec![events[i].clone()], i + 1);
+    };
+    let mut kept = String::new();
+    let mut rest: &str = text;
+    while let Some(open) = rest.find("%%") {
+        let after = &rest[open + 2..];
+        if let Some(close) = after.find("%%") {
+            kept.push_str(&rest[..open]);
+            rest = &after[close + 2..];
+            continue;
+        }
+        // Unclosed here: look for the end in a later text of the same run.
+        if let Some((j, tail)) = closing_in_run(events, i + 1) {
+            kept.push_str(&rest[..open]);
+            return (
+                vec![Event::Text(kept.into()), Event::Text(tail.into())],
+                j + 1,
+            );
+        }
+        break;
+    }
+    kept.push_str(rest);
+    (vec![Event::Text(kept.into())], i + 1)
+}
+
+/// The first text after `events[start..]`, within the same run of inline
+/// events and with its formatting balanced, that closes a comment, and what
+/// follows the `%%` in it.
+fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, String)> {
+    let mut depth = 0_i32;
+    for (j, event) in events.iter().enumerate().skip(start) {
+        match event {
+            Event::Text(t) => {
+                if let Some(close) = t.find("%%")
+                    && depth == 0
+                {
+                    return Some((j, t[close + 2..].to_owned()));
+                }
+            }
+            Event::Code(_)
+            | Event::SoftBreak
+            | Event::HardBreak
+            | Event::InlineHtml(_)
+            | Event::FootnoteReference(_) => {}
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. }) => {
+                depth += 1;
+            }
+            Event::End(
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link,
+            ) => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Where each wiki link and embed in `body` names its page: the byte range
 /// of `Page` in `[[Page]]`, `[[Page|label]]`, `[[Page#heading]]`,
 /// `[[Page#heading|label]]` and `![[Page]]`, without the spaces around it.
@@ -266,11 +405,10 @@ pub fn body_links(body: &str) -> Vec<BodyLink> {
     let mut links = Vec::new();
     let mut in_code = false;
     let mut in_link = 0_usize;
-    let parser = pulldown_cmark::TextMergeStream::new(Parser::new_ext(body, markdown_options()));
-    for event in parser {
+    for event in visible_events(body) {
         match event {
             Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(pulldown_cmark::TagEnd::CodeBlock) => in_code = false,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
             Event::Start(
                 Tag::Link {
                     link_type: LinkType::WikiLink { .. },
@@ -294,7 +432,7 @@ pub fn body_links(body: &str) -> Vec<BodyLink> {
                 }
             }
             Event::Start(Tag::Link { .. } | Tag::Image { .. }) => in_link += 1,
-            Event::End(pulldown_cmark::TagEnd::Link | pulldown_cmark::TagEnd::Image) => {
+            Event::End(TagEnd::Link | pulldown_cmark::TagEnd::Image) => {
                 in_link = in_link.saturating_sub(1);
             }
             Event::Text(text) if !in_code && in_link == 0 => text_links(&text, &mut links),
@@ -305,8 +443,16 @@ pub fn body_links(body: &str) -> Vec<BodyLink> {
 }
 
 /// The bare IDs and quick links in one run of text, as the renderer's
-/// `words` finds them.
+/// `words` finds them: part by part between highlights, a `#tag` read as a
+/// tag and never an ID.
 fn text_links(text: &str, links: &mut Vec<BodyLink>) {
+    for (part, _) in highlight_parts(text) {
+        part_links(part, links);
+    }
+}
+
+/// [`text_links`] for one part of a run.
+fn part_links(text: &str, links: &mut Vec<BodyLink>) {
     let mut at = 0;
     let mut previous: Option<char> = None;
     while let Some(c) = text[at..].chars().next() {
@@ -325,6 +471,14 @@ fn text_links(text: &str, links: &mut Vec<BodyLink>) {
             }
             at += len;
             previous = Some(')');
+            continue;
+        }
+        if c == '#'
+            && previous.is_none_or(char::is_whitespace)
+            && let Some(tag) = tag_at(&text[at..])
+        {
+            at += tag.len();
+            previous = tag.chars().last();
             continue;
         }
         let boundary = previous.is_none_or(|p| !p.is_alphanumeric() && p != '_');
@@ -357,13 +511,13 @@ pub const MAX_HEADING_CHARS: usize = 200;
 pub fn first_heading(body: &str) -> Option<String> {
     let mut text = String::new();
     let mut inside = false;
-    for event in Parser::new_ext(body, markdown_options()) {
+    for event in visible_events(body) {
         match event {
             Event::Start(Tag::Heading {
                 level: pulldown_cmark::HeadingLevel::H1,
                 ..
             }) => inside = true,
-            Event::End(pulldown_cmark::TagEnd::Heading(pulldown_cmark::HeadingLevel::H1)) => {
+            Event::End(TagEnd::Heading(pulldown_cmark::HeadingLevel::H1)) => {
                 let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
                 if collapsed.is_empty() {
                     text.clear();
@@ -568,6 +722,42 @@ mod tests {
         let body = "`JD-1 ((JD-2))` and\n\n```\n[[Old]] JD-3\n```\n\n    JD-4\n\n\
                     [JD-5 ((JD-6))](https://x.test) ((JD-7/a#b)) JD-8x aJD-9 ((jd-10))\n";
         assert_eq!(found(body), []);
+    }
+
+    #[test]
+    fn hidden_comments_and_tags_give_no_rows() {
+        // JD-138 AMD01-REQ-03 (JD-140 MED-03): the index reads what the
+        // page shows, through the renderer's own comment filter and tag
+        // rule.
+        use BodyLinkKind::{Id, Quick};
+        for body in [
+            "%%((JD-2))%%",
+            "a %%JD-2%% b",
+            "%%a *JD-2* b%%",
+            "#JD-2",
+            "x #JD-2",
+            "x ==#JD-2==",
+        ] {
+            assert_eq!(found(body), [], "{body}");
+        }
+        for (body, kind) in [
+            ("JD-2", Id),
+            ("(JD-2)", Id),
+            ("a#JD-2", Id),
+            ("((JD-2))", Quick),
+            ("an %%open JD-2", Id),
+            ("x ==JD-2==", Id),
+        ] {
+            assert_eq!(found(body), [row(kind, "JD-2", None)], "{body}");
+        }
+        assert_eq!(
+            first_heading("# Public %%draft%%\n"),
+            Some("Public".to_owned())
+        );
+        assert_eq!(
+            first_heading("# %%all hidden%%\n\n# Next\n"),
+            Some("Next".to_owned())
+        );
     }
 
     #[test]

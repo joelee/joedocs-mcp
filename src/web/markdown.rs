@@ -24,13 +24,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use pulldown_cmark::{
-    CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Parser, Tag, TagEnd, TextMergeStream,
-};
+use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
 use super::plantuml;
 use crate::document::front_matter;
-use crate::document::links::{QuickLink, QuickParse, QuickTarget, document_id_at, quick_link_at};
+use crate::document::links::{
+    QuickLink, QuickParse, QuickTarget, document_id_at, highlight_parts, quick_link_at, tag_at,
+};
 use crate::store::{FileMatch, LinkFiles, TextLink};
 
 /// Where a wiki link points.
@@ -140,8 +140,7 @@ pub fn render_with(
     diagrams: &plantuml::Diagrams,
 ) -> Rendered {
     let body = front_matter::split(markdown).map_or(markdown, |(_, body)| body);
-    let options = crate::document::links::markdown_options();
-    let events: Vec<Event<'_>> = TextMergeStream::new(Parser::new_ext(body, options)).collect();
+    let events = crate::document::links::visible_events(body);
     let mut renderer = Renderer {
         resolver,
         plantuml_url: diagrams.server_url().trim_end_matches('/'),
@@ -157,7 +156,7 @@ pub fn render_with(
         quick_documents: RefCell::new(HashMap::new()),
         quick_files: RefCell::new(HashMap::new()),
     };
-    renderer.run(drop_comments(&events).into_iter().map(Item::Md).collect());
+    renderer.run(events.into_iter().map(Item::Md).collect());
     let mut html = String::new();
     pulldown_cmark::html::push_html(&mut html, renderer.out.into_iter());
     Rendered {
@@ -478,21 +477,15 @@ impl<'a> Renderer<'_, 'a> {
     /// outside links.
     fn text(&self, text: &str) -> Vec<Event<'a>> {
         let mut parts = Vec::new();
-        let mut rest = text;
-        while let Some(start) = rest.find("==") {
-            let after = &rest[start + 2..];
-            match after.find("==") {
-                Some(end) if end > 0 => {
-                    self.words(&rest[..start], &mut parts);
-                    parts.push(Event::Html(CowStr::Borrowed("<mark>")));
-                    self.words(&after[..end], &mut parts);
-                    parts.push(Event::Html(CowStr::Borrowed("</mark>")));
-                    rest = &after[end + 2..];
-                }
-                _ => break,
+        for (part, marked) in highlight_parts(text) {
+            if marked {
+                parts.push(Event::Html(CowStr::Borrowed("<mark>")));
+                self.words(part, &mut parts);
+                parts.push(Event::Html(CowStr::Borrowed("</mark>")));
+            } else {
+                self.words(part, &mut parts);
             }
         }
-        self.words(rest, &mut parts);
         parts
     }
 
@@ -882,19 +875,6 @@ fn safe_href(url: &str) -> Option<bool> {
     }
 }
 
-/// A `#tag` at the start of `text`: letters, digits, `_`, `-` and `/`, not
-/// only digits.
-fn tag_at(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix('#')?;
-    let len: usize = rest
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
-        .map(char::len_utf8)
-        .sum();
-    let name = &rest[..len];
-    (!name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).then(|| &text[..=len])
-}
-
 /// A heading's slug: lower case, letters and digits kept, runs of other
 /// characters as one `-`.
 fn slug(text: &str) -> String {
@@ -928,96 +908,6 @@ fn escape(text: &str) -> String {
         }
     }
     out
-}
-
-/// Removes `%%comments%%` that open and close within one paragraph (or
-/// heading, list item or table cell), outside code. A comment that does not
-/// close there, or would cut formatting in half, stays as written.
-fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
-    let mut out = Vec::with_capacity(events.len());
-    let mut in_code = false;
-    let mut i = 0;
-    while i < events.len() {
-        match &events[i] {
-            Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(TagEnd::CodeBlock) => in_code = false,
-            Event::Text(text) if !in_code && text.contains("%%") => {
-                let (replaced, next) = comment_span(events, i);
-                out.extend(replaced);
-                i = next;
-                continue;
-            }
-            _ => {}
-        }
-        out.push(events[i].clone());
-        i += 1;
-    }
-    out
-}
-
-/// The events that replace the text at `events[i]` with its comments
-/// removed, and the index to go on from.
-fn comment_span<'a>(events: &[Event<'a>], i: usize) -> (Vec<Event<'a>>, usize) {
-    let Event::Text(text) = &events[i] else {
-        return (vec![events[i].clone()], i + 1);
-    };
-    let mut kept = String::new();
-    let mut rest: &str = text;
-    while let Some(open) = rest.find("%%") {
-        let after = &rest[open + 2..];
-        if let Some(close) = after.find("%%") {
-            kept.push_str(&rest[..open]);
-            rest = &after[close + 2..];
-            continue;
-        }
-        // Unclosed here: look for the end in a later text of the same run.
-        if let Some((j, tail)) = closing_in_run(events, i + 1) {
-            kept.push_str(&rest[..open]);
-            return (
-                vec![Event::Text(kept.into()), Event::Text(tail.into())],
-                j + 1,
-            );
-        }
-        break;
-    }
-    kept.push_str(rest);
-    (vec![Event::Text(kept.into())], i + 1)
-}
-
-/// The first text after `events[start..]`, within the same run of inline
-/// events and with its formatting balanced, that closes a comment, and what
-/// follows the `%%` in it.
-fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, String)> {
-    let mut depth = 0_i32;
-    for (j, event) in events.iter().enumerate().skip(start) {
-        match event {
-            Event::Text(t) => {
-                if let Some(close) = t.find("%%")
-                    && depth == 0
-                {
-                    return Some((j, t[close + 2..].to_owned()));
-                }
-            }
-            Event::Code(_)
-            | Event::SoftBreak
-            | Event::HardBreak
-            | Event::InlineHtml(_)
-            | Event::FootnoteReference(_) => {}
-            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. }) => {
-                depth += 1;
-            }
-            Event::End(
-                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link,
-            ) => {
-                depth -= 1;
-                if depth < 0 {
-                    return None;
-                }
-            }
-            _ => return None,
-        }
-    }
-    None
 }
 
 #[cfg(test)]

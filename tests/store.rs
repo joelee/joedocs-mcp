@@ -761,7 +761,8 @@ fn every_write_keeps_the_links_table_and_headings_current() {
             &actor(),
             Update {
                 id: "JD-2".into(),
-                content: "Only ((JD-1-1)) now.\n".into(),
+                // Hidden text and a tag link nothing (JD-138 AMD01-REQ-03).
+                content: "Only ((JD-1-1)) now. %%((JD-1))%% #JD-1\n".into(),
                 expected_revision: 1,
                 ..Update::default()
             },
