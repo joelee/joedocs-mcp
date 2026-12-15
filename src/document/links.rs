@@ -54,7 +54,9 @@ pub enum QuickParse {
 /// `((JD-137/<path>))` and `((JD-137r61/<path>))`. The key is upper case
 /// and `r` lower case, as written; a path ends at the last `)` of the
 /// first run of two or more `)` after it, so a name may hold `)`
-/// (`((JD-1/notes/x (draft)))`), and never spans a line.
+/// (`((JD-1/notes/x (draft)))`), and never spans a line: a head with `/`
+/// that does not close in `text`, or meets a line break first, is
+/// [`QuickParse::Text`] to the end of `text`.
 ///
 /// # Examples
 ///
@@ -104,14 +106,19 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
         return Some((link(target), at + 2));
     }
     let raw = after.strip_prefix('/')?;
-    let close = raw.find("))")?;
+    // A head with `/` that does not close in this run (formatting split
+    // it, or a line break comes first) stays text to the run's end, its
+    // ID included (AMD01-REQ-06).
+    let Some(close) = raw.find("))") else {
+        return Some((QuickParse::Text, text.len()));
+    };
     let mut end = close + 2;
     while raw[end..].starts_with(')') {
         end += 1;
     }
     let path = &raw[..end - 2];
     if path.contains(['\n', '\r']) {
-        return None;
+        return Some((QuickParse::Text, text.len()));
     }
     let len = at + 1 + end;
     let revision = match extra {
@@ -627,8 +634,6 @@ mod tests {
             "((JD-88-))",
             "((JD-88x))",
             "((2D-8))",
-            "((JD-88/no close)",
-            "((JD-88/line\nbreak))",
             "(( JD-88))",
             "((JD-1r99999999999999999999999))",
         ] {
@@ -672,6 +677,31 @@ mod tests {
         ] {
             assert_eq!(quick(text), Some((QuickParse::Text, len)), "{text}");
         }
+    }
+
+    #[test]
+    fn a_sub_file_head_that_never_closes_stays_text_to_the_end_of_its_run() {
+        // JD-138 AMD01-REQ-06 (JD-140 LOW-02, A-06): no `))` in the run,
+        // or a line break before it, and the whole rest is text, so the ID
+        // before `/` is not read as a bare ID.
+        use BodyLinkKind::Id;
+        for text in [
+            "((JD-5/notes/",
+            "((JD-5r2/notes/x",
+            "((JD-5-3/x",
+            "((JD-88/no close)",
+            "((JD-88/line\nbreak))",
+            "((JD-5/notes/ and JD-2 later",
+        ] {
+            assert_eq!(quick(text), Some((QuickParse::Text, text.len())), "{text}");
+        }
+        assert_eq!(found("((JD-5/notes/_x_))"), []);
+        assert_eq!(found("JD-5/x"), [row(Id, "JD-5", None)]);
+        // Only a head with `/` reaches to the end of the run.
+        assert_eq!(
+            found("((JD-5 and JD-2"),
+            [row(Id, "JD-5", None), row(Id, "JD-2", None)]
+        );
     }
 
     #[test]

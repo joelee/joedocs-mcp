@@ -761,8 +761,9 @@ fn every_write_keeps_the_links_table_and_headings_current() {
             &actor(),
             Update {
                 id: "JD-2".into(),
-                // Hidden text and a tag link nothing (JD-138 AMD01-REQ-03).
-                content: "Only ((JD-1-1)) now. %%((JD-1))%% #JD-1\n".into(),
+                // Hidden text and a tag link nothing (JD-138 AMD01-REQ-03),
+                // nor does a sub-file reference formatting splits (AMD01-REQ-06).
+                content: "Only ((JD-1-1)) now. %%((JD-1))%% #JD-1 ((JD-1/notes/_x_))\n".into(),
                 expected_revision: 1,
                 ..Update::default()
             },

@@ -840,9 +840,37 @@ fn a_sub_file_quick_link_that_can_never_be_one_stays_text() {
         assert!(!out.contains("docid"), "{written}: {out}");
         assert!(!out.contains("<a "), "{written}: {out}");
     }
-    // Formatting splits the text run: the path stays text.
-    let out = html("((JD-5/notes/_x_))");
-    assert!(!out.contains("quicklink"), "{out}");
+    // Formatting splits the text run: the path stays text, its ID
+    // included (JD-138 AMD01-REQ-06), and no link is recorded.
+    for written in [
+        "((JD-5/notes/_x_))",
+        "((JD-5r2/notes/_x_))",
+        "((JD-5/notes/`x`))",
+        "((JD-5/notes/ and JD-2 later",
+    ] {
+        let rendered = render(written, &Fixed, "");
+        assert!(
+            !rendered.html.contains("quicklink"),
+            "{written}: {}",
+            rendered.html
+        );
+        assert!(
+            !rendered.html.contains("docid"),
+            "{written}: {}",
+            rendered.html
+        );
+        assert!(rendered.links.is_empty(), "{written}");
+        assert!(
+            crate::document::links::body_links(written).is_empty(),
+            "{written}"
+        );
+    }
+    // Without `((`, `JD-5/x` is still a bare ID.
+    let out = html("JD-5/x");
+    assert!(
+        out.contains("<a class=\"docid\" href=\"/admin/documents/JD-5\">JD-5</a>/x"),
+        "{out}"
+    );
 }
 
 #[test]
