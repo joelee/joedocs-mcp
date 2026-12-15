@@ -273,3 +273,56 @@ fn a_restored_backup_keeps_the_key_files() {
     assert!(list.rules_for("plans", None).get("team").unwrap().required);
     assert_eq!(restored.check().unwrap().problems(), 0);
 }
+
+#[test]
+fn a_research_amendment_takes_its_keys_from_a_later_pattern() {
+    // JD-138 AMD01-REQ-01 (JD-140 MED-01): the built-in research
+    // `amendments/*` has a short form and no keys, so a project's `*/*`
+    // supplies the keys, as in 0.7.1.
+    let mut fx = fixture();
+    let view = |fx: &Fixture| {
+        fx.store
+            .key_list_view(Some("joedocs"), "research", Some("amendments/01-x"))
+            .unwrap()
+    };
+    let built_in = view(&fx);
+    assert_eq!(built_in.pattern, None);
+    assert!(built_in.patterns.iter().any(|p| p == "amendments/*"));
+    let project = "version = 1\n[types.research.files.\"*/*\".keys.team]\n\
+                   required = true\nvalues = [\"a\", \"b\"]\n";
+    write(&mut fx, KeyScope::Project("joedocs"), project, 0).unwrap();
+    let with_team = view(&fx);
+    assert_eq!(with_team.pattern.as_deref(), Some("*/*"));
+    assert!(with_team.rules.get("team").unwrap().required);
+    let id = fx
+        .store
+        .create(
+            &actor(),
+            NewDocument {
+                doc_type: Some("research".into()),
+                ..new_doc("Study")
+            },
+        )
+        .unwrap()
+        .id;
+    let file = |team: Option<&str>| NewFile {
+        document_id: id.clone(),
+        file: "amendments/01-x".into(),
+        content: "Body\n".into(),
+        front_matter: team
+            .map(|t| super::fields(serde_json::json!({ "team": t })))
+            .unwrap_or_default(),
+        ..NewFile::default()
+    };
+    let missing = fx.store.create_file(&actor(), &file(None)).unwrap_err();
+    assert!(
+        missing.to_string().contains("\"team\" is required"),
+        "{missing}"
+    );
+    let wrong = fx
+        .store
+        .create_file(&actor(), &file(Some("c")))
+        .unwrap_err();
+    assert!(wrong.to_string().contains("one of: a, b"), "{wrong}");
+    fx.store.create_file(&actor(), &file(Some("a"))).unwrap();
+}

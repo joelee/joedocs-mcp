@@ -244,7 +244,7 @@ impl Store {
             pattern: if comment {
                 Some(super::comments::COMMENTS_PATTERN.to_owned())
             } else {
-                file.and_then(|f| list.pattern_for(doc_type, f).map(str::to_owned))
+                file.and_then(|f| list.key_pattern_for(doc_type, f).map(str::to_owned))
             },
             patterns: list
                 .patterns(doc_type)

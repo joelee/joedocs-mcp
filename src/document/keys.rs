@@ -16,7 +16,7 @@
 //!
 //! Pure code with no I/O.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
 use serde::Deserialize;
@@ -151,9 +151,11 @@ type Specs = BTreeMap<String, RuleSpec>;
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileSpec {
-    /// The keys, by name.
+    /// The keys, by name; `None` when the file gives no `keys` table, so a
+    /// pattern with only a short form is told from one with no keys
+    /// (JD-138 AMD01-REQ-01).
     #[serde(default)]
-    pub keys: Specs,
+    pub keys: Option<Specs>,
     /// The short form quick links may name these files by (JD-138 D-14).
     pub short_form: Option<ShortForm>,
 }
@@ -491,11 +493,13 @@ impl KeyFile {
             check_specs(&format!("types.{doc_type}.keys"), &spec.keys, Scope::Main)?;
             for (pattern, file) in &spec.files {
                 check_pattern(pattern)?;
-                check_specs(
-                    &format!("types.{doc_type}.files.\"{pattern}\".keys"),
-                    &file.keys,
-                    Scope::File,
-                )?;
+                if let Some(keys) = &file.keys {
+                    check_specs(
+                        &format!("types.{doc_type}.files.\"{pattern}\".keys"),
+                        keys,
+                        Scope::File,
+                    )?;
+                }
                 if let Some(short_form) = &file.short_form {
                     if let Some((other, _)) = spec.files.iter().find(|(p, f)| {
                         *p != pattern
@@ -688,6 +692,20 @@ struct MergedType {
     files: IndexMap<String, MergedSpecs>,
     /// Each pattern's short form, the nearest layer's.
     short_forms: BTreeMap<String, ShortForm>,
+    /// The patterns some layer gave a `keys` table, even an empty one.
+    keyed: BTreeSet<String>,
+}
+
+impl MergedType {
+    /// The first pattern `path` matches that supplies its keys: a pattern
+    /// with a short form and no `keys` table in any layer is skipped
+    /// (JD-138 AMD01-REQ-01), so the next match supplies them.
+    fn key_pattern(&self, path: &str) -> Option<(&String, &MergedSpecs)> {
+        self.files.iter().find(|(pattern, _)| {
+            pattern_matches(pattern, path)
+                && (self.keyed.contains(*pattern) || !self.short_forms.contains_key(*pattern))
+        })
+    }
 }
 
 /// The keys allowed in one place: a main file of a type, or a sub-file.
@@ -747,7 +765,10 @@ impl KeyList {
                 merge_specs(&mut merged.keys, &spec.keys, *layer);
                 for (pattern, file_spec) in &spec.files {
                     let specs = merged.files.entry(pattern.clone()).or_default();
-                    merge_specs(specs, &file_spec.keys, *layer);
+                    if let Some(keys) = &file_spec.keys {
+                        merge_specs(specs, keys, *layer);
+                        merged.keyed.insert(pattern.clone());
+                    }
                     if let Some(short_form) = &file_spec.short_form {
                         merged
                             .short_forms
@@ -850,18 +871,14 @@ impl KeyList {
         let merged = self.types.get(doc_type);
         let scoped = match file {
             None => merged.map(|t| &t.keys),
-            Some(path) => merged.and_then(|t| {
-                t.files
-                    .iter()
-                    .find(|(pattern, _)| pattern_matches(pattern, path))
-                    .map(|(_, specs)| specs)
-            }),
+            Some(path) => merged.and_then(|t| t.key_pattern(path).map(|(_, specs)| specs)),
         };
         Self::rules_from(&self.common, scoped)
     }
 
     /// The first sub-file pattern of `doc_type` that `file` matches, the
-    /// one whose keys [`KeyList::rules_for`] uses.
+    /// one whose short form names it. Its keys may come from a later
+    /// pattern: see [`KeyList::key_pattern_for`].
     #[must_use]
     pub fn pattern_for(&self, doc_type: &str, file: &str) -> Option<&str> {
         self.types.get(doc_type).and_then(|t| {
@@ -870,6 +887,17 @@ impl KeyList {
                 .find(|pattern| pattern_matches(pattern, file))
                 .map(String::as_str)
         })
+    }
+
+    /// The sub-file pattern of `doc_type` whose keys [`KeyList::rules_for`]
+    /// gives `file`: the first it matches, skipping a pattern with a short
+    /// form and no `keys` table in any layer (JD-138 AMD01-REQ-01).
+    #[must_use]
+    pub fn key_pattern_for(&self, doc_type: &str, file: &str) -> Option<&str> {
+        self.types
+            .get(doc_type)
+            .and_then(|t| t.key_pattern(file))
+            .map(|(pattern, _)| pattern.as_str())
     }
 
     /// The short forms of `doc_type`'s file patterns, in the patterns'
@@ -1662,7 +1690,8 @@ mod tests {
         assert_eq!(forms("ideas"), []);
         assert_eq!(forms("notes"), []);
         // Every file keeps the keys it had: a research amendment gets only
-        // the keys for every file, now under its own pattern.
+        // the keys for every file; its first match is the short form's
+        // pattern, which supplies no keys.
         assert_eq!(
             list.pattern_for("research", "amendments/01-x"),
             Some("amendments/*")
@@ -1676,6 +1705,98 @@ mod tests {
                 .is_some()
         );
         assert_eq!(list.pattern_for("research", "other"), Some("*"));
+    }
+
+    /// The built-in list as research had it in 0.7.1: without the
+    /// coordinator's `amendments/*` pattern, which only adds a short form.
+    fn built_in_without_research_amendments() -> KeyFile {
+        let table = "[types.research.files.\"amendments/*\"]\n\
+                     short_form = { form = \"AMD{n}\", file = \"{n}-*\" }\n";
+        assert!(BUILT_IN.contains(table));
+        KeyFile::parse(&BUILT_IN.replace(table, "")).unwrap()
+    }
+
+    #[test]
+    fn a_pattern_with_a_short_form_and_no_keys_never_supplies_keys() {
+        // JD-138 AMD01-REQ-01 (JD-140 MED-01): a later research pattern
+        // with keys gives a research amendment the keys it got in 0.7.1.
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let then = built_in_without_research_amendments();
+        for layer in [Layer::Server, Layer::Project] {
+            for pattern in ["*/*", "amendments/0*"] {
+                let extra = file(&format!(
+                    "version = 1\n[types.research.files.\"{pattern}\".keys.team]\n\
+                     required = true\nvalues = [\"a\", \"b\"]"
+                ));
+                let now = KeyList::merge(&[(Layer::BuiltIn, &built_in), (layer, &extra)]).unwrap();
+                let old = KeyList::merge(&[(Layer::BuiltIn, &then), (layer, &extra)]).unwrap();
+                for path in [
+                    "amendments/01-scope",
+                    "amendments/02-more",
+                    "sources/S-001-a",
+                    "brief",
+                    "a/b",
+                ] {
+                    assert_eq!(
+                        now.rules_for("research", Some(path)),
+                        old.rules_for("research", Some(path)),
+                        "{layer:?} {pattern} {path}"
+                    );
+                }
+                let rules = now.rules_for("research", Some("amendments/01-scope"));
+                let team = rules.get("team").unwrap();
+                assert!(team.required);
+                assert_eq!(team.values, vec![json!("a"), json!("b")]);
+                assert_eq!(
+                    now.key_pattern_for("research", "amendments/01-scope"),
+                    Some(pattern)
+                );
+                // The short form still names the file by its own pattern.
+                assert_eq!(
+                    now.pattern_for("research", "amendments/01-scope"),
+                    Some("amendments/*")
+                );
+                let research = files(&["amendments/01-scope", "brief"]);
+                assert_eq!(
+                    now.short_form_files("research", "AMD01", &research),
+                    Some(vec!["amendments/01-scope"])
+                );
+            }
+        }
+        // A pattern given a `keys` table, even an empty one, is the file's.
+        let empty = file(
+            "version = 1\n[types.research.files.\"amendments/*\".keys]\n\
+             [types.research.files.\"*/*\".keys.team]\ndescription = \"t\"",
+        );
+        let list =
+            KeyList::merge(&[(Layer::BuiltIn, &built_in), (Layer::Project, &empty)]).unwrap();
+        assert_eq!(
+            list.key_pattern_for("research", "amendments/01-x"),
+            Some("amendments/*")
+        );
+        let amendment = list.rules_for("research", Some("amendments/01-x"));
+        assert!(amendment.get("team").is_none());
+        assert_eq!(amendment, list.rules_for("research", Some("a/b/c")));
+        // The built-in list alone: the keys for every file, and no pattern.
+        let list = KeyList::built_in().unwrap();
+        assert_eq!(list.key_pattern_for("research", "amendments/01-x"), None);
+        assert_eq!(
+            list.rules_for("research", Some("amendments/01-x")),
+            list.rules_for("research", Some("a/b/c"))
+        );
+        // Every other built-in pattern is still its files' key pattern.
+        for doc_type in list.types() {
+            for pattern in list.patterns(doc_type) {
+                let path = pattern.replace('*', "x");
+                if (doc_type, pattern) != ("research", "amendments/*") {
+                    assert_eq!(
+                        list.key_pattern_for(doc_type, &path),
+                        list.pattern_for(doc_type, &path),
+                        "{doc_type} {path}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
