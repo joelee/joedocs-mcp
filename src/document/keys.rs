@@ -1800,6 +1800,61 @@ mod tests {
     }
 
     #[test]
+    fn the_reference_key_file_example_takes_effect() {
+        // JD-138 AMD01-REQ-05 (JD-140 LOW-01): every file key and short
+        // form the documented example declares applies when it is merged
+        // over the built-in list as a project's key file.
+        let reference = include_str!("../../docs/reference.md");
+        let section = reference
+            .split_once("#### Key files")
+            .expect("docs/reference.md has a Key files section")
+            .1;
+        let example = section
+            .split_once("```toml\n")
+            .and_then(|(_, rest)| rest.split_once("```"))
+            .expect("the Key files section has a toml example")
+            .0;
+        let project = file(example);
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let list =
+            KeyList::merge(&[(Layer::BuiltIn, &built_in), (Layer::Project, &project)]).unwrap();
+        let (mut keys, mut forms) = (0, 0);
+        for (doc_type, spec) in &project.types {
+            for (pattern, file_spec) in &spec.files {
+                for name in file_spec.keys.iter().flatten().map(|(name, _)| name) {
+                    let path = pattern.replace('*', "x");
+                    let rule = list.rules_for(doc_type, Some(&path));
+                    assert_eq!(
+                        rule.get(name).map(|r| r.layer),
+                        Some(Layer::Project),
+                        "{doc_type} {pattern} {name}"
+                    );
+                    keys += 1;
+                }
+                if let Some(form) = &file_spec.short_form {
+                    let name = form.file.replace(NUMBER, "7").replace('*', "x");
+                    let path = match pattern.rsplit_once('/') {
+                        Some((folder, _)) => format!("{folder}/{name}"),
+                        None => name,
+                    };
+                    let files = vec![path.clone()];
+                    assert_eq!(
+                        list.short_form_files(doc_type, &form.form.replace(NUMBER, "7"), &files),
+                        Some(vec![path.as_str()]),
+                        "{doc_type} {pattern} {}",
+                        form.form
+                    );
+                    forms += 1;
+                }
+            }
+        }
+        assert!(
+            keys > 0 && forms > 0,
+            "the example shows a file key and a short form"
+        );
+    }
+
+    #[test]
     fn a_short_form_finds_files_by_its_digits_as_written() {
         let list = KeyList::built_in().unwrap();
         let plan = files(&[
