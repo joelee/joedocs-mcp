@@ -376,9 +376,10 @@ that nothing is unplanned.
 Inspect only what turns the request into reliable steps: structure and
 boundaries, current behaviour and entry points, interfaces, schemas and
 configuration, analogous code and conventions, tests and quality gates,
-migrations, deployment and rollback, documentation that must stay aligned, and
-recent history that explains intent. Do not redesign unrelated code; mention
-out-of-scope findings only when they create a dependency or risk.
+migrations, deployment and rollback, the repository's documentation rules and
+the documents that must stay aligned, and recent history that explains intent.
+Do not redesign unrelated code; mention out-of-scope findings only when they
+create a dependency or risk.
 
 ## Step 6: requirements, scope and steps
 
@@ -409,6 +410,33 @@ focused checks, then the repository's full gate at planned checkpoints. Say
 which verification you chose when TDD does not fit (documentation, generated
 files).
 
+**Documentation sweep, the last step.** Every plan ends with one more step,
+`Documentation sweep`, after every step that changes code, interfaces,
+configuration, data, layout or the release. Earlier steps still update the
+documents their own changes make wrong; the sweep is the housekeeping that
+catches what they missed, because a documentation rule is easy to overlook
+while a step is about code. Plan it from the repository's documentation rules
+(for example the documentation section of `AGENTS.md`, a `docs/AGENTS.md`, or
+`CONTRIBUTING.md`) or, where it has none, from its README, its changelog and
+every document that names what the plan changes:
+
+- In the step, list every rule and every maintained document, each marked as
+  triggered by the plan or not, with the reason. For each triggered one, name
+  the file and section to bring up to date and what goes in it, for example
+  "`docs/reference.md` § Database: a row for migration 16" for a plan that
+  adds a migration.
+- Look hardest at what enumerates things: tables and lists of migrations,
+  commands, configuration keys, error codes, modules or files; the changelog;
+  upgrade and release notes; and the backlog or roadmap the rules name.
+- Its tasks: re-read the rules against the whole change since the baseline
+  (`git diff <baseline_commit>..HEAD`), update every document the list
+  names, and update any document the list missed, recording each in the
+  work log. Its verification: the repository's documentation checks and full
+  gate, and a table in `builder/log.md` of each rule, whether it applied,
+  and the commit or the reason it did not.
+- Give it its own acceptance criterion: every documentation rule the plan's
+  changes trigger is applied, as the sweep's table shows.
+
 **Verification commands** come from the repository's instructions and
 configuration (for example `AGENTS.md`, a `justfile`, a `Makefile`, CI
 workflows). Never invent one. If a required command cannot be established,
@@ -420,15 +448,17 @@ compatibility and APIs; data and migration; security and privacy; performance;
 reliability and failure handling; observability and operations; dependencies
 and supply chain; accessibility and UX; documentation and release; deployment
 and rollback. Tie every action to a requirement, risk, convention or
-acceptance criterion; no generic checklist work.
+acceptance criterion; no generic checklist work. The documentation and release
+row names the documentation sweep step.
 
 **Quality check before publishing:** the target and source revisions are
 unambiguous; no blocking question is open; every requirement is traceable;
 scope, non-goals and acceptance agree; steps follow real dependencies; every
-step has evidence and a completion criterion; commands and paths come from
-what you inspected; the counts in front matter match the body; the two
-builder files list every step. If a check fails, fix the draft or ask the
-user.
+step has evidence and a completion criterion; the last step is the
+documentation sweep, listing every documentation rule and maintained document;
+commands and paths come from what you inspected; the counts in front matter
+match the body; the two builder files list every step. If a check fails, fix
+the draft or ask the user.
 
 ## Step 7: publish the draft
 
@@ -589,6 +619,12 @@ material.
 - **Rollback:** ...
 - **Stop and ask when:** ...
 
+### STEP-NN - Documentation sweep
+
+Always the last step (see Step 6): every documentation rule and maintained
+document, triggered by the plan or not, with the reason, and for each
+triggered one the file, the section and the change.
+
 ## 12. Cross-cutting concerns
 
 | Area | Applicable | Action, or why not | Step or requirement |
@@ -613,7 +649,7 @@ material.
 - **Start condition:** status `approved` and a clean working tree at the
   baseline commit, or its descendant.
 - **First step:** STEP-01
-- **Order:** ...
+- **Order:** ..., ending with the documentation sweep
 - **Parallel-safe work:** ...
 - **Do not change:** in the plan, anything but `builder/steps.md`,
   `builder/log.md`, and the builder's front matter keys and `attention` on
@@ -933,7 +969,11 @@ planner_model: <model id>       # leave out when unknown
 ```
 
 Apply Step 6's rules and quality check to it. Steps may depend on the plan's
-steps (they are built), and on earlier steps of the same amendment.
+steps (they are built), and on earlier steps of the same amendment. Like a
+plan, an amendment ends with its own documentation sweep,
+`AMDNN-NN - Documentation sweep`, over what its steps change (since the
+amendment's `baseline_commit`), even when it only fixes code: a fix can make a
+documented behaviour or table wrong too.
 
 **Revising.** While it is `draft` or `review`, change it on the user's word
 with `edit_document` or `update_document` and `file`, set
