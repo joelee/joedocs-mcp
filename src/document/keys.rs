@@ -16,9 +16,9 @@
 //!
 //! Pure code with no I/O.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -692,19 +692,24 @@ struct MergedType {
     files: IndexMap<String, MergedSpecs>,
     /// Each pattern's short form, the nearest layer's.
     short_forms: BTreeMap<String, ShortForm>,
-    /// The patterns some layer gave a `keys` table, even an empty one.
-    keyed: BTreeSet<String>,
+    /// The patterns that supply keys, in the order keys are chosen: each
+    /// takes its place at the first layer that gives it a `keys` table
+    /// (even an empty one) or lists it without a short form (JD-138
+    /// A-07), so a key file's patterns keep the order they had in 0.7.1.
+    /// A pattern with a short form and no `keys` table in any layer is
+    /// never here (A-01).
+    key_order: IndexSet<String>,
 }
 
 impl MergedType {
-    /// The first pattern `path` matches that supplies its keys: a pattern
+    /// The first pattern in the key order that `path` matches: a pattern
     /// with a short form and no `keys` table in any layer is skipped
-    /// (JD-138 AMD01-REQ-01), so the next match supplies them.
+    /// (JD-138 AMD01-REQ-01), so the next match supplies the keys.
     fn key_pattern(&self, path: &str) -> Option<(&String, &MergedSpecs)> {
-        self.files.iter().find(|(pattern, _)| {
-            pattern_matches(pattern, path)
-                && (self.keyed.contains(*pattern) || !self.short_forms.contains_key(*pattern))
-        })
+        self.key_order
+            .iter()
+            .find(|pattern| pattern_matches(pattern, path))
+            .and_then(|pattern| self.files.get_key_value(pattern))
     }
 }
 
@@ -767,7 +772,9 @@ impl KeyList {
                     let specs = merged.files.entry(pattern.clone()).or_default();
                     if let Some(keys) = &file_spec.keys {
                         merge_specs(specs, keys, *layer);
-                        merged.keyed.insert(pattern.clone());
+                    }
+                    if file_spec.keys.is_some() || file_spec.short_form.is_none() {
+                        merged.key_order.insert(pattern.clone());
                     }
                     if let Some(short_form) = &file_spec.short_form {
                         merged
@@ -890,8 +897,10 @@ impl KeyList {
     }
 
     /// The sub-file pattern of `doc_type` whose keys [`KeyList::rules_for`]
-    /// gives `file`: the first it matches, skipping a pattern with a short
-    /// form and no `keys` table in any layer (JD-138 AMD01-REQ-01).
+    /// gives `file`: the first it matches in the key order, where a
+    /// pattern counts from the first layer that gives it keys or lists it
+    /// without a short form (JD-138 A-07), so a pattern with a short form
+    /// and no `keys` table in any layer is skipped (AMD01-REQ-01).
     #[must_use]
     pub fn key_pattern_for(&self, doc_type: &str, file: &str) -> Option<&str> {
         self.types
@@ -1796,6 +1805,110 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn overlapping_research_patterns_keep_their_0_7_1_order() {
+        // JD-138 AMD02-REQ-01 (JD-140 R2 MED-01, A-07): a pattern counts
+        // for keys from the first layer that gives it keys or lists it
+        // without a short form, so key files 0.7.1 accepted give every
+        // file the keys it had then.
+        const TEAM: &str = "[types.research.files.\"amendments/0*\".keys.team]\n\
+                            required = true\nvalues = [\"a\", \"b\"]\n";
+        const AREA: &str = "[types.research.files.\"amendments/*\".keys.area]\n\
+                            values = [\"x\", \"y\"]\n";
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let then = built_in_without_research_amendments();
+        let one = |text: &str| file(&format!("version = 1\n{text}"));
+        let cases: [(&str, Vec<(Layer, KeyFile)>); 4] = [
+            (
+                "1: amendments/0* then amendments/*",
+                vec![(Layer::Project, one(&format!("{TEAM}{AREA}")))],
+            ),
+            (
+                "2: amendments/0* on the server, amendments/* in the project",
+                vec![(Layer::Server, one(TEAM)), (Layer::Project, one(AREA))],
+            ),
+            (
+                "3: amendments/* then amendments/0*",
+                vec![(Layer::Project, one(&format!("{AREA}{TEAM}")))],
+            ),
+            (
+                "4: amendments/* with no keys and no short form, then */*",
+                vec![(
+                    Layer::Project,
+                    one("[types.research.files.\"amendments/*\"]\n\
+                         [types.research.files.\"*/*\".keys.team]\n\
+                         required = true\nvalues = [\"a\", \"b\"]\n"),
+                )],
+            ),
+        ];
+        for (case, extra) in &cases {
+            let layers = |base: &KeyFile| -> KeyList {
+                let mut all = vec![(Layer::BuiltIn, base)];
+                all.extend(extra.iter().map(|(layer, f)| (*layer, f)));
+                KeyList::merge(&all).unwrap()
+            };
+            let (now, old) = (layers(&built_in), layers(&then));
+            for path in [
+                "amendments/01-scope",
+                "amendments/10-scope",
+                "amendments/x",
+                "brief",
+                "a/b",
+            ] {
+                assert_eq!(
+                    now.rules_for("research", Some(path)),
+                    old.rules_for("research", Some(path)),
+                    "case {case}, {path}"
+                );
+                assert_eq!(
+                    now.key_pattern_for("research", path),
+                    old.key_pattern_for("research", path),
+                    "case {case}, {path}"
+                );
+            }
+            if case.starts_with('1') || case.starts_with('2') {
+                let rules = now.rules_for("research", Some("amendments/01-scope"));
+                let team = rules.get("team").unwrap();
+                assert!(team.required, "case {case}");
+                assert_eq!(team.values, vec![json!("a"), json!("b")], "case {case}");
+                assert_eq!(
+                    now.key_pattern_for("research", "amendments/01-scope"),
+                    Some("amendments/0*"),
+                    "case {case}"
+                );
+                assert_eq!(
+                    now.key_pattern_for("research", "amendments/10-scope"),
+                    Some("amendments/*"),
+                    "case {case}"
+                );
+            }
+            // Short forms and the listed patterns keep the order patterns
+            // are first listed in (A-08).
+            assert_eq!(
+                now.pattern_for("research", "amendments/01-scope"),
+                Some("amendments/*"),
+                "case {case}"
+            );
+            let research = files(&["amendments/01-scope", "brief"]);
+            assert_eq!(
+                now.short_form_files("research", "AMD01", &research),
+                Some(vec!["amendments/01-scope"]),
+                "case {case}"
+            );
+            let mut listed = KeyList::built_in().unwrap().patterns("research").join(" ");
+            for pattern in ["amendments/0*", "*/*"] {
+                if extra
+                    .iter()
+                    .any(|(_, f)| f.types["research"].files.contains_key(pattern))
+                {
+                    listed.push(' ');
+                    listed.push_str(pattern);
+                }
+            }
+            assert_eq!(now.patterns("research").join(" "), listed, "case {case}");
         }
     }
 

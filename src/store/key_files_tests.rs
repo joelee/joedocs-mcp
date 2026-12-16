@@ -326,3 +326,72 @@ fn a_research_amendment_takes_its_keys_from_a_later_pattern() {
     assert!(wrong.to_string().contains("one of: a, b"), "{wrong}");
     fx.store.create_file(&actor(), &file(Some("a"))).unwrap();
 }
+
+#[test]
+fn overlapping_research_amendment_patterns_keep_their_order() {
+    // JD-138 AMD02-REQ-01 (JD-140 R2 MED-01): a project's `amendments/0*`
+    // listed before its `amendments/*` still gives `amendments/01-*` its
+    // keys, as in 0.7.1, though the built-in list has `amendments/*`.
+    let mut fx = fixture();
+    let project = "version = 1\n\
+                   [types.research.files.\"amendments/0*\".keys.team]\n\
+                   required = true\nvalues = [\"a\", \"b\"]\n\
+                   [types.research.files.\"amendments/*\".keys.area]\n\
+                   values = [\"x\", \"y\"]\n";
+    write(&mut fx, KeyScope::Project("joedocs"), project, 0).unwrap();
+    let pattern = |fx: &Fixture, file: &str| {
+        fx.store
+            .key_list_view(Some("joedocs"), "research", Some(file))
+            .unwrap()
+            .pattern
+    };
+    assert_eq!(
+        pattern(&fx, "amendments/01-scope").as_deref(),
+        Some("amendments/0*")
+    );
+    assert_eq!(
+        pattern(&fx, "amendments/10-scope").as_deref(),
+        Some("amendments/*")
+    );
+    let id = fx
+        .store
+        .create(
+            &actor(),
+            NewDocument {
+                doc_type: Some("research".into()),
+                ..new_doc("Study")
+            },
+        )
+        .unwrap()
+        .id;
+    let file = |path: &str, fields: serde_json::Value| NewFile {
+        document_id: id.clone(),
+        file: path.into(),
+        content: "Body\n".into(),
+        front_matter: super::fields(fields),
+        ..NewFile::default()
+    };
+    let scope = "amendments/01-scope";
+    let missing = fx
+        .store
+        .create_file(&actor(), &file(scope, serde_json::json!({})))
+        .unwrap_err();
+    assert!(
+        missing.to_string().contains("\"team\" is required"),
+        "{missing}"
+    );
+    let wrong = fx
+        .store
+        .create_file(&actor(), &file(scope, serde_json::json!({ "team": "c" })))
+        .unwrap_err();
+    assert!(wrong.to_string().contains("one of: a, b"), "{wrong}");
+    fx.store
+        .create_file(&actor(), &file(scope, serde_json::json!({ "team": "a" })))
+        .unwrap();
+    fx.store
+        .create_file(
+            &actor(),
+            &file("amendments/10-scope", serde_json::json!({ "area": "x" })),
+        )
+        .unwrap();
+}
