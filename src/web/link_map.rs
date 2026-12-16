@@ -100,7 +100,8 @@ pub(crate) struct Card {
     pub(crate) id: String,
     /// `None` outside the project set: the card then says so.
     pub(crate) title: Option<String>,
-    pub(crate) multifile: bool,
+    /// Its live comments: 💬 beside its ID when any (JD-138 D-11).
+    pub(crate) comments: u64,
     pub(crate) doc_type: Option<String>,
     pub(crate) status: Option<String>,
     /// The last change, as stored (the script shows it relative).
@@ -261,12 +262,21 @@ pub(crate) fn build(
         }
     }
     let sizes: Vec<usize> = members.iter().map(|(_, _, m)| m.len()).collect();
+    // Live comment counts for the cards, in one query (JD-138 D-11).
+    let shown_ids: Vec<String> = seen
+        .iter()
+        .filter_map(|(_, vis)| match vis {
+            Visibility::Full(info) => Some(info.id.clone()),
+            _ => None,
+        })
+        .collect();
+    let comments = store.comment_counts(&shown_ids)?;
     let mut groups: Vec<Group> = Vec::new();
     let mut cards = Vec::new();
     for ((side, doc_type, group), (drawn, listed)) in members.into_iter().zip(allot(&sizes)) {
         let mut nodes = Vec::new();
         for (node, vis) in &group[..drawn] {
-            let (map_node, card) = describe(store, node, vis, cards.len())?;
+            let (map_node, card) = describe(store, node, vis, cards.len(), &comments)?;
             nodes.push(map_node);
             cards.push(card);
         }
@@ -378,9 +388,20 @@ fn describe(
     node: &Node,
     vis: &Visibility,
     n: usize,
+    comments: &HashMap<String, u64>,
 ) -> Result<(MapNode, Card), store::Error> {
     let key = format!("lm-card-{n}");
-    let ways: Vec<String> = node.ways.iter().map(|w| words(w, node.side)).collect();
+    // A node outside the set says only how it links and this document's
+    // file (JD-138 AMD01-REQ-04): its own files and comments stay out.
+    let full = matches!(vis, Visibility::Full(_));
+    let mut ways: Vec<String> = Vec::new();
+    for way in &node.ways {
+        let said = words(way, node, full);
+        // Two ways that differ only in what is left out read as one.
+        if full || !ways.contains(&said) {
+            ways.push(said);
+        }
+    }
     let how = ways.join("; ");
     let (map_node, card) = match vis {
         Visibility::Full(info) => {
@@ -404,7 +425,7 @@ fn describe(
                     key,
                     id: info.id.clone(),
                     title: Some(info.title.clone()),
-                    multifile: info.multifile,
+                    comments: comments.get(&info.id).copied().unwrap_or(0),
                     doc_type: Some(info.doc_type.clone()),
                     status: Some(info.status.clone()),
                     updated: Some(info.updated.clone()),
@@ -429,7 +450,7 @@ fn describe(
                 key,
                 id: node.id.clone(),
                 title: None,
-                multifile: false,
+                comments: 0,
                 doc_type: None,
                 status: None,
                 updated: None,
@@ -441,10 +462,16 @@ fn describe(
     Ok((map_node, card))
 }
 
-/// One way a node is linked, in words, for its card and its name.
-fn words(way: &Way, side: Side) -> String {
-    let what = match (&way.kind, way.direction) {
-        (LinkKind::Field(key), _) if succession(key).is_some() => match side {
+/// One way a node is linked, in words, for its card and its name: how,
+/// the file of the other end a quick link names (JD-138 D-15), and where
+/// the link is, a file or a comment (D-04). For a node outside the
+/// session's project set (`full` false), only this document's own file:
+/// an incoming way keeps the file it names here and drops where it is
+/// written; an outgoing way keeps where it is written here and drops the
+/// file it names there (AMD01-REQ-04).
+fn words(way: &Way, node: &Node, full: bool) -> String {
+    let mut what = match (&way.kind, way.direction) {
+        (LinkKind::Field(key), _) if succession(key).is_some() => match node.side {
             Side::Incoming => format!("Predecessor ({key})"),
             Side::Outgoing => format!("Successor ({key})"),
         },
@@ -453,9 +480,19 @@ fn words(way: &Way, side: Side) -> String {
         (LinkKind::Wiki, _) => "Linked in the text".to_owned(),
         (LinkKind::Mention, _) => "Mentioned in the text".to_owned(),
     };
-    match &way.file {
-        Some(file) => format!("{what}, in {file}"),
-        None => what,
+    if let Some(file) = &way.target_file
+        && (full || way.direction == Direction::Incoming)
+    {
+        what.push_str(", links to ");
+        what.push_str(file);
+    }
+    if !full && way.direction == Direction::Incoming {
+        return what;
+    }
+    match (&way.file, way.comment) {
+        (_, Some(n)) => format!("{what}, in comment {}-{n}", node.id),
+        (Some(file), None) => format!("{what}, in {file}"),
+        (None, None) => what,
     }
 }
 

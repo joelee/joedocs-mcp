@@ -118,6 +118,11 @@ fn snapshot(root: &Path) -> TestResult<Vec<String>> {
             "doc_fts",
             "SELECT rowid, title, body FROM doc_fts ORDER BY rowid",
         ),
+        (
+            "doc_links",
+            "SELECT document_id, file_id, comment_id, kind, target, target_document, target_file
+             FROM doc_links ORDER BY document_id, file_id, comment_id, id",
+        ),
         ("meta", "SELECT * FROM meta ORDER BY key"),
     ] {
         let mut stmt = conn.prepare(sql)?;

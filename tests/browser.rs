@@ -1070,6 +1070,71 @@ async fn firefox_the_map_card_opens_on_hover_focus_and_tap() -> TestResult<()> {
     .await
 }
 
+/// JD-138 STEP-03: a document named only in another document's comment
+/// is an incoming node, and its card, shown on a pointer rest, says the
+/// link is in that comment.
+async fn an_incoming_text_link_shows_its_card(page: &Page) -> TestResult<()> {
+    let hub = page.server.new_document("Hub", "The hub.\n").await?;
+    let commenter = page
+        .server
+        .new_document("Commenter", "Nothing yet.\n")
+        .await?;
+    page.server
+        .mcp(
+            "add_comment",
+            json!({ "document_id": commenter, "content": format!("See (({hub})).") }),
+        )
+        .await?;
+    page.goto(&format!("/admin/documents/{hub}")).await?;
+    let side = page
+        .session
+        .run(
+            "return document.querySelector('.lm-w a.lm-node').dataset.side;",
+            &[],
+        )
+        .await?;
+    ensure(side == json!("in"), || {
+        format!("the commenter is drawn on side {side}, not on the left")
+    })?;
+    let first = page.session.run(FIRST_CARD, &[]).await?;
+    let node = page.session.find(".lm-w a.lm-node").await?;
+    page.session.hover(&node).await?;
+    card_is(page, "the incoming node's card", first.clone()).await?;
+    let text = page
+        .session
+        .run(
+            "return document.getElementById(arguments[0]).textContent;",
+            &[first],
+        )
+        .await?;
+    let want = format!("Mentioned in the text, in comment {commenter}-1");
+    ensure(text.as_str().is_some_and(|t| t.contains(&want)), || {
+        format!("the card says {text}, not {want}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_incoming_text_link_shows_its_card() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "map-incoming",
+        an_incoming_text_link_shows_its_card,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_incoming_text_link_shows_its_card() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "map-incoming",
+        an_incoming_text_link_shows_its_card,
+    )
+    .await
+}
+
 /// "+N more" opens a pop-up listing the group's other documents: by a
 /// click, Enter or Space; focus moves to its first link; Escape and its
 /// Close button close it and give focus back; a tap elsewhere dismisses
@@ -1532,6 +1597,73 @@ async fn the_built_mark_comes_with_the_live_refresh(page: &Page) -> TestResult<(
     let mark = page.session.run(&built_mark(&id), &[]).await?;
     shown.map_err(|e| format!("{e}; the card's mark: {mark}"))?;
     Ok(())
+}
+
+/// A script giving card `id`'s 💬 mark as `label|text`, or `null`.
+fn comments_mark(id: &str) -> String {
+    format!(
+        "const card = document.getElementById('card-{id}'); const mark = card && card.querySelector('.comments-mark'); return mark ? mark.getAttribute('aria-label') + '|' + mark.textContent.trim() : null;"
+    )
+}
+
+/// JD-138 STEP-05: a comment added to a document on an open Board brings
+/// 💬 with the live refresh, and removing it takes the mark away, though
+/// neither changes the document's revision.
+async fn the_comments_mark_comes_and_goes_with_the_live_refresh(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Commented", "A note.\n").await?;
+    page.goto("/admin/board").await?;
+    let before = page.session.run(&comments_mark(&id), &[]).await?;
+    ensure(before == Value::Null, || {
+        format!("a document with no comments has a mark: {before}")
+    })?;
+    page.server
+        .mcp(
+            "add_comment",
+            json!({ "document_id": id, "content": "A first comment." }),
+        )
+        .await?;
+    let want = json!("1 comment|\u{1f4ac}");
+    let script = format!("return (() => {{ {} }})() === {want};", comments_mark(&id));
+    page.session
+        .wait_for("the comments mark after the live refresh", &script, WAIT)
+        .await?;
+    cli(
+        page.server.dir.path(),
+        &[
+            "comment",
+            "remove",
+            &format!("{id}-1"),
+            "--reason",
+            "off topic",
+        ],
+    )?;
+    let gone = format!("return (() => {{ {} }})() === null;", comments_mark(&id));
+    page.session
+        .wait_for("the comments mark gone after the removal", &gone, WAIT)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_comments_mark_comes_and_goes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "comments-mark",
+        the_comments_mark_comes_and_goes_with_the_live_refresh,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_comments_mark_comes_and_goes_with_the_live_refresh() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "comments-mark",
+        the_comments_mark_comes_and_goes_with_the_live_refresh,
+    )
+    .await
 }
 
 #[tokio::test]

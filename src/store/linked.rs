@@ -1,16 +1,19 @@
 //! A document's links for the link map (JD-122 REQ-02): the front matter
 //! links from every file of the document, the front matter links to it
-//! from other documents, and the text links of the file on screen, as
+//! from other documents, the text links of the file on screen, and the
+//! links to it in other documents' text and comments (JD-138 D-04), as
 //! edges; then the graph of the documents they name, one node each. The
 //! graph is data only: `web::link_map` draws it. Shaped so that an index
 //! of links for agents (JD-30) can reuse it.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::documents::{live_row, parse_id};
-use super::{Error, Store};
+use super::{Error, FileMatch, LinkFiles, Store};
 use crate::db;
 use crate::document::is_project_key;
+use crate::document::keys::KeyList;
 
 /// How one document names another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -50,8 +53,10 @@ pub enum Direction {
 pub struct TextLink {
     /// The document it names.
     pub target: String,
-    /// A wiki link (`true`) or a bare ID (`false`).
+    /// A wiki link (`true`) or a bare ID or quick link (`false`).
     pub wiki: bool,
+    /// The file of `target` a quick link names (JD-138 D-15).
+    pub file: Option<String>,
 }
 
 /// One link between the document shown and another live document.
@@ -61,8 +66,12 @@ pub struct Edge {
     pub source: String,
     /// The file of `source` that holds it, `None` for the main file.
     pub source_file: Option<String>,
+    /// The comment of `source` that holds it, by number (JD-138 D-04).
+    pub source_comment: Option<u64>,
     /// The document it names.
     pub target: String,
+    /// The file of `target` it names, a sub-file quick link's (D-15).
+    pub target_file: Option<String>,
     /// How it names it.
     pub kind: LinkKind,
     /// Which way it points from the document shown.
@@ -148,7 +157,9 @@ impl Store {
                 edges.push(Edge {
                     source: id.clone(),
                     source_file: field.file,
+                    source_comment: None,
                     target: field.value,
+                    target_file: None,
                     kind: LinkKind::Field(field.key),
                     direction: Direction::Outgoing,
                 });
@@ -158,7 +169,9 @@ impl Store {
             edges.push(Edge {
                 source: field.document_id,
                 source_file: field.file,
+                source_comment: None,
                 target: id.clone(),
+                target_file: None,
                 kind: LinkKind::Field(field.key),
                 direction: Direction::Incoming,
             });
@@ -168,7 +181,9 @@ impl Store {
                 edges.push(Edge {
                     source: id.clone(),
                     source_file: file.map(str::to_owned),
+                    source_comment: None,
                     target: link.target.clone(),
+                    target_file: link.file.clone(),
                     kind: if link.wiki {
                         LinkKind::Wiki
                     } else {
@@ -178,7 +193,91 @@ impl Store {
                 });
             }
         }
+        self.incoming_text(&id, &mut edges)?;
         Ok(edges)
+    }
+
+    /// The links to `id` in the text of other live documents' live files
+    /// and live comments (JD-138 D-04): one query of the links table; one
+    /// title lookup per wiki page name and project, kept when it resolves
+    /// to `id` from the source's project as the renderer resolves it; and,
+    /// when a quick link names a file, one read of `id`'s files (from the
+    /// database), against which each is resolved as it stands now, or kept
+    /// as written (D-15). The key list, for a short form, is loaded at most
+    /// once, and only when a short form is needed; an error loading it is
+    /// logged and the short forms skipped (AMD01-REQ-02).
+    fn incoming_text(&self, id: &str, edges: &mut Vec<Edge>) -> Result<(), Error> {
+        let rows = db::incoming_text_links(&self.conn, id)?;
+        let mut resolves: HashMap<(String, String), bool> = HashMap::new();
+        let mut files: Option<LinkFiles> = None;
+        let mut key_list: Option<Option<Arc<KeyList>>> = None;
+        for row in rows {
+            let kind = if row.kind == "wiki" {
+                let key = (row.project.clone(), row.target.to_lowercase());
+                let here = if let Some(known) = resolves.get(&key) {
+                    *known
+                } else {
+                    let found = self.find_by_title(&row.project, &row.target)?;
+                    let here = found.as_deref() == Some(id);
+                    resolves.insert(key, here);
+                    here
+                };
+                if !here {
+                    continue;
+                }
+                LinkKind::Wiki
+            } else {
+                LinkKind::Mention
+            };
+            let target_file = match row.target_file {
+                None => None,
+                Some(written) => {
+                    if files.is_none() {
+                        files = Some(self.link_files(id, None)?);
+                    }
+                    match &files {
+                        // The main file's own name is the document.
+                        Some(f) if written.eq_ignore_ascii_case(&f.main) => None,
+                        Some(f) => match f.find(&written, || {
+                            key_list
+                                .get_or_insert_with(|| self.short_form_list(id))
+                                .clone()
+                        }) {
+                            FileMatch::Found(file) => Some(file.to_owned()),
+                            FileMatch::Ambiguous(_) | FileMatch::Missing => Some(written),
+                        },
+                        None => Some(written),
+                    }
+                }
+            };
+            edges.push(Edge {
+                source: row.document_id,
+                source_file: row.file,
+                source_comment: row.comment,
+                target: id.to_owned(),
+                target_file,
+                kind,
+                direction: Direction::Incoming,
+            });
+        }
+        Ok(())
+    }
+
+    /// [`Store::link_key_list`], or `None` with a warning when it cannot be
+    /// read: a short form then stays unresolved, and every other path still
+    /// resolves (AMD01-REQ-02).
+    pub(crate) fn short_form_list(&self, id: &str) -> Option<Arc<KeyList>> {
+        match self.link_key_list(id) {
+            Ok(list) => Some(list),
+            Err(error) => {
+                tracing::warn!(
+                    document = id,
+                    %error,
+                    "the key list for quick link short forms could not be read"
+                );
+                None
+            }
+        }
     }
 
     /// The non-empty `attention` text of the live document `id`'s main
@@ -233,6 +332,10 @@ pub struct Way {
     pub direction: Direction,
     /// The file that holds the link, `None` for a main file.
     pub file: Option<String>,
+    /// The comment that holds the link, by number.
+    pub comment: Option<u64>,
+    /// The file of the document it names.
+    pub target_file: Option<String>,
 }
 
 /// One linked document in the graph.
@@ -306,6 +409,8 @@ fn node(id: &str, edges: &[&Edge]) -> Node {
             kind: edge.kind.clone(),
             direction: edge.direction,
             file: edge.source_file.clone(),
+            comment: edge.source_comment,
+            target_file: edge.target_file.clone(),
         };
         if !ways.contains(&way) {
             ways.push(way);

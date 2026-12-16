@@ -9876,28 +9876,132 @@ fn segment<'a>(body: &'a str, start: &str, end: &str) -> &'a str {
     })
 }
 
+/// [`converted_fixture`] with comments: two live on JD-3, one on JD-2, and
+/// JD-1's only one removed; JD-3 asks for attention and JD-1 links to
+/// JD-2 and JD-3 (JD-138 STEP-05).
+fn comments_mark_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment};
+    converted_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    for (id, content) in [
+        ("JD-3", "First."),
+        ("JD-3", "Second."),
+        ("JD-2", "Only one."),
+        ("JD-1", "Removed next."),
+    ] {
+        store.add_comment(
+            &actor,
+            &NewComment {
+                document_id: id,
+                content,
+                reply_to: None,
+            },
+        )?;
+    }
+    store.remove_comment(&Actor::new("ops", "joedocs-cli"), "JD-1-1", "off topic")?;
+    let fields = |value: serde_json::Value| -> joedocs::document::front_matter::Fields {
+        match value {
+            serde_json::Value::Object(map) => map.into_iter().collect(),
+            _ => joedocs::document::front_matter::Fields::new(),
+        }
+    };
+    store.change_front_matter(
+        &actor,
+        "JD-3",
+        &fields(serde_json::json!({"attention": "Read the comments"})),
+        &[],
+        None,
+    )?;
+    store.change_front_matter(
+        &actor,
+        "JD-1",
+        &fields(serde_json::json!({"x_related": ["JD-2", "JD-3"]})),
+        &[],
+        None,
+    )?;
+    Ok(())
+}
+
+/// The 💬 mark with its count, or none.
+fn comments_mark(count: u64) -> String {
+    let label = if count == 1 {
+        "1 comment".to_owned()
+    } else {
+        format!("{count} comments")
+    };
+    format!(
+        "<span class=\"comments-mark\" role=\"img\" aria-label=\"{label}\" title=\"{label}\">💬</span>"
+    )
+}
+
 #[tokio::test]
-async fn a_multi_file_document_is_marked_beside_its_id() -> TestResult<()> {
-    let server = start_full(|_| {}, structure_fixture).await?;
+async fn a_document_with_comments_is_marked_beside_its_id() -> TestResult<()> {
+    let server = start_full(|_| {}, comments_mark_fixture).await?;
     let cookie = server.login().await?;
-    let mark = "role=\"img\" aria-label=\"Multi-file document\"";
-    // The Board's cards (JD-88 REQ-07): JD-3 is multi-file, JD-1 is not.
-    let board = server.get("/admin/board", Some(&cookie)).await?;
-    assert_eq!(board.status, 200, "{}", board.body);
-    let multi = segment(&board.body, "id=\"card-JD-3\"", "</article>");
-    let single = segment(&board.body, "id=\"card-JD-1\"", "</article>");
-    assert!(!multi.is_empty() && !single.is_empty(), "{}", board.body);
-    assert!(multi.contains(mark), "{multi}");
-    assert!(multi.contains("&#128451;&#65039;"), "{multi}");
-    assert!(!single.contains(mark), "{single}");
+    let marked = |part: &str, count: u64| part.contains(&comments_mark(count));
+    // The Board's cards, which carry the count for the live refresh.
+    for address in ["/admin/board", "/admin/board?fragment=1"] {
+        let board = server.get(address, Some(&cookie)).await?;
+        assert_eq!(board.status, 200, "{}", board.body);
+        let three = segment(&board.body, "id=\"card-JD-3\"", "</article>");
+        let two = segment(&board.body, "id=\"card-JD-2\"", "</article>");
+        let one = segment(&board.body, "id=\"card-JD-1\"", "</article>");
+        assert!(
+            marked(three, 2) && three.contains("data-comments=\"2\""),
+            "{three}"
+        );
+        assert!(
+            marked(two, 1) && two.contains("data-comments=\"1\""),
+            "{two}"
+        );
+        assert!(!one.is_empty(), "{}", board.body);
+        assert!(
+            !one.contains("comments-mark") && !one.contains("data-comments"),
+            "{one}"
+        );
+        assert!(
+            !board.body.contains("Multi-file document"),
+            "{}",
+            board.body
+        );
+    }
     // The Documents rows.
     let list = server.get("/admin/documents", Some(&cookie)).await?;
     assert_eq!(list.status, 200, "{}", list.body);
-    let multi = segment(&list.body, "<code>JD-3</code>", "</tr>");
-    let single = segment(&list.body, "<code>JD-1</code>", "</tr>");
-    assert!(!multi.is_empty() && !single.is_empty(), "{}", list.body);
-    assert!(multi.contains(mark), "{multi}");
-    assert!(!single.contains(mark), "{single}");
+    let row = |id: &str| segment(&list.body, &format!("<code>{id}</code>"), "</tr>").to_owned();
+    assert!(marked(&row("JD-3"), 2), "{}", list.body);
+    assert!(marked(&row("JD-2"), 1), "{}", list.body);
+    assert!(!row("JD-1").contains("comments-mark"), "{}", list.body);
+    assert!(!list.body.contains("Multi-file document"), "{}", list.body);
+    // The Overview's tables: JD-3 needs attention.
+    let overview = server.get("/admin/", Some(&cookie)).await?;
+    let attention = segment(
+        &overview.body,
+        "aria-labelledby=\"attention-heading\"",
+        "</section>",
+    );
+    assert!(marked(attention, 2), "{attention}");
+    assert!(
+        !overview.body.contains("Multi-file document"),
+        "{}",
+        overview.body
+    );
+    // The link map's cards.
+    let page = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    let card = |id: &str| {
+        let at = page
+            .body
+            .find(&format!("<span class=\"bcard-id\">{id}"))
+            .unwrap_or(page.body.len());
+        page.body[at..]
+            .split("</p>")
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert!(marked(&card("JD-3"), 2), "{}", page.body);
+    assert!(marked(&card("JD-2"), 1), "{}", page.body);
+    assert!(!page.body.contains("Multi-file document"), "{}", page.body);
     server.stop().await
 }
 
@@ -10141,14 +10245,13 @@ async fn the_overview_shows_stars_attention_and_recently_viewed() -> TestResult<
     assert!(!attention.contains("JD-2"), "{attention}");
     // One lit document: no View more... (AMD01-REQ-04).
     assert!(!attention.contains("<tfoot>"), "{attention}");
-    // Starred (REQ-01): alice's own, with the multi-file mark (REQ-07).
+    // Starred (REQ-01): alice's own; no multi-file mark since 0.7.2, and
+    // no comments to mark (JD-138 D-11).
     let starred = panel("starred");
     assert!(starred.contains("<code>JD-3</code>"), "{starred}");
     assert!(!starred.contains("<code>JD-1</code>"), "{starred}");
-    assert!(
-        starred.contains("aria-label=\"Multi-file document\""),
-        "{starred}"
-    );
+    assert!(!starred.contains("Multi-file document"), "{starred}");
+    assert!(!starred.contains("comments-mark"), "{starred}");
     assert!(!starred.contains("<tfoot>"), "{starred}");
     // Recently viewed (REQ-03): newest first.
     let viewed = panel("viewed");
@@ -13712,6 +13815,115 @@ async fn ac10_succession_is_bold_front_matter_plain_and_mentions_dashed() -> Tes
     server.stop().await
 }
 
+/// JD-138 STEP-03: a hub (JD-1, a plan with `amendments/01-fixes`) that
+/// other documents link to in their text: by wiki link (JD-2), by a
+/// sub-file quick link in full and in short form (JD-3), to a file that is
+/// not there (JD-4), from a comment (JD-5), and by bare ID (JD-7 to JD-9);
+/// the hub itself links to the file `notes/x` of JD-6.
+fn incoming_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile, Update};
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    let new = |doc_type: &str, title: &str, content: &str| NewDocument {
+        project: "joedocs".into(),
+        doc_type: Some(doc_type.into()),
+        title: title.into(),
+        content: content.into(),
+        multifile: true,
+        ..NewDocument::default()
+    };
+    let file = |id: &str, path: &str, content: &str| NewFile {
+        document_id: id.into(),
+        file: path.into(),
+        content: content.into(),
+        ..NewFile::default()
+    };
+    store.create(&actor, new("plans", "Hub", "Body.\n"))?;
+    store.create_file(&actor, &file("JD-1", "amendments/01-fixes", "# Fixes\n"))?;
+    store.create(&actor, new("notes", "Wiki source", "See [[Hub]].\n"))?;
+    store.create(
+        &actor,
+        new(
+            "notes",
+            "Quick source",
+            "((JD-1/amendments/01-fixes)) and ((JD-1/AMD01)).\n",
+        ),
+    )?;
+    store.create(
+        &actor,
+        new("notes", "Gone source", "((JD-1/amendments/09-gone))\n"),
+    )?;
+    store.create(&actor, new("notes", "Commenter", "Body.\n"))?;
+    store.add_comment(
+        &actor,
+        &NewComment {
+            document_id: "JD-5",
+            content: "See ((JD-1)).",
+            reply_to: None,
+        },
+    )?;
+    store.create(&actor, new("notes", "Target", "Body.\n"))?;
+    store.create_file(&actor, &file("JD-6", "notes/x", "No heading.\n"))?;
+    for title in ["Mention one", "Mention two", "Mention three"] {
+        store.create(&actor, new("notes", title, "About JD-1.\n"))?;
+    }
+    store.update(
+        &actor,
+        Update {
+            id: "JD-1".into(),
+            content: "Out to ((JD-6/notes/x)).\n".into(),
+            expected_revision: 2,
+            ..Update::default()
+        },
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn incoming_text_links_join_the_map_naming_comments_and_files() -> TestResult<()> {
+    let server = start_full(|_| {}, incoming_fixture).await?;
+    let cookie = server.login().await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let body = &view.body;
+    // Each source is a node on the left, its accessible name saying how
+    // and where it links here.
+    for (id, how) in [
+        ("JD-2", "Linked in the text"),
+        (
+            "JD-3",
+            "Mentioned in the text, links to amendments/01-fixes",
+        ),
+        ("JD-4", "Mentioned in the text, links to amendments/09-gone"),
+        ("JD-5", "Mentioned in the text, in comment JD-5-1"),
+    ] {
+        let node = format!("href=\"/admin/documents/{id}\" aria-label=\"{id} ");
+        assert_eq!(body.matches(&node).count(), 2, "{id}: {body}");
+        let start = body.find(&node).ok_or("no node")? + node.len();
+        let label = &body[start..start + body[start..].find('"').ok_or("no end")?];
+        assert!(label.ends_with(&format!(". {how}")), "{id}: {label}");
+        // The card says the same, once: the short form and the full form
+        // name one file of one document.
+        assert_eq!(
+            body.matches(&format!("<li>{how}</li>")).count(),
+            1,
+            "{id}: {body}"
+        );
+    }
+    // The text style, in the notes group, with the rest under "+N more".
+    assert!(body.contains("lm-edge-text"), "{body}");
+    assert!(
+        body.contains("aria-label=\"notes: 2 more linking here\""),
+        "{body}"
+    );
+    // The outgoing sub-file quick link's card names the file.
+    assert!(
+        body.contains("<li>Mentioned in the text, links to notes/x</li>"),
+        "{body}"
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn ac11_a_group_past_five_shows_more_and_lists_the_rest_in_a_pop_up() -> TestResult<()> {
     let server = start_full(|_| {}, map_fixture).await?;
@@ -13806,6 +14018,120 @@ async fn ac12_a_document_outside_the_set_is_a_muted_id_only_node() -> TestResult
     let admin = server.login().await?;
     let full = server.get("/admin/documents/JD-7", Some(&admin)).await?;
     assert!(full.body.contains("Private note"), "{}", full.body);
+    server.stop().await
+}
+
+/// JD-1 (project `joedocs`) and two documents of `zz-out` (`ZZ`): ZZ-1
+/// links to JD-1's file from its own sub-file and from a comment, and JD-1
+/// links to ZZ-2's sub-file.
+fn outside_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile};
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    store.add_project("zz-out", "ZZ", Some("Outside"))?;
+    let new = |project: &str, title: &str, content: &str| NewDocument {
+        project: project.into(),
+        doc_type: Some("plans".into()),
+        title: title.into(),
+        content: content.into(),
+        multifile: true,
+        ..NewDocument::default()
+    };
+    let file = |id: &str, path: &str, content: &str| NewFile {
+        document_id: id.into(),
+        file: path.into(),
+        content: content.into(),
+        ..NewFile::default()
+    };
+    store.create(
+        &actor,
+        new("joedocs", "Hub", "Out to ((ZZ-2/hidden/topic)).\n"),
+    )?;
+    store.create_file(&actor, &file("JD-1", "amendments/01-fixes", "# Fixes\n"))?;
+    store.create(&actor, new("zz-out", "Secret source", "Body.\n"))?;
+    store.create_file(
+        &actor,
+        &file("ZZ-1", "secret/plan-a", "((JD-1/amendments/01-fixes))\n"),
+    )?;
+    store.add_comment(
+        &actor,
+        &NewComment {
+            document_id: "ZZ-1",
+            content: "See ((JD-1)).",
+            reply_to: None,
+        },
+    )?;
+    store.create(&actor, new("zz-out", "Secret target", "Body.\n"))?;
+    store.create_file(&actor, &file("ZZ-2", "hidden/topic", "No heading.\n"))?;
+    Ok(())
+}
+
+/// The link map's section of a document page.
+fn link_map_section(body: &str) -> &str {
+    let start = body
+        .find("<section class=\"link-map\"")
+        .unwrap_or(body.len());
+    let end = body[start..]
+        .find("</section>")
+        .map_or(body.len(), |e| start + e);
+    &body[start..end]
+}
+
+#[tokio::test]
+async fn an_outside_node_names_nothing_of_the_outside_document() -> TestResult<()> {
+    // JD-138 AMD01-REQ-04 (JD-140 MED-04): in both layouts' names and on
+    // the cards, an outside node says how it links and this document's
+    // file, never the outside document's file or comment.
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets_on(outside_fixture, SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let view = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert_eq!(view.status, 200, "{}", view.body);
+    let map = link_map_section(&view.body);
+    for secret in ["secret/plan-a", "ZZ-1-1", "in comment", "hidden/topic"] {
+        assert!(!map.contains(secret), "{secret}: {map}");
+    }
+    for name in ["w", "n"] {
+        let nodes = map_nodes(drawing(map, name));
+        let label = |id: &str| {
+            nodes
+                .iter()
+                .find(|t| node_id(t) == id)
+                .and_then(|t| t.get("aria-label"))
+                .map(unescaped)
+        };
+        assert_eq!(
+            label("ZZ-1").as_deref(),
+            Some(
+                "ZZ-1, outside your project set. Mentioned in the text, links to \
+                 amendments/01-fixes; Mentioned in the text"
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            label("ZZ-2").as_deref(),
+            Some("ZZ-2, outside your project set. Mentioned in the text"),
+            "{name}"
+        );
+    }
+    assert!(
+        map.contains("<li>Mentioned in the text, links to amendments/01-fixes</li>"),
+        "{map}"
+    );
+    // All Projects shows every detail.
+    let admin = server.login().await?;
+    let full = server.get("/admin/documents/JD-1", Some(&admin)).await?;
+    let map = link_map_section(&full.body);
+    for detail in [
+        "Mentioned in the text, links to amendments/01-fixes, in secret/plan-a",
+        "Mentioned in the text, in comment ZZ-1-1",
+        "Mentioned in the text, links to hidden/topic",
+    ] {
+        assert!(
+            map.contains(&format!("<li>{detail}</li>")),
+            "{detail}: {map}"
+        );
+    }
     server.stop().await
 }
 
@@ -16448,6 +16774,262 @@ async fn the_comment_form_carries_the_request_limit() -> TestResult<()> {
             "{path}: {}",
             page.body
         );
+    }
+    server.stop().await
+}
+
+// --- JD-138: quick links -----------------------------------------------------
+
+/// `fixture` (JD-1 Rollout plan, JD-2 Second doc, JD-3 Backlog with
+/// `items/one`, JD-4 archived), plus quick links in JD-5's body, in a new
+/// sub-file of the backlog, in a comment on JD-2, and in the project's
+/// `ABOUT.md`.
+fn quick_link_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile, ProjectFile, ProjectWrite};
+    converted_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.create(
+        &actor,
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("notes".into()),
+            title: "Quick links".into(),
+            content: "Plan ((JD-1)), its first draft ((JD-1r1)), the item \
+                      ((JD-3/items/one)), a comment ((JD-2-1)), gone ((JD-4)) \
+                      and `((JD-1))` in code.\n"
+                .into(),
+            multifile: true,
+            ..NewDocument::default()
+        },
+    )?;
+    store.create_file(
+        &actor,
+        &NewFile {
+            document_id: "JD-3".into(),
+            file: "items/two".into(),
+            content:
+                "# The *second* item\n\nAfter ((JD-3/items/one)); missing ((JD-3/items/nine)); \
+                      itself ((JD-3/items/two)).\n"
+                    .into(),
+            front_matter: joedocs::document::front_matter::Fields::new(),
+            expected_revision: None,
+            summary: None,
+        },
+    )?;
+    store.add_comment(
+        &actor,
+        &NewComment {
+            document_id: "JD-2",
+            content: "See ((JD-1r2)) and ((JD-2-1)).",
+            reply_to: None,
+        },
+    )?;
+    store.write_project_file(
+        &actor,
+        &ProjectWrite {
+            project: "joedocs",
+            file: ProjectFile::About,
+            content: "Start at ((JD-1)).\n",
+            expected_revision: 0,
+            summary: None,
+        },
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn quick_links_render_wherever_markdown_is_rendered() -> TestResult<()> {
+    let server = start_full(|_| {}, quick_link_fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-5", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for part in [
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-1\">JD-1: Rollout plan</a>",
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-1?version=1\">JD-1 r1: Rollout plan</a>",
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-3?file=items%2Fone\">JD-3 › items/one</a>",
+        "<a class=\"quicklink\" href=\"/admin/documents/JD-2/comments#c1\">JD-2-1: comment on Second doc</a>",
+        "<span class=\"quicklink unresolved\" title=\"JD-4 is archived\">((JD-4))</span>",
+        "<code>((JD-1))</code>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    // An older revision and the print page render them too.
+    let old = server
+        .get("/admin/documents/JD-5?version=1", Some(&cookie))
+        .await?;
+    assert!(
+        old.body
+            .contains("href=\"/admin/documents/JD-1\">JD-1: Rollout plan</a>"),
+        "{}",
+        old.body
+    );
+    let print = server
+        .get("/admin/documents/JD-5/print", Some(&cookie))
+        .await?;
+    assert!(print.body.contains("class=\"quicklink\""), "{}", print.body);
+    // A sub-file.
+    let file = server
+        .get("/admin/documents/JD-3?file=items/two", Some(&cookie))
+        .await?;
+    assert!(
+        file.body
+            .contains("href=\"/admin/documents/JD-3?file=items%2Fone\">JD-3 › items/one</a>"),
+        "{}",
+        file.body
+    );
+    assert!(
+        file.body.contains(
+            "<span class=\"quicklink unresolved\" title=\"JD-3 has no file items/nine\">((JD-3/items/nine))</span>"
+        ),
+        "{}",
+        file.body
+    );
+    // A file with a first heading is labelled by it (D-13).
+    assert!(
+        file.body
+            .contains("href=\"/admin/documents/JD-3?file=items%2Ftwo\">JD-3 › The second item</a>"),
+        "{}",
+        file.body
+    );
+    // A comment.
+    let comments = server
+        .get("/admin/documents/JD-2/comments", Some(&cookie))
+        .await?;
+    assert!(
+        comments
+            .body
+            .contains("href=\"/admin/documents/JD-1?version=2\">JD-1 r2: Rollout plan</a>"),
+        "{}",
+        comments.body
+    );
+    assert!(
+        comments.body.contains(
+            "href=\"/admin/documents/JD-2/comments#c1\">JD-2-1: comment on Second doc</a>"
+        ),
+        "{}",
+        comments.body
+    );
+    // A project's ABOUT.md.
+    let project = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    let about = segment(
+        &project.body,
+        "aria-labelledby=\"about-heading\"",
+        "</section>",
+    );
+    assert!(
+        about.contains("href=\"/admin/documents/JD-1\">JD-1: Rollout plan</a>"),
+        "{about}"
+    );
+    server.stop().await
+}
+
+/// A plan with amendments, a research document with the skills' numbered
+/// files, and a notes document whose project key file gives the built-in
+/// `*/*` pattern a short form; then a note linking them by short forms
+/// (JD-138 D-14).
+fn short_form_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, KeyScope, NewDocument, NewFile};
+    converted_fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    let admin = Actor::new("admin", "joedocs-cli");
+    store.write_key_file(
+        &admin,
+        KeyScope::Project("joedocs"),
+        // On the built-in pattern `*/*`: a pattern of its own after it would
+        // never be a file's first match.
+        "version = 1\n[types.notes.files.\"*/*\"]\nshort_form = { form = \"ITEM-{n}\", file = \"{n}-*\" }\n",
+        // ABOUT.md and AGENTS.md are unwritten: the project's revision is 0.
+        0,
+        None,
+    )?;
+    let mut make = |doc_type: &str, title: &str, files: &[&str]| -> TestResult<String> {
+        let made = store.create(
+            &actor,
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some(doc_type.into()),
+                title: title.into(),
+                content: format!("# {title}\n"),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+        for file in files {
+            store.create_file(
+                &actor,
+                &NewFile {
+                    document_id: made.id.clone(),
+                    file: (*file).into(),
+                    content: format!("# {file}\n"),
+                    front_matter: joedocs::document::front_matter::Fields::new(),
+                    expected_revision: None,
+                    summary: None,
+                },
+            )?;
+        }
+        Ok(made.id)
+    };
+    // JD-5: revision 1 without files, then amendments/01-x (2) and the two
+    // amendments 02 (3, 4).
+    make(
+        "plans",
+        "Plan with amendments",
+        &["amendments/01-x", "amendments/02-a", "amendments/02-b"],
+    )?;
+    make(
+        "research",
+        "A research",
+        &[
+            "sources/S-001-a-paper",
+            "notes/RQ-01",
+            "responses/R1",
+            "amendments/01-scope",
+        ],
+    )?;
+    make("notes", "Shopping", &["items/7-tea"])?;
+    make("notes", "Short forms", &[])?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn short_forms_resolve_through_the_key_list() -> TestResult<()> {
+    use joedocs::store::Actor;
+    let server = start_full(
+        |_| {},
+        |store| {
+            short_form_fixture(store)?;
+            store.update(
+                &Actor::new("laptop-key", "claude-code"),
+                joedocs::store::Update {
+                    id: "JD-8".into(),
+                    content: "((JD-5/AMD01)) ((JD-5/AMD02)) ((JD-5r1/AMD01)) \
+                          ((JD-6/S-001)) ((JD-6/RQ-01)) ((JD-6/R1)) ((JD-6/AMD01)) \
+                          ((JD-7/ITEM-7)) ((JD-5/amd01))\n"
+                        .into(),
+                    expected_revision: 1,
+                    front_matter: joedocs::document::front_matter::Fields::new(),
+                    summary: None,
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/documents/JD-8", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for part in [
+        "href=\"/admin/documents/JD-5?file=amendments%2F01-x\">JD-5 › amendments/01-x</a>",
+        "<span class=\"quicklink unresolved\" title=\"AMD02 matches 2 files of JD-5: amendments/02-a, amendments/02-b\">((JD-5/AMD02))</span>",
+        "<span class=\"quicklink unresolved\" title=\"JD-5 had no file AMD01 at revision 1\">((JD-5r1/AMD01))</span>",
+        "href=\"/admin/documents/JD-6?file=sources%2FS-001-a-paper\">",
+        "href=\"/admin/documents/JD-6?file=notes%2FRQ-01\">",
+        "href=\"/admin/documents/JD-6?file=responses%2FR1\">",
+        "href=\"/admin/documents/JD-6?file=amendments%2F01-scope\">",
+        "href=\"/admin/documents/JD-7?file=items%2F7-tea\">",
+        "<span class=\"quicklink unresolved\" title=\"JD-5 has no file amd01\">((JD-5/amd01))</span>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
     }
     server.stop().await
 }

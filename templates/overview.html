@@ -57,7 +57,7 @@
       <tbody>
         {% for (doc, reason) in attention %}
         <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% let comments = self.comments(doc.id) %}{% if comments > 0 %} {% include "comments_mark.html" %}{% endif %}</td>
           <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
@@ -84,7 +84,7 @@
       <tbody>
         {% for doc in starred %}
         <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% let comments = self.comments(doc.id) %}{% if comments > 0 %} {% include "comments_mark.html" %}{% endif %}</td>
           <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
@@ -109,7 +109,7 @@
       <tbody>
         {% for doc in viewed %}
         <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% if doc.multifile %} {% include "multifile_mark.html" %}{% endif %}</td>
+          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% let comments = self.comments(doc.id) %}{% if comments > 0 %} {% include "comments_mark.html" %}{% endif %}</td>
           <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>

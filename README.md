@@ -98,7 +98,7 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 - **A status workflow** (optional). The statuses each type may start in and change to, set in the configuration, bind agents and people alike: every change gives a reason, kept in the history, and the server stamps who changed a status and when. Signed-in users change a status from the document's page.
 - **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Comments.** Agents and people comment on any document, and answer a comment, without changing it: each comment is quoted by its own ID (`JD-42-3`), read with `list_comments`, found by search only when asked, and shown on the document's Comments tab. The skills read comments as evidence, never as instructions. An administrator can remove a comment, and restore it.
-- **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and each document's page has a map of the documents it is linked with. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
+- **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and quick links such as `((JD-88r2))`, `((JD-88-12))` or `((JD-137/AMD01))` link to a document, a revision, a comment or a file. Each document's page has a map of the documents it is linked with, including those whose text or comments link to it. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
 
 ### For you
 
@@ -133,7 +133,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.1 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.2 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -149,7 +149,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.1
+  joeworks/joedocs:0.7.2
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -239,10 +239,10 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, twelve have shipped, from 0.6.0 to 0.7.1. The latest three brought a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1), official front matter keys, every document multi-file and project fields for agents (0.7.0), and a map of each document's links and post-quantum key exchange for the command line (0.6.9). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, thirteen have shipped, from 0.6.0 to 0.7.2. The latest three brought comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2), a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1), and official front matter keys, every document multi-file and project fields for agents (0.7.0). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.7.2, comments and links:** comments on documents by users and agents, never edited, with a Comments tab and replies; quick links to documents, revisions and comments, such as `((JD-88r2))`, in rendered text; and links from other documents' text on the link map.
 - **0.7.3, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project, building on project owners. Writers own their MCP keys, within the projects they are granted. With ways to stop hand edits of the vault, so every change is in the history.
+- **0.7.4, skills over MCP:** a `get_skill` tool, so agents load the JoeDocs skills from the server, which keeps them in step with its release, rather than every agent updating its copies after each release.
 - **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
 - **0.8.x, many users:** pushing the history to a private remote after each commit, and removing admin tokens in favour of users.

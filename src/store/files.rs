@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use super::admin_files::{convert_locked, converted_row};
 use super::documents::{
@@ -24,6 +25,7 @@ use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionFileRow};
 use crate::document::FilePath;
 use crate::document::front_matter::{self, Fields, FileHeader};
+use crate::document::keys::KeyList;
 
 /// A request to add a file to a multi-file document.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -54,6 +56,70 @@ pub struct FileInfo {
     pub revision: u64,
     /// When it last changed.
     pub updated: String,
+}
+
+/// A document's files as a quick link resolves a path against them
+/// (JD-138 D-12): at the latest revision or at an earlier one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinkFiles {
+    /// The main file's stem (then).
+    pub main: String,
+    /// The sub-files' paths (then), without `.md`, sorted.
+    pub files: Vec<String>,
+    /// At the latest revision, the paths of archived sub-files no live file
+    /// has (ignoring case); empty at an earlier revision.
+    pub archived: Vec<String>,
+    /// The document's type, whose short forms (JD-138 D-14) a one-part
+    /// path may be.
+    pub doc_type: String,
+    /// The first headings of the live sub-files as they are now, by their
+    /// path in lower case, at any revision (JD-138 D-13).
+    pub headings: std::collections::BTreeMap<String, String>,
+}
+
+/// What a quick link's path names among a document's files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileMatch<'a> {
+    /// One file.
+    Found(&'a str),
+    /// A short form two or more files fit.
+    Ambiguous(Vec<&'a str>),
+    /// None.
+    Missing,
+}
+
+impl LinkFiles {
+    /// The file `path` names (JD-138 D-12): the file with exactly that
+    /// path, then, for a one-part path, the file a short form names
+    /// (D-14), then the file with that path in another case. The main
+    /// file's stem is not looked at. `key_list` gives the key list of the
+    /// document's project as it is now, for the short forms; it is called
+    /// only when a one-part path matches no file exactly (AMD01-REQ-02),
+    /// and `None` skips the short-form step.
+    #[must_use]
+    pub fn find(
+        &self,
+        path: &str,
+        key_list: impl FnOnce() -> Option<Arc<KeyList>>,
+    ) -> FileMatch<'_> {
+        if let Some(exact) = self.files.iter().find(|f| *f == path) {
+            return FileMatch::Found(exact);
+        }
+        if !path.contains('/')
+            && let Some(list) = key_list()
+            && let Some(named) = list.short_form_files(&self.doc_type, path, &self.files)
+        {
+            match named.as_slice() {
+                [] => {}
+                [one] => return FileMatch::Found(one),
+                _ => return FileMatch::Ambiguous(named),
+            }
+        }
+        self.files
+            .iter()
+            .find(|f| f.eq_ignore_ascii_case(path))
+            .map_or(FileMatch::Missing, |f| FileMatch::Found(f))
+    }
 }
 
 /// The folder of a multi-file document's main file `row.path`, e.g.
@@ -520,6 +586,88 @@ impl Store {
     fn committed_file(&self, row: &DocumentRow, commit: &str, path: &str) -> Result<String, Error> {
         let bytes = self.history.show(commit, path)?;
         String::from_utf8(bytes).map_err(|_| integrity(row))
+    }
+
+    /// The files of the live document `id` at the latest revision, or at
+    /// revision `version` (replayed from the recorded file changes, never
+    /// the history), for a quick link (JD-138 D-12), with the live files'
+    /// headings (D-13). Reads no file and no history (AMD01-REQ-02): the
+    /// short forms come from [`Store::link_key_list`], only when needed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`], [`Error::Archived`], an invalid ID, and
+    /// database errors.
+    pub fn link_files(&self, id: &str, version: Option<u64>) -> Result<LinkFiles, Error> {
+        let row = live_row(&self.conn, &parse_id(id)?)?;
+        let stem = if row.multifile {
+            main_stem(&row).to_owned()
+        } else {
+            super::documents::stem_of(&row.path).to_owned()
+        };
+        let mut found = self.link_files_of(&row, stem, version)?;
+        found.doc_type.clone_from(&row.doc_type);
+        found.headings = db::file_headings(&self.conn, &row.id)?
+            .into_iter()
+            .collect();
+        Ok(found)
+    }
+
+    /// The key list of the project of the live document `id` as it is now,
+    /// for the short forms of its quick links (JD-138 D-14): the one step
+    /// of resolving a quick link's path that reads the history (A-02), so
+    /// callers ask only when a short form is needed, once per project.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`], [`Error::Archived`], an invalid ID, and
+    /// history and database errors.
+    pub fn link_key_list(&self, id: &str) -> Result<Arc<KeyList>, Error> {
+        let row = live_row(&self.conn, &parse_id(id)?)?;
+        self.document_key_list(&row.id)
+    }
+
+    /// [`Store::link_files`] without the type and the headings.
+    fn link_files_of(
+        &self,
+        row: &DocumentRow,
+        stem: String,
+        version: Option<u64>,
+    ) -> Result<LinkFiles, Error> {
+        match version.filter(|v| *v != row.revision) {
+            None => {
+                let mut files = Vec::new();
+                let mut archived = Vec::new();
+                for file in db::files_of(&self.conn, &row.id)? {
+                    if file.archived_at.is_none() {
+                        files.push(file.path);
+                    } else {
+                        archived.push(file.path);
+                    }
+                }
+                files.sort();
+                archived.retain(|gone| !files.iter().any(|f| f.eq_ignore_ascii_case(gone)));
+                archived.sort();
+                archived.dedup();
+                Ok(LinkFiles {
+                    main: stem,
+                    files,
+                    archived,
+                    ..LinkFiles::default()
+                })
+            }
+            Some(wanted) => {
+                let changes = db::revision_files(&self.conn, &row.id)?;
+                let at = files_at(&changes, wanted);
+                let mut files: Vec<String> = at.files.into_values().map(|(path, _)| path).collect();
+                files.sort();
+                Ok(LinkFiles {
+                    main: at.main.map_or(stem, |(main, _)| main),
+                    files,
+                    ..LinkFiles::default()
+                })
+            }
+        }
     }
 
     /// Lists a document's live files: the main file first, then the

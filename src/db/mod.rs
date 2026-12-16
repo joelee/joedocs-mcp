@@ -28,7 +28,7 @@ pub use admin::{
 };
 pub use comments::{
     CommentRow, document_comments, get_comment, index_comment, insert_comment, last_comment_seq,
-    save_comment, set_last_comment_seq, unindex_comment,
+    live_comment_counts, save_comment, set_last_comment_seq, unindex_comment,
 };
 pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,
@@ -45,7 +45,11 @@ pub use keys::{
     insert_key, insert_past_name, key_name_rows, key_name_taken, key_secret, list_keys, past_names,
     reactivate_key, remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
-pub use links::{FieldLink, incoming_fields, main_field, outgoing_fields};
+pub use links::{
+    FieldLink, IncomingTextLink, file_headings, incoming_fields, incoming_text_links,
+    index_comment_links, index_file_links, index_main_links, main_field, outgoing_fields,
+    unindex_comment_links, unindex_file_links, unindex_main_links,
+};
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
     set_mark,
@@ -97,6 +101,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0013_project_owner.sql"),
     include_str!("migrations/0014_status_changed.sql"),
     include_str!("migrations/0015_comments.sql"),
+    include_str!("migrations/0016_doc_links.sql"),
 ];
 
 /// The schema version this build expects.
@@ -399,8 +404,9 @@ const INDEX_FORMAT_KEY: &str = "index_format";
 /// The layout of the rebuildable index (documents, revisions and search).
 /// A database recording another value is rebuilt by `joedocs reindex`,
 /// which `serve` runs on start. Bump it when the index gains data that
-/// only a rebuild can fill in.
-pub const INDEX_FORMAT: &str = "2";
+/// only a rebuild can fill in: 3 (0.7.2) for the links table and the
+/// sub-files' headings (JD-138 D-13).
+pub const INDEX_FORMAT: &str = "3";
 
 fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
@@ -630,7 +636,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 15);
+        assert_eq!(SCHEMA_VERSION, 16);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -732,6 +738,54 @@ mod tests {
     }
 
     #[test]
+    fn a_version_15_database_gains_the_links_table_and_file_headings_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..15] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 15).unwrap();
+        tx.execute_batch(
+            "INSERT INTO projects (id, name, key, title, created_at)
+                 VALUES (1, 'joedocs', 'JD', 'JoeDocs', 't');
+             INSERT INTO documents (id, project_id, seq, type, title, path, status, revision,
+                 created_at, created_by, updated_at, updated_by, client, content_sha256, multifile)
+                 VALUES ('JD-1', 1, 1, 'plans', 'Plan', 'joedocs/plans/Plan/Plan.md',
+                 'approved', 2, 't', 'laptop', 'u', 'laptop', 'test', x'00', 1);
+             INSERT INTO document_files (document_id, path, revision, created_at, created_by,
+                 updated_at, updated_by, client, content_sha256)
+                 VALUES ('JD-1', 'notes/a', 2, 't', 'laptop', 't', 'laptop', 'test', x'00');",
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO meta (key, value) VALUES ('index_format', '2')",
+            [],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        let heading: Option<String> = conn
+            .query_row("SELECT heading FROM document_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(heading, None);
+        let links: i64 = conn
+            .query_row("SELECT count(*) FROM doc_links", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(links, 0);
+        // Only a rebuild fills them: the old index format asks for one.
+        assert_eq!(INDEX_FORMAT, "3");
+        assert!(!index_format_current(&conn).unwrap());
+    }
+
+    #[test]
     fn a_version_13_database_gains_provenance_columns_left_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("joedocs.db");
@@ -789,7 +843,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 15);
+        assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(last_comment_seq(&conn, "JD-1").unwrap(), 0);
         assert_eq!(document_comments(&conn, "JD-1").unwrap(), []);
         let row = get_document(&conn, "JD-1").unwrap().unwrap();

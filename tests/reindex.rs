@@ -126,6 +126,11 @@ fn snapshot(root: &Path) -> TestResult<Vec<String>> {
             "comment_fts",
             "SELECT rowid, body FROM comment_fts ORDER BY rowid",
         ),
+        (
+            "doc_links",
+            "SELECT document_id, file_id, comment_id, kind, target, target_document, target_file
+             FROM doc_links ORDER BY document_id, file_id, comment_id, id",
+        ),
     ] {
         let mut stmt = conn.prepare(sql)?;
         let columns = stmt.column_count();
@@ -1074,5 +1079,105 @@ fn comments_are_replayed_through_moves_and_archives() {
     .unwrap();
     drop(conn);
     store.reindex().unwrap();
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+}
+
+/// JD-138 STEP-02: the links table and the sub-files' headings are written
+/// by every write and rebuilt to the same rows, and a database from 0.7.1
+/// (index format 2, no links) is filled by the rebuild its format asks for.
+#[test]
+fn links_and_headings_rebuild_identically() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    store.add_project("joedocs", "JD", Some("JoeDocs")).unwrap();
+    let one = create(&mut store, "Plan", "# Plan\n\nSee JD-2.\n", true).unwrap();
+    let two = create(&mut store, "Other", "Other, see [[Plan]].\n", true).unwrap();
+    add_file(
+        &mut store,
+        &one,
+        "amendments/01-fixes",
+        "# Amendment 01 - Fixes\n\n((JD-2r1)) and [[Other|it]].\n",
+    )
+    .unwrap();
+    add_file(&mut store, &one, "notes", "No heading, ((JD-2-1)).\n").unwrap();
+    add_file(&mut store, &two, "old", "# Old\n\nJD-1\n").unwrap();
+    comment(&mut store, &two, "On ((JD-1/amendments/01-fixes)).", None).unwrap();
+    comment(&mut store, &two, "And JD-1 again.", None).unwrap();
+    store
+        .update_file(
+            &actor(),
+            &one,
+            "notes",
+            // Hidden text and a tag link nothing, as on the page (JD-138
+            // AMD01-REQ-03).
+            "# Notes %%draft%%\n\nNow ((JD-2/old)). %%((JD-2))%% #JD-2\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .archive_file(&actor(), &two, "old", None, Some("gone"))
+        .unwrap();
+    let admin = Actor::new("ops", "joedocs-cli");
+    store.remove_comment(&admin, "JD-2-2", "off topic").unwrap();
+
+    let conn = joedocs::db::open(&paths(dir.path()).db()).unwrap();
+    let headings: Vec<(String, Option<String>, Option<String>)> = conn
+        .prepare("SELECT path, heading, archived_at FROM document_files ORDER BY id")
+        .unwrap()
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get::<_, Option<String>>(2)?))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let headings: Vec<_> = headings
+        .into_iter()
+        .map(|(path, heading, archived)| (path, heading, archived.is_some()))
+        .collect();
+    assert_eq!(
+        headings,
+        [
+            (
+                "amendments/01-fixes".to_owned(),
+                Some("Amendment 01 - Fixes".to_owned()),
+                false
+            ),
+            ("notes".to_owned(), Some("Notes".to_owned()), false),
+            ("old".to_owned(), None, true),
+        ]
+    );
+    let before = snapshot(dir.path()).unwrap();
+    let links: Vec<&String> = before
+        .iter()
+        .filter(|l| l.starts_with("doc_links"))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            "doc_links | JD-1 | Null | Null | id | JD-2 | JD-2 | Null",
+            "doc_links | JD-1 | Integer(1) | Null | quick | JD-2 | JD-2 | Null",
+            "doc_links | JD-1 | Integer(1) | Null | wiki | Other | Null | Null",
+            "doc_links | JD-1 | Integer(2) | Null | quick | JD-2 | JD-2 | old",
+            "doc_links | JD-2 | Null | Null | wiki | Plan | Null | Null",
+            "doc_links | JD-2 | Null | Integer(1) | quick | JD-1 | JD-1 | amendments/01-fixes",
+        ],
+        "{before:?}"
+    );
+
+    store.reindex().unwrap();
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+
+    // An index from 0.7.1: no links or headings, and the old format.
+    conn.execute_batch(
+        "DELETE FROM doc_links; UPDATE document_files SET heading = NULL;
+         UPDATE meta SET value = '2' WHERE key = 'index_format';",
+    )
+    .unwrap();
+    drop(conn);
+    assert!(store.needs_reindex().unwrap());
+    store.reindex().unwrap();
+    assert!(!store.needs_reindex().unwrap());
     assert_eq!(snapshot(dir.path()).unwrap(), before);
 }

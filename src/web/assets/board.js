@@ -350,7 +350,7 @@
 
   // --- Applying a new grid -------------------------------------------
 
-  const CARD_DATA = ["rev", "status", "row", "attention", "building", "starred"];
+  const CARD_DATA = ["rev", "status", "row", "attention", "building", "starred", "comments"];
   const copyCard = (from, to) => {
     to.className = from.className;
     for (const key of CARD_DATA) {
@@ -414,7 +414,7 @@
       }
       old.delete(card.dataset.id);
       const shifted = before.dataset.status !== card.dataset.status || before.dataset.row !== card.dataset.row;
-      const differs = ["rev", "attention", "building", "starred"].some(
+      const differs = ["rev", "attention", "building", "starred", "comments"].some(
         (key) => (before.dataset[key] ?? "") !== (card.dataset[key] ?? ""),
       );
       if (shifted) {

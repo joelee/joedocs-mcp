@@ -38,7 +38,7 @@
     <div class="lm-card bcard" id="{{ card.key }}" hidden>
       {% if let Some(title) = card.title %}
       <p class="bcard-top"><strong>{{ title }}</strong></p>
-      <p class="bcard-meta"><span class="bcard-id">{{ card.id }}{% if card.multifile %} {% include "multifile_mark.html" %}{% endif %}</span>{% if let Some(t) = card.doc_type %} <span class="bcard-type">{{ t }}</span>{% endif %}{% if let Some(s) = card.status %} <span class="badge badge-status-{{ s }}">{{ s }}</span>{% endif %}{% if let Some(u) = card.updated %} <time datetime="{{ u }}" data-ago title="{{ u }}">{{ u }}</time>{% endif %}</p>
+      <p class="bcard-meta"><span class="bcard-id">{{ card.id }}{% if card.comments > 0 %}{% let comments = card.comments.clone() %} {% include "comments_mark.html" %}{% endif %}</span>{% if let Some(t) = card.doc_type %} <span class="bcard-type">{{ t }}</span>{% endif %}{% if let Some(s) = card.status %} <span class="badge badge-status-{{ s }}">{{ s }}</span>{% endif %}{% if let Some(u) = card.updated %} <time datetime="{{ u }}" data-ago title="{{ u }}">{{ u }}</time>{% endif %}</p>
       {% else %}
       <p class="bcard-top"><strong>{{ card.id }}</strong></p>
       <p class="bcard-meta">Outside your project set</p>

@@ -1,10 +1,180 @@
-//! Wiki links in a Markdown body, found with the parser and options the
-//! web interface renders with, so a link the page shows is found and text
-//! in a code span or a fenced block never is.
+//! Links in a Markdown body, found with the parser and options the web
+//! interface renders with, so a link the page shows is found and text in a
+//! code span or a fenced block never is: wiki links, bare document IDs
+//! (`JD-12`) and quick links (`((JD-12))`, JD-138 D-02 and D-12).
 
 use std::ops::Range;
 
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
+
+use super::{FilePath, MAX_KEY_LEN, is_project_key};
+
+/// What a quick link names in its document (JD-138 D-02, D-12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickTarget {
+    /// `((JD-88))`: the document at its latest revision.
+    Document,
+    /// `((JD-88r2))`: the document at revision 2.
+    Revision(u64),
+    /// `((JD-88-12))`: comment 12 of the document.
+    Comment(u64),
+    /// `((JD-137/<path>))` or `((JD-137r61/<path>))`: a file of the
+    /// document, at the latest revision or at revision N. The path is as
+    /// written, without a `.md` suffix.
+    File {
+        /// The revision, when one is given.
+        revision: Option<u64>,
+        /// The path (or a short form), as written.
+        path: String,
+    },
+}
+
+/// A quick link: a document ID and what it names in that document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickLink {
+    /// The document's ID, as written (upper case).
+    pub id: String,
+    /// What it names.
+    pub target: QuickTarget,
+}
+
+/// What text starting with `((` turned out to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuickParse {
+    /// A quick link.
+    Link(QuickLink),
+    /// The shape of a quick link to a file that can never be one (a `#`, a
+    /// path no file can have, a comment with a file): it stays text as a
+    /// whole, so no part of it is linked (D-12).
+    Text,
+}
+
+/// The quick link at the start of `text`, if it starts with one, and its
+/// length in bytes: `((JD-88))`, `((JD-88r2))`, `((JD-88-12))`,
+/// `((JD-137/<path>))` and `((JD-137r61/<path>))`. The key is upper case
+/// and `r` lower case, as written; a path ends at the last `)` of the
+/// first run of two or more `)` after it, so a name may hold `)`
+/// (`((JD-1/notes/x (draft)))`), and never spans a line: a head with `/`
+/// that does not close in `text`, or meets a line break first, is
+/// [`QuickParse::Text`] to the end of `text`.
+///
+/// # Examples
+///
+/// ```
+/// use joedocs::document::links::{QuickParse, QuickTarget, quick_link_at};
+///
+/// let Some((QuickParse::Link(link), len)) = quick_link_at("((JD-88r2)) and") else {
+///     panic!("a quick link");
+/// };
+/// assert_eq!((link.id.as_str(), link.target, len), ("JD-88", QuickTarget::Revision(2), 11));
+/// assert_eq!(quick_link_at("((jd-88))"), None);
+/// ```
+#[must_use]
+pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
+    let rest = text.strip_prefix("((")?;
+    let key_len = rest
+        .bytes()
+        .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        .count();
+    if key_len == 0 || key_len > MAX_KEY_LEN || !is_project_key(&rest[..key_len]) {
+        return None;
+    }
+    let after_key = rest[key_len..].strip_prefix('-')?;
+    let (number, after_id) = digits(after_key)?;
+    let id = format!("{}-{number}", &rest[..key_len]);
+    let mut at = 2 + key_len + 1 + number.len();
+    let link = |target| QuickParse::Link(QuickLink { id, target });
+    let (extra, after) = match after_id.as_bytes().first() {
+        Some(b'r') => {
+            let (n, after) = digits(&after_id[1..])?;
+            at += 1 + n.len();
+            (Some(Extra::Revision(n.parse().ok()?)), after)
+        }
+        Some(b'-') => {
+            let (n, after) = digits(&after_id[1..])?;
+            at += 1 + n.len();
+            (Some(Extra::Comment(n.parse().ok()?)), after)
+        }
+        _ => (None, after_id),
+    };
+    if after.starts_with("))") {
+        let target = match extra {
+            None => QuickTarget::Document,
+            Some(Extra::Revision(n)) => QuickTarget::Revision(n),
+            Some(Extra::Comment(n)) => QuickTarget::Comment(n),
+        };
+        return Some((link(target), at + 2));
+    }
+    let raw = after.strip_prefix('/')?;
+    // A head with `/` that does not close in this run (formatting split
+    // it, or a line break comes first) stays text to the run's end, its
+    // ID included (AMD01-REQ-06).
+    let Some(close) = raw.find("))") else {
+        return Some((QuickParse::Text, text.len()));
+    };
+    let mut end = close + 2;
+    while raw[end..].starts_with(')') {
+        end += 1;
+    }
+    let path = &raw[..end - 2];
+    if path.contains(['\n', '\r']) {
+        return Some((QuickParse::Text, text.len()));
+    }
+    let len = at + 1 + end;
+    let revision = match extra {
+        Some(Extra::Comment(_)) => return Some((QuickParse::Text, len)),
+        Some(Extra::Revision(n)) => Some(n),
+        None => None,
+    };
+    // A path no client may give is no file's: it stays text (D-12). The
+    // main file's stem is allowed here, and resolved against the document.
+    match FilePath::parse_client(path, "") {
+        Ok(parsed) => Some((
+            link(QuickTarget::File {
+                revision,
+                path: parsed.as_str(),
+            }),
+            len,
+        )),
+        Err(_) => Some((QuickParse::Text, len)),
+    }
+}
+
+/// A revision or comment number after the ID.
+enum Extra {
+    Revision(u64),
+    Comment(u64),
+}
+
+/// The ASCII digits at the start of `text` (at least one) and the rest.
+fn digits(text: &str) -> Option<(&str, &str)> {
+    let n = text.bytes().take_while(u8::is_ascii_digit).count();
+    (n > 0).then(|| text.split_at(n))
+}
+
+/// A document ID (`KEY-123`) at the start of `text`, ending at a word
+/// boundary: the bare-ID rule of the renderer and of the links table.
+#[must_use]
+pub fn document_id_at(text: &str) -> Option<&str> {
+    let key_len = text
+        .bytes()
+        .take_while(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        .count();
+    if key_len == 0 || key_len > MAX_KEY_LEN {
+        return None;
+    }
+    let rest = text[key_len..].strip_prefix('-')?;
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        return None;
+    }
+    let end = key_len + 1 + digits;
+    let next = text[end..].chars().next();
+    if next.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    Some(&text[..end])
+}
 
 /// The parser options of the web interface's renderer.
 #[must_use]
@@ -14,6 +184,145 @@ pub fn markdown_options() -> Options {
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_WIKILINKS
+}
+
+/// The events of `body` as the renderer reads them (JD-138 D-03,
+/// AMD01-REQ-03): parsed with its options, each run of text merged, and
+/// `%%comments%%` dropped. The links table and the file headings read the
+/// same events, so the index sees what the page shows.
+#[must_use]
+pub fn visible_events(body: &str) -> Vec<Event<'_>> {
+    let events: Vec<Event<'_>> =
+        TextMergeStream::new(Parser::new_ext(body, markdown_options())).collect();
+    drop_comments(&events)
+}
+
+/// A run of text cut at its `==highlights==`, as the renderer reads it:
+/// each part with whether it is highlighted. A `==` with no closing pair
+/// (or an empty pair) stays in the text.
+#[must_use]
+pub fn highlight_parts(text: &str) -> Vec<(&str, bool)> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("==") {
+        let after = &rest[start + 2..];
+        match after.find("==") {
+            Some(end) if end > 0 => {
+                parts.push((&rest[..start], false));
+                parts.push((&after[..end], true));
+                rest = &after[end + 2..];
+            }
+            _ => break,
+        }
+    }
+    parts.push((rest, false));
+    parts
+}
+
+/// A `#tag` at the start of `text`: letters, digits, `_`, `-` and `/`, not
+/// only digits. The renderer shows it as a tag chip, never a link, and
+/// reads one where `#` starts a run of text or follows whitespace.
+#[must_use]
+pub fn tag_at(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('#')?;
+    let len: usize = rest
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+        .map(char::len_utf8)
+        .sum();
+    let name = &rest[..len];
+    (!name.is_empty() && !name.chars().all(|c| c.is_ascii_digit())).then(|| &text[..=len])
+}
+
+/// Removes `%%comments%%` that open and close within one paragraph (or
+/// heading, list item or table cell), outside code. A comment that does not
+/// close there, or would cut formatting in half, stays as written.
+#[must_use]
+pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
+    let mut out = Vec::with_capacity(events.len());
+    let mut in_code = false;
+    let mut i = 0;
+    while i < events.len() {
+        match &events[i] {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Text(text) if !in_code && text.contains("%%") => {
+                let (replaced, next) = comment_span(events, i);
+                out.extend(replaced);
+                i = next;
+                continue;
+            }
+            _ => {}
+        }
+        out.push(events[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// The events that replace the text at `events[i]` with its comments
+/// removed, and the index to go on from.
+fn comment_span<'a>(events: &[Event<'a>], i: usize) -> (Vec<Event<'a>>, usize) {
+    let Event::Text(text) = &events[i] else {
+        return (vec![events[i].clone()], i + 1);
+    };
+    let mut kept = String::new();
+    let mut rest: &str = text;
+    while let Some(open) = rest.find("%%") {
+        let after = &rest[open + 2..];
+        if let Some(close) = after.find("%%") {
+            kept.push_str(&rest[..open]);
+            rest = &after[close + 2..];
+            continue;
+        }
+        // Unclosed here: look for the end in a later text of the same run.
+        if let Some((j, tail)) = closing_in_run(events, i + 1) {
+            kept.push_str(&rest[..open]);
+            return (
+                vec![Event::Text(kept.into()), Event::Text(tail.into())],
+                j + 1,
+            );
+        }
+        break;
+    }
+    kept.push_str(rest);
+    (vec![Event::Text(kept.into())], i + 1)
+}
+
+/// The first text after `events[start..]`, within the same run of inline
+/// events and with its formatting balanced, that closes a comment, and what
+/// follows the `%%` in it.
+fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, String)> {
+    let mut depth = 0_i32;
+    for (j, event) in events.iter().enumerate().skip(start) {
+        match event {
+            Event::Text(t) => {
+                if let Some(close) = t.find("%%")
+                    && depth == 0
+                {
+                    return Some((j, t[close + 2..].to_owned()));
+                }
+            }
+            Event::Code(_)
+            | Event::SoftBreak
+            | Event::HardBreak
+            | Event::InlineHtml(_)
+            | Event::FootnoteReference(_) => {}
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. }) => {
+                depth += 1;
+            }
+            Event::End(
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough | TagEnd::Link,
+            ) => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Where each wiki link and embed in `body` names its page: the byte range
@@ -58,6 +367,180 @@ pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
     pages
 }
 
+/// How a body names a document, for the links table (JD-138 D-03).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyLinkKind {
+    /// A wiki link or embed: its target is the page name as written,
+    /// resolved when read.
+    Wiki,
+    /// A bare document ID.
+    Id,
+    /// A quick link.
+    Quick,
+}
+
+impl BodyLinkKind {
+    /// The stored name: `wiki`, `id` or `quick`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wiki => "wiki",
+            Self::Id => "id",
+            Self::Quick => "quick",
+        }
+    }
+}
+
+/// One link in a body (JD-138 D-03, D-15).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyLink {
+    /// How it names its target.
+    pub kind: BodyLinkKind,
+    /// A wiki link's page name; an ID or quick link's document ID.
+    pub target: String,
+    /// A sub-file quick link's path (or short form), as written.
+    pub file: Option<String>,
+}
+
+/// The links in `body`, in order: wiki links and embeds (their page name;
+/// none for a link to a heading of the same page), bare document IDs and
+/// quick links, found as the renderer finds them, so text in code, in a
+/// link's own text, or a quick link that stays text is never one. A quick
+/// link to a comment counts as a link to its document.
+#[must_use]
+pub fn body_links(body: &str) -> Vec<BodyLink> {
+    let mut links = Vec::new();
+    let mut in_code = false;
+    let mut in_link = 0_usize;
+    for event in visible_events(body) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => in_code = true,
+            Event::End(TagEnd::CodeBlock) => in_code = false,
+            Event::Start(
+                Tag::Link {
+                    link_type: LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
+                }
+                | Tag::Image {
+                    link_type: LinkType::WikiLink { .. },
+                    dest_url,
+                    ..
+                },
+            ) => {
+                in_link += 1;
+                let page = dest_url.split('#').next().unwrap_or_default().trim();
+                if !page.is_empty() {
+                    links.push(BodyLink {
+                        kind: BodyLinkKind::Wiki,
+                        target: page.to_owned(),
+                        file: None,
+                    });
+                }
+            }
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => in_link += 1,
+            Event::End(TagEnd::Link | pulldown_cmark::TagEnd::Image) => {
+                in_link = in_link.saturating_sub(1);
+            }
+            Event::Text(text) if !in_code && in_link == 0 => text_links(&text, &mut links),
+            _ => {}
+        }
+    }
+    links
+}
+
+/// The bare IDs and quick links in one run of text, as the renderer's
+/// `words` finds them: part by part between highlights, a `#tag` read as a
+/// tag and never an ID.
+fn text_links(text: &str, links: &mut Vec<BodyLink>) {
+    for (part, _) in highlight_parts(text) {
+        part_links(part, links);
+    }
+}
+
+/// [`text_links`] for one part of a run.
+fn part_links(text: &str, links: &mut Vec<BodyLink>) {
+    let mut at = 0;
+    let mut previous: Option<char> = None;
+    while let Some(c) = text[at..].chars().next() {
+        if c == '('
+            && let Some((parsed, len)) = quick_link_at(&text[at..])
+        {
+            if let QuickParse::Link(link) = parsed {
+                links.push(BodyLink {
+                    kind: BodyLinkKind::Quick,
+                    target: link.id,
+                    file: match link.target {
+                        QuickTarget::File { path, .. } => Some(path),
+                        _ => None,
+                    },
+                });
+            }
+            at += len;
+            previous = Some(')');
+            continue;
+        }
+        if c == '#'
+            && previous.is_none_or(char::is_whitespace)
+            && let Some(tag) = tag_at(&text[at..])
+        {
+            at += tag.len();
+            previous = tag.chars().last();
+            continue;
+        }
+        let boundary = previous.is_none_or(|p| !p.is_alphanumeric() && p != '_');
+        if c.is_ascii_uppercase()
+            && boundary
+            && let Some(id) = document_id_at(&text[at..])
+        {
+            links.push(BodyLink {
+                kind: BodyLinkKind::Id,
+                target: id.to_owned(),
+                file: None,
+            });
+            at += id.len();
+            previous = id.chars().last();
+            continue;
+        }
+        at += c.len_utf8();
+        previous = Some(c);
+    }
+}
+
+/// The longest heading [`first_heading`] keeps, in characters.
+pub const MAX_HEADING_CHARS: usize = 200;
+
+/// The first level-1 heading of `body` (`# Title` or a `===` underline,
+/// outside code), as plain text: inline markup dropped, spaces collapsed,
+/// cut at [`MAX_HEADING_CHARS`] characters. `None` when there is none, or
+/// it is empty (JD-138 D-13).
+#[must_use]
+pub fn first_heading(body: &str) -> Option<String> {
+    let mut text = String::new();
+    let mut inside = false;
+    for event in visible_events(body) {
+        match event {
+            Event::Start(Tag::Heading {
+                level: pulldown_cmark::HeadingLevel::H1,
+                ..
+            }) => inside = true,
+            Event::End(TagEnd::Heading(pulldown_cmark::HeadingLevel::H1)) => {
+                let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if collapsed.is_empty() {
+                    text.clear();
+                    inside = false;
+                    continue;
+                }
+                return Some(collapsed.chars().take(MAX_HEADING_CHARS).collect());
+            }
+            Event::Text(t) | Event::Code(t) if inside => text.push_str(&t),
+            Event::SoftBreak | Event::HardBreak if inside => text.push(' '),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// `text` with each of `ranges` (in order, not overlapping) replaced by
 /// `with`.
 #[must_use]
@@ -98,6 +581,234 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(&body[found[0].clone()], "Old");
         assert!(body[..found[0].start].ends_with("\n\n[["));
+    }
+
+    fn quick(text: &str) -> Option<(QuickParse, usize)> {
+        quick_link_at(text)
+    }
+
+    fn link(id: &str, target: QuickTarget) -> QuickParse {
+        QuickParse::Link(QuickLink {
+            id: id.into(),
+            target,
+        })
+    }
+
+    fn file(revision: Option<u64>, path: &str) -> QuickTarget {
+        QuickTarget::File {
+            revision,
+            path: path.into(),
+        }
+    }
+
+    #[test]
+    fn the_three_quick_link_forms_parse() {
+        assert_eq!(
+            quick("((JD-88)) rest"),
+            Some((link("JD-88", QuickTarget::Document), 9))
+        );
+        assert_eq!(
+            quick("((JD-88r2))"),
+            Some((link("JD-88", QuickTarget::Revision(2)), 11))
+        );
+        assert_eq!(
+            quick("((JD-88-12))"),
+            Some((link("JD-88", QuickTarget::Comment(12)), 12))
+        );
+        assert_eq!(
+            quick("((NT2-3))"),
+            Some((link("NT2-3", QuickTarget::Document), 9))
+        );
+    }
+
+    #[test]
+    fn other_case_and_shapes_are_not_quick_links() {
+        for text in [
+            "((jd-88))",
+            "((JD-88R2))",
+            "((Jd-88))",
+            "(JD-88)",
+            "((JD-88)",
+            "((JD-))",
+            "((JD-88r))",
+            "((JD-88-))",
+            "((JD-88x))",
+            "((2D-8))",
+            "(( JD-88))",
+            "((JD-1r99999999999999999999999))",
+        ] {
+            assert_eq!(quick(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_file_quick_link_ends_at_its_closing_run() {
+        assert_eq!(
+            quick("((JD-137/amendments/01-review))."),
+            Some((link("JD-137", file(None, "amendments/01-review")), 31))
+        );
+        assert_eq!(
+            quick("((JD-137r61/amendments/01-review.md))"),
+            Some((link("JD-137", file(Some(61), "amendments/01-review")), 37))
+        );
+        let text = "((JD-1/notes/x (draft))) after";
+        assert_eq!(
+            quick(text),
+            Some((link("JD-1", file(None, "notes/x (draft)")), 24))
+        );
+        assert_eq!(&text[24..], " after");
+        assert_eq!(
+            quick("((JD-1/AMD01))"),
+            Some((link("JD-1", file(None, "AMD01")), 14))
+        );
+    }
+
+    #[test]
+    fn a_path_no_client_may_give_stays_text_as_a_whole() {
+        for (text, len) in [
+            ("((JD-1/notes/x#heading)) after", 24),
+            ("((JD-1/~comments/1))", 20),
+            ("((JD-1/../x))", 13),
+            ("((JD-1/a//b))", 13),
+            ("((JD-1/a|b))", 12),
+            ("((JD-1/a/b/c/d/e/f))", 20),
+            ("((JD-1/))", 9),
+            ("((JD-1-3/x))", 12),
+        ] {
+            assert_eq!(quick(text), Some((QuickParse::Text, len)), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_sub_file_head_that_never_closes_stays_text_to_the_end_of_its_run() {
+        // JD-138 AMD01-REQ-06 (JD-140 LOW-02, A-06): no `))` in the run,
+        // or a line break before it, and the whole rest is text, so the ID
+        // before `/` is not read as a bare ID.
+        use BodyLinkKind::Id;
+        for text in [
+            "((JD-5/notes/",
+            "((JD-5r2/notes/x",
+            "((JD-5-3/x",
+            "((JD-88/no close)",
+            "((JD-88/line\nbreak))",
+            "((JD-5/notes/ and JD-2 later",
+        ] {
+            assert_eq!(quick(text), Some((QuickParse::Text, text.len())), "{text}");
+        }
+        assert_eq!(found("((JD-5/notes/_x_))"), []);
+        assert_eq!(found("JD-5/x"), [row(Id, "JD-5", None)]);
+        // Only a head with `/` reaches to the end of the run.
+        assert_eq!(
+            found("((JD-5 and JD-2"),
+            [row(Id, "JD-5", None), row(Id, "JD-2", None)]
+        );
+    }
+
+    #[test]
+    fn bare_ids_end_at_a_word_boundary() {
+        assert_eq!(document_id_at("JD-1 and"), Some("JD-1"));
+        assert_eq!(document_id_at("JD-1x"), None);
+        assert_eq!(document_id_at("JD-1-2"), None);
+        assert_eq!(document_id_at("JD-1/x"), Some("JD-1"));
+        assert_eq!(document_id_at("jd-1"), None);
+    }
+
+    fn found(body: &str) -> Vec<(BodyLinkKind, String, Option<String>)> {
+        body_links(body)
+            .into_iter()
+            .map(|l| (l.kind, l.target, l.file))
+            .collect()
+    }
+
+    fn row(
+        kind: BodyLinkKind,
+        target: &str,
+        file: Option<&str>,
+    ) -> (BodyLinkKind, String, Option<String>) {
+        (kind, target.to_owned(), file.map(str::to_owned))
+    }
+
+    #[test]
+    fn a_body_lists_its_wiki_id_and_quick_links_in_order() {
+        use BodyLinkKind::{Id, Quick, Wiki};
+        let body = "See [[Other plan|it]], ![[Embed#x]], [[#Here]], JD-1 and ((JD-2r3)), \
+                    ((JD-3-4)), ((JD-5/AMD01)) and ((JD-6/notes/x (draft))).\n";
+        assert_eq!(
+            found(body),
+            [
+                row(Wiki, "Other plan", None),
+                row(Wiki, "Embed", None),
+                row(Id, "JD-1", None),
+                row(Quick, "JD-2", None),
+                row(Quick, "JD-3", None),
+                row(Quick, "JD-5", Some("AMD01")),
+                row(Quick, "JD-6", Some("notes/x (draft)")),
+            ]
+        );
+    }
+
+    #[test]
+    fn links_in_code_link_text_or_left_as_text_are_not_listed() {
+        let body = "`JD-1 ((JD-2))` and\n\n```\n[[Old]] JD-3\n```\n\n    JD-4\n\n\
+                    [JD-5 ((JD-6))](https://x.test) ((JD-7/a#b)) JD-8x aJD-9 ((jd-10))\n";
+        assert_eq!(found(body), []);
+    }
+
+    #[test]
+    fn hidden_comments_and_tags_give_no_rows() {
+        // JD-138 AMD01-REQ-03 (JD-140 MED-03): the index reads what the
+        // page shows, through the renderer's own comment filter and tag
+        // rule.
+        use BodyLinkKind::{Id, Quick};
+        for body in [
+            "%%((JD-2))%%",
+            "a %%JD-2%% b",
+            "%%a *JD-2* b%%",
+            "#JD-2",
+            "x #JD-2",
+            "x ==#JD-2==",
+        ] {
+            assert_eq!(found(body), [], "{body}");
+        }
+        for (body, kind) in [
+            ("JD-2", Id),
+            ("(JD-2)", Id),
+            ("a#JD-2", Id),
+            ("((JD-2))", Quick),
+            ("an %%open JD-2", Id),
+            ("x ==JD-2==", Id),
+        ] {
+            assert_eq!(found(body), [row(kind, "JD-2", None)], "{body}");
+        }
+        assert_eq!(
+            first_heading("# Public %%draft%%\n"),
+            Some("Public".to_owned())
+        );
+        assert_eq!(
+            first_heading("# %%all hidden%%\n\n# Next\n"),
+            Some("Next".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_first_level_1_heading_is_plain_text() {
+        assert_eq!(
+            first_heading("Intro\n\n## Two\n\n# Amendment 01 - *Review* `fixes`\n\n# Later\n"),
+            Some("Amendment 01 - Review fixes".to_owned())
+        );
+        assert_eq!(
+            first_heading("Setext   title\n===\n"),
+            Some("Setext title".to_owned())
+        );
+        assert_eq!(first_heading("```\n# not\n```\n\n## Two\n"), None);
+        assert_eq!(first_heading("No heading\n"), None);
+        assert_eq!(first_heading("#\n\n# Real\n"), Some("Real".to_owned()));
+        let long = format!("# {}\n", "x".repeat(300));
+        assert_eq!(first_heading(&long).map(|h| h.chars().count()), Some(200));
+        assert_eq!(
+            first_heading("# [[Link]] and [text](https://x.test)\n"),
+            Some("Link and text".to_owned())
+        );
     }
 
     #[test]

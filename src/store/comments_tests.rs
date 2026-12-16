@@ -759,3 +759,50 @@ fn every_removed_comment_is_read_from_one_history_log() {
     assert!(fx.store.removed_comment_texts(&other).unwrap().is_empty());
     assert_eq!(fx.logs.load(Ordering::SeqCst), 0);
 }
+
+/// JD-138 STEP-05 (D-11): live comment counts for many documents, removed
+/// comments not counted, read with the comments table's unique index in
+/// one grouped query per 500 IDs.
+#[test]
+fn comment_counts_are_grouped_and_leave_out_removed_comments() {
+    let mut fx = fixture();
+    let one = plan(&mut fx, "One");
+    let two = plan(&mut fx, "Two");
+    let none = plan(&mut fx, "None");
+    for (id, text) in [(&one, "a"), (&one, "b"), (&two, "c"), (&two, "d")] {
+        fx.store.add_comment(&keyed(), &comment(id, text)).unwrap();
+    }
+    let admin = Actor::new("ops", "joedocs-cli");
+    fx.store
+        .remove_comment(&admin, &format!("{two}-2"), "off topic")
+        .unwrap();
+    // More IDs than one chunk: the documents' own, past the 500th.
+    let mut ids: Vec<String> = (1..=1200).map(|n| format!("JD-{}", n + 1000)).collect();
+    ids.extend([one.clone(), two.clone(), none.clone()]);
+    let counts = fx.store.comment_counts(&ids).unwrap();
+    assert_eq!(
+        counts,
+        [(one, 2), (two, 1)]
+            .into_iter()
+            .collect::<std::collections::HashMap<_, _>>()
+    );
+    assert_eq!(fx.store.comment_counts(&[]).unwrap().len(), 0);
+    // The plan: a search of the unique (document_id, number) index.
+    let plan: Vec<String> = fx
+        .store
+        .conn
+        .prepare(
+            "EXPLAIN QUERY PLAN SELECT document_id, count(*) FROM comments
+             WHERE removed_at IS NULL AND document_id IN (?, ?) GROUP BY document_id",
+        )
+        .unwrap()
+        .query_map(["JD-1", "JD-2"], |row| row.get::<_, String>(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("USING INDEX sqlite_autoindex_comments_1")),
+        "{plan:?}"
+    );
+}

@@ -18,7 +18,7 @@
 
 use std::collections::BTreeMap;
 
-use indexmap::IndexMap;
+use indexmap::{IndexMap, IndexSet};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -147,13 +147,113 @@ impl RuleSpec {
 
 type Specs = BTreeMap<String, RuleSpec>;
 
-/// The keys of the sub-files matching one pattern.
+/// The keys of the sub-files matching one pattern, and their short form.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileSpec {
-    /// The keys, by name.
+    /// The keys, by name; `None` when the file gives no `keys` table, so a
+    /// pattern with only a short form is told from one with no keys
+    /// (JD-138 AMD01-REQ-01).
     #[serde(default)]
-    pub keys: Specs,
+    pub keys: Option<Specs>,
+    /// The short form quick links may name these files by (JD-138 D-14).
+    pub short_form: Option<ShortForm>,
+}
+
+/// The longest short form, in characters.
+pub const MAX_SHORT_FORM_CHARS: usize = 32;
+
+/// The number in a short form and in its file name.
+const NUMBER: &str = "{n}";
+
+/// A short form for the files of one pattern (JD-138 D-14): a quick link
+/// `((JD-137/AMD01))` names the file of the pattern whose name (its last
+/// part) matches `file` with `{n}` as the digits written, `01-*`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShortForm {
+    /// Upper-case ASCII letters, `-` and `_` around one `{n}`, such as
+    /// `AMD{n}`.
+    pub form: String,
+    /// The file name, in the pattern syntax, with one `{n}`, such as
+    /// `{n}-*`.
+    pub file: String,
+}
+
+impl ShortForm {
+    /// The digits `name` gives this form, when it fits it, case as
+    /// written: `AMD01` gives `01` for `AMD{n}`; `amd01` gives none.
+    #[must_use]
+    pub fn digits<'n>(&self, name: &'n str) -> Option<&'n str> {
+        let (before, after) = self.form.split_once(NUMBER)?;
+        let digits = name.strip_prefix(before)?.strip_suffix(after)?;
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(digits)
+    }
+
+    /// The name a file must have for `digits`: `file` with `{n}` as them.
+    #[must_use]
+    pub fn file_name(&self, digits: &str) -> String {
+        self.file.replace(NUMBER, digits)
+    }
+
+    /// Whether the file at `path` is one this form names with `digits`.
+    #[must_use]
+    pub fn names(&self, digits: &str, path: &str) -> bool {
+        let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+        pattern_matches(&self.file_name(digits), name)
+    }
+
+    /// Checks the rules of D-14, naming the field at `at`.
+    fn check(&self, at: &str) -> Result<(), KeyFileError> {
+        let form = &self.form;
+        let file = &self.file;
+        if form.matches(NUMBER).count() != 1 {
+            return fail(format!(
+                "{at}: form \"{form}\" must hold exactly one {NUMBER}"
+            ));
+        }
+        if !form
+            .replace(NUMBER, "")
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b == b'-' || b == b'_')
+        {
+            return fail(format!(
+                "{at}: form \"{form}\" must be upper-case ASCII letters, \"-\" and \"_\" around one {NUMBER}"
+            ));
+        }
+        if !form.bytes().any(|b| b.is_ascii_uppercase()) {
+            return fail(format!("{at}: form \"{form}\" must hold a letter"));
+        }
+        if form.chars().count() > MAX_SHORT_FORM_CHARS {
+            return fail(format!(
+                "{at}: form \"{form}\" must be at most {MAX_SHORT_FORM_CHARS} characters"
+            ));
+        }
+        if file.matches(NUMBER).count() != 1 {
+            return fail(format!(
+                "{at}: file \"{file}\" must hold exactly one {NUMBER}"
+            ));
+        }
+        if file.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    '/' | '"' | '\\' | '<' | '>' | ':' | '|' | '?' | '#' | '^' | '[' | ']'
+                )
+        }) {
+            return fail(format!(
+                "{at}: file \"{file}\" must be a file name, in the pattern syntax (no \"/\")"
+            ));
+        }
+        let (before, after) = file.split_once(NUMBER).unwrap_or_default();
+        let touches = |c: Option<char>| c.is_some_and(|c| c == '*' || c.is_ascii_digit());
+        if touches(before.chars().last()) || touches(after.chars().next()) {
+            return fail(format!(
+                "{at}: file \"{file}\": {NUMBER} must not be next to * or a digit"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The keys of one document type.
@@ -393,11 +493,34 @@ impl KeyFile {
             check_specs(&format!("types.{doc_type}.keys"), &spec.keys, Scope::Main)?;
             for (pattern, file) in &spec.files {
                 check_pattern(pattern)?;
-                check_specs(
-                    &format!("types.{doc_type}.files.\"{pattern}\".keys"),
-                    &file.keys,
-                    Scope::File,
-                )?;
+                if let Some(keys) = &file.keys {
+                    check_specs(
+                        &format!("types.{doc_type}.files.\"{pattern}\".keys"),
+                        keys,
+                        Scope::File,
+                    )?;
+                }
+                if let Some(short_form) = &file.short_form {
+                    if let Some((other, _)) = spec.files.iter().find(|(p, f)| {
+                        *p != pattern
+                            && f.short_form
+                                .as_ref()
+                                .is_some_and(|f| f.form == short_form.form)
+                    }) {
+                        let (first, second) =
+                            if spec.files.get_index_of(other) < spec.files.get_index_of(pattern) {
+                                (other, pattern)
+                            } else {
+                                (pattern, other)
+                            };
+                        return fail(format!(
+                            "type {doc_type}: files \"{first}\" and \"{second}\" both have the short form {}",
+                            short_form.form
+                        ));
+                    }
+                    short_form
+                        .check(&format!("types.{doc_type}.files.\"{pattern}\".short_form"))?;
+                }
             }
         }
         if let Some(url) = &self.project.git_origin {
@@ -567,6 +690,27 @@ fn merge_specs(into: &mut MergedSpecs, specs: &Specs, layer: Layer) {
 struct MergedType {
     keys: MergedSpecs,
     files: IndexMap<String, MergedSpecs>,
+    /// Each pattern's short form, the nearest layer's.
+    short_forms: BTreeMap<String, ShortForm>,
+    /// The patterns that supply keys, in the order keys are chosen: each
+    /// takes its place at the first layer that gives it a `keys` table
+    /// (even an empty one) or lists it without a short form (JD-138
+    /// A-07), so a key file's patterns keep the order they had in 0.7.1.
+    /// A pattern with a short form and no `keys` table in any layer is
+    /// never here (A-01).
+    key_order: IndexSet<String>,
+}
+
+impl MergedType {
+    /// The first pattern in the key order that `path` matches: a pattern
+    /// with a short form and no `keys` table in any layer is skipped
+    /// (JD-138 AMD01-REQ-01), so the next match supplies the keys.
+    fn key_pattern(&self, path: &str) -> Option<(&String, &MergedSpecs)> {
+        self.key_order
+            .iter()
+            .find(|pattern| pattern_matches(pattern, path))
+            .and_then(|pattern| self.files.get_key_value(pattern))
+    }
 }
 
 /// The keys allowed in one place: a main file of a type, or a sub-file.
@@ -626,7 +770,17 @@ impl KeyList {
                 merge_specs(&mut merged.keys, &spec.keys, *layer);
                 for (pattern, file_spec) in &spec.files {
                     let specs = merged.files.entry(pattern.clone()).or_default();
-                    merge_specs(specs, &file_spec.keys, *layer);
+                    if let Some(keys) = &file_spec.keys {
+                        merge_specs(specs, keys, *layer);
+                    }
+                    if file_spec.keys.is_some() || file_spec.short_form.is_none() {
+                        merged.key_order.insert(pattern.clone());
+                    }
+                    if let Some(short_form) = &file_spec.short_form {
+                        merged
+                            .short_forms
+                            .insert(pattern.clone(), short_form.clone());
+                    }
                 }
             }
         }
@@ -635,6 +789,18 @@ impl KeyList {
     }
 
     fn check(&self) -> Result<(), KeyFileError> {
+        for doc_type in self.types.keys() {
+            let forms = self.short_forms(doc_type);
+            for (i, (pattern, short_form)) in forms.iter().enumerate() {
+                if let Some((other, _)) = forms[..i].iter().find(|(_, f)| f.form == short_form.form)
+                {
+                    return fail(format!(
+                        "type {doc_type}: files \"{other}\" and \"{pattern}\" both have the short form {}",
+                        short_form.form
+                    ));
+                }
+            }
+        }
         let mut places = vec![(
             "every file".to_owned(),
             Self::rules_from(&self.common, None),
@@ -712,18 +878,14 @@ impl KeyList {
         let merged = self.types.get(doc_type);
         let scoped = match file {
             None => merged.map(|t| &t.keys),
-            Some(path) => merged.and_then(|t| {
-                t.files
-                    .iter()
-                    .find(|(pattern, _)| pattern_matches(pattern, path))
-                    .map(|(_, specs)| specs)
-            }),
+            Some(path) => merged.and_then(|t| t.key_pattern(path).map(|(_, specs)| specs)),
         };
         Self::rules_from(&self.common, scoped)
     }
 
     /// The first sub-file pattern of `doc_type` that `file` matches, the
-    /// one whose keys [`KeyList::rules_for`] uses.
+    /// one whose short form names it. Its keys may come from a later
+    /// pattern: see [`KeyList::key_pattern_for`].
     #[must_use]
     pub fn pattern_for(&self, doc_type: &str, file: &str) -> Option<&str> {
         self.types.get(doc_type).and_then(|t| {
@@ -732,6 +894,63 @@ impl KeyList {
                 .find(|pattern| pattern_matches(pattern, file))
                 .map(String::as_str)
         })
+    }
+
+    /// The sub-file pattern of `doc_type` whose keys [`KeyList::rules_for`]
+    /// gives `file`: the first it matches in the key order, where a
+    /// pattern counts from the first layer that gives it keys or lists it
+    /// without a short form (JD-138 A-07), so a pattern with a short form
+    /// and no `keys` table in any layer is skipped (AMD01-REQ-01).
+    #[must_use]
+    pub fn key_pattern_for(&self, doc_type: &str, file: &str) -> Option<&str> {
+        self.types
+            .get(doc_type)
+            .and_then(|t| t.key_pattern(file))
+            .map(|(pattern, _)| pattern.as_str())
+    }
+
+    /// The short forms of `doc_type`'s file patterns, in the patterns'
+    /// order, with their pattern.
+    #[must_use]
+    pub fn short_forms(&self, doc_type: &str) -> Vec<(&str, &ShortForm)> {
+        self.types
+            .get(doc_type)
+            .map(|t| {
+                t.files
+                    .keys()
+                    .filter_map(|pattern| {
+                        t.short_forms
+                            .get(pattern)
+                            .map(|form| (pattern.as_str(), form))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The files among `files` (a document of `doc_type`'s sub-file paths)
+    /// that `name` names as a short form: those whose first matching
+    /// pattern ([`KeyList::pattern_for`]) is the form's and whose name
+    /// matches its file with the digits as written. `None` when `name` fits
+    /// no short form of the type.
+    #[must_use]
+    pub fn short_form_files<'f>(
+        &self,
+        doc_type: &str,
+        name: &str,
+        files: &'f [String],
+    ) -> Option<Vec<&'f str>> {
+        let (pattern, form, digits) = self
+            .short_forms(doc_type)
+            .into_iter()
+            .find_map(|(pattern, form)| form.digits(name).map(|d| (pattern, form, d)))?;
+        Some(
+            files
+                .iter()
+                .filter(|f| self.pattern_for(doc_type, f) == Some(pattern) && form.names(digits, f))
+                .map(String::as_str)
+                .collect(),
+        )
     }
 
     /// The document types the list names.
@@ -1448,6 +1667,459 @@ mod tests {
                 false
             ),
             NONE
+        );
+    }
+
+    // --- Short forms (JD-138 D-14) ------------------------------------------
+
+    fn files(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| (*p).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_built_in_short_forms_name_the_skills_numbered_files() {
+        let list = KeyList::built_in().unwrap();
+        let forms = |doc_type: &str| -> Vec<(String, String, String)> {
+            list.short_forms(doc_type)
+                .into_iter()
+                .map(|(pattern, form)| (pattern.to_owned(), form.form.clone(), form.file.clone()))
+                .collect()
+        };
+        let row = |p: &str, f: &str, n: &str| (p.to_owned(), f.to_owned(), n.to_owned());
+        assert_eq!(forms("plans"), [row("amendments/*", "AMD{n}", "{n}-*")]);
+        assert_eq!(
+            forms("research"),
+            [
+                row("sources/*", "S-{n}", "S-{n}-*"),
+                row("notes/*", "RQ-{n}", "RQ-{n}"),
+                row("responses/*", "R{n}", "R{n}"),
+                row("amendments/*", "AMD{n}", "{n}-*"),
+            ]
+        );
+        assert_eq!(forms("ideas"), []);
+        assert_eq!(forms("notes"), []);
+        // Every file keeps the keys it had: a research amendment gets only
+        // the keys for every file; its first match is the short form's
+        // pattern, which supplies no keys.
+        assert_eq!(
+            list.pattern_for("research", "amendments/01-x"),
+            Some("amendments/*")
+        );
+        let amendment = list.rules_for("research", Some("amendments/01-x"));
+        let common = list.rules_for("research", Some("a/b/c"));
+        assert_eq!(amendment, common);
+        assert!(
+            list.rules_for("plans", Some("amendments/01-x"))
+                .get("source_reviews")
+                .is_some()
+        );
+        assert_eq!(list.pattern_for("research", "other"), Some("*"));
+    }
+
+    /// The built-in list as research had it in 0.7.1: without the
+    /// coordinator's `amendments/*` pattern, which only adds a short form.
+    fn built_in_without_research_amendments() -> KeyFile {
+        let table = "[types.research.files.\"amendments/*\"]\n\
+                     short_form = { form = \"AMD{n}\", file = \"{n}-*\" }\n";
+        assert!(BUILT_IN.contains(table));
+        KeyFile::parse(&BUILT_IN.replace(table, "")).unwrap()
+    }
+
+    #[test]
+    fn a_pattern_with_a_short_form_and_no_keys_never_supplies_keys() {
+        // JD-138 AMD01-REQ-01 (JD-140 MED-01): a later research pattern
+        // with keys gives a research amendment the keys it got in 0.7.1.
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let then = built_in_without_research_amendments();
+        for layer in [Layer::Server, Layer::Project] {
+            for pattern in ["*/*", "amendments/0*"] {
+                let extra = file(&format!(
+                    "version = 1\n[types.research.files.\"{pattern}\".keys.team]\n\
+                     required = true\nvalues = [\"a\", \"b\"]"
+                ));
+                let now = KeyList::merge(&[(Layer::BuiltIn, &built_in), (layer, &extra)]).unwrap();
+                let old = KeyList::merge(&[(Layer::BuiltIn, &then), (layer, &extra)]).unwrap();
+                for path in [
+                    "amendments/01-scope",
+                    "amendments/02-more",
+                    "sources/S-001-a",
+                    "brief",
+                    "a/b",
+                ] {
+                    assert_eq!(
+                        now.rules_for("research", Some(path)),
+                        old.rules_for("research", Some(path)),
+                        "{layer:?} {pattern} {path}"
+                    );
+                }
+                let rules = now.rules_for("research", Some("amendments/01-scope"));
+                let team = rules.get("team").unwrap();
+                assert!(team.required);
+                assert_eq!(team.values, vec![json!("a"), json!("b")]);
+                assert_eq!(
+                    now.key_pattern_for("research", "amendments/01-scope"),
+                    Some(pattern)
+                );
+                // The short form still names the file by its own pattern.
+                assert_eq!(
+                    now.pattern_for("research", "amendments/01-scope"),
+                    Some("amendments/*")
+                );
+                let research = files(&["amendments/01-scope", "brief"]);
+                assert_eq!(
+                    now.short_form_files("research", "AMD01", &research),
+                    Some(vec!["amendments/01-scope"])
+                );
+            }
+        }
+        // A pattern given a `keys` table, even an empty one, is the file's.
+        let empty = file(
+            "version = 1\n[types.research.files.\"amendments/*\".keys]\n\
+             [types.research.files.\"*/*\".keys.team]\ndescription = \"t\"",
+        );
+        let list =
+            KeyList::merge(&[(Layer::BuiltIn, &built_in), (Layer::Project, &empty)]).unwrap();
+        assert_eq!(
+            list.key_pattern_for("research", "amendments/01-x"),
+            Some("amendments/*")
+        );
+        let amendment = list.rules_for("research", Some("amendments/01-x"));
+        assert!(amendment.get("team").is_none());
+        assert_eq!(amendment, list.rules_for("research", Some("a/b/c")));
+        // The built-in list alone: the keys for every file, and no pattern.
+        let list = KeyList::built_in().unwrap();
+        assert_eq!(list.key_pattern_for("research", "amendments/01-x"), None);
+        assert_eq!(
+            list.rules_for("research", Some("amendments/01-x")),
+            list.rules_for("research", Some("a/b/c"))
+        );
+        // Every other built-in pattern is still its files' key pattern.
+        for doc_type in list.types() {
+            for pattern in list.patterns(doc_type) {
+                let path = pattern.replace('*', "x");
+                if (doc_type, pattern) != ("research", "amendments/*") {
+                    assert_eq!(
+                        list.key_pattern_for(doc_type, &path),
+                        list.pattern_for(doc_type, &path),
+                        "{doc_type} {path}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_research_patterns_keep_their_0_7_1_order() {
+        // JD-138 AMD02-REQ-01 (JD-140 R2 MED-01, A-07): a pattern counts
+        // for keys from the first layer that gives it keys or lists it
+        // without a short form, so key files 0.7.1 accepted give every
+        // file the keys it had then.
+        const TEAM: &str = "[types.research.files.\"amendments/0*\".keys.team]\n\
+                            required = true\nvalues = [\"a\", \"b\"]\n";
+        const AREA: &str = "[types.research.files.\"amendments/*\".keys.area]\n\
+                            values = [\"x\", \"y\"]\n";
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let then = built_in_without_research_amendments();
+        let one = |text: &str| file(&format!("version = 1\n{text}"));
+        let cases: [(&str, Vec<(Layer, KeyFile)>); 4] = [
+            (
+                "1: amendments/0* then amendments/*",
+                vec![(Layer::Project, one(&format!("{TEAM}{AREA}")))],
+            ),
+            (
+                "2: amendments/0* on the server, amendments/* in the project",
+                vec![(Layer::Server, one(TEAM)), (Layer::Project, one(AREA))],
+            ),
+            (
+                "3: amendments/* then amendments/0*",
+                vec![(Layer::Project, one(&format!("{AREA}{TEAM}")))],
+            ),
+            (
+                "4: amendments/* with no keys and no short form, then */*",
+                vec![(
+                    Layer::Project,
+                    one("[types.research.files.\"amendments/*\"]\n\
+                         [types.research.files.\"*/*\".keys.team]\n\
+                         required = true\nvalues = [\"a\", \"b\"]\n"),
+                )],
+            ),
+        ];
+        for (case, extra) in &cases {
+            let layers = |base: &KeyFile| -> KeyList {
+                let mut all = vec![(Layer::BuiltIn, base)];
+                all.extend(extra.iter().map(|(layer, f)| (*layer, f)));
+                KeyList::merge(&all).unwrap()
+            };
+            let (now, old) = (layers(&built_in), layers(&then));
+            for path in [
+                "amendments/01-scope",
+                "amendments/10-scope",
+                "amendments/x",
+                "brief",
+                "a/b",
+            ] {
+                assert_eq!(
+                    now.rules_for("research", Some(path)),
+                    old.rules_for("research", Some(path)),
+                    "case {case}, {path}"
+                );
+                assert_eq!(
+                    now.key_pattern_for("research", path),
+                    old.key_pattern_for("research", path),
+                    "case {case}, {path}"
+                );
+            }
+            if case.starts_with('1') || case.starts_with('2') {
+                let rules = now.rules_for("research", Some("amendments/01-scope"));
+                let team = rules.get("team").unwrap();
+                assert!(team.required, "case {case}");
+                assert_eq!(team.values, vec![json!("a"), json!("b")], "case {case}");
+                assert_eq!(
+                    now.key_pattern_for("research", "amendments/01-scope"),
+                    Some("amendments/0*"),
+                    "case {case}"
+                );
+                assert_eq!(
+                    now.key_pattern_for("research", "amendments/10-scope"),
+                    Some("amendments/*"),
+                    "case {case}"
+                );
+            }
+            // Short forms and the listed patterns keep the order patterns
+            // are first listed in (A-08).
+            assert_eq!(
+                now.pattern_for("research", "amendments/01-scope"),
+                Some("amendments/*"),
+                "case {case}"
+            );
+            let research = files(&["amendments/01-scope", "brief"]);
+            assert_eq!(
+                now.short_form_files("research", "AMD01", &research),
+                Some(vec!["amendments/01-scope"]),
+                "case {case}"
+            );
+            let mut listed = KeyList::built_in().unwrap().patterns("research").join(" ");
+            for pattern in ["amendments/0*", "*/*"] {
+                if extra
+                    .iter()
+                    .any(|(_, f)| f.types["research"].files.contains_key(pattern))
+                {
+                    listed.push(' ');
+                    listed.push_str(pattern);
+                }
+            }
+            assert_eq!(now.patterns("research").join(" "), listed, "case {case}");
+        }
+    }
+
+    #[test]
+    fn the_reference_key_file_example_takes_effect() {
+        // JD-138 AMD01-REQ-05 (JD-140 LOW-01): every file key and short
+        // form the documented example declares applies when it is merged
+        // over the built-in list as a project's key file.
+        let reference = include_str!("../../docs/reference.md");
+        let section = reference
+            .split_once("#### Key files")
+            .expect("docs/reference.md has a Key files section")
+            .1;
+        let example = section
+            .split_once("```toml\n")
+            .and_then(|(_, rest)| rest.split_once("```"))
+            .expect("the Key files section has a toml example")
+            .0;
+        let project = file(example);
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let list =
+            KeyList::merge(&[(Layer::BuiltIn, &built_in), (Layer::Project, &project)]).unwrap();
+        let (mut keys, mut forms) = (0, 0);
+        for (doc_type, spec) in &project.types {
+            for (pattern, file_spec) in &spec.files {
+                for name in file_spec.keys.iter().flatten().map(|(name, _)| name) {
+                    let path = pattern.replace('*', "x");
+                    let rule = list.rules_for(doc_type, Some(&path));
+                    assert_eq!(
+                        rule.get(name).map(|r| r.layer),
+                        Some(Layer::Project),
+                        "{doc_type} {pattern} {name}"
+                    );
+                    keys += 1;
+                }
+                if let Some(form) = &file_spec.short_form {
+                    let name = form.file.replace(NUMBER, "7").replace('*', "x");
+                    let path = match pattern.rsplit_once('/') {
+                        Some((folder, _)) => format!("{folder}/{name}"),
+                        None => name,
+                    };
+                    let files = vec![path.clone()];
+                    assert_eq!(
+                        list.short_form_files(doc_type, &form.form.replace(NUMBER, "7"), &files),
+                        Some(vec![path.as_str()]),
+                        "{doc_type} {pattern} {}",
+                        form.form
+                    );
+                    forms += 1;
+                }
+            }
+        }
+        assert!(
+            keys > 0 && forms > 0,
+            "the example shows a file key and a short form"
+        );
+    }
+
+    #[test]
+    fn a_short_form_finds_files_by_its_digits_as_written() {
+        let list = KeyList::built_in().unwrap();
+        let plan = files(&[
+            "amendments/01-x",
+            "amendments/1-y",
+            "amendments/10-z",
+            "builder/log",
+        ]);
+        let found = |doc_type: &str, name: &str, files: &[String]| {
+            list.short_form_files(doc_type, name, files)
+                .map(|f| f.into_iter().map(str::to_owned).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            found("plans", "AMD01", &plan),
+            Some(vec!["amendments/01-x".to_owned()])
+        );
+        assert_eq!(
+            found("plans", "AMD1", &plan),
+            Some(vec!["amendments/1-y".to_owned()])
+        );
+        assert_eq!(found("plans", "AMD2", &plan), Some(vec![]));
+        assert_eq!(found("plans", "amd01", &plan), None);
+        assert_eq!(found("plans", "AMD", &plan), None);
+        assert_eq!(found("plans", "AMDx1", &plan), None);
+        assert_eq!(found("ideas", "AMD01", &plan), None);
+        let research = files(&[
+            "sources/S-001-a-paper",
+            "sources/S-0011-other",
+            "notes/RQ-01",
+            "notes/RQ-010",
+            "responses/R1",
+            "responses/R10",
+            "amendments/02-more",
+            "brief",
+        ]);
+        assert_eq!(
+            found("research", "S-001", &research),
+            Some(vec!["sources/S-001-a-paper".to_owned()])
+        );
+        assert_eq!(
+            found("research", "RQ-01", &research),
+            Some(vec!["notes/RQ-01".to_owned()])
+        );
+        assert_eq!(
+            found("research", "R1", &research),
+            Some(vec!["responses/R1".to_owned()])
+        );
+        assert_eq!(
+            found("research", "AMD02", &research),
+            Some(vec!["amendments/02-more".to_owned()])
+        );
+        // Two files with the same number are both found.
+        let twice = files(&["amendments/01-a", "amendments/01-b"]);
+        assert_eq!(found("plans", "AMD01", &twice).map(|f| f.len()), Some(2));
+    }
+
+    #[test]
+    fn a_key_file_declares_short_forms_and_bad_ones_are_refused() {
+        let f = file(
+            "version = 1\n[types.notes.files.\"items/*\"]\n\
+             short_form = { form = \"ITEM-{n}\", file = \"{n}-*\" }",
+        );
+        let list = KeyList::merge(&[(Layer::Project, &f)]).unwrap();
+        assert_eq!(list.patterns("notes"), vec!["items/*"]);
+        let items = files(&["items/7-tea", "items/8-cake"]);
+        assert_eq!(
+            list.short_form_files("notes", "ITEM-7", &items),
+            Some(vec!["items/7-tea"])
+        );
+        // A pattern with a short form and no keys gives its files only the
+        // keys for every file.
+        assert!(list.rules_for("notes", Some("items/7-tea")).keys.is_empty());
+        for (form, rule) in [
+            ("{ form = \"AMD\", file = \"{n}-*\" }", "one {n}"),
+            ("{ form = \"A{n}{n}\", file = \"{n}-*\" }", "one {n}"),
+            ("{ form = \"amd{n}\", file = \"{n}-*\" }", "upper-case"),
+            ("{ form = \"A2{n}\", file = \"{n}-*\" }", "upper-case"),
+            ("{ form = \"A/{n}\", file = \"{n}-*\" }", "upper-case"),
+            ("{ form = \"-{n}\", file = \"{n}-*\" }", "a letter"),
+            (
+                "{ form = \"ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFG{n}\", file = \"{n}-*\" }",
+                "32 characters",
+            ),
+            ("{ form = \"A{n}\", file = \"*{n}\" }", "next to"),
+            ("{ form = \"A{n}\", file = \"{n}*\" }", "next to"),
+            ("{ form = \"A{n}\", file = \"0{n}-*\" }", "next to"),
+            ("{ form = \"A{n}\", file = \"x-*\" }", "one {n}"),
+            ("{ form = \"A{n}\", file = \"a/{n}\" }", "a file name"),
+            ("{ form = \"A{n}\", file = \"\" }", "one {n}"),
+        ] {
+            let message = error(&format!(
+                "version = 1\n[types.notes.files.\"items/*\"]\nshort_form = {form}"
+            ));
+            assert!(message.contains(rule), "{form}: {message}");
+            assert!(
+                message.contains("types.notes.files.\"items/*\".short_form"),
+                "{form}: {message}"
+            );
+        }
+        let unknown = error(
+            "version = 1\n[types.notes.files.\"items/*\"]\n\
+             short_form = { form = \"A{n}\", file = \"{n}\", colour = \"red\" }",
+        );
+        assert!(unknown.starts_with("invalid key file"), "{unknown}");
+    }
+
+    #[test]
+    fn two_patterns_of_a_type_cannot_share_a_form() {
+        let in_one = error(
+            "version = 1\n[types.notes.files.\"a/*\"]\nshort_form = { form = \"X{n}\", file = \"{n}\" }\n\
+             [types.notes.files.\"b/*\"]\nshort_form = { form = \"X{n}\", file = \"{n}-*\" }",
+        );
+        assert!(
+            in_one.contains("\"a/*\"") && in_one.contains("\"b/*\""),
+            "{in_one}"
+        );
+        assert!(in_one.contains("X{n}"), "{in_one}");
+        // Across layers, after merging: a project form clashing with a
+        // built-in one.
+        let project = file(
+            "version = 1\n[types.plans.files.\"fixes/*\"]\n\
+             short_form = { form = \"AMD{n}\", file = \"{n}\" }",
+        );
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let merged =
+            KeyList::merge(&[(Layer::BuiltIn, &built_in), (Layer::Project, &project)]).unwrap_err();
+        assert!(
+            merged.0.contains("\"amendments/*\"") && merged.0.contains("\"fixes/*\""),
+            "{merged}"
+        );
+    }
+
+    #[test]
+    fn a_nearer_layer_replaces_a_farther_short_form() {
+        let built_in = KeyFile::parse(BUILT_IN).unwrap();
+        let server = file(
+            "version = 1\n[types.plans.files.\"amendments/*\"]\n\
+             short_form = { form = \"FIX{n}\", file = \"{n}-*\" }",
+        );
+        let list =
+            KeyList::merge(&[(Layer::BuiltIn, &built_in), (Layer::Server, &server)]).unwrap();
+        let plan = files(&["amendments/01-x"]);
+        assert_eq!(list.short_form_files("plans", "AMD01", &plan), None);
+        assert_eq!(
+            list.short_form_files("plans", "FIX01", &plan),
+            Some(vec!["amendments/01-x"])
+        );
+        // The pattern's keys are kept.
+        assert!(
+            list.rules_for("plans", Some("amendments/01-x"))
+                .get("source_reviews")
+                .is_some()
         );
     }
 }

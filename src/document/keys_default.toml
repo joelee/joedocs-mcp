@@ -60,6 +60,10 @@ released_in = { description = "The release that shipped the plan" }
 [types.plans.files."builder/*".keys]
 role = { description = "The file's role", values = ["builder"] }
 
+# Quick links name an amendment by its number: ((JD-137/AMD01)) (JD-138).
+[types.plans.files."amendments/*"]
+short_form = { form = "AMD{n}", file = "{n}-*" }
+
 [types.plans.files."amendments/*".keys]
 status = { description = "The amendment's status" }
 amendment = { description = "The amendment's number" }
@@ -169,6 +173,9 @@ coordinator_model = { description = "The model of the session that last held the
 coordinator_lease_by = { description = "Who holds the lease" }
 coordinator_lease_at = { description = "When the lease was taken, a UTC time" }
 
+[types.research.files."sources/*"]
+short_form = { form = "S-{n}", file = "S-{n}-*" }
+
 [types.research.files."sources/*".keys]
 skill = { description = "The skill that wrote the file" }
 skill_model = { description = "The model the skill ran as" }
@@ -183,6 +190,9 @@ source_type = { description = "What kind of source it is" }
 tier = { description = "How credible the source is", values = ["primary", "secondary", "weak"] }
 rqs = { description = "The research questions it answers", value = "list", aliases = ["rq"] }
 complete = { description = "Whether the file is complete", value = "boolean" }
+
+[types.research.files."notes/*"]
+short_form = { form = "RQ-{n}", file = "RQ-{n}" }
 
 [types.research.files."notes/*".keys]
 skill = { description = "The skill that wrote the file" }
@@ -208,6 +218,9 @@ issues_low = { description = "Low findings", value = "number" }
 issues_info = { description = "Info findings", value = "number" }
 complete = { description = "Whether the critique is complete", value = "boolean" }
 
+[types.research.files."responses/*"]
+short_form = { form = "R{n}", file = "R{n}" }
+
 [types.research.files."responses/*".keys]
 skill = { description = "The skill that wrote the file" }
 skill_model = { description = "The model the skill ran as" }
@@ -217,6 +230,10 @@ critiques = { description = "The critique files this response answers", value = 
 report_revision_before = { description = "The report revision before the response", value = "number" }
 report_revision_after = { description = "The report revision after the response", value = "number" }
 complete = { description = "Whether the file is complete", value = "boolean" }
+
+# The coordinator's amendments: no keys of their own, a short form only.
+[types.research.files."amendments/*"]
+short_form = { form = "AMD{n}", file = "{n}-*" }
 
 [types.research.files."*".keys]
 status = { description = "The file's status; approvals are the coordinator's" }

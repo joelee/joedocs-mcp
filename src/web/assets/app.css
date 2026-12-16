@@ -736,6 +736,10 @@ pre.diff code { display: block; min-width: max-content; }
 .wikilink { text-decoration-style: dotted; }
 .wikilink.unresolved { color: var(--muted); text-decoration: underline dotted; cursor: help; }
 .docid { font-family: var(--mono); font-size: 0.9em; }
+/* Quick links (JD-138): ((JD-88)) as "JD-88: <title>"; an unresolved one
+   keeps its text, muted, with the reason in its title. */
+.quicklink { text-decoration-style: dotted; }
+.quicklink.unresolved { color: var(--muted); font-family: var(--mono); font-size: 0.9em; text-decoration: underline dotted; cursor: help; }
 .image-link::before { content: "\1F5BC\FE0E  "; }
 
 /* Callouts: a coloured box per type, as in Obsidian. */
