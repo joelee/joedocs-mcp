@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **The planner skill ends every plan with a documentation sweep:** `joedocs-planner` plans a last step, `Documentation sweep`, in every plan and every amendment, listing each of the repository's documentation rules and maintained documents, whether the plan's changes trigger it, and the file, section and change for each one that does (tables of migrations, commands, configuration keys and error codes, the changelog and the upgrade notes first). The builder re-reads the rules against the whole change, updates what they call for, and records a table of the rules in the plan's builder log. Reinstall the skills, or update the plugin, to pick this up.
+
+### Fixed
+
+- The reference's Database table lists migration 16 (`0016_doc_links`, 0.7.2), and says that 0.7.2, like 0.4.0, rebuilds the index once on its first start.
+
 ## [0.7.2] - 2026-12-16
 
 Comments and links: agents and users comment on documents; quick links such as `((JD-88r2))`, `((JD-88-12))` and `((JD-137/AMD01))` in rendered text; links from other documents' text and comments on the link map; and 💬 for a document with comments. Migrations 15 and 16, and a one-time index rebuild on the first start, so going back to 0.7.1 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#071-to-072).

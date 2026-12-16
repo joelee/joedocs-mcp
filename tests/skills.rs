@@ -659,3 +659,22 @@ fn the_code_review_skill_allows_its_one_plan_comment() -> TestResult<()> {
     );
     Ok(())
 }
+
+/// The planner always ends a plan, and each amendment, with a documentation
+/// sweep step, planned from the repository's documentation rules, so a
+/// rule overlooked while a step is about code (0.7.2 left migration 16 out
+/// of the reference's Database table) is caught before review.
+#[test]
+fn the_planner_ends_every_plan_with_a_documentation_sweep() -> TestResult<()> {
+    let text = collapse_whitespace(&skill("joedocs-planner")?);
+    for rule in [
+        "**Documentation sweep, the last step.**",
+        "### STEP-NN - Documentation sweep",
+        "the last step is the documentation sweep",
+        "an amendment ends with its own documentation sweep",
+        "names the documentation sweep step",
+    ] {
+        assert!(text.contains(rule), "the planner does not say: {rule}");
+    }
+    Ok(())
+}
