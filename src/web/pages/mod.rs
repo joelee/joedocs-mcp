@@ -7,6 +7,7 @@ mod board;
 mod comments;
 mod document;
 mod documents;
+mod editing;
 mod filters;
 mod front_matter;
 mod history;
@@ -319,6 +320,7 @@ pub(crate) fn page(
         Route::Print(id) => document::print(store, state, request, id),
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),
+        Route::Preview => editing::preview(store, state, request, session),
         Route::ProjectsList => projects::list(store, request, session),
         Route::ProjectsAdd => projects::add(store, request, session),
         Route::Project(name) => projects::project(store, state, request, session, name),

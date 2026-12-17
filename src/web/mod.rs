@@ -340,6 +340,9 @@ pub(crate) enum Route {
     Search,
     /// `GET /admin/search/suggest?q=`: the top bar's suggestions (JD-112).
     SearchSuggest,
+    /// `POST /admin/preview`: the editor's preview of a text, rendered as
+    /// its page would (JD-141 D-01); audited only when refused.
+    Preview,
     ProjectsList,
     ProjectsAdd,
     /// `GET /admin/projects/{name}` (JD-89).
@@ -471,6 +474,7 @@ impl Route {
             },
             ("/admin/search", _) if get => Self::Search,
             ("/admin/search/suggest", _) if get => Self::SearchSuggest,
+            ("/admin/preview", _) if post => Self::Preview,
             ("/admin/projects", _) if get => Self::ProjectsList,
             ("/admin/projects", _) if post => Self::ProjectsAdd,
             ("/admin/front-matter", _) if get => Self::FrontMatter,
@@ -491,20 +495,24 @@ impl Route {
                 Self::ArchiveRestore(percent_decode(id))
             }
             (_, ["documents", id, action]) if post && !id.is_empty() => {
-                let id = percent_decode(id);
-                match *action {
-                    "convert" => Self::DocumentConvert(id),
-                    "star" => Self::Star(id),
-                    "archive" => Self::DocumentArchive(id),
-                    "status" => Self::DocumentStatus(id),
-                    "move-file" => Self::FileMove(id),
-                    "restore-file" => Self::FileRestore(id),
-                    _ => Self::Unknown,
-                }
+                Self::document_action(action, percent_decode(id))
             }
             (_, ["keys", name, action]) if post && !name.is_empty() => {
                 Self::key_action(action, percent_decode(name))
             }
+            _ => Self::Unknown,
+        }
+    }
+
+    /// A form posted to `/admin/documents/{id}/{action}`.
+    fn document_action(action: &str, id: String) -> Self {
+        match action {
+            "convert" => Self::DocumentConvert(id),
+            "star" => Self::Star(id),
+            "archive" => Self::DocumentArchive(id),
+            "status" => Self::DocumentStatus(id),
+            "move-file" => Self::FileMove(id),
+            "restore-file" => Self::FileRestore(id),
             _ => Self::Unknown,
         }
     }
@@ -614,6 +622,7 @@ impl Route {
             Self::Diagram(_) => "admin:web.diagram",
             Self::Search => "admin:documents.search",
             Self::SearchSuggest => "admin:documents.suggest",
+            Self::Preview => "admin:web.preview",
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::Project(_) => "admin:projects.get",
@@ -657,9 +666,7 @@ impl Route {
     /// MCP's request limit rather than [`BODY_LIMIT`] (JD-141 D-04). The
     /// content routes join this list as they are added.
     const fn carries_content(&self) -> bool {
-        // JD-141 STEP-04 onward add the content routes here.
-        let _ = self;
-        false
+        matches!(self, Self::Preview)
     }
 
     /// The most a request to this route may send: `content_limit`
@@ -682,6 +689,7 @@ impl Route {
             self,
             Self::Star(_)
                 | Self::SearchSuggest
+                | Self::Preview
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme
                 | Self::SetCreate
@@ -1530,6 +1538,14 @@ mod tests {
             let route = Route::of(&method, path);
             assert_eq!(route.body_limit(content), BODY_LIMIT, "{path}");
         }
+        let preview = Route::of(&Method::POST, "/admin/preview");
+        assert_eq!(preview, Route::Preview);
+        assert_eq!(preview.body_limit(content), content);
+        // Never under the form limit, whatever the configuration.
+        assert_eq!(preview.body_limit(10), BODY_LIMIT);
+        assert_eq!(preview.operation(), "admin:web.preview");
+        assert!(preview.audited_only_when_refused());
+        assert_eq!(Route::of(&Method::GET, "/admin/preview"), Route::Unknown);
     }
 
     #[test]

@@ -17076,3 +17076,215 @@ async fn a_form_over_the_request_limit_is_refused_and_key_file_forms_carry_it() 
     }
     server.stop().await
 }
+
+// --- JD-141 STEP-04: the preview route ---------------------------------------
+
+/// A text with a wiki link, a quick link, a line break and a callout.
+const PREVIEW_TEXT: &str =
+    "Follows [[Rollout plan]] and ((JD-1)).\nNext line.\n\n> [!note] Heads up\n> Body\n";
+
+#[tokio::test]
+async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // The same text as a comment of JD-1, rendered on its Comments tab.
+    let added = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", PREVIEW_TEXT)],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let tab = server
+        .get("/admin/documents/JD-1/comments", Some(&alice))
+        .await?;
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-1"),
+                ("content", PREVIEW_TEXT),
+            ],
+        )
+        .await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let html = preview.body.trim();
+    assert!(html.contains("Heads up"), "{html}");
+    assert!(html.contains("Next line"), "{html}");
+    assert!(html.contains("<br />"), "{html}");
+    assert!(html.contains("href=\"/admin/documents/JD-1\""), "{html}");
+    assert!(!html.contains("<html"), "a fragment: {html}");
+    assert!(
+        tab.body.contains(html),
+        "the tab renders it the same: {html}"
+    );
+    assert_eq!(preview.header("cache-control"), Some("no-store"));
+    assert_eq!(preview.header("x-joedocs-needs-pele"), Some("false"));
+    // Without a document, links resolve in the project.
+    let in_project = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", "See [[Rollout plan]].")],
+        )
+        .await?;
+    assert_eq!(in_project.status, 200, "{}", in_project.body);
+    assert!(
+        in_project.body.contains("href=\"/admin/documents/JD-1\""),
+        "{}",
+        in_project.body
+    );
+    // A Mermaid diagram needs Pele.
+    let diagram = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("content", "```mermaid\ngraph TD\n  A --> B\n```\n"),
+            ],
+        )
+        .await?;
+    assert_eq!(diagram.header("x-joedocs-needs-pele"), Some("true"));
+    // A long text: the preview reads past the 64 KiB form limit.
+    let long = "word ".repeat(20_000);
+    let big = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", &long)],
+        )
+        .await?;
+    assert_eq!(big.status, 200, "{}", big.body);
+    // Accepted previews are not audited.
+    assert_eq!(
+        outcomes_of(&server, "admin:web.preview")?,
+        Vec::<String>::new()
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |_| {},
+        |store| {
+            comments_fixture(store)?;
+            store.add_project("notes", "NT", None)?;
+            Ok(())
+        },
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let fields = [("project", "joedocs"), ("content", "Hello")];
+    // No CSRF token.
+    let no_csrf = server
+        .post_form("/admin/preview", &alice, None, &fields)
+        .await?;
+    assert_eq!(no_csrf.status, 403, "{}", no_csrf.body);
+    // Another origin.
+    let headers = format!(
+        "Cookie: {alice}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n"
+    );
+    let body = form(&[
+        ("csrf", &csrf),
+        ("project", "joedocs"),
+        ("content", "Hello"),
+    ]);
+    let cross = server
+        .send("POST", "/admin/preview", &headers, &body)
+        .await?;
+    assert_eq!(cross.status, 403, "{}", cross.body);
+    // No project, an unknown project, an unknown document, a document of
+    // another project.
+    let missing = server
+        .post_form("/admin/preview", &alice, Some(&csrf), &[("content", "Hi")])
+        .await?;
+    assert_eq!(missing.status, 400, "{}", missing.body);
+    let unknown = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "nowhere"), ("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+    let no_document = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-999"),
+                ("content", "Hi"),
+            ],
+        )
+        .await?;
+    assert_eq!(no_document.status, 404, "{}", no_document.body);
+    let elsewhere = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "notes"),
+                ("document", "JD-1"),
+                ("content", "Hi"),
+            ],
+        )
+        .await?;
+    assert_eq!(elsewhere.status, 400, "{}", elsewhere.body);
+    // An admin token's session writes nothing, so it previews nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let refused = server
+        .post_form("/admin/preview", &token, Some(&token_csrf), &fields)
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(
+        refused.body.contains("user_required") || refused.body.contains("signed-in user"),
+        "{}",
+        refused.body
+    );
+    // Every refusal is audited.
+    let outcomes = outcomes_of(&server, "admin:web.preview")?;
+    assert_eq!(outcomes.len(), 7, "{outcomes:?}");
+    assert!(outcomes.iter().all(|o| o != "ok"), "{outcomes:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_refuses_a_project_outside_the_active_set() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let inside = server
+        .post_form(
+            "/admin/preview",
+            &cookie,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(inside.status, 200, "{}", inside.body);
+    let outside = server
+        .post_form(
+            "/admin/preview",
+            &cookie,
+            Some(&csrf),
+            &[("project", "notes"), ("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(outside.status, 403, "{}", outside.body);
+    server.stop().await
+}
