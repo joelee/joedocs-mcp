@@ -462,8 +462,27 @@
       }
       preview.innerHTML = html;
       preview.setAttribute("aria-busy", "false");
+      follow();
       preview.dispatchEvent(new CustomEvent("joedocs:swapped", { bubbles: true }));
     };
+    // Side by side (amendment 01 D-07): the preview is as high as the
+    // text area, following a drag of its grip, and scrolled to the same
+    // proportion.
+    const follow = () => {
+      if (editor.dataset.view !== "side") {
+        return;
+      }
+      const range = area.scrollHeight - area.clientHeight;
+      const at = range > 0 ? area.scrollTop / range : 0;
+      preview.scrollTop = at * (preview.scrollHeight - preview.clientHeight);
+    };
+    area.addEventListener("scroll", follow, { passive: true });
+    new ResizeObserver(() => {
+      if (area.offsetHeight > 0) {
+        editor.style.setProperty("--editor-pane-height", `${area.offsetHeight}px`);
+        follow();
+      }
+    }).observe(area);
     const LABELS = { write: "Write", preview: "Preview", side: "Side by side" };
     const viewsLabel = editor.querySelector("[data-views-label]");
     const viewsButton = editor.querySelector("[data-views-button]");

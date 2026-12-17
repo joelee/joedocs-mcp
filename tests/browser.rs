@@ -25,8 +25,8 @@ use tempfile::TempDir;
 
 use common::TestResult;
 use webdriver::{
-    ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, Browser, CONTROL, Driver, ENTER, ESCAPE, SHIFT, SPACE,
-    Session,
+    ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, Browser, CONTROL, Driver, END, ENTER, ESCAPE, SHIFT,
+    SPACE, Session,
 };
 
 /// How long a page may take to show what a test waits for.
@@ -4077,6 +4077,107 @@ async fn choose_view(page: &Page, view: &str) -> TestResult<()> {
     )
     .await?;
     Ok(())
+}
+
+/// The sizes Side by side is checked by: the text area's and the
+/// preview's heights, the panes' height, the toolbar's top, and how far
+/// each pane is scrolled (0 to 1).
+const SIDE_SIZES: &str = "const a = document.getElementById('comment-text'); const p = document.querySelector('[data-preview]'); const ratio = (e) => e.scrollHeight > e.clientHeight ? e.scrollTop / (e.scrollHeight - e.clientHeight) : 0; return { area: a.offsetHeight, preview: p.offsetHeight, panes: document.querySelector('.editor-panes').getBoundingClientRect().height, toolbar: document.querySelector('[data-toolbar]').getBoundingClientRect().top, inner: innerHeight, areaAt: ratio(a), previewAt: ratio(p), longer: p.scrollHeight > p.clientHeight };";
+
+/// In Side by side the preview is as high as the text area and scrolls
+/// with it, a long text does not stretch the editor, and the preview
+/// follows a drag of the text area's grip (JD-141 amendment 01 D-07).
+async fn side_by_side_keeps_the_text_areas_height(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    open_the_editor(page).await?;
+    let text = (1..=400)
+        .map(|n| format!("Line {n} of the text."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    put_text(page, &text, 0, 0).await?;
+    choose_view(page, "side").await?;
+    s.wait_for(
+        "the preview of all 400 lines",
+        "const p = document.querySelector('[data-preview]'); return p.getAttribute('aria-busy') === 'false' && p.textContent.includes('Line 400 of');",
+        WAIT,
+    )
+    .await?;
+    let sizes = s.run(SIDE_SIZES, &[]).await?;
+    let height = |key: &str| sizes[key].as_f64().unwrap_or(-1.0);
+    ensure(
+        (height("area") - height("preview")).abs() <= 1.0
+            && (height("panes") - height("area")).abs() <= 1.0
+            && sizes["longer"] == json!(true),
+        || format!("the preview is as high as the text area, and scrolls: {sizes}"),
+    )?;
+    s.press_with(CONTROL, END).await?;
+    s.wait_for(
+        "the text at its end, the toolbar in the window, the preview at its end",
+        &format!(
+            "const z = (() => {{ {SIDE_SIZES} }})(); return z.areaAt > 0.99 && z.toolbar >= 0 && z.toolbar < z.inner && z.previewAt > 0.99;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "document.getElementById('comment-text').scrollTop = 0;",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the preview back at its start",
+        &format!("const z = (() => {{ {SIDE_SIZES} }})(); return z.previewAt < 0.01;"),
+        WAIT,
+    )
+    .await?;
+    let before = height("area");
+    // The comment page is too short to scroll the grip up: a taller window
+    // leaves room for the drag.
+    s.window_size(1280, 1000).await?;
+    let area = s.find("#comment-text").await?;
+    let grip = s
+        .run(
+            "const a = document.getElementById('comment-text'); a.scrollIntoView({ block: 'start' }); const r = a.getBoundingClientRect(); return [Math.floor(r.width / 2) - 4, Math.floor(r.height / 2) - 4, Math.round(r.bottom), innerHeight];",
+            &[],
+        )
+        .await?;
+    let at = |i: usize| grip[i].as_i64().unwrap_or(0);
+    ensure(at(2) + 200 < at(3), || {
+        format!("the grip can be dragged 200 px down in the window: {grip}")
+    })?;
+    s.drag_down(&area, at(0), at(1), 200).await?;
+    s.wait_for(
+        "the text area 200 px taller, the preview with it",
+        &format!(
+            "const z = (() => {{ {SIDE_SIZES} }})(); return Math.abs(z.area - {before} - 200) <= 2 && Math.abs(z.preview - z.area) <= 1;"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_side_by_side_keeps_the_text_areas_height() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-side",
+        side_by_side_keeps_the_text_areas_height,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_side_by_side_keeps_the_text_areas_height() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-side",
+        side_by_side_keeps_the_text_areas_height,
+    )
+    .await
 }
 
 /// Preview and Side by side show the server's rendering; Escape leaves
