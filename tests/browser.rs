@@ -5371,6 +5371,134 @@ async fn firefox_the_preview_follows_the_project() -> TestResult<()> {
     .await
 }
 
+/// Wraps the page's `fetch` for preview requests: after
+/// `window.joedocsHoldNext = true`, the next preview reply is held back
+/// until a later one has come back, so the earlier reply arrives last.
+async fn hold_preview_replies(page: &Page) -> TestResult<()> {
+    page.session
+        .run(
+            "const real = window.fetch; let release = null; window.joedocsHoldNext = false; window.fetch = async (...args) => { const reply = await real(...args); if (!String(args[0]).includes('/admin/preview')) return reply; if (window.joedocsHoldNext) { window.joedocsHoldNext = false; await new Promise((r) => { release = r; }); return reply; } if (release) { const r = release; release = null; setTimeout(r, 50); } return reply; };",
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Waits for the preview to show `wanted` and not `unwanted`, and checks it
+/// still does once a held-back reply has had time to arrive.
+async fn preview_shows(page: &Page, wanted: &str, unwanted: &str) -> TestResult<()> {
+    let s = &page.session;
+    let check = format!(
+        "const p = document.querySelector('[data-preview]'); const a = document.querySelector('[data-editor] textarea'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && a.value.includes({w}) && p.textContent.includes({w}) && !p.textContent.includes({u});",
+        w = json!(wanted),
+        u = json!(unwanted),
+    );
+    s.wait_for(&format!("the preview to show {wanted}"), &check, WAIT)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let still = s.run(&check, &[]).await?;
+    ensure(still == json!(true), || {
+        format!("an earlier reply replaced the preview of {wanted}")
+    })?;
+    Ok(())
+}
+
+/// JD-141 AMD03-D-03: whenever the editor replaces the text (the draft an
+/// untouched create page takes on a project change, Restore it, Discard),
+/// Preview renders it again, and an earlier reply arriving last never
+/// replaces it.
+async fn the_preview_follows_replaced_text(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    cli(
+        server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: arguments[1], base: arguments[2], at: 1 }));";
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    hold_preview_replies(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Typed for demo")
+        .await?;
+    choose_view(page, "preview").await?;
+    preview_shows(page, "Typed for demo", "Other draft").await?;
+    // An untouched page: its text back to the page's own, then another
+    // project with a draft.
+    s.run(
+        "const a = document.getElementById('document-text'); a.value = ''; a.dispatchEvent(new Event('input', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    s.run(
+        keep,
+        &[json!(create_key("other")), json!("Other draft"), json!("")],
+    )
+    .await?;
+    s.run("window.joedocsHoldNext = true;", &[]).await?;
+    choose_project(page, "other").await?;
+    preview_shows(page, "Other draft", "Typed for demo").await?;
+    // Restore it, with a text of the page's own (the restored draft).
+    s.run(
+        keep,
+        &[json!(create_key("demo")), json!("Demo draft"), json!("")],
+    )
+    .await?;
+    s.run("window.joedocsHoldNext = true;", &[]).await?;
+    choose_project(page, "demo").await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    preview_shows(page, "Demo draft", "Other draft").await?;
+    // Discard, on an edit page whose draft came back.
+    let path = format!("/admin/documents/{id}/edit");
+    s.run(
+        keep,
+        &[
+            json!(format!("joedocs-draft:v2:alice:{path}")),
+            json!("# Field notes\n\nRestored text.\n"),
+            json!("1"),
+        ],
+    )
+    .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    hold_preview_replies(page).await?;
+    choose_view(page, "preview").await?;
+    preview_shows(page, "Restored text.", "First.").await?;
+    choose_view(page, "write").await?;
+    s.run("window.joedocsHoldNext = true;", &[]).await?;
+    choose_view(page, "preview").await?;
+    s.click(&s.find("[data-draft-discard]").await?).await?;
+    preview_shows(page, "First.", "Restored text.").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_preview_follows_replaced_text() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "preview-replaced-text",
+        the_preview_follows_replaced_text,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_preview_follows_replaced_text() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "preview-replaced-text",
+        the_preview_follows_replaced_text,
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_a_stale_draft_saves_against_its_revision() -> TestResult<()> {

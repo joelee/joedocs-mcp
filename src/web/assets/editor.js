@@ -559,6 +559,15 @@
       }
     });
     let pending = 0;
+    // Text the editor replaces itself (a restored draft, Discard) renders
+    // again at once in Preview and Side by side; `render` drops older
+    // replies, so the preview shows the text the form sends (AMD03-D-03).
+    const renderReplaced = () => {
+      if (editor.dataset.view !== "write") {
+        clearTimeout(pending);
+        render();
+      }
+    };
     area.addEventListener("input", () => {
       describe();
       keepDraft();
@@ -885,6 +894,7 @@
         notice.hidden = false;
       }
       area.dispatchEvent(new Event("input", { bubbles: true }));
+      renderReplaced();
     };
     if (perProject !== undefined && projectField instanceof HTMLSelectElement) {
       projectField.addEventListener("change", () => {
@@ -1036,6 +1046,7 @@
         notice.hidden = true;
       }
       describe();
+      renderReplaced();
       area.focus();
     });
     describe();
