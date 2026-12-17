@@ -3753,3 +3753,138 @@ async fn firefox_the_comment_page_checks_the_request_size() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-141 STEP-03: the key-file forms check the request size --------------
+
+/// The limit of the form in dialog `dialog`, and what it sends besides its
+/// text area's text, which the test reads from the page.
+async fn dialog_form_room(page: &Page, dialog: &str) -> TestResult<(usize, usize)> {
+    let room = page
+        .session
+        .run(
+            "const f = document.getElementById(arguments[0]).querySelector('form'); \
+             const area = f.querySelector('textarea'); const kept = area.value; area.value = ''; \
+             const pairs = new URLSearchParams(); \
+             for (const [n, v] of new FormData(f)) { if (typeof v === 'string') { pairs.append(n, v); } } \
+             area.value = kept; \
+             return { limit: Number(f.dataset.maxBytes), other: pairs.toString().length };",
+            &[json!(dialog)],
+        )
+        .await?;
+    let limit = room["limit"]
+        .as_u64()
+        .ok_or_else(|| format!("no limit: {room}"))?;
+    let other = room["other"]
+        .as_u64()
+        .ok_or_else(|| format!("no fields: {room}"))?;
+    Ok((usize::try_from(limit)?, usize::try_from(other)?))
+}
+
+/// A key file whose text takes `bytes` in the form body: `version = 1`
+/// and a comment of letters.
+fn key_file_draft(bytes: usize) -> TestResult<String> {
+    let head = "version = 1\n#";
+    let text = format!("{head}{}", "a".repeat(bytes - form_size(head)));
+    ensure(form_size(&text) == bytes, || {
+        format!("the key file takes {} bytes, not {bytes}", form_size(&text))
+    })?;
+    Ok(text)
+}
+
+/// Opens dialog `dialog`, puts `text` in its text area and clicks Save.
+async fn submit_key_file(page: &Page, dialog: &str, text: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "window.joedocsStayed = true; const d = document.getElementById(arguments[0]); \
+         if (!d.open) { d.showModal(); } d.querySelector('textarea').value = arguments[1];",
+        &[json!(dialog), json!(text)],
+    )
+    .await?;
+    s.click(&s.find(&format!("#{dialog} button[type=submit]")).await?)
+        .await
+}
+
+/// Each key-file form refuses, in the page, a key file one byte over its
+/// limit once encoded, keeping the text and the focus, and sends one that
+/// fills it exactly.
+async fn the_key_file_forms_check_the_request_size(page: &Page) -> TestResult<()> {
+    page.server.new_document("Rollout", "# Rollout\n").await?;
+    let s = &page.session;
+    for (path, dialog, written) in [
+        (
+            "/admin/front-matter",
+            "server-keys",
+            "location.search.includes('written')",
+        ),
+        (
+            "/admin/projects/demo",
+            "project-keys",
+            "location.search.includes('keys=')",
+        ),
+    ] {
+        page.goto(path).await?;
+        let (limit, other) = dialog_form_room(page, dialog).await?;
+        let over = key_file_draft(limit - other + 1)?;
+        submit_key_file(page, dialog, &over).await?;
+        s.wait_for(
+            &format!("{path} to refuse the key file"),
+            &format!(
+                "return document.querySelector('#{dialog} [data-too-long]')?.hidden === false;"
+            ),
+            WAIT,
+        )
+        .await?;
+        let state = s
+            .run(
+                "const d = document.getElementById(arguments[0]); \
+                 const area = d.querySelector('textarea'); \
+                 return { stayed: window.joedocsStayed === true, \
+                          says: d.querySelector('[data-too-long]').textContent, \
+                          same: area.value === arguments[1], focus: document.activeElement === area };",
+                &[json!(dialog), json!(over)],
+            )
+            .await?;
+        ensure(
+            state["stayed"] == json!(true)
+                && state["says"].as_str().is_some_and(|t| {
+                    t.starts_with(&format!(
+                        "This is too long to send: {} bytes once encoded, ",
+                        limit + 1
+                    ))
+                })
+                && state["same"] == json!(true)
+                && state["focus"] == json!(true),
+            || format!("{path} did not refuse the key file in the page: {state}"),
+        )?;
+        submit_key_file(page, dialog, &key_file_draft(limit - other)?).await?;
+        s.wait_across_pages(
+            &format!("{path} to save the full key file"),
+            &format!("return document.readyState === 'complete' && {written};"),
+            WAIT,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_key_file_forms_check_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "key-file-size",
+        the_key_file_forms_check_the_request_size,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_key_file_forms_check_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "key-file-size",
+        the_key_file_forms_check_the_request_size,
+    )
+    .await
+}

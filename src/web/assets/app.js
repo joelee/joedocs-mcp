@@ -1562,7 +1562,8 @@
     }
   };
 
-  // A form marked `data-max-bytes` (the comment page, JD-137 AMD01-REQ-04)
+  // A form marked `data-max-bytes` (the comment page, JD-137 AMD01-REQ-04;
+  // every form that carries a large text, JD-141 REQ-04)
   // is not sent when its body would be over the server's request limit,
   // counted as the browser sends it: `application/x-www-form-urlencoded`,
   // UTF-8, with line breaks as CRLF. The page says so in the form's

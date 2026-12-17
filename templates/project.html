@@ -116,8 +116,9 @@
 </dialog>
 
 <dialog id="project-keys" class="wide" aria-labelledby="project-keys-heading"{% if open == Some(Dialog::Keys) %} open{% endif %}>
-  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter" class="stack">
+  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter" class="stack" data-max-bytes="{{ max_bytes }}">
     <h2 id="project-keys-heading">Edit front matter keys</h2>
+    <p class="notice error" role="alert" data-too-long hidden></p>
     {% if open == Some(Dialog::Keys) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
     <p class="hint">This project's <code>.joedocs.toml</code>: TOML, starting <code>version = 1</code>. It adds to the server and built-in lists, key by key. The server checks the file before it writes it.</p>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">

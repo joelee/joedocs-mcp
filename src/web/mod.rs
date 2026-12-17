@@ -202,6 +202,9 @@ pub(crate) struct WebState {
     board_signal: Arc<board_signal::BoardSignal>,
     /// [`plantuml::DRAW_SLOTS`] places for drawing `PlantUML` diagrams.
     diagram_slots: Arc<tokio::sync::Semaphore>,
+    /// `ServerOptions::max_request_bytes`, MCP's limit: the request body
+    /// limit of the routes that carry a whole document (JD-141 D-04).
+    content_limit: usize,
     /// `themes.css`, made from `options.themes` at start.
     stylesheet: assets::Generated,
 }
@@ -251,6 +254,7 @@ pub(crate) fn routes(
             shutdown.child_token(),
         ),
         diagram_slots: Arc::new(tokio::sync::Semaphore::new(plantuml::DRAW_SLOTS)),
+        content_limit: server.max_request_bytes,
         stylesheet: assets::Generated::new("themes.css", web.themes.stylesheet()),
     });
     Router::new()
@@ -649,6 +653,26 @@ impl Route {
         }
     }
 
+    /// Whether the route carries a whole document, so it reads up to
+    /// MCP's request limit rather than [`BODY_LIMIT`] (JD-141 D-04). The
+    /// content routes join this list as they are added.
+    const fn carries_content(&self) -> bool {
+        // JD-141 STEP-04 onward add the content routes here.
+        let _ = self;
+        false
+    }
+
+    /// The most a request to this route may send: `content_limit`
+    /// (`ServerOptions::max_request_bytes`, never under [`BODY_LIMIT`])
+    /// for a content route, [`BODY_LIMIT`] for every other.
+    pub(crate) const fn body_limit(&self, content_limit: usize) -> usize {
+        if self.carries_content() && content_limit > BODY_LIMIT {
+            content_limit
+        } else {
+            BODY_LIMIT
+        }
+    }
+
     /// Whether only a refused request is audited: a star, and a user's
     /// own project sets, are private to the user, and every admin reads
     /// the audit log (JD-84 D-04; JD-100 D-14); a suggestion is asked for
@@ -996,12 +1020,13 @@ async fn dispatch(State(state): State<Arc<WebState>>, request: axum::extract::Re
         return secured(redirect("/admin/"), &state.csp);
     }
     let route = Route::of(&parts.method, path);
-    let Ok(body) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+    let limit = route.body_limit(state.content_limit);
+    let Ok(body) = axum::body::to_bytes(body, limit).await else {
         let request = WebRequest::new(&parts, &Bytes::new());
         let too_large = WebError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",
-            format!("request bodies are limited to {BODY_LIMIT} bytes"),
+            format!("request bodies are limited to {limit} bytes"),
         );
         return run(state, route, request, Err(too_large)).await;
     };
@@ -1490,6 +1515,21 @@ mod tests {
             Some("http://localhost:8080")
         );
         assert_eq!(plantuml_origin("nonsense"), None);
+    }
+
+    #[test]
+    fn only_content_routes_read_past_the_form_limit() {
+        let content = 4 * 1024 * 1024 + BODY_LIMIT;
+        for (method, path) in [
+            (Method::POST, "/admin/front-matter"),
+            (Method::POST, "/admin/projects/p/front-matter"),
+            (Method::POST, "/admin/documents/JD-1/comments"),
+            (Method::POST, "/admin/login"),
+            (Method::GET, "/admin/"),
+        ] {
+            let route = Route::of(&method, path);
+            assert_eq!(route.body_limit(content), BODY_LIMIT, "{path}");
+        }
     }
 
     #[test]

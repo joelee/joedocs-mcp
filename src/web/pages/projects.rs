@@ -262,6 +262,9 @@ struct ProjectPage<'a> {
     fix: Option<FixView>,
     /// Which dialog opens with the page, after a refusal.
     open: Option<Dialog>,
+    /// The key file form's request limit, which the page checks before
+    /// sending (JD-141 REQ-04).
+    max_bytes: usize,
 }
 
 /// A Project page dialog that the server can send open.
@@ -556,6 +559,7 @@ fn project_page(
         owners,
         fix: outcome.fix,
         open: outcome.open,
+        max_bytes: crate::mcp::BODY_LIMIT,
     };
     let response = render(status, &page);
     Ok(if needs_pele {

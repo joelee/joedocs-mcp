@@ -17033,3 +17033,46 @@ async fn short_forms_resolve_through_the_key_list() -> TestResult<()> {
     }
     server.stop().await
 }
+
+// --- JD-141 STEP-03: request limits and the key-file size checks -------------
+
+#[tokio::test]
+async fn a_form_over_the_request_limit_is_refused_and_key_file_forms_carry_it() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    // A route that carries no whole document keeps the 64 KiB limit.
+    let big = "a".repeat(64 * 1024);
+    let reply = server
+        .post_form(
+            "/admin/front-matter",
+            &cookie,
+            Some(&csrf),
+            &[("content", &big)],
+        )
+        .await?;
+    assert_eq!(reply.status, 413, "{}", reply.body);
+    assert!(
+        reply
+            .body
+            .contains("request bodies are limited to 65536 bytes"),
+        "{}",
+        reply.body
+    );
+    // Both key-file forms carry the limit, and an alert for the check.
+    for path in ["/admin/front-matter", "/admin/projects/joedocs"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let keys = if path == "/admin/front-matter" {
+            segment(&page.body, "<dialog id=\"server-keys\"", "</dialog>")
+        } else {
+            segment(&page.body, "<dialog id=\"project-keys\"", "</dialog>")
+        };
+        assert!(keys.contains("data-max-bytes=\"65536\""), "{path}: {keys}");
+        assert!(
+            keys.contains("<p class=\"notice error\" role=\"alert\" data-too-long hidden></p>"),
+            "{path}: {keys}"
+        );
+    }
+    server.stop().await
+}
