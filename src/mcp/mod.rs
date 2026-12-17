@@ -114,6 +114,7 @@ impl ServerOptions {
                 text_width: config.admin.web_text_width,
                 current_key_names: config.admin.web_current_key_names,
                 editable_types: config.documents.editable_types(),
+                code_highlighting: config.admin.web_code_highlighting,
                 themes: std::sync::Arc::new(crate::web::themes::Catalogue::bundled(
                     &crate::web::themes::Settings::of(&config.admin),
                 )),

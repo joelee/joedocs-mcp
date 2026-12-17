@@ -114,6 +114,9 @@ struct DocumentPage<'a> {
     /// `admin.web_text_width` for the text's cap (`app.js`); 0 for none.
     text_width: u32,
     needs_pele: bool,
+    /// highlight.js's address when the text has code for it (`app.js`
+    /// loads it).
+    highlight: Option<&'static str>,
     markdown: &'a str,
     tags: Vec<String>,
     aliases: Vec<String>,
@@ -432,6 +435,7 @@ pub(crate) fn view(
         file,
         source,
         needs_pele: rendered.needs_pele,
+        highlight: highlight_src(&rendered),
         rendered: rendered.html,
         text_width: state.options.text_width,
         markdown: &fetched.markdown,
@@ -558,13 +562,24 @@ pub(crate) fn render_markdown(
     render_body(store, state, markdown, &resolver)
 }
 
+/// highlight.js's address when `rendered` has code for it (JD-141
+/// amendment 01 D-09), for the `data-highlight-src` `app.js` loads it from.
+pub(crate) fn highlight_src(rendered: &markdown::Rendered) -> Option<&'static str> {
+    rendered
+        .needs_highlight
+        .then(|| crate::web::assets::url("highlight.min.js"))
+}
+
 fn render_body(
     store: &Store,
     state: &WebState,
     markdown: &str,
     resolver: &StoreResolver<'_>,
 ) -> markdown::Rendered {
-    let rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    let mut rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    // With `admin.web_code_highlighting` off, no page offers highlight.js
+    // (JD-141 amendment 01 D-10).
+    rendered.needs_highlight &= state.options.code_highlighting;
     let cache = super::super::plantuml::Cache::new(&store.paths().state_dir);
     if let Err(error) = cache.save_sources(&rendered.diagrams) {
         tracing::warn!(%error, "cannot save PlantUML sources to the image cache");
@@ -583,6 +598,7 @@ struct PrintPage<'a> {
     at: &'a str,
     rendered: String,
     needs_pele: bool,
+    highlight: Option<&'static str>,
     back_href: String,
 }
 
@@ -626,6 +642,7 @@ pub(crate) fn print(
         revision: shown,
         at: &fetched.revision.at,
         needs_pele: rendered.needs_pele,
+        highlight: highlight_src(&rendered),
         rendered: rendered.html,
         back_href: href(&document.id, file, pinned, false),
     };

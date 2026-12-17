@@ -432,6 +432,10 @@ pub struct AdminConfig {
     /// History, with the recorded name kept in view. Stored data, search and
     /// filters are unchanged.
     pub web_current_key_names: bool,
+    /// Whether the web interface colours fenced code blocks that name a
+    /// language, with highlight.js loaded only when a page has one (0.7.3,
+    /// JD-141 amendment 01 D-10). Off, code shows as in 0.7.2.
+    pub web_code_highlighting: bool,
 }
 
 impl Default for AdminConfig {
@@ -451,6 +455,7 @@ impl Default for AdminConfig {
             web_theme_dark: "joedocs".to_owned(),
             web_themes_dir: PathBuf::new(),
             web_current_key_names: false,
+            web_code_highlighting: true,
         }
     }
 }

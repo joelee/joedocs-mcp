@@ -430,6 +430,7 @@
       preview.setAttribute("aria-busy", "true");
       let html;
       let needsPele = false;
+      let highlightSrc = null;
       try {
         const reply = await fetch("/admin/preview", {
           method: "POST",
@@ -442,6 +443,7 @@
         }
         html = await reply.text();
         needsPele = reply.headers.get("x-joedocs-needs-pele") === "true";
+        highlightSrc = reply.headers.get("x-joedocs-highlight-src");
       } catch (error) {
         if (mine === asked) {
           preview.replaceChildren(
@@ -461,6 +463,13 @@
         return;
       }
       preview.innerHTML = html;
+      // Code to colour (amendment 01 D-09): app.js loads highlight.js
+      // from this address on the swap below.
+      if (highlightSrc) {
+        preview.dataset.highlightSrc = highlightSrc;
+      } else {
+        delete preview.dataset.highlightSrc;
+      }
       preview.setAttribute("aria-busy", "false");
       follow();
       preview.dispatchEvent(new CustomEvent("joedocs:swapped", { bubbles: true }));

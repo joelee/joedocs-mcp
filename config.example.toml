@@ -118,6 +118,10 @@ web_themes_dir = ""
 # Documents list and History, with the recorded name kept in view. Stored
 # documents, search and filters keep the recorded names.
 web_current_key_names = false
+# Colour fenced code blocks that name their language (```python) in the web
+# interface (0.7.3), with highlight.js, which the browser loads only for a
+# page with such a block. false shows code uncoloured, as in 0.7.2.
+web_code_highlighting = true
 
 [client]
 # The server whose admin API this machine uses, e.g.

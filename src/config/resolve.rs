@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 57);
+        assert_eq!(resolved.sources.len(), 58);
     }
 
     #[test]
@@ -641,6 +641,27 @@ mod tests {
         let env = MapEnv::new().with("MY_APP__ADMIN__WEB_UI", "true");
         let err = resolve_with(&env, &MemFs::new()).unwrap_err();
         assert!(err.to_string().contains("admin.web_ui"), "{err}");
+    }
+
+    /// JD-141 amendment 01 D-10: code highlighting is on by default, with
+    /// an override and a file key.
+    #[test]
+    fn code_highlighting_is_on_by_default_and_has_an_override() {
+        let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
+        assert!(resolved.config.admin.web_code_highlighting);
+        let env = MapEnv::new().with("MY_APP__ADMIN__WEB_CODE_HIGHLIGHTING", "false");
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert!(!resolved.config.admin.web_code_highlighting);
+        let fs = MemFs::new().with("config.toml", "[admin]\nweb_code_highlighting = false\n");
+        let resolved = resolve_with(&MapEnv::new(), &fs).unwrap();
+        assert!(!resolved.config.admin.web_code_highlighting);
+        let env = MapEnv::new().with("MY_APP__ADMIN__WEB_CODE_HIGHLIGHTING", "no");
+        let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("MY_APP__ADMIN__WEB_CODE_HIGHLIGHTING"),
+            "{err}"
+        );
     }
 
     #[test]

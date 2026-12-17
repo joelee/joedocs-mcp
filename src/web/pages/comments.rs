@@ -102,6 +102,8 @@ struct CommentsPage<'a> {
     /// Whether the session may write comments: a signed-in user's.
     writes: bool,
     needs_pele: bool,
+    /// highlight.js's address when a comment has code for it.
+    highlight: Option<&'static str>,
 }
 
 /// Every comment of live document `id`, oldest first.
@@ -147,6 +149,7 @@ pub(crate) fn list(
     let live = page.comments.len() - removed.len();
     let mut texts = removed_texts(store, &document.id, &removed);
     let mut needs_pele = false;
+    let mut highlight = None;
     let comments = page
         .comments
         .into_iter()
@@ -156,6 +159,7 @@ pub(crate) fn list(
                 Some(text) => {
                     let rendered = render_markdown(store, state, &document, text);
                     needs_pele |= rendered.needs_pele;
+                    highlight = highlight.or(super::document::highlight_src(&rendered));
                     (rendered.html, None)
                 }
                 None => (
@@ -200,6 +204,7 @@ pub(crate) fn list(
         notice: notice(request, &document.id),
         writes: user.is_some(),
         needs_pele,
+        highlight,
         document: &document,
     };
     let response = render(StatusCode::OK, &view);

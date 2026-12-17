@@ -540,6 +540,60 @@ fn code_blocks_are_escaped_with_their_language() {
     assert!(!plain.contains("code-lang"), "{plain}");
 }
 
+/// JD-141 amendment 01 D-09: a fenced block's language becomes its
+/// `<code>`'s class, lower-cased, when it is a plain name; otherwise no
+/// class. Only such a block asks for highlighting.
+#[test]
+fn a_fenced_blocks_language_is_its_code_class() {
+    let bash = render("```Bash\necho \"<hi>\"\n```\n", &Fixed, "");
+    assert!(
+        bash.html.contains(
+            "<pre><code class=\"language-bash\">echo &quot;&lt;hi&gt;&quot;\n</code></pre>"
+        ),
+        "{}",
+        bash.html
+    );
+    assert!(bash.needs_highlight);
+    for lang in ["c++", "c#", "objective-c", "x_y.z"] {
+        let out = html(&format!("```{lang}\nx\n```\n"));
+        assert!(
+            out.contains(&format!("<code class=\"language-{lang}\">")),
+            "{lang}: {out}"
+        );
+    }
+    for info in ["a<b", "a\"b", "é", "a&b"] {
+        let rendered = render(&format!("```{info}\nx\n```\n"), &Fixed, "");
+        assert!(
+            rendered.html.contains("<pre><code>x\n</code></pre>"),
+            "{info}: {}",
+            rendered.html
+        );
+        assert!(
+            !rendered.html.contains("language-"),
+            "{info}: {}",
+            rendered.html
+        );
+        assert!(!rendered.needs_highlight, "{info}");
+    }
+    // A space ends the language, as the label shows.
+    let spaced = html("```rust ignore\nx\n```\n");
+    assert!(
+        spaced.contains("<code class=\"language-rust\">"),
+        "{spaced}"
+    );
+    let plain = render("```\nno language\n```\n\n    indented\n", &Fixed, "");
+    assert!(!plain.html.contains("class=\"language-"), "{}", plain.html);
+    assert!(!plain.needs_highlight);
+    for diagram in [
+        "```mermaid\nflowchart LR\n  A --> B\n```\n",
+        "```plantuml\n@startuml\nA -> B\n@enduml\n```\n",
+    ] {
+        let rendered = render(diagram, &Fixed, "https://plantuml.example");
+        assert!(!rendered.html.contains("language-"), "{}", rendered.html);
+        assert!(!rendered.needs_highlight, "{diagram}");
+    }
+}
+
 #[test]
 fn mermaid_blocks_become_diagram_placeholders() {
     let rendered = render("```mermaid\nflowchart LR\n  A --> B\n```\n", &Fixed, "");

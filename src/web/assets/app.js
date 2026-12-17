@@ -1538,6 +1538,68 @@
     }
   };
 
+  // Code highlighting (JD-141 amendment 01 D-09): a fenced block that
+  // names its language comes as `<code class="language-…">`, inside an
+  // element whose `data-highlight-src` is highlight.js's address when the
+  // server's `admin.web_code_highlighting` is on. highlight.js is loaded
+  // from it the first time a page or a preview has such a block, and
+  // colours each block in a language it knows, with `hljs-*` classes and
+  // no `style`; others, and a block over 100 000 characters, stay plain.
+  const HIGHLIGHT_LIMIT = 100000;
+  let highlighter = null;
+  const loadHighlighter = (src) => {
+    if (typeof hljs !== "undefined") {
+      return Promise.resolve(true);
+    }
+    if (!highlighter) {
+      highlighter = new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = src;
+        script.addEventListener("load", () => resolve(true), { once: true });
+        script.addEventListener("error", () => {
+          highlighter = null;
+          resolve(false);
+        }, { once: true });
+        document.head.append(script);
+      });
+    }
+    return highlighter;
+  };
+  const highlightCode = (root) => {
+    const holders = [...root.querySelectorAll("[data-highlight-src]")];
+    const own = root instanceof Element ? root.closest("[data-highlight-src]") : null;
+    if (own) {
+      holders.push(own);
+    }
+    const blocks = holders.flatMap((holder) => [
+      ...holder.querySelectorAll('pre > code[class^="language-"]:not([data-highlighted])'),
+    ]);
+    if (blocks.length === 0) {
+      return;
+    }
+    loadHighlighter(holders[0].dataset.highlightSrc).then((loaded) => {
+      if (!loaded) {
+        return;
+      }
+      for (const code of blocks) {
+        if (!code.isConnected || code.dataset.highlighted) {
+          continue;
+        }
+        const language = code.className.slice("language-".length);
+        const text = code.textContent;
+        if (!hljs.getLanguage(language) || text.length > HIGHLIGHT_LIMIT) {
+          code.dataset.highlighted = "plain";
+          continue;
+        }
+        // highlight.js escapes the text it returns, and adds only spans
+        // with classes.
+        code.innerHTML = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+        code.classList.add("hljs");
+        code.dataset.highlighted = "yes";
+      }
+    });
+  };
+
   // Mermaid diagrams: the server sends each as its source in a
   // `.diagram.mermaid` block; Pele draws it beside the source, with links
   // and images off. If it cannot draw, the source stays shown with the
@@ -1728,6 +1790,7 @@
   };
 
   drawDiagrams(document);
+  highlightCode(document);
   expandImages(document);
   setUpSorting(document);
   setUpFiles(document);
@@ -1741,6 +1804,7 @@
       fillAgo(region);
       applyMapFold(region);
       drawDiagrams(region);
+      highlightCode(region);
       expandImages(region);
       setUpSorting(region);
       setUpFiles(region);
@@ -2412,6 +2476,7 @@
       }
     }
     drawDiagrams(region);
+    highlightCode(region);
     setUpSorting(region);
     setUpFiles(region);
     // Results can say what changed (the Documents order); otherwise the

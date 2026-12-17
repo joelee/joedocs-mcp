@@ -7,7 +7,9 @@ use axum::response::{IntoResponse as _, Response};
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
-use super::document::{href, refused, render_markdown, render_project_file, with_pele_policy};
+use super::document::{
+    highlight_src, href, refused, render_markdown, render_project_file, with_pele_policy,
+};
 use super::{Chrome, Section, actor, link};
 use crate::document::front_matter;
 use crate::store::{self, DocumentInfo, ProjectFile, ProjectWrite, Store};
@@ -138,6 +140,9 @@ impl<'a> Editor<'a> {
 /// The header that says whether a preview needs the diagram renderer
 /// (Pele), so the page loads it only then (JD-141 REQ-05).
 pub(crate) const NEEDS_PELE_HEADER: &str = "x-joedocs-needs-pele";
+/// The preview's header naming highlight.js's address when the preview
+/// has code for it (JD-141 amendment 01 D-09); absent otherwise.
+pub(crate) const HIGHLIGHT_SRC_HEADER: &str = "x-joedocs-highlight-src";
 
 /// Whether `session` may write in `project` from the web interface
 /// (JD-141 D-06): a signed-in user, on a project the session views. Every
@@ -218,6 +223,7 @@ pub(crate) fn preview(
         }
         None => render_project_file(store, state, project, content),
     };
+    let highlight = highlight_src(&rendered);
     let mut response = (StatusCode::OK, rendered.html).into_response();
     let headers = response.headers_mut();
     headers.insert(
@@ -229,6 +235,9 @@ pub(crate) fn preview(
         NEEDS_PELE_HEADER,
         HeaderValue::from_static(if rendered.needs_pele { "true" } else { "false" }),
     );
+    if let Some(src) = highlight {
+        headers.insert(HIGHLIGHT_SRC_HEADER, HeaderValue::from_static(src));
+    }
     Ok(response)
 }
 

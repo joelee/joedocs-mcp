@@ -117,6 +117,9 @@ pub struct Rendered {
     pub headings: Vec<Heading>,
     /// Whether it has a Mermaid diagram, so the page loads Pele.
     pub needs_pele: bool,
+    /// Whether it has a fenced code block with a language class, so the
+    /// page offers highlight.js (JD-141 amendment 01 D-09).
+    pub needs_highlight: bool,
     /// Its `PlantUML` diagrams when the server draws them, each once, for
     /// the image cache.
     pub diagrams: Vec<plantuml::Diagram>,
@@ -157,6 +160,7 @@ pub fn render_with(
         headings: Vec::new(),
         ids: HashMap::new(),
         needs_pele: false,
+        needs_highlight: false,
         closings: Vec::new(),
         quotes: Vec::new(),
         links: RefCell::new(Vec::new()),
@@ -173,6 +177,7 @@ pub fn render_with(
         html,
         headings: renderer.headings,
         needs_pele: renderer.needs_pele,
+        needs_highlight: renderer.needs_highlight,
         diagrams: renderer.diagrams,
         links: renderer.links.into_inner(),
     }
@@ -205,6 +210,7 @@ struct Renderer<'r, 'a> {
     headings: Vec<Heading>,
     ids: HashMap<String, usize>,
     needs_pele: bool,
+    needs_highlight: bool,
     /// How to close each open link: `</a>`, `</span>` or nothing.
     closings: Vec<&'static str>,
     quotes: Vec<Quote>,
@@ -509,8 +515,22 @@ impl<'a> Renderer<'_, 'a> {
                 } else {
                     format!("<span class=\"code-lang\">{}</span>", escape(lang))
                 };
+                // The language as a class for highlight.js, only when it
+                // is a plain name (JD-141 amendment 01 D-09).
+                let name = lang.to_ascii_lowercase();
+                let class = if !name.is_empty()
+                    && name.bytes().all(|b| {
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'+' | b'#' | b'.' | b'_' | b'-')
+                    }) {
+                    self.needs_highlight = true;
+                    format!(" class=\"language-{name}\"")
+                } else {
+                    String::new()
+                };
                 format!(
-                    "<figure class=\"code\">{label}<pre><code>{}</code></pre></figure>",
+                    "<figure class=\"code\">{label}<pre><code{class}>{}</code></pre></figure>",
                     escape(text)
                 )
             }

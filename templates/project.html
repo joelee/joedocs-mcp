@@ -65,7 +65,7 @@
 <section class="project-file" aria-labelledby="{{ panel.slug }}-heading">
   <h2 id="{{ panel.slug }}-heading"><code>{{ panel.name }}</code></h2>
   {% if let Some(html) = panel.html %}
-  <article class="doc-body"><div class="markdown">{{ html|safe }}</div></article>
+  <article class="doc-body"><div class="markdown"{% if let Some(src) = panel.highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ html|safe }}</div></article>
   {% else %}
   <p class="empty">No {{ panel.name }} yet. Agents write it with <code>update_project</code>{% if panel.slug == "agents" %}: instructions for agents working on this project{% else %}: about this project{% endif %}{% if edit_files %}, or edit it with Edit {{ panel.name }} in the Actions menu{% endif %}.</p>
   {% endif %}

@@ -157,6 +157,8 @@ pub(crate) struct FilePanel {
     pub(crate) name: &'static str,
     /// Rendered HTML; `None` before the file exists.
     pub(crate) html: Option<String>,
+    /// highlight.js's address when the file has code for it.
+    pub(crate) highlight: Option<&'static str>,
 }
 
 /// The `AGENTS.md` notice, as shown.
@@ -548,15 +550,14 @@ fn project_page(
     ]
     .into_iter()
     .map(|(file, slug, text)| {
-        let html = text.map(|text| {
-            let rendered = super::document::render_project_file(store, state, name, text);
-            needs_pele |= rendered.needs_pele;
-            rendered.html
-        });
+        let rendered =
+            text.map(|text| super::document::render_project_file(store, state, name, text));
+        needs_pele |= rendered.as_ref().is_some_and(|r| r.needs_pele);
         FilePanel {
             slug,
             name: file.file_name(),
-            html,
+            highlight: rendered.as_ref().and_then(super::document::highlight_src),
+            html: rendered.map(|r| r.html),
         }
     })
     .collect();

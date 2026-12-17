@@ -18723,3 +18723,130 @@ fn vendored_browser_files_match_their_manifest_and_lockfile() -> TestResult<()> 
     }
     Ok(())
 }
+
+// --- JD-141 amendment 01 AMD01-10: code highlighting -------------------------
+
+/// A Python block, for highlight.js.
+const PYTHON: &str = "```python\ndef greet(name):\n    return \"hi \" + name\n```\n";
+
+/// `code_fixture`: JD-1 to JD-3 of the comments fixture, plus CD-1 with a
+/// Python block and CD-2 with only code that names no language, each with
+/// a comment like it.
+fn code_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    comments_fixture(store)?;
+    store.add_project("code", "CD", None)?;
+    let agent = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    for (title, content) in [
+        ("Python sample", PYTHON),
+        (
+            "Plain sample",
+            "```\nno language\n```\n\n```mermaid\ngraph TD\n  A --> B\n```\n",
+        ),
+    ] {
+        let id = store
+            .create(
+                &agent,
+                NewDocument {
+                    project: "code".into(),
+                    doc_type: Some("notes".into()),
+                    title: title.into(),
+                    content: content.into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )?
+            .id;
+        store.add_comment(
+            &agent,
+            &NewComment {
+                document_id: &id,
+                content,
+                reply_to: None,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The pages `code_fixture`'s CD-1 (`true`) and CD-2 (`false`) show
+/// Markdown on: the document, its print page and its comments.
+const CODE_PAGES: [(&str, bool); 6] = [
+    ("/admin/documents/CD-1", true),
+    ("/admin/documents/CD-1/print", true),
+    ("/admin/documents/CD-1/comments", true),
+    ("/admin/documents/CD-2", false),
+    ("/admin/documents/CD-2/print", false),
+    ("/admin/documents/CD-2/comments", false),
+];
+
+/// JD-141 amendment 01 D-09 and D-10: a page with a block naming its
+/// language carries highlight.js's address, for `app.js` to load; a page
+/// without one, and every page with `web_code_highlighting` off, does not.
+/// The preview names it in a header the same way. The content policy is
+/// unchanged: highlight.js is one of the server's own scripts and sets no
+/// `style`.
+#[tokio::test]
+async fn a_page_with_code_offers_highlight_js_unless_turned_off() -> TestResult<()> {
+    for on in [true, false] {
+        let (server, alice_initial, _) = start_with_two_users_configured(
+            |config| config.admin.web_code_highlighting = on,
+            code_fixture,
+        )
+        .await?;
+        let cookie = server.login().await?;
+        for (path, has_code) in CODE_PAGES {
+            let page = server.get(path, Some(&cookie)).await?;
+            assert_eq!(page.status, 200, "{path}: {}", page.body);
+            assert!(
+                !has_code || page.body.contains("<code class=\"language-python\">"),
+                "{path}: {}",
+                page.body
+            );
+            let offered = page.body.contains("/highlight.min.js\">")
+                && page.body.contains("data-highlight-src=\"/admin/assets/");
+            assert_eq!(
+                offered,
+                on && has_code,
+                "{path} (setting {on}): {}",
+                page.body
+            );
+            assert!(
+                !page.body.contains("/highlight.min.js\" defer"),
+                "loaded on demand, never by the page: {path}"
+            );
+            let csp = page.header("content-security-policy").ok_or("no policy")?;
+            assert!(
+                csp == CSP || csp == format!("{CSP}; style-src-attr 'unsafe-inline'"),
+                "{path}: {csp}"
+            );
+            assert_eq!(
+                csp.contains("unsafe-inline"),
+                path.contains("CD-2"),
+                "only the pages with Mermaid (Pele) loosen it: {path}: {csp}"
+            );
+        }
+        let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+        for (content, has_code) in [(PYTHON, true), ("```\nplain\n```\n", false)] {
+            let preview = server
+                .post_form(
+                    "/admin/preview",
+                    &alice,
+                    Some(&csrf),
+                    &[("project", "code"), ("content", content)],
+                )
+                .await?;
+            assert_eq!(preview.status, 200, "{}", preview.body);
+            let src = preview.header("x-joedocs-highlight-src");
+            assert_eq!(src.is_some(), on && has_code, "{content} (setting {on})");
+            assert!(
+                src.is_none_or(
+                    |s| s.starts_with("/admin/assets/") && s.ends_with("/highlight.min.js")
+                ),
+                "{src:?}"
+            );
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}

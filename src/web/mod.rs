@@ -169,6 +169,9 @@ pub struct WebOptions {
     /// The editable types in effect (`DocumentsConfig::editable_types`):
     /// the types users may create and edit here (JD-141 D-02).
     pub editable_types: Vec<String>,
+    /// `admin.web_code_highlighting`: whether pages with a fenced block
+    /// naming its language offer highlight.js (JD-141 amendment 01 D-10).
+    pub code_highlighting: bool,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).

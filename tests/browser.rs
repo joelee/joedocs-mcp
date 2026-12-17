@@ -5754,3 +5754,182 @@ async fn firefox_edit_about_from_the_project_page() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-141 amendment 01 AMD01-10: code highlighting -------------------------
+
+/// A Python block with a comment, a keyword, a function's name, a string,
+/// a number and a literal.
+const PYTHON_SAMPLE: &str = "```python\n# A greeting\ndef greet(name):\n    return \"hi \" * 2 + name if True else None\n```\n";
+
+/// The colours of the highlighted Python sample's tokens: for each class,
+/// its contrast on the code's ground in the theme `arguments[0]`, and
+/// whether any token in the page has a `style` attribute.
+const TOKEN_CONTRAST: &str = r"
+document.documentElement.dataset.theme = arguments[0];
+const code = document.querySelector('code.language-python.hljs');
+const rgb = (text) => {
+  const n = text.match(/[\d.]+/g).map(Number);
+  return text.startsWith('color(') ? n.slice(0, 3).map((v) => v * 255) : n.slice(0, 3);
+};
+const lum = (text) => {
+  const [r, g, b] = rgb(text).map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const ground = lum(getComputedStyle(code.closest('pre')).backgroundColor);
+const ratios = {};
+for (const name of ['keyword', 'title', 'string', 'number', 'literal', 'comment']) {
+  const token = code.querySelector('.hljs-' + name);
+  if (!token) { ratios[name] = 0; continue; }
+  const a = lum(getComputedStyle(token).color);
+  ratios[name] = (Math.max(a, ground) + 0.05) / (Math.min(a, ground) + 0.05);
+}
+return { ratios, styled: document.querySelectorAll('.markdown [style]').length };
+";
+
+/// JD-141 amendment 01 D-09: a block in a language highlight.js knows is
+/// coloured with `hljs-*` classes and no `style`, in the theme's colours at
+/// 4.5:1 or more on the code's ground in the light and dark themes; a block
+/// in an unknown language, one with no language, and one of 100 001
+/// characters stay plain. A live update that brings a page its first code
+/// block colours it.
+async fn code_is_highlighted_in_both_themes(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let big = format!("{}{}\n", "def f(): pass\n".repeat(7142), "#".repeat(12));
+    ensure(big.chars().count() == 100_001, || {
+        "the big block's length".to_owned()
+    })?;
+    let body = format!(
+        "# Code\n\n{PYTHON_SAMPLE}\n```klingon\ndef nothing\n```\n\n```\ndef plain\n```\n\n```python\n{big}```\n"
+    );
+    let id = page.server.new_document("Code sample", &body).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.wait_for(
+        "the Python block to be highlighted",
+        "return !!document.querySelector('code.language-python.hljs .hljs-keyword');",
+        WAIT,
+    )
+    .await?;
+    let plain = s
+        .run(
+            "const c = [...document.querySelectorAll('.markdown pre > code')]; return c.map((e) => ({ class: e.className, spans: e.querySelectorAll('span').length, state: e.dataset.highlighted ?? null }));",
+            &[],
+        )
+        .await?;
+    let blocks = plain.as_array().ok_or("no code blocks")?;
+    ensure(blocks.len() == 4, || format!("four blocks: {plain}"))?;
+    let spans = |i: usize| blocks.get(i).and_then(|b| b["spans"].as_u64()).unwrap_or(0);
+    ensure(spans(0) > 0, || {
+        format!("the Python block has no spans: {plain}")
+    })?;
+    ensure(spans(1) == 0 && spans(2) == 0 && spans(3) == 0, || {
+        format!("the unknown, the unnamed and the 100 001-character blocks stay plain: {plain}")
+    })?;
+    ensure(
+        blocks.get(2).is_some_and(|b| b["class"] == json!("")),
+        || format!("the block with no language has no class: {plain}"),
+    )?;
+    for theme in ["light", "dark"] {
+        let seen = s.run(TOKEN_CONTRAST, &[json!(theme)]).await?;
+        ensure(seen["styled"] == json!(0), || {
+            format!("highlighting set a style attribute: {seen}")
+        })?;
+        let ratios = seen["ratios"].as_object().ok_or("no ratios")?;
+        for (name, ratio) in ratios {
+            let ratio = ratio.as_f64().unwrap_or(0.0);
+            ensure(ratio >= 4.5, || {
+                format!(
+                    "the {name} colour is {ratio:.2}:1 on the code in the {theme} theme: {seen}"
+                )
+            })?;
+        }
+    }
+    // A live update brings a page with no code its first block.
+    let live = page
+        .server
+        .new_document("Live code", "No code yet.\n")
+        .await?;
+    page.goto(&format!("/admin/documents/{live}")).await?;
+    s.run(
+        "window.joedocsSwaps = 0; document.addEventListener('joedocs:swapped', () => { window.joedocsSwaps += 1; });",
+        &[],
+    )
+    .await?;
+    let none = s
+        .run("return typeof hljs === 'undefined' && !document.querySelector('[data-highlight-src]');", &[])
+        .await?;
+    ensure(none == json!(true), || {
+        "a page with no code loaded highlight.js".to_owned()
+    })?;
+    page.server
+        .update_document(&live, 1, &format!("Now with code.\n\n{PYTHON_SAMPLE}"))
+        .await?;
+    s.wait_for(
+        "the live update's block to be highlighted",
+        "return window.joedocsSwaps > 0 && !!document.querySelector('code.language-python.hljs .hljs-keyword');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_code_is_highlighted_in_both_themes() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "highlight",
+        code_is_highlighted_in_both_themes,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_code_is_highlighted_in_both_themes() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "highlight",
+        code_is_highlighted_in_both_themes,
+    )
+    .await
+}
+
+/// The editor's preview colours a block as the page does.
+async fn the_preview_highlights_code(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    put_text(page, PYTHON_SAMPLE, 0, 0).await?;
+    choose_view(page, "preview").await?;
+    page.session
+        .wait_for(
+            "the preview to highlight the Python block",
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && !!p.querySelector('code.language-python.hljs .hljs-keyword');",
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_preview_highlights_code() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "highlight-preview",
+        the_preview_highlights_code,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_preview_highlights_code() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "highlight-preview",
+        the_preview_highlights_code,
+    )
+    .await
+}
