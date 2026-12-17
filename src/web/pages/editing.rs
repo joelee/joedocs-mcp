@@ -28,9 +28,16 @@ pub(crate) struct Editor<'a> {
     pub(crate) project: &'a str,
     /// The document whose page the preview renders as, if it has one yet.
     pub(crate) document: Option<&'a str>,
-    /// Where the draft is kept in the browser (D-12):
-    /// `joedocs-draft:<form action>`, with `?reply_to=<ID>` for a reply.
+    /// Where the draft is kept in the browser ([`draft_key`], JD-141
+    /// AMD01-D-01).
     pub(crate) draft: String,
+    /// The form's concurrency token the draft is written against
+    /// (AMD01-D-01): the revision a page opened at, a comment's `shown`
+    /// hash, or empty where the form has none.
+    pub(crate) base: String,
+    /// Whether the page shows a refused save, whose text is kept as the
+    /// draft at once (AMD01-D-02).
+    pub(crate) keep: bool,
     /// The text area's height in lines.
     pub(crate) rows: u32,
     /// Whether the text must not be empty.
@@ -39,17 +46,28 @@ pub(crate) struct Editor<'a> {
     pub(crate) autofocus: bool,
 }
 
+/// The key `session`'s draft of the form posted to `action` is kept under
+/// in the browser (JD-141 AMD01-D-01):
+/// `joedocs-draft:v2:<user>:<action><variant>`, where `variant` is such as
+/// `?reply_to=JD-1-2` or `?file=log`. The user's name keeps one user's
+/// drafts from another's on a shared browser; signing out removes them
+/// all.
+pub(crate) fn draft_key(session: &Session, action: &str, variant: &str) -> String {
+    format!(
+        "joedocs-draft:v2:{}:{action}{variant}",
+        session.admin.name()
+    )
+}
+
 impl<'a> Editor<'a> {
-    /// The editor of the form posted to `action`, its draft kept under that
-    /// action and `variant` (such as `?reply_to=JD-1-2`), its text sent as
-    /// `content`.
+    /// The editor of a form, its draft kept under `draft` ([`draft_key`]),
+    /// its text sent as `content`.
     pub(crate) fn new(
         id: &'a str,
         label: &'a str,
         content: &'a str,
         project: &'a str,
-        action: &str,
-        variant: &str,
+        draft: String,
     ) -> Self {
         Self {
             id,
@@ -58,7 +76,9 @@ impl<'a> Editor<'a> {
             content,
             project,
             document: None,
-            draft: format!("joedocs-draft:{action}{variant}"),
+            draft,
+            base: String::new(),
+            keep: false,
             rows: 16,
             required: true,
             autofocus: true,
@@ -86,6 +106,19 @@ impl<'a> Editor<'a> {
     /// The editor, `rows` lines high.
     pub(crate) const fn rows(mut self, rows: u32) -> Self {
         self.rows = rows;
+        self
+    }
+
+    /// The editor, its draft written against `base`.
+    pub(crate) fn based_on(mut self, base: impl Into<String>) -> Self {
+        self.base = base.into();
+        self
+    }
+
+    /// The editor of a page that shows a refused save when `refused`: its
+    /// text is kept as the draft at once.
+    pub(crate) const fn refused(mut self, refused: bool) -> Self {
+        self.keep = refused;
         self
     }
 }
@@ -192,23 +225,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_editor_keeps_its_draft_under_its_form_action() {
-        let editor = Editor::new(
-            "t",
-            "Text",
-            "Hi",
-            "joedocs",
-            "/admin/documents/JD-1/comments",
-            "",
-        )
-        .of_document("JD-1")
-        .rows(10);
-        assert_eq!(editor.draft, "joedocs-draft:/admin/documents/JD-1/comments");
+    fn an_editor_keeps_its_draft_under_the_key_it_is_given() {
+        let editor = Editor::new("t", "Text", "Hi", "joedocs", "k".to_owned())
+            .of_document("JD-1")
+            .rows(10)
+            .based_on("7")
+            .refused(true);
+        assert_eq!(editor.draft, "k");
+        assert_eq!((editor.base.as_str(), editor.keep), ("7", true));
         assert_eq!(editor.document, Some("JD-1"));
         assert_eq!((editor.name, editor.rows), ("content", 10));
-        let reply = Editor::new("t", "Text", "", "joedocs", "/a", "?reply_to=JD-1-2");
-        assert_eq!(reply.draft, "joedocs-draft:/a?reply_to=JD-1-2");
-        assert_eq!(reply.document, None);
+        let plain = Editor::new("t", "Text", "", "joedocs", String::new());
+        assert_eq!((plain.base.as_str(), plain.keep), ("", false));
+        assert_eq!(plain.document, None);
     }
 }
 
@@ -312,10 +341,11 @@ fn edit_form_page(
         if file.is_some() { "File text" } else { "Text" },
         form.content,
         &document.project,
-        &action,
-        &variant,
+        draft_key(session, &action, &variant),
     )
-    .of_document(&document.id);
+    .of_document(&document.id)
+    .based_on(form.revision.to_string())
+    .refused(refusal.is_some());
     let conflict = refusal.is_some_and(|r| r.status == StatusCode::CONFLICT);
     let page = EditPage {
         title: &document.title,
@@ -628,11 +658,11 @@ fn new_form_page(
         "Text",
         form.content,
         &project,
-        "/admin/documents",
-        "",
+        draft_key(session, "/admin/documents", ""),
     )
     .optional()
-    .unfocused();
+    .unfocused()
+    .refused(refusal.is_some());
     let page = NewPage {
         title: "New document",
         assets: assets::urls(&session.look),
@@ -874,7 +904,15 @@ fn project_file_form_page(
 ) -> Response {
     let action = format!("/admin/projects/{project}/files");
     let variant = format!("?file={slug}");
-    let editor = Editor::new("project-text", "Text", content, project, &action, &variant);
+    let editor = Editor::new(
+        "project-text",
+        "Text",
+        content,
+        project,
+        draft_key(session, &action, &variant),
+    )
+    .based_on(revision.to_string())
+    .refused(refusal.is_some());
     let conflict = refusal.is_some_and(|r| r.status == StatusCode::CONFLICT);
     let page = ProjectFilePage {
         title: format!("Edit {} of {project}", file.file_name()),

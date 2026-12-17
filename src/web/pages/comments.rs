@@ -187,7 +187,8 @@ pub(crate) fn list(
     let view = CommentsPage {
         title: &document.title,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Documents, ""),
+        chrome: Chrome::new(session, Section::Documents, "")
+            .draft_done(saved_draft(store, request, session, &document)),
         tab: CommentsTab {
             href: tab_href(&document.id),
             live,
@@ -249,6 +250,34 @@ fn removed_of(file: Option<Result<String, store::Error>>, id: &str, row: &Commen
         at: row.removed_at.clone().unwrap_or_default(),
         reason: row.removed_reason.clone().unwrap_or_default(),
         text,
+    }
+}
+
+/// The draft a comment added or edited is done with (JD-141 AMD01-D-02):
+/// the comment page's, a reply's with its `reply_to`.
+fn saved_draft(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    document: &DocumentInfo,
+) -> Option<String> {
+    let number: u64 = request.query("comment")?.parse().ok()?;
+    let tab = tab_href(&document.id);
+    match request.query("done")? {
+        "added" => {
+            let row = comment_row(store, document, number).ok()?;
+            let variant = row
+                .reply_to
+                .map(|to| format!("?reply_to={}-{to}", document.id))
+                .unwrap_or_default();
+            Some(super::editing::draft_key(session, &tab, &variant))
+        }
+        "edited" => Some(super::editing::draft_key(
+            session,
+            &format!("{tab}/{number}"),
+            "",
+        )),
+        _ => None,
     }
 }
 
@@ -324,11 +353,12 @@ fn form_page(
         "Comment",
         content,
         &document.project,
-        &parts.action,
-        &variant,
+        super::editing::draft_key(session, &parts.action, &variant),
     )
     .of_document(&document.id)
-    .rows(10);
+    .rows(10)
+    .based_on(parts.shown.clone().unwrap_or_default())
+    .refused(error.is_some());
     let page = CommentForm {
         title: &document.title,
         assets: assets::urls(&session.look),

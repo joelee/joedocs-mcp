@@ -187,6 +187,9 @@ pub(crate) struct Chrome<'a> {
     /// admin token's session (JD-100 REQ-09).
     pub(crate) set_token: Option<String>,
     pub(crate) path: &'a str,
+    /// The editor draft a successful save is done with (JD-141
+    /// AMD01-D-02): its key, on `<main>`, for `app.js` to remove.
+    pub(crate) draft_done: Option<String>,
 }
 
 impl<'a> Chrome<'a> {
@@ -219,6 +222,7 @@ impl<'a> Chrome<'a> {
             sets,
             path: &session.path,
             set_token: view::page_token(session),
+            draft_done: None,
             sprite: crate::web::icons::sprite(),
             section_icon: section.icon(),
             nav: Section::ALL
@@ -234,6 +238,15 @@ impl<'a> Chrome<'a> {
                 })
                 .collect(),
         }
+    }
+}
+
+impl Chrome<'_> {
+    /// The layout, telling the browser the draft `key` is done with: the
+    /// page a successful save lands on (JD-141 AMD01-D-02).
+    pub(crate) fn draft_done(mut self, key: Option<String>) -> Self {
+        self.draft_done = key;
+        self
     }
 }
 

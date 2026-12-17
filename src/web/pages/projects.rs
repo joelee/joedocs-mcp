@@ -394,6 +394,9 @@ struct Outcome {
     /// The Fix front matter keys dialog's content.
     fix: Option<FixView>,
     open: Option<Dialog>,
+    /// The editor draft a project file write is done with (JD-141
+    /// AMD01-D-02).
+    draft_done: Option<String>,
 }
 
 /// `GET /admin/projects/{name}`, with the outcome of the last action when
@@ -457,10 +460,21 @@ pub(crate) fn project(
             |found| FixView::of(&found),
         )
     });
+    let draft_done = request
+        .query("written")
+        .and_then(crate::store::ProjectFile::from_param)
+        .map(|file| {
+            super::editing::draft_key(
+                session,
+                &format!("/admin/projects/{name}/files"),
+                &format!("?file={}", file.param().to_lowercase()),
+            )
+        });
     let outcome = Outcome {
         message,
         open: fix.is_some().then_some(Dialog::Fix),
         fix,
+        draft_done,
         ..Outcome::default()
     };
     project_page(store, state, session, StatusCode::OK, &files, outcome)
@@ -554,7 +568,7 @@ fn project_page(
         edit_files: super::editing::may_write(session, name).is_ok(),
         title: &files.project.title,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Projects, ""),
+        chrome: Chrome::new(session, Section::Projects, "").draft_done(outcome.draft_done.clone()),
         files,
         archived,
         attention,

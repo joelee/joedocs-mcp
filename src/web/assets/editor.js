@@ -127,7 +127,14 @@
     insert(area, at, at, `\n${indent}${next}${space}${task ? "[ ] " : ""}`);
   };
 
-  // --- Drafts (D-12) --------------------------------------------------------
+  // --- Drafts (D-12, amendment 01 D-01 and D-02) ----------------------------
+  //
+  // A draft is kept under its editor's `data-draft-key`
+  // (`joedocs-draft:v2:<user>:<action><variant>`) as JSON:
+  // `{"v": 2, "text", "base", "at"}`, plus `"project"` on the create page.
+  // `base` is the form's concurrency token the text was written against.
+  // Anything else under a `joedocs-draft:` key (an earlier format) is never
+  // shown, and is removed.
 
   const storage = (() => {
     try {
@@ -140,16 +147,88 @@
     }
   })();
 
-  const keepDraft = (key, area) => {
+  const DRAFT_PREFIX = "joedocs-draft:";
+  const DRAFT_V2 = "joedocs-draft:v2:";
+
+  // Drafts kept in an earlier format are dropped: they could be raw text,
+  // or another page's JSON, and are never put in a text area.
+  if (storage) {
+    try {
+      const stale = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key?.startsWith(DRAFT_PREFIX) && !key.startsWith(DRAFT_V2)) {
+          stale.push(key);
+        }
+      }
+      for (const key of stale) {
+        storage.removeItem(key);
+      }
+    } catch {
+      // Nothing to tidy.
+    }
+  }
+
+  // The v2 draft under `key`, or null; a value that is not one is removed.
+  const readDraft = (key) => {
+    if (!storage || !key) {
+      return null;
+    }
+    let raw = null;
+    try {
+      raw = storage.getItem(key);
+    } catch {
+      return null;
+    }
+    if (raw === null) {
+      return null;
+    }
+    let draft = null;
+    try {
+      draft = JSON.parse(raw);
+    } catch {
+      draft = null;
+    }
+    const valid =
+      draft !== null &&
+      typeof draft === "object" &&
+      draft.v === 2 &&
+      typeof draft.text === "string" &&
+      typeof draft.base === "string" &&
+      (draft.project === undefined || typeof draft.project === "string");
+    if (!valid) {
+      try {
+        storage.removeItem(key);
+      } catch {
+        // Nothing kept to remove.
+      }
+      return null;
+    }
+    return draft;
+  };
+
+  const dropDraft = (key) => {
+    try {
+      if (key) {
+        storage?.removeItem(key);
+      }
+    } catch {
+      // Nothing kept to remove.
+    }
+  };
+
+  // Keeps `text` as the draft under `key`, written against `base`, with the
+  // create page's `project` when there is one.
+  const writeDraft = (key, text, base, project) => {
     if (!storage || !key) {
       return;
     }
+    const draft = { v: 2, text, base, at: Date.now() };
+    if (project !== null) {
+      draft.project = project;
+    }
     try {
-      if (area.value === area.defaultValue) {
-        storage.removeItem(key);
-      } else {
-        storage.setItem(key, area.value);
-      }
+      storage.setItem(key, JSON.stringify(draft));
     } catch {
       // Storage full or refused: the editor works without drafts.
     }
@@ -169,6 +248,22 @@
       return;
     }
     const draftKey = editor.dataset.draftKey;
+    // The token the text is written against; a restored stale draft keeps
+    // its own (amendment 01 D-03).
+    let draftBase = editor.dataset.draftBase ?? "";
+    // A page showing a refused save keeps its text as the draft even when
+    // unchanged: it is not on the server (D-02).
+    const keepAlways = editor.hasAttribute("data-draft-keep");
+    const projectField = form?.elements.namedItem("project");
+    const chosenProject = () =>
+      projectField instanceof HTMLSelectElement ? projectField.value : null;
+    const keepDraft = () => {
+      if (!keepAlways && area.value === area.defaultValue) {
+        dropDraft(draftKey);
+      } else {
+        writeDraft(draftKey, area.value, draftBase, chosenProject());
+      }
+    };
 
     // The status line: words and size.
     const encoder = new TextEncoder();
@@ -318,7 +413,7 @@
     let pending = 0;
     area.addEventListener("input", () => {
       describe();
-      keepDraft(draftKey, area);
+      keepDraft();
       if (editor.dataset.view === "side") {
         clearTimeout(pending);
         pending = setTimeout(render, 300);
@@ -545,46 +640,44 @@
       }
     });
     form.addEventListener("submit", (event) => {
-      // After the page's own checks (the size check prevents a send):
-      // a sent form's draft is done with; a stopped one stays editable.
+      // After the page's own checks (the size check prevents a send), a
+      // stopped form stays editable. The draft stays until the page a
+      // successful save lands on removes it (amendment 01 D-02).
       setTimeout(() => {
-        if (event.defaultPrevented) {
-          if (editor.dataset.view === "preview") {
-            setView("write");
-          }
-          return;
-        }
-        if (storage && draftKey) {
-          try {
-            storage.removeItem(draftKey);
-          } catch {
-            // Nothing kept to remove.
-          }
+        if (event.defaultPrevented && editor.dataset.view === "preview") {
+          setView("write");
         }
       });
+    });
+    projectField?.addEventListener("change", () => {
+      if (area.value !== area.defaultValue || keepAlways) {
+        keepDraft();
+      }
     });
 
     // A kept draft that differs from the page's text comes back, with a
     // notice offering to discard it.
     const notice = editor.querySelector("[data-draft-notice]");
-    let kept = null;
-    try {
-      kept = storage && draftKey ? storage.getItem(draftKey) : null;
-    } catch {
-      kept = null;
-    }
-    if (kept !== null && kept !== area.value) {
-      area.value = kept;
+    const kept = readDraft(draftKey);
+    if (kept !== null && kept.text !== area.value) {
+      area.value = kept.text;
+      if (
+        kept.project &&
+        projectField instanceof HTMLSelectElement &&
+        [...projectField.options].some((o) => o.value === kept.project && !o.disabled)
+      ) {
+        projectField.value = kept.project;
+        projectField.dispatchEvent(new Event("change", { bubbles: true }));
+      }
       if (notice instanceof HTMLElement) {
         notice.hidden = false;
       }
     }
+    if (keepAlways) {
+      keepDraft();
+    }
     notice?.querySelector("[data-draft-discard]")?.addEventListener("click", () => {
-      try {
-        storage?.removeItem(draftKey);
-      } catch {
-        // Nothing kept to remove.
-      }
+      dropDraft(draftKey);
       area.value = area.defaultValue;
       if (notice instanceof HTMLElement) {
         notice.hidden = true;

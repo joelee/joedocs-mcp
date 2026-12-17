@@ -17310,15 +17310,15 @@ async fn the_comment_pages_carry_the_editor() -> TestResult<()> {
     for (path, draft) in [
         (
             "/admin/documents/JD-1/comments/new",
-            "joedocs-draft:/admin/documents/JD-1/comments\"",
+            "joedocs-draft:v2:alice:/admin/documents/JD-1/comments\"",
         ),
         (
             "/admin/documents/JD-1/comments/new?reply_to=JD-1-1",
-            "joedocs-draft:/admin/documents/JD-1/comments?reply_to=JD-1-1\"",
+            "joedocs-draft:v2:alice:/admin/documents/JD-1/comments?reply_to=JD-1-1\"",
         ),
         (
             "/admin/documents/JD-1/comments/4/edit",
-            "joedocs-draft:/admin/documents/JD-1/comments/4\"",
+            "joedocs-draft:v2:alice:/admin/documents/JD-1/comments/4\"",
         ),
     ] {
         let page = server.get(path, Some(&alice)).await?;
@@ -17382,12 +17382,27 @@ async fn the_comment_pages_carry_the_editor() -> TestResult<()> {
             "{path}"
         );
     }
+    comment_saves_name_their_drafts(&server, &alice, &csrf, added.header("location")).await?;
+    server.stop().await
+}
+
+/// A refused comment shows its page again with the editor, the policy and
+/// the text kept as the draft at once, and the page each comment save
+/// lands on names the draft it is done with (JD-141 AMD01-D-02): the
+/// comment page's, a reply's, and an edit's.
+/// `added` is where alice's comment JD-1-4 landed.
+async fn comment_saves_name_their_drafts(
+    server: &Server,
+    alice: &str,
+    csrf: &str,
+    added: Option<&str>,
+) -> TestResult<()> {
     // A refused form shows the page again with the editor and the policy.
     let refused = server
         .post_form(
             "/admin/documents/JD-1/comments",
-            &alice,
-            Some(&csrf),
+            alice,
+            Some(csrf),
             &[("content", "   ")],
         )
         .await?;
@@ -17397,7 +17412,70 @@ async fn the_comment_pages_carry_the_editor() -> TestResult<()> {
         refused.header("content-security-policy"),
         Some(format!("{CSP}; style-src-attr 'unsafe-inline'").as_str())
     );
-    server.stop().await
+    // The refused text is kept as the draft at once (JD-141 AMD01-D-02).
+    assert!(
+        refused
+            .body
+            .contains("data-draft-base=\"\" data-draft-keep"),
+        "{}",
+        refused.body
+    );
+    let landed = |location: Option<&str>| location.map(str::to_owned).ok_or("no location");
+    let tab = "joedocs-draft:v2:alice:/admin/documents/JD-1/comments";
+    let shown = server.get(&landed(added)?, Some(alice)).await?;
+    assert!(
+        shown.body.contains(&format!("data-draft-done=\"{tab}\"")),
+        "{}",
+        shown.body
+    );
+    let reply = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            alice,
+            Some(csrf),
+            &[("content", "Agreed"), ("reply_to", "JD-1-1")],
+        )
+        .await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let shown = server
+        .get(&landed(reply.header("location"))?, Some(alice))
+        .await?;
+    assert!(
+        shown
+            .body
+            .contains(&format!("data-draft-done=\"{tab}?reply_to=JD-1-1\"")),
+        "{}",
+        shown.body
+    );
+    let page = server
+        .get("/admin/documents/JD-1/comments/4/edit", Some(alice))
+        .await?;
+    let hash = page.field("shown").ok_or("no shown field")?;
+    // An edit's draft is written against the hash it was shown.
+    assert!(
+        page.body
+            .contains(&format!("data-draft-base=\"{hash}\" data-pele-src")),
+        "{}",
+        page.body
+    );
+    let edited = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            alice,
+            Some(csrf),
+            &[("content", "Mine, edited"), ("shown", &hash)],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    let shown = server
+        .get(&landed(edited.header("location"))?, Some(alice))
+        .await?;
+    assert!(
+        shown.body.contains(&format!("data-draft-done=\"{tab}/4\"")),
+        "{}",
+        shown.body
+    );
+    Ok(())
 }
 
 // --- JD-141 STEP-07: the edit page --------------------------------------------
@@ -17465,6 +17543,18 @@ fn edit_form<'a>(
     ]
 }
 
+/// The page an edit lands on (`body`) names the draft it is done with
+/// (JD-141 AMD01-D-02); the same page without `done` does not.
+async fn edit_names_its_draft(server: &Server, alice: &str, body: &str) -> TestResult<()> {
+    assert!(
+        body.contains("data-draft-done=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit\""),
+        "{body}"
+    );
+    let plain = server.get("/admin/documents/JD-2", Some(alice)).await?;
+    assert!(!plain.body.contains("data-draft-done"), "{}", plain.body);
+    Ok(())
+}
+
 #[tokio::test]
 async fn the_edit_page_saves_text_tags_and_status_in_one_revision() -> TestResult<()> {
     let (server, alice, csrf) = edit_server(true).await?;
@@ -17487,8 +17577,10 @@ async fn the_edit_page_saves_text_tags_and_status_in_one_revision() -> TestResul
         body.contains("data-edit-stream=\"/admin/documents/JD-2/stream\""),
         "{body}"
     );
+    // The draft names its user and its base, and is kept only once typed
+    // (JD-141 AMD01-D-01).
     assert!(
-        body.contains("data-draft-key=\"joedocs-draft:/admin/documents/JD-2/edit\""),
+        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit\" data-draft-base=\"3\" data-pele-src"),
         "{body}"
     );
     // The workflow's choices from draft, the current status first.
@@ -17531,6 +17623,7 @@ async fn the_edit_page_saves_text_tags_and_status_in_one_revision() -> TestResul
         "{}",
         shown.body
     );
+    edit_names_its_draft(&server, &alice, &shown.body).await?;
     let source = server
         .get("/admin/documents/JD-2?view=source", Some(&alice))
         .await?;
@@ -17584,8 +17677,9 @@ async fn a_file_is_edited_with_its_tags_and_no_status() -> TestResult<()> {
         page.body
     );
     assert!(
-        page.body
-            .contains("data-draft-key=\"joedocs-draft:/admin/documents/JD-2/edit?file=log\""),
+        page.body.contains(
+            "data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit?file=log\""
+        ),
         "{}",
         page.body
     );
@@ -17635,6 +17729,13 @@ async fn a_stale_edit_is_a_conflict_that_keeps_the_text() -> TestResult<()> {
     assert_eq!(stale.status, 409, "{}", stale.body);
     assert!(
         stale.body.contains("Two, from an old page.\n</textarea>"),
+        "{}",
+        stale.body
+    );
+    // The refused text is kept as the draft at once, against the revision
+    // it was written for (AMD01-D-02).
+    assert!(
+        stale.body.contains("data-draft-base=\"3\" data-draft-keep"),
         "{}",
         stale.body
     );
@@ -17826,7 +17927,7 @@ async fn a_user_creates_a_brief_from_the_create_page() -> TestResult<()> {
     // The workflow's starting statuses for a note.
     assert_eq!(values("new-status"), ["draft"]);
     assert!(
-        body.contains("data-draft-key=\"joedocs-draft:/admin/documents\""),
+        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents\""),
         "{body}"
     );
     let csp = page.header("content-security-policy").unwrap_or("");
@@ -17858,6 +17959,13 @@ async fn a_user_creates_a_brief_from_the_create_page() -> TestResult<()> {
         shown
             .body
             .contains("<p class=\"notice ok\" role=\"status\">Created JD-3.</p>"),
+        "{}",
+        shown.body
+    );
+    assert!(
+        shown
+            .body
+            .contains("data-draft-done=\"joedocs-draft:v2:alice:/admin/documents\""),
         "{}",
         shown.body
     );
@@ -17914,6 +18022,13 @@ async fn the_create_page_refuses_with_the_text_kept() -> TestResult<()> {
         assert_eq!(refused.status, status, "{fields:?}: {}", refused.body);
         assert!(
             refused.body.contains("Kept text, line one.\n</textarea>"),
+            "{fields:?}: {}",
+            refused.body
+        );
+        assert!(
+            refused
+                .body
+                .contains("data-draft-base=\"\" data-draft-keep"),
             "{fields:?}: {}",
             refused.body
         );
@@ -18180,8 +18295,9 @@ async fn project_file_entries(server: &Server, alice: &str) -> TestResult<()> {
         page.body
     );
     assert!(
-        page.body
-            .contains("data-draft-key=\"joedocs-draft:/admin/projects/joedocs/files?file=about\""),
+        page.body.contains(
+            "data-draft-key=\"joedocs-draft:v2:alice:/admin/projects/joedocs/files?file=about\""
+        ),
         "{}",
         page.body
     );
@@ -18227,6 +18343,13 @@ async fn a_user_writes_the_project_s_about_and_agents_files() -> TestResult<()> 
         shown
             .body
             .contains("Wrote ABOUT.md of project joedocs: project revision 1."),
+        "{}",
+        shown.body
+    );
+    assert!(
+        shown.body.contains(
+            "data-draft-done=\"joedocs-draft:v2:alice:/admin/projects/joedocs/files?file=about\""
+        ),
         "{}",
         shown.body
     );

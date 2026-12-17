@@ -1170,6 +1170,17 @@
     item?.closest(MENU)?.hidePopover();
   });
 
+  // The page a successful save lands on names the editor draft it is done
+  // with (JD-141 amendment 01 D-02), and it is removed here.
+  const doneDraft = document.querySelector("main[data-draft-done]")?.dataset.draftDone;
+  if (doneDraft) {
+    try {
+      localStorage.removeItem(doneDraft);
+    } catch {
+      // Without storage there are no drafts.
+    }
+  }
+
   // Signing out removes every editor draft kept in this browser (JD-141
   // D-12): `joedocs-draft:` keys, which `editor.js` writes.
   document.addEventListener("submit", (event) => {

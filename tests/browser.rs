@@ -4213,12 +4213,58 @@ async fn firefox_the_picker_inserts_a_quick_link() -> TestResult<()> {
 const DRAFT_KEYS: &str =
     "return Object.keys(localStorage).filter((k) => k.startsWith('joedocs-draft:')).sort();";
 
-/// A draft survives a reload with its notice; Discard removes it; posting
-/// removes it; signing out removes every draft.
+/// Nothing but a v2 draft of the signed-in user is restored on `path`,
+/// whose draft is kept under `key` (JD-141 amendment 01 D-01): raw text
+/// and the throwaway demo's JSON under the key, and an older key, are
+/// removed unseen; another user's draft is not this page's.
+async fn only_v2_drafts_come_back(page: &Page, path: &str, key: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "const key = arguments[0]; localStorage.setItem(key, 'raw text'); localStorage.setItem(key.replace('v2:alice:', ''), 'old format'); localStorage.setItem(key.replace(':alice:', ':bob:'), JSON.stringify({ v: 2, text: 'Bob', base: '', at: 1 }));",
+        &[json!(key)],
+    )
+    .await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    let left = s.run(DRAFT_KEYS, &[]).await?;
+    let shown = s.run(&format!("return {AREA}.value;"), &[]).await?;
+    ensure(
+        shown == json!("") && left == json!([key.replace(":alice:", ":bob:")]),
+        || format!("no draft shown ({shown}), the bad ones removed: {left}"),
+    )?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ text: '{\"text\":\"x\"}', at: 1, base: '' }));",
+        &[json!(key)],
+    )
+    .await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the demo's JSON to be dropped unseen",
+        &format!(
+            "return {AREA}.value === '' && localStorage.getItem('{key}') === null && document.querySelector('[data-draft-notice]').getClientRects().length === 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "localStorage.removeItem(arguments[0].replace(':alice:', ':bob:'));",
+        &[json!(key)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// A draft survives a reload with its notice; Discard removes it; a
+/// refused save keeps it; posting removes it on the page it lands on;
+/// signing out removes every draft. Only a v2 draft of the signed-in user
+/// is ever restored (JD-141 amendment 01 D-01, D-02).
 async fn the_editor_keeps_drafts(page: &Page) -> TestResult<()> {
     let id = open_the_editor(page).await?;
     let path = format!("/admin/documents/{id}/comments/new");
+    let key = format!("joedocs-draft:v2:alice:/admin/documents/{id}/comments");
     let s = &page.session;
+    only_v2_drafts_come_back(page, &path, &key).await?;
     s.type_into(&s.find("#comment-text").await?, "Half a thought")
         .await?;
     page.goto(&path).await?;
@@ -4242,11 +4288,49 @@ async fn the_editor_keeps_drafts(page: &Page) -> TestResult<()> {
     .await?;
     s.type_into(&s.find("#comment-text").await?, "Sent at last")
         .await?;
-    let kept = s.run(DRAFT_KEYS, &[]).await?;
-    ensure(
-        kept == json!([format!("joedocs-draft:/admin/documents/{id}/comments")]),
-        || format!("the draft is kept as {kept}"),
-    )?;
+    let kept = s
+        .run(
+            "const d = JSON.parse(localStorage.getItem(arguments[0])); return [d.v, d.text, d.base, typeof d.at];",
+            &[json!(key)],
+        )
+        .await?;
+    ensure(kept == json!([2, "Sent at last", "", "number"]), || {
+        format!("the draft is kept as {kept}")
+    })?;
+    // A refused save keeps the text as the draft: blank text is refused
+    // by the server, and comes back on the next visit.
+    s.run(
+        &format!(
+            "const a = {AREA}; a.value = '   '; a.dispatchEvent(new Event('input', {{ bubbles: true }})); localStorage.removeItem(arguments[0]); a.form.requestSubmit();"
+        ),
+        &[json!(key)],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the refused page, its text kept as the draft",
+        &format!(
+            "return document.readyState === 'complete' && document.querySelector('.notice.error') !== null && JSON.parse(localStorage.getItem('{key}') ?? 'null')?.text === '   ';"
+        ),
+        WAIT,
+    )
+    .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the refused text to come back",
+        &format!(
+            "return {AREA}.value === '   ' && document.querySelector('[data-draft-notice]').getClientRects().length > 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.run(
+        &format!(
+            "const a = {AREA}; a.value = 'Sent at last'; a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+        ),
+        &[],
+    )
+    .await?;
     s.click(&s.find(".comment-form button[type=submit]").await?)
         .await?;
     s.wait_across_pages(
@@ -4581,6 +4665,16 @@ async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
         .await?;
     s.type_into(&s.find("#document-text").await?, "# Typed\n\nA new note.")
         .await?;
+    // The create page's draft keeps its project (amendment 01 D-01).
+    let project = s
+        .run(
+            "const d = JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents')); return d.project !== '' && d.project === document.getElementById('new-project').value;",
+            &[],
+        )
+        .await?;
+    ensure(project == json!(true), || {
+        format!("the draft keeps the project: {project}")
+    })?;
     s.run("document.getElementById('edit-tags').focus();", &[])
         .await?;
     s.type_into(&s.find("#edit-tags").await?, "keyboard")
@@ -4599,10 +4693,10 @@ async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
             .is_some_and(|t| t.contains("Typed by keyboard")),
         || format!("the new document's page: {shown}"),
     )?;
-    // Sending the form removed its draft.
+    // The page the save landed on removed its draft.
     let kept = s
         .run(
-            "return localStorage.getItem('joedocs-draft:/admin/documents');",
+            "return localStorage.getItem('joedocs-draft:v2:alice:/admin/documents');",
             &[],
         )
         .await?;

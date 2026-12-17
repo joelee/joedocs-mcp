@@ -427,7 +427,8 @@ pub(crate) fn view(
         title: &facts.title,
         facts: &facts,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Documents, ""),
+        chrome: Chrome::new(session, Section::Documents, "")
+            .draft_done(saved_draft(request, session, document, file)),
         file,
         source,
         needs_pele: rendered.needs_pele,
@@ -757,6 +758,25 @@ fn download_name(id: &str, file: Option<&str>, version: Option<u64>, extension: 
     match version {
         Some(version) => format!("{name}-r{version}.{extension}"),
         None => format!("{name}.{extension}"),
+    }
+}
+
+/// The draft a successful edit or create is done with (JD-141 AMD01-D-02):
+/// the edit page's for `done=edited`, the create page's for `done=created`.
+fn saved_draft(
+    request: &WebRequest,
+    session: &Session,
+    document: &crate::store::DocumentInfo,
+    file: Option<&str>,
+) -> Option<String> {
+    match request.query("done")? {
+        "edited" => Some(super::editing::draft_key(
+            session,
+            &format!("/admin/documents/{}/edit", document.id),
+            &file.map(|f| format!("?file={f}")).unwrap_or_default(),
+        )),
+        "created" => Some(super::editing::draft_key(session, "/admin/documents", "")),
+        _ => None,
     }
 }
 
