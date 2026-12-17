@@ -17580,7 +17580,7 @@ async fn the_edit_page_saves_text_tags_and_status_in_one_revision() -> TestResul
     // The draft names its user and its base, and is kept only once typed
     // (JD-141 AMD01-D-01).
     assert!(
-        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit\" data-draft-base=\"3\" data-pele-src"),
+        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit\" data-draft-base=\"3\" data-draft-diff=\"/admin/documents/JD-2/diff\" data-pele-src"),
         "{body}"
     );
     // The workflow's choices from draft, the current status first.
@@ -17742,7 +17742,7 @@ async fn a_stale_edit_is_a_conflict_that_keeps_the_text() -> TestResult<()> {
     assert!(
         stale
             .body
-            .contains("JD-2 changed since you opened this page at revision 3. <a href=\"/admin/documents/JD-2/diff?from=3\">See what changed</a>, then open the edit page again"),
+            .contains("JD-2 changed since you opened this page at revision 3. <a href=\"/admin/documents/JD-2/diff?from=3\" target=\"_blank\" rel=\"noopener\">See what changed</a> (it opens in a new tab): your text is kept here, and as a draft. Once you have looked, <button type=\"button\" class=\"secondary\" data-use-revision=\"4\">Use revision 4</button>"),
         "{}",
         stale.body
     );
@@ -18388,6 +18388,38 @@ async fn a_user_writes_the_project_s_about_and_agents_files() -> TestResult<()> 
     server.stop().await
 }
 
+/// The conflict page `body` of ABOUT.md, opened at project revision 0
+/// and refused at 1, links to the file's own changes (JD-147 MED-02) in a
+/// new tab, and offers the latest revision once seen (JD-141 AMD01-D-03).
+async fn project_conflict_links_its_file(
+    server: &Server,
+    alice: &str,
+    body: &str,
+) -> TestResult<()> {
+    let diff = "/admin/projects/joedocs/diff?file=ABOUT&#38;from=0";
+    assert!(
+        body.contains(&format!(
+            "Project joedocs changed since you opened this page at revision 0. <a href=\"{diff}\" target=\"_blank\" rel=\"noopener\">See what changed</a>"
+        )),
+        "{}",
+        body
+    );
+    assert!(
+        body.contains("data-use-revision=\"1\">Use revision 1</button>"),
+        "{}",
+        body
+    );
+    assert!(
+        body.contains("data-draft-diff=\"/admin/projects/joedocs/diff?file=ABOUT\""),
+        "{}",
+        body
+    );
+    let changes = server.get(&diff.replace("&#38;", "&"), Some(alice)).await?;
+    assert_eq!(changes.status, 200, "{}", changes.body);
+    assert!(changes.body.contains("One."), "{}", changes.body);
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_project_file_save_is_refused_with_the_text_kept() -> TestResult<()> {
     let (server, alice, csrf) = edit_server(false).await?;
@@ -18415,13 +18447,7 @@ async fn a_project_file_save_is_refused_with_the_text_kept() -> TestResult<()> {
         "{}",
         stale.body
     );
-    assert!(
-        stale.body.contains(
-            "Project joedocs changed since you opened this page at revision 0. <a href=\"/admin/projects/joedocs/diff?from=0\">See what changed</a>"
-        ),
-        "{}",
-        stale.body
-    );
+    project_conflict_links_its_file(&server, &alice, &stale.body).await?;
     let empty = server
         .post_form(
             path,

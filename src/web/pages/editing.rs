@@ -38,6 +38,10 @@ pub(crate) struct Editor<'a> {
     /// Whether the page shows a refused save, whose text is kept as the
     /// draft at once (AMD01-D-02).
     pub(crate) keep: bool,
+    /// The diff page of the text, without its `from`, which a stale
+    /// draft's notice links from the draft's base (AMD01-D-03); none where
+    /// the base is not a revision.
+    pub(crate) diff: Option<String>,
     /// The text area's height in lines.
     pub(crate) rows: u32,
     /// Whether the text must not be empty.
@@ -79,6 +83,7 @@ impl<'a> Editor<'a> {
             draft,
             base: String::new(),
             keep: false,
+            diff: None,
             rows: 16,
             required: true,
             autofocus: true,
@@ -112,6 +117,13 @@ impl<'a> Editor<'a> {
     /// The editor, its draft written against `base`.
     pub(crate) fn based_on(mut self, base: impl Into<String>) -> Self {
         self.base = base.into();
+        self
+    }
+
+    /// The editor, its stale draft's changes shown by the diff page `diff`
+    /// (without `from`).
+    pub(crate) fn diffs_at(mut self, diff: String) -> Self {
+        self.diff = Some(diff);
         self
     }
 
@@ -293,6 +305,9 @@ struct EditPage<'a> {
     status: &'a str,
     summary: &'a str,
     error: Option<String>,
+    /// The document's latest revision, which the conflict notice offers
+    /// to save against once seen (AMD01-D-03).
+    latest: u64,
     /// Whether the save was refused as a conflict, which links to the diff.
     conflict: bool,
     /// The diff of the file from the revision shown, which the conflict
@@ -345,6 +360,10 @@ fn edit_form_page(
     )
     .of_document(&document.id)
     .based_on(form.revision.to_string())
+    .diffs_at(link(
+        &format!("/admin/documents/{}/diff", document.id),
+        &[("file", file)],
+    ))
     .refused(refusal.is_some());
     let conflict = refusal.is_some_and(|r| r.status == StatusCode::CONFLICT);
     let page = EditPage {
@@ -354,6 +373,7 @@ fn edit_form_page(
         document,
         file,
         revision: form.revision,
+        latest: document.revision,
         editor,
         tags: form.tags.clone(),
         statuses: if file.is_none() {
@@ -872,6 +892,9 @@ struct ProjectFilePage<'a> {
     name: &'static str,
     /// The project revision the text was read at, which the save sends.
     revision: u64,
+    /// The project's latest revision, which the conflict notice offers to
+    /// save against once seen (AMD01-D-03).
+    latest: u64,
     editor: Editor<'a>,
     summary: &'a str,
     error: Option<String>,
@@ -900,6 +923,7 @@ fn project_file_form_page(
     session: &Session,
     (project, file, slug): (&str, ProjectFile, &'static str),
     (revision, content, summary): (u64, &str, &str),
+    latest: u64,
     refusal: Option<&WebError>,
 ) -> Response {
     let action = format!("/admin/projects/{project}/files");
@@ -912,6 +936,10 @@ fn project_file_form_page(
         draft_key(session, &action, &variant),
     )
     .based_on(revision.to_string())
+    .diffs_at(link(
+        &format!("/admin/projects/{project}/diff"),
+        &[("file", Some(file.param()))],
+    ))
     .refused(refusal.is_some());
     let conflict = refusal.is_some_and(|r| r.status == StatusCode::CONFLICT);
     let page = ProjectFilePage {
@@ -922,6 +950,7 @@ fn project_file_form_page(
         slug,
         name: file.file_name(),
         revision,
+        latest,
         editor,
         summary,
         error: refusal.map(|r| {
@@ -934,9 +963,13 @@ fn project_file_form_page(
             }
         }),
         conflict,
+        // The diff page names the file it shows (JD-147 MED-02).
         diff_href: link(
             &format!("/admin/projects/{project}/diff"),
-            &[("from", Some(&revision.to_string()))],
+            &[
+                ("file", Some(file.param())),
+                ("from", Some(&revision.to_string())),
+            ],
         ),
         max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
     };
@@ -967,6 +1000,7 @@ pub(crate) fn project_file_page(
         session,
         (&files.project.name, file, slug),
         (files.revision, content, ""),
+        files.revision,
         None,
     ))
 }
@@ -1017,11 +1051,15 @@ pub(crate) fn project_file(
         ))),
         Err(e) => {
             let refusal = WebError::from_store(&e);
+            let latest = store
+                .project_files(&project, None)
+                .map_or(revision, |files| files.revision);
             let page = project_file_form_page(
                 state,
                 session,
                 (&project, file, slug),
                 (revision, &content, summary),
+                latest,
                 Some(&refusal),
             );
             Err(refusal.with_page(page))

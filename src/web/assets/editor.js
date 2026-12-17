@@ -673,11 +673,86 @@
         notice.hidden = false;
       }
     }
+    // The form's concurrency token: a document's or project's revision, or
+    // a comment's `shown` hash (amendment 01 D-03).
+    const tokenField = form.elements.namedItem("revision") ?? form.elements.namedItem("shown");
+    const pageBase = editor.dataset.draftBase ?? "";
+    const stale = editor.querySelector("[data-draft-stale]");
+    // Saves against revision `base` from now on: the form, its live
+    // warning and the draft follow it.
+    const saveAgainst = (base) => {
+      draftBase = base;
+      if (tokenField instanceof HTMLInputElement) {
+        tokenField.value = base;
+      }
+      if (form.dataset.revision !== undefined) {
+        form.dataset.revision = base;
+        if (form.dataset.diff) {
+          const diff = new URL(form.dataset.diff, location.origin);
+          diff.searchParams.set("from", base);
+          form.dataset.diff = `${diff.pathname}${diff.search}`;
+        }
+        form.dispatchEvent(new CustomEvent("joedocs:revision", { detail: base }));
+      }
+    };
+    // A draft written against an older token keeps it, so a save of a file
+    // changed since is refused rather than written over it.
+    if (kept !== null && kept.base !== "" && pageBase !== "" && kept.base !== pageBase) {
+      saveAgainst(kept.base);
+      if (stale instanceof HTMLElement) {
+        if (tokenField?.name === "revision" && editor.dataset.draftDiff) {
+          const diff = new URL(editor.dataset.draftDiff, location.origin);
+          diff.searchParams.set("from", kept.base);
+          diff.searchParams.set("to", pageBase);
+          const link = document.createElement("a");
+          link.href = `${diff.pathname}${diff.search}`;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.textContent = "See what changed";
+          const use = document.createElement("button");
+          use.type = "button";
+          use.className = "secondary";
+          use.dataset.useRevision = pageBase;
+          use.textContent = `Use revision ${pageBase}`;
+          stale.replaceChildren(
+            `It was written against revision ${kept.base}, and this is now revision ${pageBase}: saving it is refused if the text changed since. `,
+            link,
+            " (it opens in a new tab), then ",
+            use,
+            " to save your text over it.",
+          );
+        } else {
+          stale.replaceChildren(
+            "It was written before this changed, so saving it is refused: copy what you need, then discard the draft.",
+          );
+        }
+        stale.hidden = false;
+      }
+    }
+    // Use revision M, on the conflict notice or the stale draft's: the
+    // next save replaces M, which the user has seen.
+    document.addEventListener("click", (event) => {
+      const use = event.target instanceof Element ? event.target.closest("[data-use-revision]") : null;
+      if (!(use instanceof HTMLElement) || tokenField?.name !== "revision") {
+        return;
+      }
+      const base = use.dataset.useRevision ?? "";
+      saveAgainst(base);
+      keepDraft();
+      const said = document.createElement("span");
+      said.textContent = `Your next save replaces revision ${base}.`;
+      use.replaceWith(said);
+      area.focus();
+    });
     if (keepAlways) {
       keepDraft();
     }
     notice?.querySelector("[data-draft-discard]")?.addEventListener("click", () => {
       dropDraft(draftKey);
+      saveAgainst(pageBase);
+      if (stale instanceof HTMLElement) {
+        stale.hidden = true;
+      }
       area.value = area.defaultValue;
       if (notice instanceof HTMLElement) {
         notice.hidden = true;
@@ -702,7 +777,7 @@
   // sent.
   const followChanges = (form) => {
     const notice = document.querySelector("[data-edit-changed]");
-    const opened = Number(form.dataset.revision || 0);
+    let opened = Number(form.dataset.revision || 0);
     let source = null;
     let ended = false;
     const show = (text, href) => {
@@ -713,6 +788,9 @@
       if (href) {
         const link = document.createElement("a");
         link.href = href;
+        // A new tab, so the text here stays (amendment 01 D-03).
+        link.target = "_blank";
+        link.rel = "noopener";
         link.textContent = "See what changed";
         notice.append(" ", link, ".");
       }
@@ -760,6 +838,16 @@
       } else {
         open();
       }
+    });
+    // The page saves against another revision now (a stale draft, or Use
+    // revision): follow from it.
+    form.addEventListener("joedocs:revision", (event) => {
+      opened = Number(event.detail || 0);
+      if (notice instanceof HTMLElement) {
+        notice.hidden = true;
+      }
+      close();
+      open();
     });
     form.addEventListener("submit", () => {
       ended = true;

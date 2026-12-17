@@ -1,6 +1,6 @@
-<div class="editor" data-editor data-view="write" data-project="{{ editor.project }}"{% if let Some(id) = editor.document %} data-document="{{ id }}"{% endif %} data-draft-key="{{ editor.draft }}" data-draft-base="{{ editor.base }}"{% if editor.keep %} data-draft-keep{% endif %} data-pele-src="{{ assets.pele|safe }}">
+<div class="editor" data-editor data-view="write" data-project="{{ editor.project }}"{% if let Some(id) = editor.document %} data-document="{{ id }}"{% endif %} data-draft-key="{{ editor.draft }}" data-draft-base="{{ editor.base }}"{% if editor.keep %} data-draft-keep{% endif %}{% if let Some(diff) = editor.diff %} data-draft-diff="{{ diff }}"{% endif %} data-pele-src="{{ assets.pele|safe }}">
   <label for="{{ editor.id }}">{{ editor.label }} <span class="hint">Markdown</span></label>
-  <p class="notice warn editor-draft" role="status" data-draft-notice hidden><span>Your unsent draft is back.</span> <button type="button" class="secondary" data-draft-discard>Discard draft</button></p>
+  <p class="notice warn editor-draft" role="status" data-draft-notice hidden><span>Your unsent draft is back.</span> <span data-draft-stale hidden></span> <button type="button" class="secondary" data-draft-discard>Discard draft</button></p>
   <div class="editor-toolbar" role="toolbar" aria-label="Formatting" aria-controls="{{ editor.id }}" data-toolbar>
     <button type="button" data-md="bold" aria-label="Bold (Ctrl+B)" title="Bold (Ctrl+B)"><b aria-hidden="true">B</b></button>
     <button type="button" data-md="italic" aria-label="Italic (Ctrl+I)" title="Italic (Ctrl+I)"><i aria-hidden="true">I</i></button>

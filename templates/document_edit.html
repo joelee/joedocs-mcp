@@ -6,7 +6,7 @@
   <h1>Edit {% if let Some(name) = file %}{{ name }}{% else %}{{ document.title }}{% endif %}</h1>
   <p class="doc-meta"><span>{{ document.title }}</span><span>{{ document.doc_type }}</span><span>revision {{ revision }}</span></p>
 </div>
-{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}{% if conflict %} <a href="{{ diff_href }}">See what changed</a>, then open the edit page again: your text is kept here, and as a draft.{% endif %}</p>{% endif %}
+{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}{% if conflict %} <a href="{{ diff_href }}" target="_blank" rel="noopener">See what changed</a> (it opens in a new tab): your text is kept here, and as a draft. Once you have looked, <button type="button" class="secondary" data-use-revision="{{ latest }}">Use revision {{ latest }}</button> saves your text over it.{% endif %}</p>{% endif %}
 <p class="notice warn" role="status" data-edit-changed hidden></p>
 <form method="post" action="/admin/documents/{{ document.id }}/edit" class="stack document-edit" data-busy="Saving…" data-max-bytes="{{ max_bytes }}" data-edit-stream="{{ stream }}" data-revision="{{ revision }}" data-diff="{{ diff_href }}">
   <p class="notice error" role="alert" data-too-long hidden></p>

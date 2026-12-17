@@ -4626,6 +4626,205 @@ async fn edit_from_the_document_page(page: &Page) -> TestResult<()> {
     Ok(())
 }
 
+// --- JD-141 amendment 01 D-03: stale drafts ---------------------------------
+
+/// Appends `text` to the edit page's text area as typing would.
+async fn append_text(page: &Page, area: &str, text: &str) -> TestResult<()> {
+    page.session
+        .run(
+            &format!(
+                "const a = {area}; a.value += arguments[0]; a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+            ),
+            &[json!(text)],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Opens `path` and waits for the stale draft's notice, which names both
+/// revisions; the form then saves against `from`.
+async fn reopen_stale(page: &Page, path: &str, from: u64, now: u64) -> TestResult<()> {
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    page.session
+        .wait_for(
+            "the stale draft's notice",
+            &format!(
+                "const n = document.querySelector('[data-draft-stale]'); return n && !n.hidden && n.textContent.includes('revision {from}') && n.textContent.includes('revision {now}') && n.querySelector('a[target=_blank]') !== null && document.querySelector('input[name=revision]').value === '{from}';"
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Sends the edit form, and waits for the page it lands on to say `what`
+/// (a `.notice.ok` or `.notice.error` text start).
+async fn save_and_see(page: &Page, notice: &str, what: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        &format!("the page after saving to say {what}"),
+        &format!(
+            "return document.readyState === 'complete' && (document.querySelector('{notice}')?.textContent ?? '').includes('{what}');"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A draft kept at revision 2 of a document whose file then changed is
+/// saved against revision 2, so it is refused with the text kept, even
+/// after the diff is opened in the same tab; Use revision 3 then saves it.
+/// A change to another file only does not stop the save.
+async fn a_stale_draft_saves_against_its_revision(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": id, "file": "log", "content": "Log.\n", "expected_revision": 1 }),
+        )
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Mine.\n").await?;
+    server
+        .update_document(&id, 2, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    reopen_stale(page, &path, 2, 3).await?;
+    save_and_see(
+        page,
+        ".notice.error",
+        "changed since you opened this page at revision 2",
+    )
+    .await?;
+    // Leaving for the diff in this tab, then coming back, keeps the text.
+    page.goto(&format!("/admin/documents/{id}/diff?from=2"))
+        .await?;
+    reopen_stale(page, &path, 2, 3).await?;
+    let s = &page.session;
+    s.click(&s.find("[data-draft-stale] [data-use-revision]").await?)
+        .await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    let text = server
+        .mcp("get_document", json!({ "document_id": id }))
+        .await?;
+    ensure(
+        text["markdown"]
+            .as_str()
+            .is_some_and(|m| m.contains("Mine.")),
+        || format!("the draft was saved over revision 3: {text}"),
+    )?;
+    // Revision 4 now; a draft kept there survives a change to the log.
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Again.\n").await?;
+    server
+        .mcp(
+            "update_document",
+            json!({ "document_id": id, "file": "log", "content": "Log, later.\n", "expected_revision": 4 }),
+        )
+        .await?;
+    reopen_stale(page, &path, 4, 5).await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_stale_draft_saves_against_its_revision() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "stale-draft",
+        a_stale_draft_saves_against_its_revision,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_stale_draft_saves_against_its_revision() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "stale-draft",
+        a_stale_draft_saves_against_its_revision,
+    )
+    .await
+}
+
+/// The same for a project's `ABOUT.md`: a draft kept at project revision
+/// 0 is refused once an agent wrote revision 1, and Use revision 1 on the
+/// conflict notice saves it.
+async fn a_stale_project_file_draft_is_refused(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    sign_in_as_a_user(page).await?;
+    let path = "/admin/projects/demo/edit?file=about";
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    let area = "document.getElementById('project-text')";
+    append_text(page, area, "Ours.\n").await?;
+    server
+        .mcp(
+            "update_project",
+            json!({ "project": "demo", "file": "ABOUT", "content": "# About\n\nTheirs.\n", "expected_revision": 0 }),
+        )
+        .await?;
+    reopen_stale(page, path, 0, 1).await?;
+    save_and_see(
+        page,
+        ".notice.error",
+        "changed since you opened this page at revision 0",
+    )
+    .await?;
+    let s = &page.session;
+    let link = s
+        .run(
+            "return document.querySelector('.notice.error a[target=_blank]')?.getAttribute('href');",
+            &[],
+        )
+        .await?;
+    ensure(
+        link == json!("/admin/projects/demo/diff?file=ABOUT&from=0"),
+        || format!("the conflict links to the file's changes: {link}"),
+    )?;
+    s.click(&s.find(".notice.error [data-use-revision]").await?)
+        .await?;
+    save_and_see(page, ".notice.ok", "Wrote ABOUT.md").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_stale_project_file_draft_is_refused() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "stale-project-draft",
+        a_stale_project_file_draft_is_refused,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_stale_project_file_draft_is_refused() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "stale-project-draft",
+        a_stale_project_file_draft_is_refused,
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_edit_from_the_document_page() -> TestResult<()> {
