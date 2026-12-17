@@ -24,10 +24,13 @@
 //! note that uses every form, resolved and not, with a comment that links
 //! the plan's amendment.
 //!
+//! Then a sample brief (JD-141), a `briefs` document waiting for a plan.
+//!
 //! `SCRATCH_ONLY=links` writes only the link map's documents,
-//! `SCRATCH_ONLY=comments` only the comments' document, and
-//! `SCRATCH_ONLY=quicklinks` only the quick links' documents, to add them
-//! to a store seeded before they existed.
+//! `SCRATCH_ONLY=comments` only the comments' document,
+//! `SCRATCH_ONLY=quicklinks` only the quick links' documents, and
+//! `SCRATCH_ONLY=briefs` only the brief, to add them to a store seeded
+//! before they existed.
 
 use std::error::Error;
 use std::io::Write as _;

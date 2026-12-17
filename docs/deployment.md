@@ -274,7 +274,7 @@ A name that is no user's is locked the same way, so a refusal never says whether
 
 ## 6b. Admin web interface
 
-The admin API can also serve pages for a browser under `/admin/`: browse, search and read documents, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
+The admin API can also serve pages for a browser under `/admin/`: browse, search and read documents, edit, create and revert those of the editable types (`documents.editable_types`, 0.7.3) and comment on any, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
 
 1. On the server, turn both on and restart the service:
 

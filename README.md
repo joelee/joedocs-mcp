@@ -102,7 +102,7 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 
 ### For you
 
-- **Admin web interface.** Optional pages under `/admin/` for the server's administrators: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams), follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
+- **Admin web interface.** Optional pages under `/admin/` for the server's administrators: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams), edit, create and revert documents of the types you choose (`notes` and `briefs`, a request for agents in your own words, by default) and a project's `AGENTS.md` and `ABOUT.md` in a Markdown editor with a live preview, follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
 - **Full history.** One git commit per change, authored by the API key that made it. Agents can read any earlier revision, diff two of them, or restore one.
 - **Plain Markdown you own.** One folder per project and type, and one per document (`my-app/plans/Rate limiting/Rate limiting.md`), with front matter for status, tags and your own keys. No database lock-in: the files are the content.
 
@@ -235,7 +235,7 @@ web_ui = true
 joedocs user create alice   # prints a one-time password for alice's first sign-in
 ```
 
-Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. Document content is read-only in the browser; the changes it offers are the admin commands' and, while the status workflow is on, a document's status.
+Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. A signed-in user edits, creates and reverts documents of the editable types (`documents.editable_types`), writes a project's `AGENTS.md` and `ABOUT.md`, and comments on any document, each change a revision written as that user; the other changes it offers are the admin commands' and, while the status workflow is on, a document's status.
 
 ## Roadmap
 
