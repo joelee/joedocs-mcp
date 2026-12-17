@@ -4370,6 +4370,104 @@ async fn firefox_the_editor_keeps_drafts() -> TestResult<()> {
     in_browser(Browser::Firefox, "editor-drafts", the_editor_keeps_drafts).await
 }
 
+/// Opens the editor's `menu` (heading or callout) by keyboard from its
+/// toolbar button, moves `down` items with the arrow key, and presses
+/// Enter.
+async fn choose_from(page: &Page, menu: &str, down: usize) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        &format!("document.querySelector('[data-toolbar] [data-md-menu={menu}]').focus();"),
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        &format!("the {menu} menu to open, its first item focused"),
+        &format!(
+            "const m = document.getElementById('comment-text-{menu}'); return m.matches(':popover-open') && m.contains(document.activeElement);"
+        ),
+        WAIT,
+    )
+    .await?;
+    for _ in 0..down {
+        s.press(ARROW_DOWN).await?;
+    }
+    s.press(ENTER).await?;
+    Ok(())
+}
+
+/// The heading button's menu sets level 1, 2 or 3, replacing a heading's
+/// own; the callout button's inserts the kind chosen; Ctrl+Z undoes each;
+/// Escape closes a menu with focus back on its button (JD-141 amendment 01
+/// D-06).
+async fn the_editor_offers_heading_levels_and_callout_kinds(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    let s = &page.session;
+    s.type_into(&s.find("#comment-text").await?, "Title")
+        .await?;
+    choose_from(page, "heading", 2).await?;
+    text_is(page, "Heading 3", "### Title").await?;
+    choose_from(page, "heading", 0).await?;
+    text_is(page, "Heading 1 over Heading 3", "# Title").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z back to Heading 3", "### Title").await?;
+    s.run(
+        "document.querySelector('[data-toolbar] [data-md-menu=heading]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the menu, focus back on its button",
+        "return !document.getElementById('comment-text-heading').matches(':popover-open') && document.activeElement?.matches('[data-md-menu=heading]');",
+        WAIT,
+    )
+    .await?;
+    clear_the_text(page).await?;
+    choose_from(page, "callout", 2).await?;
+    text_is(page, "a Warning callout", "> [!warning] Title\n> Text").await?;
+    let selected = s
+        .run(
+            &format!("const a = {AREA}; return a.value.slice(a.selectionStart, a.selectionEnd);"),
+            &[],
+        )
+        .await?;
+    ensure(selected == json!("Title"), || {
+        format!("the callout's title is selected: {selected}")
+    })?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z to undo the callout", "").await?;
+    for (down, kind) in [(0, "note"), (1, "tip"), (3, "danger"), (4, "abstract")] {
+        clear_the_text(page).await?;
+        choose_from(page, "callout", down).await?;
+        text_is(page, kind, &format!("> [!{kind}] Title\n> Text")).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_offers_heading_levels_and_callout_kinds() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-menus",
+        the_editor_offers_heading_levels_and_callout_kinds,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_offers_heading_levels_and_callout_kinds() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-menus",
+        the_editor_offers_heading_levels_and_callout_kinds,
+    )
+    .await
+}
+
 /// At 390 px (500 px in headless Firefox) nothing scrolls sideways, the
 /// less-used buttons are under More, which works, and Side by side is
 /// gone.
@@ -4382,7 +4480,7 @@ async fn the_editor_fits_a_narrow_window(page: &Page) -> TestResult<()> {
     editor_ready(page).await?;
     let shown = s
         .run(
-            "const seen = (q) => document.querySelector(q).getClientRects().length > 0; return { notice: seen('[data-draft-notice]'), preview: seen('[data-preview]'), bold: seen('[data-toolbar] [data-md=bold]'), heading: seen('[data-toolbar] [data-md=heading]'), more: seen('[data-toolbar] .editor-more-button'), rows: Math.round(document.querySelector('[data-toolbar]').getBoundingClientRect().height / document.querySelector('[data-toolbar] [data-md=bold]').getBoundingClientRect().height) };",
+            "const seen = (q) => document.querySelector(q).getClientRects().length > 0; return { notice: seen('[data-draft-notice]'), preview: seen('[data-preview]'), bold: seen('[data-toolbar] [data-md=bold]'), heading: seen('[data-toolbar] [data-md-menu=heading]'), more: seen('[data-toolbar] .editor-more-button'), rows: Math.round(document.querySelector('[data-toolbar]').getBoundingClientRect().height / document.querySelector('[data-toolbar] [data-md=bold]').getBoundingClientRect().height) };",
             &[],
         )
         .await?;
@@ -4412,8 +4510,26 @@ async fn the_editor_fits_a_narrow_window(page: &Page) -> TestResult<()> {
         WAIT,
     )
     .await?;
-    s.click(&s.find("#comment-text-more [data-md=heading]").await?)
+    // The same choices as the wide toolbar's menus, in labelled groups.
+    let offered = s
+        .run(
+            "const m = document.getElementById('comment-text-more'); const all = (g) => [...m.querySelectorAll(`[role=group][aria-label=${g}] [role=menuitem]`)].map((b) => b.dataset.level ?? b.dataset.kind); return [all('Heading'), all('Callout')];",
+            &[],
+        )
         .await?;
+    ensure(
+        offered
+            == json!([
+                ["1", "2", "3"],
+                ["note", "tip", "warning", "danger", "abstract"]
+            ]),
+        || format!("More offers the heading levels and callout kinds: {offered}"),
+    )?;
+    s.click(
+        &s.find("#comment-text-more [data-md=heading][data-level=\"2\"]")
+            .await?,
+    )
+    .await?;
     text_is(page, "More's Heading to start the line", "## ").await?;
     s.wait_for(
         "the More menu closed",

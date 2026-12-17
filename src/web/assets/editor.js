@@ -71,11 +71,24 @@
     insert(area, from, to, before + block + after, [before.length + select[0], before.length + select[1]]);
   };
 
+  const CALLOUTS = ["note", "tip", "warning", "danger", "abstract"];
+
   const ACTIONS = {
     bold: (area) => wrap(area, "**", "**", "bold text"),
     italic: (area) => wrap(area, "_", "_", "italic text"),
     code: (area) => wrap(area, "`", "`", "code"),
-    heading: (area) => prefixLines(area, () => "## "),
+    // A heading of the level chosen (amendment 01 D-06): a heading line's
+    // own level is replaced.
+    heading: (area, { level }) => {
+      const marks = `${"#".repeat(Math.min(Math.max(Number(level) || 2, 1), 6))} `;
+      const { selectionStart, selectionEnd, value } = area;
+      const from = lineStart(value, selectionStart);
+      const last = selectionEnd > selectionStart && value[selectionEnd - 1] === "\n" ? selectionEnd - 1 : selectionEnd;
+      const to = lineEnd(value, last);
+      const lines = value.slice(from, to).split("\n");
+      const text = lines.map((line) => marks + line.replace(/^#{1,6}[ \t]+/, "")).join("\n");
+      insert(area, from, to, text, lines.length === 1 ? [text.length, text.length] : [0, text.length]);
+    },
     quote: (area) => prefixLines(area, () => "> "),
     bullets: (area) => prefixLines(area, () => "- "),
     numbers: (area) => prefixLines(area, (i) => `${i + 1}. `),
@@ -92,11 +105,15 @@
       const inner = value.slice(from, to) || "code";
       putBlock(area, "```\n" + inner + "\n```", [4, 4 + inner.length]);
     },
-    callout: (area) => {
+    // A callout of the kind chosen (amendment 01 D-06), its title
+    // selected.
+    callout: (area, { kind }) => {
+      const name = CALLOUTS.includes(kind) ? kind : "note";
       const { selectionStart: from, selectionEnd: to, value } = area;
       const inner = value.slice(from, to) || "Text";
       const body = inner.split("\n").map((line) => `> ${line}`).join("\n");
-      putBlock(area, `> [!note] Title\n${body}`, [10, 15]);
+      const head = `> [!${name}] `;
+      putBlock(area, `${head}Title\n${body}`, [head.length, head.length + 5]);
     },
     table: (area) => {
       putBlock(area, "| Column | Column |\n|---|---|\n| Cell | Cell |", [2, 8]);
@@ -590,7 +607,7 @@
     }
 
     // The toolbar's buttons and the More menu's items.
-    const act = (name) => {
+    const act = (name, choice = {}) => {
       if (editor.dataset.view === "preview") {
         setView("write");
       }
@@ -598,13 +615,13 @@
         openPicker();
         return;
       }
-      ACTIONS[name]?.(area);
+      ACTIONS[name]?.(area, choice);
     };
     editor.addEventListener("click", (event) => {
       const target = event.target instanceof Element ? event.target : null;
       const md = target?.closest("[data-md]");
       if (md instanceof HTMLElement && md.dataset.md) {
-        act(md.dataset.md);
+        act(md.dataset.md, { level: md.dataset.level, kind: md.dataset.kind });
         return;
       }
       const choice = target?.closest("[data-view-choice]");

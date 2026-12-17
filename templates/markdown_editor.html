@@ -4,7 +4,7 @@
   <div class="editor-toolbar" role="toolbar" aria-label="Formatting" aria-controls="{{ editor.id }}" data-toolbar>
     <button type="button" data-md="bold" aria-label="Bold (Ctrl+B)" title="Bold (Ctrl+B)"><b aria-hidden="true">B</b></button>
     <button type="button" data-md="italic" aria-label="Italic (Ctrl+I)" title="Italic (Ctrl+I)"><i aria-hidden="true">I</i></button>
-    <button type="button" data-md="heading" data-narrow-more aria-label="Heading" title="Heading"><span aria-hidden="true">H</span></button>
+    <button type="button" data-md-menu="heading" data-narrow-more popovertarget="{{ editor.id }}-heading" aria-haspopup="menu" aria-label="Heading" title="Heading"><span aria-hidden="true">H</span></button>
     <button type="button" data-md="quote" data-narrow-more aria-label="Quote" title="Quote"><span aria-hidden="true">“ ”</span></button>
     <button type="button" data-md="bullets" aria-label="Bulleted list" title="Bulleted list"><span aria-hidden="true">•≡</span></button>
     <button type="button" data-md="numbers" data-narrow-more aria-label="Numbered list" title="Numbered list"><span aria-hidden="true">1.</span></button>
@@ -14,22 +14,44 @@
     <button type="button" data-md="link" aria-label="Link (Ctrl+K)" title="Link (Ctrl+K)"><span aria-hidden="true">🔗</span></button>
     <button type="button" data-md="wiki" data-narrow-more aria-label="Wiki link" title="Wiki link"><span aria-hidden="true">[[ ]]</span></button>
     <button type="button" data-md="quick" aria-label="Quick link to a document" title="Quick link to a document"><span aria-hidden="true">(( ))</span></button>
-    <button type="button" data-md="callout" data-narrow-more aria-label="Callout" title="Callout"><span aria-hidden="true">!</span></button>
+    <button type="button" data-md-menu="callout" data-narrow-more popovertarget="{{ editor.id }}-callout" aria-haspopup="menu" aria-label="Callout" title="Callout"><span aria-hidden="true">!</span></button>
     <button type="button" data-md="table" data-narrow-more aria-label="Table" title="Table"><span aria-hidden="true">▦</span></button>
     <button type="button" class="editor-more-button" popovertarget="{{ editor.id }}-more" aria-haspopup="menu" aria-label="More formatting" title="More formatting"><span aria-hidden="true">⋯</span></button>
     <button type="button" class="editor-views" popovertarget="{{ editor.id }}-views" aria-haspopup="menu" data-views-button><span data-views-label>Write</span> <span aria-hidden="true">▾</span></button>
     <button type="button" data-fullscreen-button aria-pressed="false" aria-label="Full screen" title="Full screen (Escape leaves)"><span aria-hidden="true">⛶</span></button>
   </div>
   <div class="pop-menu" id="{{ editor.id }}-more" popover role="menu" aria-label="More formatting" data-menu>
-    <button type="button" role="menuitem" data-md="heading">Heading</button>
+    <div role="group" aria-label="Heading">
+      <button type="button" role="menuitem" data-md="heading" data-level="1">Heading 1</button>
+      <button type="button" role="menuitem" data-md="heading" data-level="2">Heading 2</button>
+      <button type="button" role="menuitem" data-md="heading" data-level="3">Heading 3</button>
+    </div>
     <button type="button" role="menuitem" data-md="quote">Quote</button>
     <button type="button" role="menuitem" data-md="numbers">Numbered list</button>
     <button type="button" role="menuitem" data-md="tasks">Task list</button>
     <button type="button" role="menuitem" data-md="code">Inline code</button>
     <button type="button" role="menuitem" data-md="block">Code block</button>
     <button type="button" role="menuitem" data-md="wiki">Wiki link</button>
-    <button type="button" role="menuitem" data-md="callout">Callout</button>
+    <div role="group" aria-label="Callout">
+      <button type="button" role="menuitem" data-md="callout" data-kind="note">Note</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="tip">Tip</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="warning">Warning</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="danger">Danger</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="abstract">Abstract</button>
+    </div>
     <button type="button" role="menuitem" data-md="table">Table</button>
+  </div>
+  <div class="pop-menu" id="{{ editor.id }}-heading" popover role="menu" aria-label="Heading" data-menu>
+    <button type="button" role="menuitem" data-md="heading" data-level="1">Heading 1</button>
+    <button type="button" role="menuitem" data-md="heading" data-level="2">Heading 2</button>
+    <button type="button" role="menuitem" data-md="heading" data-level="3">Heading 3</button>
+  </div>
+  <div class="pop-menu" id="{{ editor.id }}-callout" popover role="menu" aria-label="Callout" data-menu>
+    <button type="button" role="menuitem" data-md="callout" data-kind="note">Note</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="tip">Tip</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="warning">Warning</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="danger">Danger</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="abstract">Abstract</button>
   </div>
   <div class="pop-menu" id="{{ editor.id }}-views" popover role="menu" aria-label="View" data-menu>
     <div role="group" aria-label="View">
