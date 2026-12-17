@@ -1,0 +1,15 @@
+{#- The editor's quick-link picker (JD-141), included after the form that
+    holds the editor, since a dialog's form cannot sit inside another. -#}
+<dialog id="{{ editor.id }}-picker" class="editor-picker" aria-labelledby="{{ editor.id }}-picker-heading" data-picker>
+  <form method="dialog" class="stack" data-picker-form>
+    <h2 id="{{ editor.id }}-picker-heading">Insert a quick link</h2>
+    <label for="{{ editor.id }}-picker-q">Find a document</label>
+    <input type="text" id="{{ editor.id }}-picker-q" enterkeyhint="search" role="combobox" aria-expanded="false" aria-controls="{{ editor.id }}-picker-list" aria-autocomplete="list" autocomplete="off" spellcheck="false" data-picker-query>
+    <div class="qpick-list" id="{{ editor.id }}-picker-list" role="listbox" aria-label="Documents" data-picker-list></div>
+    <p class="hint" role="status" data-picker-status>Type two characters or more of a title, an ID or the text.</p>
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="{{ editor.id }}-picker" command="close">Cancel</button>
+      <button type="submit">Insert</button>
+    </div>
+  </form>
+</dialog>

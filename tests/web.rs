@@ -11073,8 +11073,9 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    // JD-137 added the Remove and Restore dialogs of a comment.
-    assert_eq!(dialogs, 27, "every dialog is checked");
+    // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
+    // editor's quick-link picker.
+    assert_eq!(dialogs, 28, "every dialog is checked");
     Ok(())
 }
 
@@ -17286,5 +17287,114 @@ async fn the_preview_refuses_a_project_outside_the_active_set() -> TestResult<()
         )
         .await?;
     assert_eq!(outside.status, 403, "{}", outside.body);
+    server.stop().await
+}
+
+// --- JD-141 STEP-05: the editor on the comment pages --------------------------
+
+#[tokio::test]
+async fn the_comment_pages_carry_the_editor() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // Alice's own comment, JD-1-4, to edit.
+    let added = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", "Mine")],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    for (path, draft) in [
+        (
+            "/admin/documents/JD-1/comments/new",
+            "joedocs-draft:/admin/documents/JD-1/comments\"",
+        ),
+        (
+            "/admin/documents/JD-1/comments/new?reply_to=JD-1-1",
+            "joedocs-draft:/admin/documents/JD-1/comments?reply_to=JD-1-1\"",
+        ),
+        (
+            "/admin/documents/JD-1/comments/4/edit",
+            "joedocs-draft:/admin/documents/JD-1/comments/4\"",
+        ),
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let body = &page.body;
+        assert!(
+            body.contains("<div class=\"editor\" data-editor"),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains("data-project=\"joedocs\" data-document=\"JD-1\""),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(&format!("data-draft-key=\"{draft}")),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(
+                "role=\"toolbar\" aria-label=\"Formatting\" aria-controls=\"comment-text\""
+            ),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(
+                "<textarea id=\"comment-text\" name=\"content\" rows=\"10\" required autofocus"
+            ),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains("/editor.js\" defer></script>"),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains("data-pele-src=\"/admin/assets/"),
+            "{path}: {body}"
+        );
+        // One Tab stop: no button of the toolbar is skipped by markup
+        // alone; the script sets the roving tabindex.
+        assert!(body.contains("role=\"menuitemradio\" aria-checked=\"false\" data-view-choice=\"side\" class=\"editor-wide-only\""), "{path}: {body}");
+        assert!(
+            body.contains("<dialog id=\"comment-text-picker\""),
+            "{path}: {body}"
+        );
+        // The picker's own form comes after the page's, never inside it.
+        let form = segment(
+            body,
+            "<form method=\"post\" action=\"/admin/documents/JD-1/comments",
+            "</form>",
+        );
+        assert!(!form.contains("<dialog"), "{path}: {form}");
+        let picker = segment(body, "<dialog id=\"comment-text-picker\"", "</dialog>");
+        assert!(
+            picker.contains("<form method=\"dialog\" class=\"stack\" data-picker-form>"),
+            "{path}: {picker}"
+        );
+        let csp = page.header("content-security-policy").ok_or("no policy")?;
+        assert_eq!(
+            csp,
+            format!("{CSP}; style-src-attr 'unsafe-inline'"),
+            "{path}"
+        );
+    }
+    // A refused form shows the page again with the editor and the policy.
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", "   ")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("data-editor"), "{}", refused.body);
+    assert_eq!(
+        refused.header("content-security-policy"),
+        Some(format!("{CSP}; style-src-attr 'unsafe-inline'").as_str())
+    );
     server.stop().await
 }

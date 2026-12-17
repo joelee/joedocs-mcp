@@ -17,6 +17,7 @@ use axum::response::Response;
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{href, refused, render_markdown, with_pele_policy};
+use super::editing::Editor;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::db::CommentRow;
 use crate::document::front_matter;
@@ -279,7 +280,8 @@ struct CommentForm<'a> {
     /// The hash of the comment being edited as shown (hex), so a stale edit
     /// is refused.
     shown: Option<String>,
-    content: &'a str,
+    /// The comment's editor (JD-141 REQ-06), with its text.
+    editor: Editor<'a>,
     error: Option<String>,
     submit: &'static str,
     back_href: String,
@@ -312,6 +314,21 @@ fn form_page(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
+    let variant = parts
+        .reply
+        .as_ref()
+        .map(|target| format!("?reply_to={}", target.id))
+        .unwrap_or_default();
+    let editor = Editor::new(
+        "comment-text",
+        "Comment",
+        content,
+        &document.project,
+        &parts.action,
+        &variant,
+    )
+    .of_document(&document.id)
+    .rows(10);
     let page = CommentForm {
         title: &document.title,
         assets: assets::urls(&session.look),
@@ -320,7 +337,7 @@ fn form_page(
         action: parts.action,
         reply: parts.reply,
         shown: parts.shown,
-        content,
+        editor,
         error,
         submit: parts.submit,
         back_href: tab_href(&document.id),

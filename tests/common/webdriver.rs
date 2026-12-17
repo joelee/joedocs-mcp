@@ -40,6 +40,14 @@ pub const SPACE: &str = " ";
 pub const ARROW_DOWN: &str = "\u{e015}";
 /// The Escape key, for [`Session::press`].
 pub const ESCAPE: &str = "\u{e00c}";
+/// The Shift key, for [`Session::press_with`].
+pub const SHIFT: &str = "\u{e008}";
+/// The Control key, for [`Session::press_with`].
+pub const CONTROL: &str = "\u{e009}";
+/// The left arrow key, for [`Session::press`].
+pub const ARROW_LEFT: &str = "\u{e012}";
+/// The right arrow key, for [`Session::press`].
+pub const ARROW_RIGHT: &str = "\u{e014}";
 
 /// A browser the tests drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -652,6 +660,22 @@ impl Session {
             "actions": [
                 { "type": "keyDown", "value": key },
                 { "type": "keyUp", "value": key },
+            ],
+        }))
+        .await
+    }
+
+    /// Presses `key` while `modifier` (such as [`CONTROL`]) is held, on
+    /// whatever has focus.
+    pub async fn press_with(&self, modifier: &str, key: &str) -> TestResult<()> {
+        self.perform(json!({
+            "type": "key",
+            "id": "keyboard",
+            "actions": [
+                { "type": "keyDown", "value": modifier },
+                { "type": "keyDown", "value": key },
+                { "type": "keyUp", "value": key },
+                { "type": "keyUp", "value": modifier },
             ],
         }))
         .await

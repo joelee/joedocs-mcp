@@ -24,7 +24,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use common::TestResult;
-use webdriver::{ARROW_DOWN, Browser, Driver, ENTER, ESCAPE, SPACE, Session};
+use webdriver::{
+    ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, Browser, CONTROL, Driver, ENTER, ESCAPE, SHIFT, SPACE,
+    Session,
+};
 
 /// How long a page may take to show what a test waits for.
 const WAIT: Duration = Duration::from_secs(15);
@@ -3885,6 +3888,476 @@ async fn firefox_the_key_file_forms_check_the_request_size() -> TestResult<()> {
         Browser::Firefox,
         "key-file-size",
         the_key_file_forms_check_the_request_size,
+    )
+    .await
+}
+
+// --- JD-141 STEP-05: the Markdown editor, on the comment page ----------------
+
+/// The comment page's text area.
+const AREA: &str = "document.getElementById('comment-text')";
+
+/// A new document, alice signed in, and its comment page open with the
+/// editor set up; returns the document's ID.
+async fn open_the_editor(page: &Page) -> TestResult<String> {
+    let id = page
+        .server
+        .new_document("Rollout", "# Rollout\n\nThe plan.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    editor_ready(page).await?;
+    Ok(id)
+}
+
+/// Waits for the editor's script to have set the page up.
+async fn editor_ready(page: &Page) -> TestResult<()> {
+    page.session
+        .wait_across_pages(
+            "the editor to be set up",
+            "return document.readyState === 'complete' && document.querySelector('[data-editor-status]')?.textContent !== '';",
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Empties the text area, with focus and the cursor in it.
+async fn clear_the_text(page: &Page) -> TestResult<()> {
+    page.session
+        .run(
+            &format!(
+                "const a = {AREA}; a.value = ''; a.focus(); a.setSelectionRange(0, 0); a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+            ),
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Waits for the text area to hold `want`.
+async fn text_is(page: &Page, what: &str, want: &str) -> TestResult<()> {
+    let want = serde_json::to_string(want)?;
+    page.session
+        .wait_for(what, &format!("return {AREA}.value === {want};"), WAIT)
+        .await?;
+    Ok(())
+}
+
+/// Ctrl+B wraps and Ctrl+Z undoes it; Enter continues and ends lists; the
+/// toolbar is one Tab stop with the arrow keys between its buttons.
+async fn the_editor_formats_and_continues_lists(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    let s = &page.session;
+    let area = s.find("#comment-text").await?;
+    s.type_into(&area, "hello").await?;
+    s.run(&format!("{AREA}.setSelectionRange(0, 5);"), &[])
+        .await?;
+    s.press_with(CONTROL, "b").await?;
+    text_is(page, "Ctrl+B to wrap the selection", "**hello**").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z to undo the bold", "hello").await?;
+    for (typed, then) in [
+        ("- a", "- a\n- "),
+        ("1. a", "1. a\n2. "),
+        ("- [ ] a", "- [ ] a\n- [ ] "),
+    ] {
+        clear_the_text(page).await?;
+        s.type_into(&area, typed).await?;
+        s.press(ENTER).await?;
+        text_is(page, &format!("Enter after {typed:?}"), then).await?;
+    }
+    s.press(ENTER).await?;
+    text_is(page, "Enter on an empty item to end the list", "- [ ] a\n").await?;
+    // One Tab stop: Shift+Tab from the text reaches Bold; the arrows move.
+    s.press_with(SHIFT, TAB).await?;
+    let on =
+        |selector: &str| format!("return document.activeElement?.matches('{selector}') ?? false;");
+    s.wait_for(
+        "Shift+Tab to reach Bold",
+        &on("[data-toolbar] [data-md=bold]"),
+        WAIT,
+    )
+    .await?;
+    s.press(ARROW_RIGHT).await?;
+    s.wait_for(
+        "ArrowRight to reach Italic",
+        &on("[data-toolbar] [data-md=italic]"),
+        WAIT,
+    )
+    .await?;
+    s.press(ARROW_LEFT).await?;
+    s.press(ARROW_LEFT).await?;
+    s.wait_for(
+        "ArrowLeft from Bold to wrap to Full screen",
+        &on("[data-toolbar] [data-fullscreen-button]"),
+        WAIT,
+    )
+    .await?;
+    let stops = s
+        .run(
+            "return [...document.querySelectorAll('[data-toolbar] > button')].filter((b) => b.tabIndex === 0).length;",
+            &[],
+        )
+        .await?;
+    ensure(stops == json!(1), || {
+        format!("the toolbar has {stops} Tab stops")
+    })?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "Tab from the toolbar to the text",
+        &on("#comment-text"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_formats_and_continues_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-format",
+        the_editor_formats_and_continues_lists,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_formats_and_continues_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-format",
+        the_editor_formats_and_continues_lists,
+    )
+    .await
+}
+
+/// Chooses `view` in the views menu.
+async fn choose_view(page: &Page, view: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find("[data-views-button]").await?).await?;
+    s.wait_for(
+        "the views menu to open",
+        "return document.getElementById('comment-text-views').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find(&format!("[data-view-choice={view}]")).await?)
+        .await?;
+    s.wait_for(
+        &format!("the {view} view"),
+        &format!(
+            "return document.querySelector('[data-editor]').dataset.view === '{view}' && document.querySelector('[data-view-choice={view}]').getAttribute('aria-checked') === 'true';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Preview and Side by side show the server's rendering; Escape leaves
+/// full screen.
+async fn the_editor_previews_and_goes_full_screen(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    let area = s.find("#comment-text").await?;
+    s.type_into(&area, &format!("Some **bold** and (({id}))."))
+        .await?;
+    choose_view(page, "preview").await?;
+    s.wait_for(
+        "the preview to show the server's rendering",
+        &format!(
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && p.querySelector('strong')?.textContent === 'bold' && !!p.querySelector('a.quicklink[href=\"/admin/documents/{id}\"]') && {AREA}.getClientRects().length === 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    choose_view(page, "side").await?;
+    s.type_into(&area, " More *words*").await?;
+    s.wait_for(
+        "Side by side to show both, the preview following the text",
+        &format!(
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && {AREA}.getClientRects().length > 0 && p.querySelector('em')?.textContent === 'words';"
+        ),
+        WAIT,
+    )
+    .await?;
+    choose_view(page, "write").await?;
+    s.click(&s.find("[data-fullscreen-button]").await?).await?;
+    s.wait_for(
+        "full screen",
+        "return document.querySelector('[data-editor]').hasAttribute('data-fullscreen') && document.querySelector('[data-fullscreen-button]').getAttribute('aria-pressed') === 'true';",
+        WAIT,
+    )
+    .await?;
+    s.run(&format!("{AREA}.focus();"), &[]).await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to leave full screen",
+        "return !document.querySelector('[data-editor]').hasAttribute('data-fullscreen') && !document.documentElement.classList.contains('editor-fullscreen');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_previews_and_goes_full_screen() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-preview",
+        the_editor_previews_and_goes_full_screen,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_previews_and_goes_full_screen() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-preview",
+        the_editor_previews_and_goes_full_screen,
+    )
+    .await
+}
+
+/// The quick-link picker lists documents for a query; Enter inserts
+/// `((ID))` and gives focus back to the text.
+async fn the_picker_inserts_a_quick_link(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    let area = s.find("#comment-text").await?;
+    s.type_into(&area, "See ").await?;
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.wait_for(
+        "the picker to open with focus in its box",
+        "const d = document.getElementById('comment-text-picker'); return d.open && d.matches(':modal') && document.activeElement?.matches('[data-picker-query]');",
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("[data-picker-query]").await?, "Rollout")
+        .await?;
+    s.wait_for(
+        "the picker to list the document",
+        &format!(
+            "return document.querySelector('[data-picker-list] [role=option][aria-selected=true]')?.dataset.id === '{id}';"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    text_is(
+        page,
+        "Enter to insert the quick link",
+        &format!("See (({id}))"),
+    )
+    .await?;
+    s.wait_for(
+        "the picker closed, focus back in the text",
+        "return !document.getElementById('comment-text-picker').open && document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    // Escape cancels, focus back in the text, nothing inserted.
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.wait_for(
+        "the picker to open again",
+        "return document.getElementById('comment-text-picker').open;",
+        WAIT,
+    )
+    .await?;
+    // With text in its box: Escape cancels the dialog, not only the text.
+    s.type_into(&s.find("[data-picker-query]").await?, "Roll")
+        .await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the picker, focus back in the text",
+        "return !document.getElementById('comment-text-picker').open && document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    text_is(page, "nothing more inserted", &format!("See (({id}))")).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_picker_inserts_a_quick_link() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-picker",
+        the_picker_inserts_a_quick_link,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_picker_inserts_a_quick_link() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-picker",
+        the_picker_inserts_a_quick_link,
+    )
+    .await
+}
+
+/// The browser's `joedocs-draft:` keys.
+const DRAFT_KEYS: &str =
+    "return Object.keys(localStorage).filter((k) => k.startsWith('joedocs-draft:')).sort();";
+
+/// A draft survives a reload with its notice; Discard removes it; posting
+/// removes it; signing out removes every draft.
+async fn the_editor_keeps_drafts(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let path = format!("/admin/documents/{id}/comments/new");
+    let s = &page.session;
+    s.type_into(&s.find("#comment-text").await?, "Half a thought")
+        .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the draft to come back with its notice",
+        &format!(
+            "return {AREA}.value === 'Half a thought' && document.querySelector('[data-draft-notice]').getClientRects().length > 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("[data-draft-discard]").await?).await?;
+    s.wait_for(
+        "Discard to empty the text and drop the draft",
+        &format!(
+            "return {AREA}.value === '' && document.querySelector('[data-draft-notice]').getClientRects().length === 0 && !Object.keys(localStorage).some((k) => k.startsWith('joedocs-draft:'));"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("#comment-text").await?, "Sent at last")
+        .await?;
+    let kept = s.run(DRAFT_KEYS, &[]).await?;
+    ensure(
+        kept == json!([format!("joedocs-draft:/admin/documents/{id}/comments")]),
+        || format!("the draft is kept as {kept}"),
+    )?;
+    s.click(&s.find(".comment-form button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the Comments tab after posting, with no draft left",
+        "return location.pathname.endsWith('/comments') && document.readyState === 'complete' && !Object.keys(localStorage).some((k) => k.startsWith('joedocs-draft:'));",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "localStorage.setItem('joedocs-draft:/a', 'x'); localStorage.setItem('joedocs-draft:/b?reply_to=JD-1-1', 'y'); localStorage.setItem('joedocs-theme', 'dark');",
+        &[],
+    )
+    .await?;
+    s.run(
+        "document.querySelector('form[action=\"/admin/logout\"]').requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the sign-in page, with no draft left and other settings kept",
+        "return location.pathname === '/admin/login' && document.readyState === 'complete' && !Object.keys(localStorage).some((k) => k.startsWith('joedocs-draft:')) && localStorage.getItem('joedocs-theme') === 'dark';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_keeps_drafts() -> TestResult<()> {
+    in_browser(Browser::Chrome, "editor-drafts", the_editor_keeps_drafts).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_keeps_drafts() -> TestResult<()> {
+    in_browser(Browser::Firefox, "editor-drafts", the_editor_keeps_drafts).await
+}
+
+/// At 390 px (500 px in headless Firefox) nothing scrolls sideways, the
+/// less-used buttons are under More, which works, and Side by side is
+/// gone.
+async fn the_editor_fits_a_narrow_window(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    s.window_size(390, 900).await?;
+    let path = format!("/admin/documents/{id}/comments/new");
+    fits_narrow(page, &path).await?;
+    editor_ready(page).await?;
+    let shown = s
+        .run(
+            "const seen = (q) => document.querySelector(q).getClientRects().length > 0; return { notice: seen('[data-draft-notice]'), preview: seen('[data-preview]'), bold: seen('[data-toolbar] [data-md=bold]'), heading: seen('[data-toolbar] [data-md=heading]'), more: seen('[data-toolbar] .editor-more-button'), rows: Math.round(document.querySelector('[data-toolbar]').getBoundingClientRect().height / document.querySelector('[data-toolbar] [data-md=bold]').getBoundingClientRect().height) };",
+            &[],
+        )
+        .await?;
+    ensure(
+        shown["notice"] == json!(false)
+            && shown["preview"] == json!(false)
+            && shown["bold"] == json!(true)
+            && shown["heading"] == json!(false)
+            && shown["more"] == json!(true)
+            && shown["rows"].as_u64() == Some(1),
+        || format!("the narrow toolbar shows {shown}"),
+    )?;
+    // The View menu, open, has no Side by side.
+    s.click(&s.find("[data-views-button]").await?).await?;
+    s.wait_for(
+        "the View menu to open without Side by side",
+        "return document.getElementById('comment-text-views').matches(':popover-open') && document.querySelector('[data-view-choice=preview]').getClientRects().length > 0 && document.querySelector('[data-view-choice=side]').getClientRects().length === 0;",
+        WAIT,
+    )
+    .await?;
+    s.press(ESCAPE).await?;
+    s.click(&s.find("[data-toolbar] .editor-more-button").await?)
+        .await?;
+    s.wait_for(
+        "the More menu to open",
+        "return document.getElementById('comment-text-more').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("#comment-text-more [data-md=heading]").await?)
+        .await?;
+    text_is(page, "More's Heading to start the line", "## ").await?;
+    s.wait_for(
+        "the More menu closed",
+        "return !document.getElementById('comment-text-more').matches(':popover-open') && document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-narrow",
+        the_editor_fits_a_narrow_window,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-narrow",
+        the_editor_fits_a_narrow_window,
     )
     .await
 }

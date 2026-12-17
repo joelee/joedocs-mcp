@@ -1170,6 +1170,29 @@
     item?.closest(MENU)?.hidePopover();
   });
 
+  // Signing out removes every editor draft kept in this browser (JD-141
+  // D-12): `joedocs-draft:` keys, which `editor.js` writes.
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/admin/logout") {
+      return;
+    }
+    try {
+      const drafts = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key?.startsWith("joedocs-draft:")) {
+          drafts.push(key);
+        }
+      }
+      for (const key of drafts) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // Without storage there are no drafts.
+    }
+  });
+
   // The project set switch in the username menu (JD-100 D-08): the chosen
   // set's name is kept for this tab, and the page the switch returns to
   // announces it once. The button beside the username shows it anyway.

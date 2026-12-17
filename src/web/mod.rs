@@ -955,6 +955,12 @@ impl WebError {
         self
     }
 
+    /// The refusal, its own page (if it has one) changed by `change`.
+    pub(crate) fn map_page(mut self, change: impl FnOnce(Response) -> Response) -> Self {
+        self.page = self.page.map(|page| Box::new(change(*page)));
+        self
+    }
+
     /// The reply: the handler's own page, or the error page as the
     /// session's look, else `look`, says.
     pub(crate) fn into_response(self, look: &assets::Look) -> Response {

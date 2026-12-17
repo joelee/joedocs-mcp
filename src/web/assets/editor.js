@@ -1,0 +1,594 @@
+// The Markdown editor (JD-141 REQ-06, REQ-07): a toolbar over the browser's
+// own text area, shortcuts, list continuation, a preview the server renders
+// (`POST /admin/preview`), full screen, a quick-link picker over the search
+// suggestions, and drafts kept in the browser. Every `[data-editor]` on the
+// page (`templates/markdown_editor.html`) gets one; nothing else is wired.
+//
+// Every edit goes through `insert`, which uses `execCommand("insertText")`
+// so that Ctrl+Z undoes it in Chrome and Firefox, and falls back to
+// `setRangeText` (without undo) where the browser refuses it.
+(() => {
+  "use strict";
+
+  const NARROW = matchMedia("(max-width: 720px)");
+
+  // --- Editing the text ---------------------------------------------------
+
+  // Replaces `from`..`to` of `area` with `text`, then selects
+  // `select` (offsets into `text`), or puts the cursor after it.
+  const insert = (area, from, to, text, select) => {
+    area.focus();
+    area.setSelectionRange(from, to);
+    let done = false;
+    try {
+      done = text === "" ? document.execCommand("delete") : document.execCommand("insertText", false, text);
+    } catch {
+      done = false;
+    }
+    if (!done || area.value.slice(from, from + text.length) !== text) {
+      area.setRangeText(text, from, to, "end");
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const [start, end] = select ?? [text.length, text.length];
+    area.setSelectionRange(from + start, from + end);
+  };
+
+  // The start of the line `at` is on, and the end of the line `to` is on.
+  const lineStart = (value, at) => value.lastIndexOf("\n", at - 1) + 1;
+  const lineEnd = (value, at) => {
+    const end = value.indexOf("\n", at);
+    return end === -1 ? value.length : end;
+  };
+
+  // Wraps the selection in `before` and `after`; with nothing selected,
+  // inserts `placeholder` wrapped, and selects it.
+  const wrap = (area, before, after, placeholder) => {
+    const { selectionStart: from, selectionEnd: to, value } = area;
+    const inner = value.slice(from, to) || placeholder;
+    insert(area, from, to, before + inner + after, [before.length, before.length + inner.length]);
+  };
+
+  // Starts each selected line with `prefix(i)`, the line's number from 0.
+  const prefixLines = (area, prefix) => {
+    const { selectionStart, selectionEnd, value } = area;
+    const from = lineStart(value, selectionStart);
+    // A selection that ends just after a line break ends on the line
+    // before it.
+    const last = selectionEnd > selectionStart && value[selectionEnd - 1] === "\n" ? selectionEnd - 1 : selectionEnd;
+    const to = lineEnd(value, last);
+    const lines = value.slice(from, to).split("\n");
+    const text = lines.map((line, i) => prefix(i) + line).join("\n");
+    const single = lines.length === 1;
+    insert(area, from, to, text, single ? [text.length, text.length] : [0, text.length]);
+  };
+
+  // Puts `block` on lines of its own at the selection, selecting the part
+  // `select` names.
+  const putBlock = (area, block, select) => {
+    const { selectionStart: from, selectionEnd: to, value } = area;
+    const before = from > 0 && value[from - 1] !== "\n" ? "\n\n" : from > 1 && value[from - 2] !== "\n" ? "\n" : "";
+    const after = to < value.length && value[to] !== "\n" ? "\n\n" : "";
+    insert(area, from, to, before + block + after, [before.length + select[0], before.length + select[1]]);
+  };
+
+  const ACTIONS = {
+    bold: (area) => wrap(area, "**", "**", "bold text"),
+    italic: (area) => wrap(area, "_", "_", "italic text"),
+    code: (area) => wrap(area, "`", "`", "code"),
+    heading: (area) => prefixLines(area, () => "## "),
+    quote: (area) => prefixLines(area, () => "> "),
+    bullets: (area) => prefixLines(area, () => "- "),
+    numbers: (area) => prefixLines(area, (i) => `${i + 1}. `),
+    tasks: (area) => prefixLines(area, () => "- [ ] "),
+    wiki: (area) => wrap(area, "[[", "]]", "Document title"),
+    link: (area) => {
+      const { selectionStart: from, selectionEnd: to, value } = area;
+      const label = value.slice(from, to) || "link text";
+      const text = `[${label}](https://)`;
+      insert(area, from, to, text, [label.length + 3, text.length - 1]);
+    },
+    block: (area) => {
+      const { selectionStart: from, selectionEnd: to, value } = area;
+      const inner = value.slice(from, to) || "code";
+      putBlock(area, "```\n" + inner + "\n```", [4, 4 + inner.length]);
+    },
+    callout: (area) => {
+      const { selectionStart: from, selectionEnd: to, value } = area;
+      const inner = value.slice(from, to) || "Text";
+      const body = inner.split("\n").map((line) => `> ${line}`).join("\n");
+      putBlock(area, `> [!note] Title\n${body}`, [10, 15]);
+    },
+    table: (area) => {
+      putBlock(area, "| Column | Column |\n|---|---|\n| Cell | Cell |", [2, 8]);
+    },
+  };
+
+  // Enter on a list item continues the list; on an empty item, ends it.
+  const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?/;
+  const continueList = (area, event) => {
+    const { selectionStart: at, selectionEnd, value } = area;
+    if (at !== selectionEnd) {
+      return;
+    }
+    const start = lineStart(value, at);
+    const line = value.slice(start, lineEnd(value, at));
+    const match = LIST_ITEM.exec(line);
+    if (!match || at < start + match[0].length) {
+      return;
+    }
+    event.preventDefault();
+    if (line.slice(match[0].length).trim() === "" && at === start + line.length) {
+      insert(area, start, at, "");
+      return;
+    }
+    const [, indent, marker, space, task] = match;
+    const number = /^\d+/.exec(marker);
+    const next = number ? `${Number(number[0]) + 1}${marker.slice(number[0].length)}` : marker;
+    insert(area, at, at, `\n${indent}${next}${space}${task ? "[ ] " : ""}`);
+  };
+
+  // --- Drafts (D-12) --------------------------------------------------------
+
+  const storage = (() => {
+    try {
+      const probe = "joedocs-draft-probe";
+      localStorage.setItem(probe, "1");
+      localStorage.removeItem(probe);
+      return localStorage;
+    } catch {
+      return null;
+    }
+  })();
+
+  const keepDraft = (key, area) => {
+    if (!storage || !key) {
+      return;
+    }
+    try {
+      if (area.value === area.defaultValue) {
+        storage.removeItem(key);
+      } else {
+        storage.setItem(key, area.value);
+      }
+    } catch {
+      // Storage full or refused: the editor works without drafts.
+    }
+  };
+
+  // --- One editor -------------------------------------------------------------
+
+  const setUp = (editor) => {
+    const area = editor.querySelector("textarea");
+    const toolbar = editor.querySelector("[data-toolbar]");
+    const preview = editor.querySelector("[data-preview]");
+    const status = editor.querySelector("[data-editor-status]");
+    const form = editor.closest("form");
+    // The picker sits after the form (its own form cannot be inside it).
+    const picker = document.getElementById(`${area.id}-picker`);
+    if (!(area instanceof HTMLTextAreaElement) || !toolbar || !preview || !form) {
+      return;
+    }
+    const draftKey = editor.dataset.draftKey;
+
+    // The status line: words and size.
+    const encoder = new TextEncoder();
+    const describe = () => {
+      if (!status) {
+        return;
+      }
+      const words = area.value.trim() ? area.value.trim().split(/\s+/).length : 0;
+      const kib = encoder.encode(area.value).length / 1024;
+      status.textContent = `${words} ${words === 1 ? "word" : "words"} · ${kib.toFixed(1)} KiB`;
+    };
+
+    // The toolbar is one Tab stop; the arrow keys, Home and End move
+    // between its buttons, the ones the window shows.
+    const buttons = () =>
+      [...toolbar.querySelectorAll(":scope > button")].filter((b) => b.getClientRects().length > 0);
+    const rove = (to) => {
+      const shown = buttons();
+      const target = to && shown.includes(to) ? to : shown.find((b) => b.tabIndex === 0) ?? shown[0];
+      for (const b of toolbar.querySelectorAll(":scope > button")) {
+        b.tabIndex = b === target ? 0 : -1;
+      }
+      return target;
+    };
+    rove();
+    NARROW.addEventListener("change", () => {
+      rove();
+      if (NARROW.matches && editor.dataset.view === "side") {
+        setView("write");
+      }
+    });
+    toolbar.addEventListener("focusin", (event) => {
+      if (event.target instanceof HTMLButtonElement) {
+        rove(event.target);
+      }
+    });
+    toolbar.addEventListener("keydown", (event) => {
+      const shown = buttons();
+      const at = shown.indexOf(document.activeElement);
+      const next = {
+        ArrowRight: (at + 1) % shown.length,
+        ArrowLeft: (at - 1 + shown.length) % shown.length,
+        Home: 0,
+        End: shown.length - 1,
+      }[event.key];
+      if (next === undefined || at === -1) {
+        return;
+      }
+      event.preventDefault();
+      rove(shown[next])?.focus();
+    });
+
+    // The views: Write, Preview, and Side by side over 720 px.
+    let asked = 0;
+    let renderer = null;
+    const loadRenderer = () => {
+      if (typeof pele !== "undefined") {
+        return Promise.resolve();
+      }
+      renderer ??= new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = editor.dataset.peleSrc;
+        script.addEventListener("load", resolve);
+        script.addEventListener("error", resolve);
+        document.head.append(script);
+      });
+      return renderer;
+    };
+    const csrf = form.querySelector("input[name=csrf]");
+    const render = async () => {
+      const mine = ++asked;
+      const body = new URLSearchParams();
+      body.set("csrf", csrf instanceof HTMLInputElement ? csrf.value : "");
+      body.set("project", editor.dataset.project ?? "");
+      if (editor.dataset.document) {
+        body.set("document", editor.dataset.document);
+      }
+      body.set("content", area.value);
+      preview.setAttribute("aria-busy", "true");
+      let html;
+      let needsPele = false;
+      try {
+        const reply = await fetch("/admin/preview", {
+          method: "POST",
+          body,
+          headers: { Accept: "text/html" },
+          credentials: "same-origin",
+        });
+        if (!reply.ok) {
+          throw new Error(`the server refused the preview (${reply.status})`);
+        }
+        html = await reply.text();
+        needsPele = reply.headers.get("x-joedocs-needs-pele") === "true";
+      } catch (error) {
+        if (mine === asked) {
+          preview.replaceChildren(
+            Object.assign(document.createElement("p"), {
+              className: "notice error",
+              textContent: `No preview: ${error instanceof Error ? error.message : error}. Your text is kept.`,
+            }),
+          );
+          preview.setAttribute("aria-busy", "false");
+        }
+        return;
+      }
+      if (needsPele) {
+        await loadRenderer();
+      }
+      if (mine !== asked) {
+        return;
+      }
+      preview.innerHTML = html;
+      preview.setAttribute("aria-busy", "false");
+      preview.dispatchEvent(new CustomEvent("joedocs:swapped", { bubbles: true }));
+    };
+    const LABELS = { write: "Write", preview: "Preview", side: "Side by side" };
+    const viewsLabel = editor.querySelector("[data-views-label]");
+    const viewsButton = editor.querySelector("[data-views-button]");
+    const setView = (view) => {
+      const chosen = view === "side" && NARROW.matches ? "write" : view;
+      editor.dataset.view = chosen;
+      preview.hidden = chosen === "write";
+      for (const choice of editor.querySelectorAll("[data-view-choice]")) {
+        choice.setAttribute("aria-checked", String(choice.dataset.viewChoice === chosen));
+      }
+      if (viewsLabel) {
+        viewsLabel.textContent = LABELS[chosen];
+      }
+      viewsButton?.setAttribute("aria-label", `View: ${LABELS[chosen]}`);
+      if (chosen !== "write") {
+        render();
+      }
+      if (chosen === "preview") {
+        viewsButton?.focus();
+      } else {
+        area.focus();
+      }
+    };
+    setView("write");
+    let pending = 0;
+    area.addEventListener("input", () => {
+      describe();
+      keepDraft(draftKey, area);
+      if (editor.dataset.view === "side") {
+        clearTimeout(pending);
+        pending = setTimeout(render, 300);
+      }
+    });
+
+    // Full screen, left by its button or Escape.
+    const fullButton = editor.querySelector("[data-fullscreen-button]");
+    const setFull = (on) => {
+      editor.toggleAttribute("data-fullscreen", on);
+      document.documentElement.classList.toggle("editor-fullscreen", on);
+      fullButton?.setAttribute("aria-pressed", String(on));
+      fullButton?.setAttribute("aria-label", on ? "Leave full screen" : "Full screen");
+    };
+
+    // The quick-link picker: a modal dialog over the search suggestions.
+    let saved = [0, 0];
+    let inserted = false;
+    const query = picker?.querySelector("[data-picker-query]");
+    const list = picker?.querySelector("[data-picker-list]");
+    const said = picker?.querySelector("[data-picker-status]");
+    let looked = 0;
+    let looking = null;
+    const options = () => [...(list?.querySelectorAll("[role=option]") ?? [])];
+    const activate = (option) => {
+      for (const each of options()) {
+        each.setAttribute("aria-selected", String(each === option));
+      }
+      if (option) {
+        query?.setAttribute("aria-activedescendant", option.id);
+        option.scrollIntoView({ block: "nearest" });
+      } else {
+        query?.removeAttribute("aria-activedescendant");
+      }
+    };
+    const choose = (option) => {
+      const id = option?.dataset.id;
+      if (!id || !picker) {
+        return;
+      }
+      inserted = true;
+      picker.close();
+      area.focus();
+      insert(area, saved[0], saved[1], `((${id}))`);
+    };
+    const look = async () => {
+      if (!(query instanceof HTMLInputElement) || !list || !said) {
+        return;
+      }
+      const text = query.value.trim();
+      const mine = ++looked;
+      looking?.abort();
+      activate(null);
+      if (text.length < 2) {
+        list.replaceChildren();
+        query.setAttribute("aria-expanded", "false");
+        said.textContent = "Type two characters or more of a title, an ID or the text.";
+        return;
+      }
+      looking = new AbortController();
+      const address = new URLSearchParams({ q: text });
+      const set = document.querySelector("main[data-project-set]")?.dataset.projectSet;
+      if (set) {
+        address.set("set", set);
+      }
+      let page;
+      try {
+        const reply = await fetch(`/admin/search/suggest?${address}`, {
+          signal: looking.signal,
+          credentials: "same-origin",
+        });
+        page = new DOMParser().parseFromString(await reply.text(), "text/html");
+      } catch {
+        if (mine === looked) {
+          said.textContent = "The search did not answer: try again.";
+        }
+        return;
+      }
+      if (mine !== looked) {
+        return;
+      }
+      if (!page.getElementById("suggest-list")) {
+        list.replaceChildren();
+        query.setAttribute("aria-expanded", "false");
+        said.textContent = (page.body.textContent ?? "").replace(/\s+/g, " ").trim() || "No answer.";
+        return;
+      }
+      const seen = new Set();
+      const rows = [];
+      for (const row of page.querySelectorAll(".suggest-row[data-id]")) {
+        const id = row.dataset.id;
+        if (!id || id === "search" || seen.has(id)) {
+          continue;
+        }
+        seen.add(id);
+        const option = document.createElement("div");
+        option.className = "qpick-option";
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        option.id = `${picker.id}-${rows.length + 1}`;
+        option.dataset.id = id;
+        const code = Object.assign(document.createElement("code"), { textContent: id });
+        const title = Object.assign(document.createElement("span"), {
+          className: "qpick-title",
+          textContent: row.querySelector(".suggest-title")?.textContent ?? "",
+        });
+        const meta = Object.assign(document.createElement("span"), {
+          className: "qpick-meta",
+          textContent: row.querySelector(".suggest-meta")?.textContent.trim() ?? "",
+        });
+        option.append(code, " ", title, meta);
+        rows.push(option);
+      }
+      list.replaceChildren(...rows);
+      query.setAttribute("aria-expanded", String(rows.length > 0));
+      said.textContent =
+        rows.length === 0 ? `No documents match ‘${text}’.` : `${rows.length} ${rows.length === 1 ? "document" : "documents"}: the arrow keys choose, Enter inserts.`;
+      activate(rows[0] ?? null);
+    };
+    const openPicker = () => {
+      if (!(picker instanceof HTMLDialogElement)) {
+        return;
+      }
+      saved = [area.selectionStart, area.selectionEnd];
+      inserted = false;
+      if (query instanceof HTMLInputElement) {
+        query.value = area.value.slice(saved[0], saved[1]).trim().slice(0, 80);
+      }
+      picker.showModal();
+      query?.focus();
+      look();
+    };
+    if (picker instanceof HTMLDialogElement) {
+      query?.addEventListener("input", look);
+      query?.addEventListener("keydown", (event) => {
+        const all = options();
+        const at = all.findIndex((o) => o.getAttribute("aria-selected") === "true");
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          if (all.length > 0) {
+            const step = event.key === "ArrowDown" ? 1 : -1;
+            activate(all[(at + step + all.length) % all.length]);
+          }
+        }
+      });
+      // Enter in the box, or Insert: the chosen document, else the first.
+      picker.querySelector("[data-picker-form]")?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const all = options();
+        choose(all.find((o) => o.getAttribute("aria-selected") === "true") ?? all[0]);
+      });
+      list?.addEventListener("click", (event) => {
+        const option = event.target instanceof Element ? event.target.closest("[role=option]") : null;
+        choose(option);
+      });
+      picker.addEventListener("close", () => {
+        looking?.abort();
+        if (!inserted) {
+          area.focus();
+          area.setSelectionRange(saved[0], saved[1]);
+        }
+      });
+    }
+
+    // The toolbar's buttons and the More menu's items.
+    const act = (name) => {
+      if (editor.dataset.view === "preview") {
+        setView("write");
+      }
+      if (name === "quick") {
+        openPicker();
+        return;
+      }
+      ACTIONS[name]?.(area);
+    };
+    editor.addEventListener("click", (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const md = target?.closest("[data-md]");
+      if (md instanceof HTMLElement && md.dataset.md) {
+        act(md.dataset.md);
+        return;
+      }
+      const choice = target?.closest("[data-view-choice]");
+      if (choice instanceof HTMLElement && choice.dataset.viewChoice) {
+        setView(choice.dataset.viewChoice);
+        return;
+      }
+      if (target?.closest("[data-fullscreen-button]")) {
+        setFull(!editor.hasAttribute("data-fullscreen"));
+      }
+    });
+
+    // Shortcuts, list continuation, and Escape out of full screen.
+    area.addEventListener("keydown", (event) => {
+      if (event.isComposing) {
+        return;
+      }
+      const mod = (event.ctrlKey || event.metaKey) && !event.altKey;
+      const key = event.key.toLowerCase();
+      if (mod && !event.shiftKey && ["b", "i", "k"].includes(key)) {
+        event.preventDefault();
+        act({ b: "bold", i: "italic", k: "link" }[key]);
+      } else if (event.key === "Enter" && !mod && !event.shiftKey && !event.altKey) {
+        continueList(area, event);
+      }
+    });
+    editor.addEventListener("keydown", (event) => {
+      if (
+        event.key === "Escape" &&
+        editor.hasAttribute("data-fullscreen") &&
+        !event.defaultPrevented &&
+        !(event.target instanceof Element && event.target.closest("[popover], dialog"))
+      ) {
+        event.preventDefault();
+        setFull(false);
+      }
+    });
+
+    // A field the browser must show (empty, or too long) is never hidden
+    // in Preview.
+    area.addEventListener("invalid", () => {
+      if (editor.dataset.view === "preview") {
+        setView("write");
+      }
+    });
+    form.addEventListener("submit", (event) => {
+      // After the page's own checks (the size check prevents a send):
+      // a sent form's draft is done with; a stopped one stays editable.
+      setTimeout(() => {
+        if (event.defaultPrevented) {
+          if (editor.dataset.view === "preview") {
+            setView("write");
+          }
+          return;
+        }
+        if (storage && draftKey) {
+          try {
+            storage.removeItem(draftKey);
+          } catch {
+            // Nothing kept to remove.
+          }
+        }
+      });
+    });
+
+    // A kept draft that differs from the page's text comes back, with a
+    // notice offering to discard it.
+    const notice = editor.querySelector("[data-draft-notice]");
+    let kept = null;
+    try {
+      kept = storage && draftKey ? storage.getItem(draftKey) : null;
+    } catch {
+      kept = null;
+    }
+    if (kept !== null && kept !== area.value) {
+      area.value = kept;
+      if (notice instanceof HTMLElement) {
+        notice.hidden = false;
+      }
+    }
+    notice?.querySelector("[data-draft-discard]")?.addEventListener("click", () => {
+      try {
+        storage?.removeItem(draftKey);
+      } catch {
+        // Nothing kept to remove.
+      }
+      area.value = area.defaultValue;
+      if (notice instanceof HTMLElement) {
+        notice.hidden = true;
+      }
+      describe();
+      area.focus();
+    });
+    describe();
+  };
+
+  for (const editor of document.querySelectorAll("[data-editor]")) {
+    setUp(editor);
+  }
+})();

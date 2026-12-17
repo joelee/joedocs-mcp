@@ -311,10 +311,20 @@ pub(crate) fn page(
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
         Route::Comments(id) => comments::list(store, state, request, session, id),
-        Route::CommentNew(id) => comments::new_page(store, request, session, id),
-        Route::CommentEditPage(id, n) => comments::edit_page(store, session, id, *n),
-        Route::CommentAdd(id) => comments::add(store, request, session, id),
-        Route::CommentEdit(id, n) => comments::edit(store, request, session, id, *n),
+        // The comment pages host the editor, whose preview may draw a
+        // diagram (JD-141 REQ-05); a refused form shows the page again.
+        Route::CommentNew(id) => {
+            editing::with_editor_policy(comments::new_page(store, request, session, id), state)
+        }
+        Route::CommentEditPage(id, n) => {
+            editing::with_editor_policy(comments::edit_page(store, session, id, *n), state)
+        }
+        Route::CommentAdd(id) => {
+            editing::with_editor_policy(comments::add(store, request, session, id), state)
+        }
+        Route::CommentEdit(id, n) => {
+            editing::with_editor_policy(comments::edit(store, request, session, id, *n), state)
+        }
         Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
         Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         Route::Print(id) => document::print(store, state, request, id),

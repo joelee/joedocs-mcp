@@ -1187,3 +1187,42 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 @media (prefers-reduced-motion: reduce) {
   .caption { transition: none; }
 }
+
+/* --- Markdown editor (JD-141) ---------------------------------------------
+   A toolbar over the browser's own text area (templates/markdown_editor.html,
+   editor.js). The toolbar is one Tab stop; at 720 px and below the
+   less-used buttons move under "More" and Side by side goes. */
+.editor { display: grid; gap: var(--space-2); min-width: 0; }
+.editor-draft:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.editor-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
+.editor-toolbar > button { background: transparent; color: var(--text); border-color: transparent; min-width: 2.5rem; min-height: 2.5rem; padding: 0 var(--space-2); font-weight: 600; line-height: 1; }
+.editor-toolbar > button:hover, .editor-toolbar > button:focus-visible { background: var(--accent-soft); border-color: var(--accent); outline: none; }
+.editor-toolbar > button[aria-pressed="true"] { border-color: var(--accent); }
+.editor-toolbar > .editor-views { margin-left: auto; font-weight: 400; }
+.editor-toolbar > .editor-more-button { display: none; }
+.editor-panes { display: grid; gap: var(--space-2); min-width: 0; }
+.editor-panes textarea { width: 100%; min-width: 0; resize: vertical; font-family: var(--mono); font-variant-ligatures: none; line-height: 1.5; }
+.editor-preview { min-width: 0; min-height: 12rem; overflow: auto; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.editor-preview[aria-busy="true"] { opacity: 0.7; }
+.editor[data-view="preview"] .editor-panes textarea { display: none; }
+.editor[data-view="side"] .editor-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.editor-status { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.editor[data-fullscreen] { position: fixed; inset: 0; z-index: 20; padding: var(--space-4); background: var(--bg); grid-template-rows: auto auto auto minmax(0, 1fr) auto; overflow: auto; }
+.editor[data-fullscreen] .editor-panes { min-height: 0; }
+.editor[data-fullscreen] .editor-panes textarea, .editor[data-fullscreen] .editor-preview { height: 100%; resize: none; }
+:root.editor-fullscreen { overflow: hidden; }
+.editor-picker { width: min(36rem, calc(100vw - 2rem)); }
+.editor-picker input[type=text] { width: 100%; }
+.qpick-list { display: grid; gap: 2px; max-height: min(20rem, 50vh); overflow: auto; }
+.qpick-option { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius); cursor: pointer; }
+.qpick-option[aria-selected="true"], .qpick-option:hover { background: var(--accent-soft); }
+.qpick-title { overflow-wrap: anywhere; }
+.qpick-meta { grid-column: 2; color: var(--muted); font-size: var(--text-sm); }
+@media (max-width: 720px) {
+  .editor .pop-menu .editor-wide-only { display: none; }
+  .editor-toolbar > [data-narrow-more] { display: none; }
+  .editor-toolbar > .editor-more-button { display: inline-block; }
+  .editor-toolbar { gap: 0; }
+  .editor-toolbar > button { min-width: 2.25rem; padding: 0 var(--space-1); }
+  .editor[data-fullscreen] { padding: var(--space-2); }
+}

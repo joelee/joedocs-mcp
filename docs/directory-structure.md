@@ -43,7 +43,7 @@
 ├── .env.example            Supported secret variables with placeholders
 ├── .gitleaks.toml          Secret-scan rules and allowlists
 ├── .githooks/pre-commit    Git hook running `just pre-commit` (enabled by just setup)
-├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, suggest.html (with suggest_row.html) the top bar's suggestion list, link_map.html the document page's link map, and card_reason.html the attention line the Board's cards and the map's cards share; comments.html is the Comments tab, comment_form.html the comment page
+├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, suggest.html (with suggest_row.html) the top bar's suggestion list, link_map.html the document page's link map, and card_reason.html the attention line the Board's cards and the map's cards share; comments.html is the Comments tab, comment_form.html the comment page; markdown_editor.html is the Markdown editor every Markdown form includes, and markdown_picker.html its quick-link picker, included after the form (JD-141)
 ├── docs/                   Maintained documentation (rules in docs/AGENTS.md)
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
@@ -118,13 +118,13 @@
 │   │   ├── mod.rs          Routes and their audit tools, request checks, rendering, security headers
 │   │   ├── session.rs      Session cookie, CSRF token, same-origin and HTTPS rules
 │   │   ├── assets.rs       Static files and the generated themes.css under content-hashed paths
-│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg, favicon.ico and apple-touch-icon.png, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
+│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), editor.js (the Markdown editor, JD-141), the icons (favicon.svg, favicon.ico and apple-touch-icon.png, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   ├── themes/         Themes (0.6.6): mod.rs (the catalogue: the built-in, bundled and themes-directory themes, the keys' checks, themes.css), palette.rs (the palette reader), colour.rs (contrast, mixing, OKLCH), generate.rs (the tokens from a palette and the pair list), palettes/ (the bundled palettes and their licences)
-│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, comments (the Comments tab, the comment page, removal and restore; JD-137), history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
+│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, comments (the Comments tab, the comment page, removal and restore; JD-137), editing (the editor's preview and the one check every web write asks, `may_write`; JD-141), history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
 │   │   ├── query.rs        Query grammar and FTS5 expressions (the full search's and the suggestion steps')

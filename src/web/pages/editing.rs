@@ -5,8 +5,68 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 
 use super::super::{Session, WebError, WebRequest, WebState};
-use super::document::{render_markdown, render_project_file};
+use super::document::{render_markdown, render_project_file, with_pele_policy};
 use crate::store::Store;
+
+/// One Markdown editor on a page (`templates/markdown_editor.html`,
+/// `editor.js`; JD-141 REQ-06): its text area, and what its preview and
+/// draft need.
+pub(crate) struct Editor<'a> {
+    /// The text area's `id`, which its label and toolbar name.
+    pub(crate) id: &'a str,
+    /// The form field the text is sent as.
+    pub(crate) name: &'a str,
+    /// The text area's label.
+    pub(crate) label: &'a str,
+    /// The text the page opens with.
+    pub(crate) content: &'a str,
+    /// The project whose links the preview resolves.
+    pub(crate) project: &'a str,
+    /// The document whose page the preview renders as, if it has one yet.
+    pub(crate) document: Option<&'a str>,
+    /// Where the draft is kept in the browser (D-12):
+    /// `joedocs-draft:<form action>`, with `?reply_to=<ID>` for a reply.
+    pub(crate) draft: String,
+    /// The text area's height in lines.
+    pub(crate) rows: u32,
+}
+
+impl<'a> Editor<'a> {
+    /// The editor of the form posted to `action`, its draft kept under that
+    /// action and `variant` (such as `?reply_to=JD-1-2`), its text sent as
+    /// `content`.
+    pub(crate) fn new(
+        id: &'a str,
+        label: &'a str,
+        content: &'a str,
+        project: &'a str,
+        action: &str,
+        variant: &str,
+    ) -> Self {
+        Self {
+            id,
+            name: "content",
+            label,
+            content,
+            project,
+            document: None,
+            draft: format!("joedocs-draft:{action}{variant}"),
+            rows: 16,
+        }
+    }
+
+    /// The editor, its preview rendered as `document`'s page.
+    pub(crate) const fn of_document(mut self, document: &'a str) -> Self {
+        self.document = Some(document);
+        self
+    }
+
+    /// The editor, `rows` lines high.
+    pub(crate) const fn rows(mut self, rows: u32) -> Self {
+        self.rows = rows;
+        self
+    }
+}
 
 /// The header that says whether a preview needs the diagram renderer
 /// (Pele), so the page loads it only then (JD-141 REQ-05).
@@ -31,6 +91,17 @@ pub(crate) fn may_write(session: &Session, project: &str) -> Result<(), WebError
         ));
     }
     Ok(())
+}
+
+/// `result`, a page with an editor, or a refused form's page that shows
+/// it again, with the policy the preview's diagrams need (JD-141 REQ-05).
+pub(crate) fn with_editor_policy(
+    result: Result<Response, WebError>,
+    state: &WebState,
+) -> Result<Response, WebError> {
+    result
+        .map(|page| with_pele_policy(page, state))
+        .map_err(|refusal| refusal.map_page(|page| with_pele_policy(page, state)))
 }
 
 /// `POST /admin/preview`: `content` rendered as the page of `document`
@@ -92,4 +163,29 @@ pub(crate) fn preview(
         HeaderValue::from_static(if rendered.needs_pele { "true" } else { "false" }),
     );
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_editor_keeps_its_draft_under_its_form_action() {
+        let editor = Editor::new(
+            "t",
+            "Text",
+            "Hi",
+            "joedocs",
+            "/admin/documents/JD-1/comments",
+            "",
+        )
+        .of_document("JD-1")
+        .rows(10);
+        assert_eq!(editor.draft, "joedocs-draft:/admin/documents/JD-1/comments");
+        assert_eq!(editor.document, Some("JD-1"));
+        assert_eq!((editor.name, editor.rows), ("content", 10));
+        let reply = Editor::new("t", "Text", "", "joedocs", "/a", "?reply_to=JD-1-2");
+        assert_eq!(reply.draft, "joedocs-draft:/a?reply_to=JD-1-2");
+        assert_eq!(reply.document, None);
+    }
 }
