@@ -191,8 +191,10 @@ pub(crate) fn list(
     let view = CommentsPage {
         title: &document.title,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Documents, "")
-            .draft_done(saved_draft(store, request, session, &document)),
+        chrome: Chrome::new(session, Section::Documents, "").draft_done(
+            saved_draft(store, request, session, &document),
+            request.query("sent"),
+        ),
         tab: CommentsTab {
             href: tab_href(&document.id),
             live,
@@ -518,6 +520,7 @@ pub(crate) fn add(
             &added.document_id,
             "added",
             added.number,
+            super::editing::send_id(request.form("draft_sent")),
         ))),
         Err(error) => {
             let refusal = WebError::from_store(&error);
@@ -542,13 +545,17 @@ pub(crate) fn add(
 }
 
 /// The tab at comment `number`, saying what was `done`.
-fn shown_at(id: &str, done: &str, number: u64) -> String {
+fn shown_at(id: &str, done: &str, number: u64, sent: Option<&str>) -> String {
     let number = number.to_string();
     format!(
         "{}#c{number}",
         link(
             &tab_href(id),
-            &[("done", Some(done)), ("comment", Some(&number))]
+            &[
+                ("done", Some(done)),
+                ("comment", Some(&number)),
+                ("sent", sent),
+            ]
         )
     )
 }
@@ -667,7 +674,12 @@ pub(crate) fn edit(
             .map_err(|e| WebError::from_store(&e))
     };
     match edited {
-        Ok(_) => Ok(redirect(&shown_at(&document.id, "edited", number))),
+        Ok(_) => Ok(redirect(&shown_at(
+            &document.id,
+            "edited",
+            number,
+            super::editing::send_id(request.form("draft_sent")),
+        ))),
         Err(refusal) => {
             parts.shown = Some(shown.to_owned());
             let page = form_page(
@@ -696,7 +708,12 @@ pub(crate) fn remove(
     let removed = store
         .remove_comment(&actor(session), &format!("{id}-{number}"), reason)
         .map_err(|e| refused_with_link(&e, &tab_href(id), "Back to the comments"))?;
-    Ok(redirect(&shown_at(&removed.document_id, "removed", number)))
+    Ok(redirect(&shown_at(
+        &removed.document_id,
+        "removed",
+        number,
+        None,
+    )))
 }
 
 /// `POST /admin/documents/{id}/comments/{n}/restore`: an administrator's
@@ -714,5 +731,6 @@ pub(crate) fn restore(
         &restored.document_id,
         "restored",
         number,
+        None,
     )))
 }

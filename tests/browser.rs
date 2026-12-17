@@ -3597,7 +3597,9 @@ fn draft(bytes: usize, kind: Draft) -> TestResult<String> {
 }
 
 /// The comment page's limit, and what its form sends besides the text
-/// (`csrf=...&shown=...&content=`), which the test reads from the page.
+/// (`csrf=...&shown=...&draft_sent=...&content=`), which the test reads
+/// from the page; `draft_sent` is the send's ID, 32 hex digits the editor
+/// sets at the send (JD-141 AMD03-D-04).
 async fn form_room(page: &Page) -> TestResult<(usize, usize)> {
     let room = page
         .session
@@ -3606,7 +3608,7 @@ async fn form_room(page: &Page) -> TestResult<(usize, usize)> {
              const hidden = [...f.querySelectorAll('input[type=hidden]')]; \
              if (!hidden.every((i) => /^[A-Za-z0-9_.-]*$/.test(i.name + i.value))) { return null; } \
              return { limit: Number(f.dataset.maxBytes), \
-                      other: hidden.map((i) => `${i.name}=${i.value}&`).join('').length + 'content='.length };",
+                      other: hidden.map((i) => `${i.name}=${i.name === 'draft_sent' ? '0'.repeat(32) : i.value}&`).join('').length + 'content='.length };",
             &[],
         )
         .await?;
@@ -5593,20 +5595,22 @@ async fn firefox_a_stale_project_file_draft_is_refused() -> TestResult<()> {
     .await
 }
 
-/// The text of the draft kept under `key`, and whether it is marked as
-/// sent (JD-141 AMD02-D-02); null when there is none.
+/// The text of the draft kept under `key`, whether a send marked it
+/// (JD-141 AMD02-D-02, AMD03-D-04), and its base; null when there is none.
 async fn kept_draft(page: &Page, key: &str) -> TestResult<Value> {
     page.session
         .run(
-            "const v = localStorage.getItem(arguments[0]); if (v === null) return null; const d = JSON.parse(v); return [d.text, d.sent === true, d.base];",
+            "const v = localStorage.getItem(arguments[0]); if (v === null) return null; const d = JSON.parse(v); return [d.text, d.sent !== undefined, d.base];",
             &[json!(key)],
         )
         .await
 }
 
-/// JD-141 AMD02-D-02: a save removes its own draft, but loading its result
-/// page again leaves a draft written afterwards, and a send the page stops
-/// (the size check) does not mark the draft as sent.
+/// JD-141 AMD02-D-02 and AMD03-D-04: a save removes its own draft, its
+/// result address naming its send's ID; loading that page again leaves a
+/// draft a later send marked (a send that never reached the server), and
+/// one marked `sent: true` by an unreleased build; a send the page stops
+/// (the size check) does not mark the draft.
 async fn a_result_page_removes_only_the_draft_it_sent(page: &Page) -> TestResult<()> {
     let server = &page.server;
     let id = server
@@ -5624,9 +5628,13 @@ async fn a_result_page_removes_only_the_draft_it_sent(page: &Page) -> TestResult
         .run("return location.pathname + location.search;", &[])
         .await?;
     let result = result.as_str().ok_or("no result address")?.to_owned();
-    ensure(result.contains("done=edited"), || {
-        format!("the result page: {result}")
-    })?;
+    let sent = result.split("sent=").nth(1).unwrap_or("");
+    ensure(
+        result.contains("done=edited")
+            && sent.len() == 32
+            && sent.bytes().all(|b| b.is_ascii_hexdigit()),
+        || format!("the result page names its send: {result}"),
+    )?;
     let kept = kept_draft(page, &key).await?;
     ensure(kept.is_null(), || {
         format!("the save removed its draft: {kept}")
@@ -5634,20 +5642,42 @@ async fn a_result_page_removes_only_the_draft_it_sent(page: &Page) -> TestResult
     page.goto(&path).await?;
     editor_ready(page).await?;
     append_text(page, EDIT_AREA, "Later.\n").await?;
-    page.goto(&result).await?;
-    s.wait_for(
-        "the result page again",
-        "return document.readyState === 'complete' && document.querySelector('main[data-draft-done]') !== null;",
-        WAIT,
+    // A later send that never reaches the server: a listener after the
+    // editor's stops it, once the editor has marked the draft.
+    s.run(
+        "window.addEventListener('submit', (e) => e.preventDefault()); document.querySelector('form.document-edit').requestSubmit();",
+        &[],
     )
     .await?;
-    let kept = kept_draft(page, &key).await?;
+    let result_again = async || -> TestResult<Value> {
+        page.goto(&result).await?;
+        s.wait_for(
+            "the result page again",
+            "return document.readyState === 'complete' && document.querySelector('main[data-draft-done][data-draft-sent]') !== null;",
+            WAIT,
+        )
+        .await?;
+        kept_draft(page, &key).await
+    };
+    let kept = result_again().await?;
     ensure(
-        kept[0].as_str().is_some_and(|t| t.contains("Later.")) && kept[1] == json!(false),
-        || format!("the later draft stays: {kept}"),
+        kept[0].as_str().is_some_and(|t| t.contains("Later.")) && kept[1] == json!(true),
+        || format!("the later send's draft stays: {kept}"),
     )?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Older build', base: '1', at: 1, sent: true }));",
+        &[json!(key)],
+    )
+    .await?;
+    let kept = result_again().await?;
+    ensure(kept == json!(["Older build", true, "1"]), || {
+        format!("a draft marked by an unreleased build stays: {kept}")
+    })?;
+    s.run("localStorage.removeItem(arguments[0]);", &[json!(key)])
+        .await?;
     page.goto(&path).await?;
     editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Stopped.\n").await?;
     s.run(
         "const f = document.querySelector('form.document-edit'); f.dataset.maxBytes = '10'; f.requestSubmit();",
         &[],

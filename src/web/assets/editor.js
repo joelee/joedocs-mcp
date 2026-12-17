@@ -279,7 +279,7 @@
       typeof draft.text === "string" &&
       typeof draft.base === "string" &&
       (draft.project === undefined || typeof draft.project === "string") &&
-      (draft.sent === undefined || typeof draft.sent === "boolean");
+      (draft.sent === undefined || typeof draft.sent === "boolean" || typeof draft.sent === "string");
     if (!valid) {
       try {
         storage.removeItem(key);
@@ -302,10 +302,10 @@
   };
 
   // Keeps `text` as the draft under `key`, written against `base`, with the
-  // create page's `project` when there is one, and marked `sent` when its
-  // form has just been sent (amendment 02 D-02). False when the browser
-  // would not keep it.
-  const writeDraft = (key, text, base, project, sent = false) => {
+  // create page's `project` when there is one, and `sent`, the send's ID,
+  // when its form has just been sent (amendment 02 D-02, AMD03-D-04).
+  // False when the browser would not keep it.
+  const writeDraft = (key, text, base, project, sent = "") => {
     if (!key) {
       return true;
     }
@@ -317,7 +317,7 @@
       draft.project = project;
     }
     if (sent) {
-      draft.sent = true;
+      draft.sent = sent;
     }
     try {
       storage.setItem(key, JSON.stringify(draft));
@@ -366,7 +366,7 @@
     let offered = null;
     // A draft the browser would not keep is said once, under the text.
     const unkept = editor.querySelector("[data-draft-unkept]");
-    const keepDraft = (sent = false) => {
+    const keepDraft = (sent = "") => {
       if (!keepAlways && area.value === area.defaultValue) {
         dropDraft(draftKey);
       } else if (
@@ -837,7 +837,15 @@
         setView("write");
       }
     });
+    // Each send has its own ID (AMD03-D-04), set in `draft_sent` here,
+    // before the page's checks, so that the size check counts it.
+    const sentField = form.elements.namedItem("draft_sent");
     form.addEventListener("submit", (event) => {
+      if (sentField instanceof HTMLInputElement) {
+        sentField.value = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+          b.toString(16).padStart(2, "0"),
+        ).join("");
+      }
       // After the page's own checks (the size check prevents a send), a
       // stopped form stays editable. The draft stays until the page a
       // successful save lands on removes it (amendment 01 D-02).
@@ -853,13 +861,19 @@
     // only the page a successful save lands on removes a marked draft, and
     // any later write clears the mark (amendment 02 D-02). A send of the
     // page's own text leaves the draft key as it is: what it holds may be
-    // another tab's text (AMD03-D-02).
+    // another tab's text (AMD03-D-02). The mark is the send's own ID, sent
+    // in `draft_sent`: its result page removes the draft only while the
+    // draft still holds it (AMD03-D-04).
     window.addEventListener("submit", (event) => {
       if (event.target !== form || event.defaultPrevented) {
         return;
       }
-      if (keepAlways || area.value !== area.defaultValue) {
-        keepDraft(true);
+      if (
+        (keepAlways || area.value !== area.defaultValue) &&
+        sentField instanceof HTMLInputElement &&
+        sentField.value
+      ) {
+        keepDraft(sentField.value);
       }
     });
 

@@ -190,6 +190,9 @@ pub(crate) struct Chrome<'a> {
     /// The editor draft a successful save is done with (JD-141
     /// AMD01-D-02): its key, on `<main>`, for `app.js` to remove.
     pub(crate) draft_done: Option<String>,
+    /// The send ID of the save (AMD03-D-04): `app.js` removes the draft
+    /// only when the draft holds it.
+    pub(crate) draft_sent: Option<String>,
 }
 
 impl<'a> Chrome<'a> {
@@ -223,6 +226,7 @@ impl<'a> Chrome<'a> {
             path: &session.path,
             set_token: view::page_token(session),
             draft_done: None,
+            draft_sent: None,
             sprite: crate::web::icons::sprite(),
             section_icon: section.icon(),
             nav: Section::ALL
@@ -243,9 +247,11 @@ impl<'a> Chrome<'a> {
 
 impl Chrome<'_> {
     /// The layout, telling the browser the draft `key` is done with: the
-    /// page a successful save lands on (JD-141 AMD01-D-02).
-    pub(crate) fn draft_done(mut self, key: Option<String>) -> Self {
+    /// page a successful save lands on (JD-141 AMD01-D-02), with `sent`,
+    /// the save's send ID its address names, when it is one (AMD03-D-04).
+    pub(crate) fn draft_done(mut self, key: Option<String>, sent: Option<&str>) -> Self {
         self.draft_done = key;
+        self.draft_sent = editing::send_id(sent).map(str::to_owned);
         self
     }
 }

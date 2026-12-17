@@ -397,8 +397,9 @@ struct Outcome {
     fix: Option<FixView>,
     open: Option<Dialog>,
     /// The editor draft a project file write is done with (JD-141
-    /// AMD01-D-02).
+    /// AMD01-D-02), and the send ID the address names (AMD03-D-04).
     draft_done: Option<String>,
+    draft_sent: Option<String>,
 }
 
 /// `GET /admin/projects/{name}`, with the outcome of the last action when
@@ -477,6 +478,7 @@ pub(crate) fn project(
         open: fix.is_some().then_some(Dialog::Fix),
         fix,
         draft_done,
+        draft_sent: request.query("sent").map(str::to_owned),
         ..Outcome::default()
     };
     project_page(store, state, session, StatusCode::OK, &files, outcome)
@@ -569,7 +571,8 @@ fn project_page(
         edit_files: super::editing::may_write(session, name).is_ok(),
         title: &files.project.title,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Projects, "").draft_done(outcome.draft_done.clone()),
+        chrome: Chrome::new(session, Section::Projects, "")
+            .draft_done(outcome.draft_done.clone(), outcome.draft_sent.as_deref()),
         files,
         archived,
         attention,

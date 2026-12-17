@@ -68,6 +68,16 @@ pub(crate) fn draft_key(session: &Session, action: &str, variant: &str) -> Strin
     )
 }
 
+/// The send ID a form's editor set in `draft_sent` (JD-141 AMD03-D-04):
+/// 1 to 64 ASCII letters, digits and `-`; anything else is none. The
+/// result page's address carries it as `sent`, so that the page removes
+/// only the draft its own send marked. It is not a secret.
+pub(crate) fn send_id(value: Option<&str>) -> Option<&str> {
+    value.filter(|v| {
+        (1..=64).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
 impl<'a> Editor<'a> {
     /// The editor of a form, its draft kept under `draft` ([`draft_key`]),
     /// its text sent as `content`.
@@ -255,6 +265,30 @@ pub(crate) fn preview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// JD-141 AMD03-D-04: a send ID is 1 to 64 ASCII letters, digits and
+    /// `-`; anything else is none.
+    #[test]
+    fn send_ids_are_short_and_plain() {
+        let longest = "a".repeat(64);
+        for id in ["0123456789abcdef0123456789abcdef", "A-1", longest.as_str()] {
+            assert_eq!(send_id(Some(id)), Some(id), "{id}");
+        }
+        let long = "a".repeat(65);
+        for id in [
+            "",
+            " ",
+            "a b",
+            "a&done=created",
+            "é",
+            "a_b",
+            "a\n",
+            long.as_str(),
+        ] {
+            assert_eq!(send_id(Some(id)), None, "{id:?}");
+        }
+        assert_eq!(send_id(None), None);
+    }
 
     /// JD-147 MED-05: tags keep their first-seen order, without repeats,
     /// in linear time: 200 000 short tags, half of them repeats, parse at
@@ -559,7 +593,11 @@ pub(crate) fn edit(
     match saved {
         Ok(changed) => Ok(redirect(&link(
             &format!("/admin/documents/{}", changed.id),
-            &[("file", file), ("done", Some("edited"))],
+            &[
+                ("file", file),
+                ("done", Some("edited")),
+                ("sent", send_id(request.form("draft_sent"))),
+            ],
         ))),
         Err(refusal) => {
             let form = EditForm {
@@ -810,7 +848,10 @@ pub(crate) fn create(
     match create_document(store, state, session, &form) {
         Ok(id) => Ok(redirect(&link(
             &format!("/admin/documents/{id}"),
-            &[("done", Some("created"))],
+            &[
+                ("done", Some("created")),
+                ("sent", send_id(request.form("draft_sent"))),
+            ],
         ))),
         Err(refusal) => {
             let page = new_form_page(store, state, session, &form, Some(&refusal))?;
@@ -1095,6 +1136,7 @@ pub(crate) fn project_file(
             &[
                 ("written", Some(file.param())),
                 ("revision", Some(&written.revision.to_string())),
+                ("sent", send_id(request.form("draft_sent"))),
             ],
         ))),
         Err(e) => {

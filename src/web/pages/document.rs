@@ -430,8 +430,10 @@ pub(crate) fn view(
         title: &facts.title,
         facts: &facts,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Documents, "")
-            .draft_done(saved_draft(request, session, document, file)),
+        chrome: Chrome::new(session, Section::Documents, "").draft_done(
+            saved_draft(request, session, document, file),
+            request.query("sent"),
+        ),
         file,
         source,
         needs_pele: rendered.needs_pele,

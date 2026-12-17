@@ -1172,14 +1172,17 @@
 
   // The page a successful save lands on names the editor draft it is done
   // with (JD-141 amendment 01 D-02), and it is removed here.
-  const doneDraft = document.querySelector("main[data-draft-done]")?.dataset.draftDone;
-  // Only a draft marked as sent goes: one written after the save (in
-  // another tab, or before this page was loaded again) stays (JD-141
-  // AMD02-D-02).
-  if (doneDraft) {
+  const doneMain = document.querySelector("main[data-draft-done]");
+  const doneDraft = doneMain?.dataset.draftDone;
+  // Only the draft this save's send marked goes, by its ID: one written
+  // after the save (in another tab, or before this page was loaded again),
+  // or marked by a later send that never arrived, stays (JD-141 AMD02-D-02,
+  // AMD03-D-04).
+  const doneSent = doneMain?.dataset.draftSent;
+  if (doneDraft && doneSent) {
     try {
       const raw = localStorage.getItem(doneDraft);
-      if (raw !== null && JSON.parse(raw)?.sent === true) {
+      if (raw !== null && JSON.parse(raw)?.sent === doneSent) {
         localStorage.removeItem(doneDraft);
       }
     } catch {

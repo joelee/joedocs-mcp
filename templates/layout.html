@@ -50,7 +50,7 @@
       </ul>
     </details>
   </nav>
-  <main id="main" tabindex="-1"{% if let Some(token) = chrome.set_token %} data-project-set="{{ token }}"{% endif %}{% if let Some(key) = chrome.draft_done %} data-draft-done="{{ key }}"{% endif %}>
+  <main id="main" tabindex="-1"{% if let Some(token) = chrome.set_token %} data-project-set="{{ token }}"{% endif %}{% if let Some(key) = chrome.draft_done %} data-draft-done="{{ key }}"{% if let Some(sent) = chrome.draft_sent %} data-draft-sent="{{ sent }}"{% endif %}{% endif %}>
     {% block content %}{% endblock %}
   </main>
 </div>

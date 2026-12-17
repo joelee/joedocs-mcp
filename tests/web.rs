@@ -18539,6 +18539,250 @@ async fn a_user_writes_the_project_s_about_and_agents_files() -> TestResult<()> 
     server.stop().await
 }
 
+// --- JD-141 AMD03-D-04: each send's ID ----------------------------------------
+
+/// A send ID as the editor makes it: 32 hex digits.
+const SENT: &str = "0123456789abcdef0123456789abcdef";
+
+/// `fields` with the editor's `draft_sent` field.
+fn with_sent<'a>(mut fields: Vec<(&'a str, &'a str)>, sent: &'a str) -> Vec<(&'a str, &'a str)> {
+    fields.push(("draft_sent", sent));
+    fields
+}
+
+/// The result page at `location` names the send ID `sent` beside its
+/// draft, and the same page with another `sent` names none.
+async fn names_its_send(server: &Server, alice: &str, location: &str) -> TestResult<()> {
+    let address = location.split('#').next().unwrap_or(location);
+    let shown = server.get(address, Some(alice)).await?;
+    assert!(
+        shown.body.contains(&format!("data-draft-sent=\"{SENT}\"")),
+        "{address}: {}",
+        shown.body
+    );
+    let other = address.replace(SENT, "a%20b");
+    let shown = server.get(&other, Some(alice)).await?;
+    assert!(
+        shown.body.contains("data-draft-done=\""),
+        "{other}: {}",
+        shown.body
+    );
+    assert!(
+        !shown.body.contains("data-draft-sent"),
+        "{other}: {}",
+        shown.body
+    );
+    Ok(())
+}
+
+/// A document edit: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn edit_carries_its_send_id(server: &Server, alice: &str, csrf: &str) -> TestResult<()> {
+    let edit = |revision, text| edit_form(revision, text, "alpha", "draft", "");
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            alice,
+            Some(csrf),
+            &with_sent(edit("2", "# Field notes\n\nSent.\n"), SENT),
+        )
+        .await?;
+    let location = saved.header("location").unwrap_or("").to_owned();
+    assert_eq!(
+        location,
+        format!("/admin/documents/JD-2?done=edited&sent={SENT}")
+    );
+    names_its_send(server, alice, &location).await?;
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            alice,
+            Some(csrf),
+            &with_sent(edit("4", "# Field notes\n\nAgain.\n"), &"a".repeat(65)),
+        )
+        .await?;
+    assert_eq!(
+        saved.header("location"),
+        Some("/admin/documents/JD-2?done=edited")
+    );
+    Ok(())
+}
+
+/// A new document: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn create_carries_its_send_id(server: &Server, alice: &str, csrf: &str) -> TestResult<()> {
+    let created = server
+        .post_form(
+            "/admin/documents",
+            alice,
+            Some(csrf),
+            &with_sent(
+                new_form("joedocs", "notes", "Sent note", "draft", "Text."),
+                SENT,
+            ),
+        )
+        .await?;
+    let location = created.header("location").unwrap_or("").to_owned();
+    assert!(
+        location.starts_with("/admin/documents/JD-")
+            && location.ends_with(&format!("?done=created&sent={SENT}")),
+        "{location}"
+    );
+    names_its_send(server, alice, &location).await?;
+    let created = server
+        .post_form(
+            "/admin/documents",
+            alice,
+            Some(csrf),
+            &with_sent(
+                new_form("joedocs", "notes", "Plain note", "draft", "Text."),
+                "a&done=created",
+            ),
+        )
+        .await?;
+    let location = created.header("location").unwrap_or("");
+    assert!(location.ends_with("?done=created"), "{location}");
+    Ok(())
+}
+
+/// A comment, added then edited: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn comments_carry_their_send_id(server: &Server, alice: &str, csrf: &str) -> TestResult<()> {
+    let added = server
+        .post_form(
+            "/admin/documents/JD-2/comments",
+            alice,
+            Some(csrf),
+            &[("content", "Sent."), ("reply_to", ""), ("draft_sent", SENT)],
+        )
+        .await?;
+    let location = added.header("location").unwrap_or("").to_owned();
+    assert!(
+        location.starts_with("/admin/documents/JD-2/comments?done=added&comment=")
+            && location.contains(&format!("&sent={SENT}#c")),
+        "{location}"
+    );
+    names_its_send(server, alice, &location).await?;
+    let number = location.rsplit("#c").next().unwrap_or("").to_owned();
+    let page = server
+        .get(
+            &format!("/admin/documents/JD-2/comments/{number}/edit"),
+            Some(alice),
+        )
+        .await?;
+    let shown = page.field("shown").ok_or("no shown field")?;
+    let edited = server
+        .post_form(
+            &format!("/admin/documents/JD-2/comments/{number}"),
+            alice,
+            Some(csrf),
+            &[
+                ("content", "Sent again."),
+                ("shown", &shown),
+                ("draft_sent", "é"),
+            ],
+        )
+        .await?;
+    assert_eq!(
+        edited.header("location"),
+        Some(
+            format!("/admin/documents/JD-2/comments?done=edited&comment={number}#c{number}")
+                .as_str()
+        )
+    );
+    let page = server
+        .get(
+            &format!("/admin/documents/JD-2/comments/{number}/edit"),
+            Some(alice),
+        )
+        .await?;
+    let shown = page.field("shown").ok_or("no shown field")?;
+    let edited = server
+        .post_form(
+            &format!("/admin/documents/JD-2/comments/{number}"),
+            alice,
+            Some(csrf),
+            &[
+                ("content", "Sent a third time."),
+                ("shown", &shown),
+                ("draft_sent", SENT),
+            ],
+        )
+        .await?;
+    let location = edited.header("location").unwrap_or("").to_owned();
+    assert_eq!(
+        location,
+        format!(
+            "/admin/documents/JD-2/comments?done=edited&comment={number}&sent={SENT}#c{number}"
+        )
+    );
+    names_its_send(server, alice, &location).await?;
+    Ok(())
+}
+
+/// A project file: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn project_files_carry_their_send_id(
+    server: &Server,
+    alice: &str,
+    csrf: &str,
+) -> TestResult<()> {
+    let path = "/admin/projects/joedocs/files";
+    let about = server
+        .post_form(
+            path,
+            alice,
+            Some(csrf),
+            &with_sent(project_file_form("about", "0", "# About\n", ""), SENT),
+        )
+        .await?;
+    let location = about.header("location").unwrap_or("").to_owned();
+    assert_eq!(
+        location,
+        format!("/admin/projects/joedocs?written=ABOUT&revision=1&sent={SENT}")
+    );
+    names_its_send(server, alice, &location).await?;
+    let agents = server
+        .post_form(
+            path,
+            alice,
+            Some(csrf),
+            &with_sent(project_file_form("agents", "1", "# Agents\n", ""), "a b"),
+        )
+        .await?;
+    assert_eq!(
+        agents.header("location"),
+        Some("/admin/projects/joedocs?written=AGENTS&revision=2")
+    );
+    Ok(())
+}
+
+/// Every save route with an editor (a document edit, a new document, a
+/// comment added or edited, a project file) carries a valid `draft_sent`
+/// to its result page as `sent`, which names it as `data-draft-sent`, and
+/// drops an invalid one; a page that is no save's result names none.
+#[tokio::test]
+async fn every_save_carries_its_send_id_to_the_result_page() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    edit_carries_its_send_id(&server, &alice, &csrf).await?;
+    create_carries_its_send_id(&server, &alice, &csrf).await?;
+    comments_carry_their_send_id(&server, &alice, &csrf).await?;
+    project_files_carry_their_send_id(&server, &alice, &csrf).await?;
+    // A page that is no save's result names no send.
+    let plain = server
+        .get(&format!("/admin/documents/JD-2?sent={SENT}"), Some(&alice))
+        .await?;
+    assert!(!plain.body.contains("data-draft-sent"), "{}", plain.body);
+    // Every editor's form has the field, empty until the page sends it.
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&alice))
+        .await?;
+    assert!(
+        page.body.contains(
+            "<input type=\"hidden\" name=\"draft_sent\" value=\"\" autocomplete=\"off\">"
+        ),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
 /// The conflict page `body` of ABOUT.md, opened at project revision 0
 /// and refused at 1, links to the file's own changes (JD-147 MED-02) in a
 /// new tab, and offers the latest revision once seen (JD-141 AMD01-D-03).
