@@ -39,6 +39,8 @@ JoeDocs makes about 29 colours from a palette's eight: page and card backgrounds
 - Muted text is the foreground mixed into the background, as close to the background as passes.
 - A palette whose own foreground is under 4.5:1 on its background is refused.
 
+**Highlighted code** (0.7.3) uses the same colours on the code's background (`--surface-2`), where each already reaches 4.5:1: keywords the bad colour, function and class names the accent, strings the ok colour, numbers, literals and built-ins the warning colour, and comments muted text, in italics. A theme needs nothing more for it, and one from the themes directory gets it too.
+
 **Telling status apart.** The bundled themes also keep their ok, warning and bad colours at least ΔE 15 apart (CIEDE2000), so the three look different. Two are exceptions, chosen by the maintainer:
 
 - `white`, which is greyscale by design;
