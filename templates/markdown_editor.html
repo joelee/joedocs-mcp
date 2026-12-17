@@ -39,7 +39,7 @@
     </div>
   </div>
   <div class="editor-panes">
-    <textarea id="{{ editor.id }}" name="{{ editor.name }}" rows="{{ editor.rows }}" required autofocus>{{ editor.content }}</textarea>
+    <textarea id="{{ editor.id }}" name="{{ editor.name }}" rows="{{ editor.rows }}"{% if editor.required %} required{% endif %}{% if editor.autofocus %} autofocus{% endif %}>{{ editor.content }}</textarea>
     <div class="editor-preview markdown" role="region" aria-label="Preview" aria-busy="false" data-preview hidden></div>
   </div>
   <p class="editor-status" data-editor-status></p>

@@ -4553,3 +4553,81 @@ async fn chrome_edit_from_the_document_page() -> TestResult<()> {
 async fn firefox_edit_from_the_document_page() -> TestResult<()> {
     in_browser(Browser::Firefox, "edit-page", edit_from_the_document_page).await
 }
+
+// --- Create new document (JD-141 REQ-09) -----------------------------------------
+
+/// A signed-in user creates a note from the Documents page by keyboard:
+/// New document, the title (focused first), the text, the tags, Enter.
+async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/documents").await?;
+    let s = &page.session;
+    s.run(
+        "document.querySelector('.page-head a.button[href=\"/admin/documents/new\"]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the create page, the title focused",
+        "return location.pathname === '/admin/documents/new' && document.readyState === 'complete' && document.activeElement?.id === 'new-title';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#new-title").await?, "Typed by keyboard")
+        .await?;
+    s.run("document.getElementById('document-text').focus();", &[])
+        .await?;
+    s.type_into(&s.find("#document-text").await?, "# Typed\n\nA new note.")
+        .await?;
+    s.run("document.getElementById('edit-tags').focus();", &[])
+        .await?;
+    s.type_into(&s.find("#edit-tags").await?, "keyboard")
+        .await?;
+    s.press(ENTER).await?;
+    let shown = s
+        .wait_across_pages(
+            "the new document's page",
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && document.querySelector('h1')?.textContent;",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        shown
+            .as_str()
+            .is_some_and(|t| t.contains("Typed by keyboard")),
+        || format!("the new document's page: {shown}"),
+    )?;
+    // Sending the form removed its draft.
+    let kept = s
+        .run(
+            "return localStorage.getItem('joedocs-draft:/admin/documents');",
+            &[],
+        )
+        .await?;
+    ensure(kept.is_null(), || format!("the draft is gone: {kept}"))?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_from_the_documents_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-page",
+        create_from_the_documents_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_from_the_documents_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-page",
+        create_from_the_documents_page,
+    )
+    .await
+}

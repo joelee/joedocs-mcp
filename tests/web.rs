@@ -9289,7 +9289,8 @@ fn listed_ids(body: &str) -> Vec<String> {
         .filter(|t| t.name == "a")
         .filter_map(|t| t.get("href").map(str::to_owned))
         .filter_map(|href| href.strip_prefix("/admin/documents/").map(str::to_owned))
-        .filter(|id| !id.contains('/') && !id.contains('?'))
+        // The create page (`new`, beside the title) is no document.
+        .filter(|id| !id.contains('/') && !id.contains('?') && id != "new")
         .fold(Vec::new(), |mut ids, id| {
             if ids.last() != Some(&id) {
                 ids.push(id);
@@ -17781,5 +17782,195 @@ async fn an_edit_over_the_form_limit_is_saved() -> TestResult<()> {
         .get("/admin/documents/JD-2/edit", Some(&alice))
         .await?;
     assert!(page.body.contains(&text), "the 100 KB text came back");
+    server.stop().await
+}
+
+// --- JD-141 STEP-08: create new document --------------------------------------
+
+/// The create page's form fields.
+fn new_form<'a>(
+    project: &'a str,
+    doc_type: &'a str,
+    title: &'a str,
+    status: &'a str,
+    content: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("project", project),
+        ("type", doc_type),
+        ("title", title),
+        ("status", status),
+        ("tags", "web, editor"),
+        ("content", content),
+    ]
+}
+
+#[tokio::test]
+async fn a_user_creates_a_brief_from_the_create_page() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    // The address is the create page's, not a document's.
+    let page = server
+        .get("/admin/documents/new?project=joedocs", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("<h1>New document</h1>"), "{body}");
+    let values = |id: &str| -> Vec<String> {
+        select_options(body, id)
+            .into_iter()
+            .map(|(value, _, _)| value)
+            .collect()
+    };
+    assert_eq!(values("new-project"), ["joedocs"]);
+    assert_eq!(values("new-type"), ["notes", "briefs"]);
+    // The workflow's starting statuses for a note.
+    assert_eq!(values("new-status"), ["draft"]);
+    assert!(
+        body.contains("data-draft-key=\"joedocs-draft:/admin/documents\""),
+        "{body}"
+    );
+    let csp = page.header("content-security-policy").unwrap_or("");
+    assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
+
+    let created = server
+        .post_form(
+            "/admin/documents",
+            &alice,
+            Some(&csrf),
+            &new_form(
+                "joedocs",
+                "briefs",
+                "Ship the editor",
+                "draft",
+                "# Ship the editor\r\n\r\nWhy.\r\n",
+            ),
+        )
+        .await?;
+    assert_eq!(created.status, 303, "{}", created.body);
+    assert_eq!(
+        created.header("location"),
+        Some("/admin/documents/JD-3?done=created")
+    );
+    let shown = server
+        .get("/admin/documents/JD-3?done=created", Some(&alice))
+        .await?;
+    assert!(
+        shown
+            .body
+            .contains("<p class=\"notice ok\" role=\"status\">Created JD-3.</p>"),
+        "{}",
+        shown.body
+    );
+    let source = server
+        .get("/admin/documents/JD-3?view=source", Some(&alice))
+        .await?;
+    let text = &source.body;
+    assert!(text.contains("type: briefs"), "{text}");
+    assert!(text.contains("status: draft"), "{text}");
+    assert!(text.contains("- web\n- editor\n"), "{text}");
+    assert!(text.contains("created_by: alice"), "{text}");
+    assert!(text.contains("Why.\n"), "{text}");
+    assert!(!text.contains('\r'), "{text}");
+    assert_eq!(outcomes_of(&server, "admin:web.new_page")?, ["ok"]);
+    assert_eq!(outcomes_of(&server, "admin:documents.create")?, ["ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_create_page_refuses_with_the_text_kept() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let text = "Kept text, line one.\n";
+    let mut codes = Vec::new();
+    for (fields, status, code) in [
+        // A type that is not editable.
+        (
+            new_form("joedocs", "plans", "A plan", "draft", text),
+            403,
+            "forbidden",
+        ),
+        // A project that does not exist.
+        (
+            new_form("nowhere", "notes", "A note", "draft", text),
+            404,
+            "not_found",
+        ),
+        // A title the store refuses (a taken one gets a free file name,
+        // as over MCP).
+        (
+            new_form("joedocs", "notes", "   ", "draft", text),
+            400,
+            "invalid_argument",
+        ),
+        // A status the workflow does not start a note in.
+        (
+            new_form("joedocs", "notes", "A note", "approved", text),
+            400,
+            "invalid_argument",
+        ),
+    ] {
+        let refused = server
+            .post_form("/admin/documents", &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(refused.status, status, "{fields:?}: {}", refused.body);
+        assert!(
+            refused.body.contains("Kept text, line one.\n</textarea>"),
+            "{fields:?}: {}",
+            refused.body
+        );
+        assert!(
+            refused
+                .body
+                .contains("<p class=\"notice error\" role=\"alert\">"),
+            "{fields:?}"
+        );
+        codes.push(code);
+    }
+    assert_eq!(outcomes_of(&server, "admin:documents.create")?, codes);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn only_a_user_is_offered_new_document() -> TestResult<()> {
+    let (server, alice, _) = edit_server(false).await?;
+    let list = server.get("/admin/documents", Some(&alice)).await?;
+    assert!(
+        list.body
+            .contains("<a class=\"button\" href=\"/admin/documents/new\">New document</a>"),
+        "{}",
+        list.body
+    );
+    let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    assert!(
+        project.body.contains(
+            "<a role=\"menuitem\" href=\"/admin/documents/new?project=joedocs\">New document</a>"
+        ),
+        "{}",
+        project.body
+    );
+    // With the workflow off, every status is offered.
+    let page = server.get("/admin/documents/new", Some(&alice)).await?;
+    assert!(
+        select_options(&page.body, "new-status").len() > 1,
+        "{}",
+        page.body
+    );
+    // An admin token's session creates nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let list = server.get("/admin/documents", Some(&token)).await?;
+    assert!(!list.body.contains("New document"), "{}", list.body);
+    let project = server.get("/admin/projects/joedocs", Some(&token)).await?;
+    assert!(!project.body.contains("New document"), "{}", project.body);
+    let refused = server.get("/admin/documents/new", Some(&token)).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let posted = server
+        .post_form(
+            "/admin/documents",
+            &token,
+            Some(&token_csrf),
+            &new_form("joedocs", "notes", "A note", "draft", "x\n"),
+        )
+        .await?;
+    assert_eq!(posted.status, 403, "{}", posted.body);
     server.stop().await
 }

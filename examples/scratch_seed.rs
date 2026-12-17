@@ -95,6 +95,9 @@ async fn main() -> Result<()> {
     if only.is_empty() || only == "quicklinks" {
         quick_links(&client).await?;
     }
+    if only.is_empty() || only == "briefs" {
+        briefs(&client).await?;
+    }
 
     client.cancel().await?;
     say("sample data written")?;
@@ -978,4 +981,21 @@ async fn quick_links(client: &Client) -> Result<()> {
     say(&format!(
         "quick links on {note}, naming {plan}; {plan}'s link map shows {note} linking in, from its text and its comment"
     ))
+}
+
+/// A brief (the type JD-141 added, editable in the browser), to try the
+/// edit page on.
+async fn briefs(client: &Client) -> Result<()> {
+    let text = "# Faster search on phones\n\n## What\n\nSearch suggestions should show within a quarter of a second on a phone.\n\n## Why\n\nOn a slow connection the list lags behind the typing.\n\n## Done when\n\n- [ ] Measured on a phone\n- [ ] A plan cites this brief in `source_briefs`\n";
+    create(
+        client,
+        "demo",
+        ("briefs", "draft"),
+        "Faster search on phones",
+        text,
+        json!({"tags": ["sample", "briefs"], "attention": "Brief waiting for a plan"}),
+    )
+    .await?;
+    say("a brief")?;
+    Ok(())
 }

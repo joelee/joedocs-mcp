@@ -222,6 +222,9 @@ pub(crate) fn diff_href(project: &str, file: ProjectFile, from: u64, to: u64) ->
 #[derive(Template)]
 #[template(path = "project.html")]
 struct ProjectPage<'a> {
+    /// New document in the Actions menu, to a user `may_write` allows
+    /// here while any type is editable (JD-141 REQ-09).
+    new_href: Option<String>,
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
@@ -530,6 +533,9 @@ fn project_page(
     .collect();
     let (rename_old, rename_new) = outcome.rename.unwrap_or_default();
     let page = ProjectPage {
+        new_href: (!state.options.editable_types.is_empty()
+            && super::editing::may_write(session, name).is_ok())
+        .then(|| format!("/admin/documents/new?project={name}")),
         title: &files.project.title,
         assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, ""),

@@ -343,6 +343,11 @@ pub(crate) enum Route {
     /// `POST /admin/preview`: the editor's preview of a text, rendered as
     /// its page would (JD-141 D-01); audited only when refused.
     Preview,
+    /// `GET /admin/documents/new[?project=][&type=]`: the create page
+    /// (JD-141 REQ-09), matched before a document's address.
+    DocumentNew,
+    /// `POST /admin/documents`: creates a document.
+    DocumentCreate,
     /// `GET /admin/documents/{id}/edit[?file=]`: the edit page (JD-141
     /// REQ-08).
     DocumentEditPage(String),
@@ -455,6 +460,8 @@ impl Route {
                 Self::BoardPreview(percent_decode(id))
             }
             (_, ["documents"]) if get => Self::DocumentsList,
+            (_, ["documents"]) if post => Self::DocumentCreate,
+            (_, ["documents", "new"]) if get => Self::DocumentNew,
             (_, ["documents", id]) if get && !id.is_empty() => Self::Document(percent_decode(id)),
             (_, ["documents", id, "history"]) if get && !id.is_empty() => {
                 Self::History(percent_decode(id))
@@ -633,6 +640,8 @@ impl Route {
             Self::Search => "admin:documents.search",
             Self::SearchSuggest => "admin:documents.suggest",
             Self::Preview => "admin:web.preview",
+            Self::DocumentNew => "admin:web.new_page",
+            Self::DocumentCreate => "admin:documents.create",
             Self::DocumentEditPage(_) => "admin:web.edit_page",
             Self::DocumentEdit(_) => "admin:documents.update",
             Self::ProjectsList => "admin:projects.list",
@@ -678,7 +687,10 @@ impl Route {
     /// MCP's request limit rather than [`BODY_LIMIT`] (JD-141 D-04). The
     /// content routes join this list as they are added.
     const fn carries_content(&self) -> bool {
-        matches!(self, Self::Preview | Self::DocumentEdit(_))
+        matches!(
+            self,
+            Self::Preview | Self::DocumentEdit(_) | Self::DocumentCreate
+        )
     }
 
     /// The most a request to this route may send: `content_limit`

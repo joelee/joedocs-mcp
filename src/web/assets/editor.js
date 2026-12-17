@@ -242,7 +242,9 @@
       const mine = ++asked;
       const body = new URLSearchParams();
       body.set("csrf", csrf instanceof HTMLInputElement ? csrf.value : "");
-      body.set("project", editor.dataset.project ?? "");
+      // The create page's project, when it has one, else the editor's.
+      const chosen = form?.elements.namedItem("project");
+      body.set("project", (chosen instanceof HTMLSelectElement && chosen.value) || editor.dataset.project || "");
       if (editor.dataset.document) {
         body.set("document", editor.dataset.document);
       }
@@ -287,7 +289,9 @@
     const LABELS = { write: "Write", preview: "Preview", side: "Side by side" };
     const viewsLabel = editor.querySelector("[data-views-label]");
     const viewsButton = editor.querySelector("[data-views-button]");
-    const setView = (view) => {
+    // `focus` false (the page's first view) leaves the focus where the
+    // page put it.
+    const setView = (view, focus = true) => {
       const chosen = view === "side" && NARROW.matches ? "write" : view;
       editor.dataset.view = chosen;
       preview.hidden = chosen === "write";
@@ -301,13 +305,16 @@
       if (chosen !== "write") {
         render();
       }
+      if (!focus) {
+        return;
+      }
       if (chosen === "preview") {
         viewsButton?.focus();
       } else {
         area.focus();
       }
     };
-    setView("write");
+    setView("write", false);
     let pending = 0;
     area.addEventListener("input", () => {
       describe();
@@ -670,5 +677,33 @@
 
   for (const form of document.querySelectorAll("form[data-edit-stream]")) {
     followChanges(form);
+  }
+
+  // --- The create page's statuses --------------------------------------------
+
+  // The create page (JD-141 REQ-09) offers, as Status, the statuses a new
+  // document of the chosen type may start in (`data-starts`, a JSON map
+  // of type to statuses); changing the type changes them, keeping the
+  // status chosen when the new type allows it, else the server's default
+  // (`data-default`), else the first.
+  const startStatus = document.getElementById("new-status");
+  const startType = document.getElementById("new-type");
+  if (startStatus instanceof HTMLSelectElement && startType instanceof HTMLSelectElement) {
+    let starts = {};
+    try {
+      starts = JSON.parse(startStatus.dataset.starts || "{}");
+    } catch {
+      starts = {};
+    }
+    startType.addEventListener("change", () => {
+      const choices = Array.isArray(starts[startType.value]) ? starts[startType.value] : [];
+      const was = startStatus.value;
+      const chosen = choices.includes(was)
+        ? was
+        : choices.includes(startStatus.dataset.default)
+          ? startStatus.dataset.default
+          : choices[0];
+      startStatus.replaceChildren(...choices.map((value) => new Option(value, value, false, value === chosen)));
+    });
   }
 })();

@@ -331,6 +331,12 @@ pub(crate) fn page(
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),
         Route::Preview => editing::preview(store, state, request, session),
+        Route::DocumentNew => {
+            editing::with_editor_policy(editing::new_page(store, state, request, session), state)
+        }
+        Route::DocumentCreate => {
+            editing::with_editor_policy(editing::create(store, state, request, session), state)
+        }
         Route::DocumentEditPage(id) => editing::with_editor_policy(
             editing::edit_page(store, state, request, session, id),
             state,

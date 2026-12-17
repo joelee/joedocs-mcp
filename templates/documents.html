@@ -2,8 +2,9 @@
 {% import "filter_parts.html" as parts %}
 {% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
-<div class="page-head">
+<div class="page-head{% if new_href.is_some() %} page-head-action{% endif %}">
   <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Documents</h1>
+  {% if let Some(href) = new_href %}<a class="button" href="{{ href }}">New document</a>{% endif %}
 </div>
 
 {% if panel.empty %}

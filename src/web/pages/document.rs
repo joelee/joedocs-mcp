@@ -759,6 +759,7 @@ fn notice(
             "Restored {id} from the archive at revision {revision}, as a single-file document: it could not be converted to multi-file."
         )),
         "edited" => Some(format!("Saved {id}; it is now at revision {revision}.")),
+        "created" => Some(format!("Created {id}.")),
         "converted" => Some(format!(
             "Converted {id} to a multi-file document at revision {revision}."
         )),

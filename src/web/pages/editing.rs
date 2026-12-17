@@ -33,6 +33,10 @@ pub(crate) struct Editor<'a> {
     pub(crate) draft: String,
     /// The text area's height in lines.
     pub(crate) rows: u32,
+    /// Whether the text must not be empty.
+    pub(crate) required: bool,
+    /// Whether the text area takes focus when the page opens.
+    pub(crate) autofocus: bool,
 }
 
 impl<'a> Editor<'a> {
@@ -56,12 +60,26 @@ impl<'a> Editor<'a> {
             document: None,
             draft: format!("joedocs-draft:{action}{variant}"),
             rows: 16,
+            required: true,
+            autofocus: true,
         }
     }
 
     /// The editor, its preview rendered as `document`'s page.
     pub(crate) const fn of_document(mut self, document: &'a str) -> Self {
         self.document = Some(document);
+        self
+    }
+
+    /// The editor, its text allowed to be empty.
+    pub(crate) const fn optional(mut self) -> Self {
+        self.required = false;
+        self
+    }
+
+    /// The editor, leaving the page's focus to another field.
+    pub(crate) const fn unfocused(mut self) -> Self {
+        self.autofocus = false;
         self
     }
 
@@ -519,4 +537,235 @@ fn save(
         ),
     }
     .map_err(|e| WebError::from_store(&e))
+}
+
+// --- Create new document (JD-141 REQ-09) ---------------------------------------
+
+/// The create page (`templates/document_new.html`).
+#[derive(Template)]
+#[template(path = "document_new.html")]
+struct NewPage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    /// The session's projects, by name and title.
+    projects: Vec<(String, String)>,
+    project: &'a str,
+    /// The editable types.
+    types: &'a [String],
+    doc_type: &'a str,
+    /// The statuses a new document of each editable type may start in,
+    /// as JSON for the page's script, and those of the type chosen.
+    starts: String,
+    /// The server's default status, which a change of type picks when
+    /// the new type allows it.
+    default_status: String,
+    statuses: Vec<String>,
+    status: &'a str,
+    doc_title: &'a str,
+    tags: &'a str,
+    editor: Editor<'a>,
+    error: Option<String>,
+    max_bytes: usize,
+}
+
+/// What the create page shows in its fields.
+struct NewForm<'a> {
+    project: &'a str,
+    doc_type: &'a str,
+    title: &'a str,
+    status: &'a str,
+    tags: &'a str,
+    content: &'a str,
+}
+
+/// The statuses a new document of `doc_type` may start in: the workflow's
+/// for the type while it is on, else every status.
+fn starting_statuses(store: &Store, doc_type: &str) -> Vec<String> {
+    let settings = store.settings();
+    if settings.status_workflow.enabled {
+        settings.status_workflow.initial_for(doc_type).to_vec()
+    } else {
+        settings.statuses.clone()
+    }
+}
+
+fn new_form_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    form: &NewForm<'_>,
+    refusal: Option<&WebError>,
+) -> Result<Response, WebError> {
+    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects: Vec<(String, String)> = session
+        .view
+        .scope(projects)
+        .into_iter()
+        .map(|p| (p.name, p.title))
+        .collect();
+    // A session with one project creates in it unless told otherwise.
+    let project = match projects.as_slice() {
+        [(only, _)] if form.project.is_empty() => only.clone(),
+        _ => form.project.to_owned(),
+    };
+    let types = &state.options.editable_types;
+    let starts: std::collections::BTreeMap<&str, Vec<String>> = types
+        .iter()
+        .map(|t| (t.as_str(), starting_statuses(store, t)))
+        .collect();
+    let statuses = starting_statuses(store, form.doc_type);
+    let default_status = store.settings().default_status.clone();
+    // The status asked for, else the server's default, else the first.
+    let status = statuses
+        .iter()
+        .find(|s| *s == form.status)
+        .or_else(|| statuses.iter().find(|s| **s == default_status))
+        .or_else(|| statuses.first())
+        .map_or("", String::as_str);
+    let editor = Editor::new(
+        "document-text",
+        "Text",
+        form.content,
+        &project,
+        "/admin/documents",
+        "",
+    )
+    .optional()
+    .unfocused();
+    let page = NewPage {
+        title: "New document",
+        assets: assets::urls(&session.look),
+        chrome: Chrome::new(session, Section::Documents, ""),
+        projects,
+        project: &project,
+        types,
+        doc_type: form.doc_type,
+        starts: serde_json::to_string(&starts).unwrap_or_default(),
+        default_status: default_status.clone(),
+        statuses: statuses.clone(),
+        status,
+        doc_title: form.title,
+        tags: form.tags,
+        editor,
+        error: refusal.map(|r| r.message.clone()),
+        max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
+    };
+    Ok(render(refusal.map_or(StatusCode::OK, |r| r.status), &page))
+}
+
+/// `GET /admin/documents/new[?project=][&type=]`: the create page, for a
+/// signed-in user (JD-141 REQ-09).
+pub(crate) fn new_page(
+    store: &Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let first_type = state
+        .options
+        .editable_types
+        .first()
+        .map_or("", String::as_str);
+    let doc_type = request
+        .query("type")
+        .filter(|t| state.options.editable_types.iter().any(|e| e == t))
+        .unwrap_or(first_type);
+    let form = NewForm {
+        project: request.query("project").unwrap_or(""),
+        doc_type,
+        title: "",
+        status: "",
+        tags: "",
+        content: "",
+    };
+    new_form_page(store, state, session, &form, None)
+}
+
+/// `POST /admin/documents` with `project`, `type`, `title`, `status`,
+/// `tags` and `content`: creates the document as the user, then opens its
+/// page. A refusal shows the create page again with the text kept.
+pub(crate) fn create(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let field = |key: &str| request.form(key).unwrap_or("").trim();
+    let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
+    let form = NewForm {
+        project: field("project"),
+        doc_type: field("type"),
+        title: field("title"),
+        status: field("status"),
+        tags: request.form("tags").unwrap_or(""),
+        content: &content,
+    };
+    match create_document(store, state, session, &form) {
+        Ok(id) => Ok(redirect(&link(
+            &format!("/admin/documents/{id}"),
+            &[("done", Some("created"))],
+        ))),
+        Err(refusal) => {
+            let page = new_form_page(store, state, session, &form, Some(&refusal))?;
+            Err(refusal.with_page(page))
+        }
+    }
+}
+
+/// Checks the create page's fields and creates the document: its ID.
+fn create_document(
+    store: &mut Store,
+    state: &WebState,
+    session: &Session,
+    form: &NewForm<'_>,
+) -> Result<String, WebError> {
+    if form.project.is_empty() {
+        return Err(WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "Choose a project.",
+        ));
+    }
+    may_write(session, form.project)?;
+    if !state
+        .options
+        .editable_types
+        .iter()
+        .any(|t| t == form.doc_type)
+    {
+        return Err(WebError::forbidden(format!(
+            "Documents of type \"{}\" cannot be created in the browser: the server's documents.editable_types does not list it.",
+            form.doc_type
+        )));
+    }
+    let mut front_matter = front_matter::Fields::new();
+    let tags = parse_tags(form.tags);
+    if !tags.is_empty() {
+        front_matter.insert("tags".to_owned(), tags.into());
+    }
+    let created = store
+        .create(
+            &actor(session),
+            store::NewDocument {
+                project: form.project.to_owned(),
+                doc_type: Some(form.doc_type.to_owned()),
+                status: Some(form.status.to_owned()).filter(|s| !s.is_empty()),
+                title: form.title.to_owned(),
+                content: form.content.to_owned(),
+                front_matter,
+                summary: None,
+                multifile: true,
+            },
+        )
+        .map_err(|e| WebError::from_store(&e))?;
+    Ok(created.id)
 }
