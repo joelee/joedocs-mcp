@@ -17398,3 +17398,388 @@ async fn the_comment_pages_carry_the_editor() -> TestResult<()> {
     );
     server.stop().await
 }
+
+// --- JD-141 STEP-07: the edit page --------------------------------------------
+
+/// `status_fixture` (JD-1, a plan) and JD-2, a multi-file note tagged
+/// `alpha` and `beta`, with the file `log` tagged `kept`.
+fn edit_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile};
+    let fields = |value: serde_json::Value| match value {
+        serde_json::Value::Object(map) => map.into_iter().collect(),
+        _ => joedocs::document::front_matter::Fields::new(),
+    };
+    status_fixture(store)?;
+    let agent = Actor::new("laptop-key", "claude-code");
+    store.create(
+        &agent,
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("notes".into()),
+            title: "Field notes".into(),
+            content: "# Field notes\n\nFirst.\n".into(),
+            front_matter: fields(serde_json::json!({"tags": ["alpha", "beta"]})),
+            ..NewDocument::default()
+        },
+    )?;
+    store.create_file(
+        &agent,
+        &NewFile {
+            document_id: "JD-2".into(),
+            file: "log".into(),
+            content: "Started.\n".into(),
+            front_matter: fields(serde_json::json!({"tags": ["kept"]})),
+            ..NewFile::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// A server with `edit_fixture` and the status workflow on: Alice's
+/// cookie and CSRF token.
+async fn edit_server(workflow: bool) -> TestResult<(Server, String, String)> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        move |c| c.status_workflow.enabled = workflow,
+        edit_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    Ok((server, alice, csrf))
+}
+
+/// The edit page's form fields.
+fn edit_form<'a>(
+    revision: &'a str,
+    content: &'a str,
+    tags: &'a str,
+    status: &'a str,
+    summary: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("revision", revision),
+        ("content", content),
+        ("tags", tags),
+        ("status", status),
+        ("summary", summary),
+    ]
+}
+
+#[tokio::test]
+async fn the_edit_page_saves_text_tags_and_status_in_one_revision() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("data-editor"), "{body}");
+    assert!(body.contains("First.\n</textarea>"), "{body}");
+    assert!(
+        body.contains("name=\"tags\" value=\"alpha, beta\""),
+        "{body}"
+    );
+    assert!(
+        body.contains("<input type=\"hidden\" name=\"revision\" value=\"3\">"),
+        "{body}"
+    );
+    assert!(
+        body.contains("data-edit-stream=\"/admin/documents/JD-2/stream\""),
+        "{body}"
+    );
+    assert!(
+        body.contains("data-draft-key=\"joedocs-draft:/admin/documents/JD-2/edit\""),
+        "{body}"
+    );
+    // The workflow's choices from draft, the current status first.
+    assert_eq!(
+        select_options(body, "edit-status")
+            .into_iter()
+            .map(|(value, _, _)| value)
+            .collect::<Vec<_>>(),
+        ["draft", "review", "approved", "rejected", "parked"]
+    );
+    let csp = page.header("content-security-policy").unwrap_or("");
+    assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
+
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form(
+                "2",
+                "# Field notes\r\n\r\nSecond.\r\n",
+                "beta, gamma, beta",
+                "review",
+                "Ready to read",
+            ),
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert_eq!(
+        saved.header("location"),
+        Some("/admin/documents/JD-2?done=edited")
+    );
+    let shown = server
+        .get("/admin/documents/JD-2?done=edited", Some(&alice))
+        .await?;
+    assert!(
+        shown.body.contains(
+            "<p class=\"notice ok\" role=\"status\">Saved JD-2; it is now at revision 4.</p>"
+        ),
+        "{}",
+        shown.body
+    );
+    let source = server
+        .get("/admin/documents/JD-2?view=source", Some(&alice))
+        .await?;
+    let text = &source.body;
+    assert!(text.contains("status: review"), "{text}");
+    assert!(text.contains("- beta\n- gamma\n"), "{text}");
+    assert!(!text.contains("alpha"), "{text}");
+    assert!(text.contains("updated_by: alice"), "{text}");
+    assert!(text.contains("Second.\n"), "{text}");
+    assert!(!text.contains('\r'), "{text}");
+    let history = server
+        .get("/admin/documents/JD-2/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Ready to read"), "{}", history.body);
+    assert!(history.body.contains("joedocs-web"), "{}", history.body);
+    // Every tag removed: an empty list.
+    let cleared = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("4", "# Field notes\n\nSecond.\n", "", "review", ""),
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let source = server
+        .get("/admin/documents/JD-2?view=source", Some(&alice))
+        .await?;
+    assert!(!source.body.contains("- beta"), "{}", source.body);
+    assert_eq!(outcomes_of(&server, "admin:web.edit_page")?, ["ok"]);
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.update")?,
+        ["ok", "ok"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_file_is_edited_with_its_tags_and_no_status() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let page = server
+        .get("/admin/documents/JD-2/edit?file=log", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("Started.\n</textarea>"), "{}", page.body);
+    assert!(!page.body.contains("edit-status"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("<input type=\"hidden\" name=\"file\" value=\"log\">"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("data-draft-key=\"joedocs-draft:/admin/documents/JD-2/edit?file=log\""),
+        "{}",
+        page.body
+    );
+    let mut fields = edit_form("3", "Started.\nThen more.\n", "kept, new", "", "");
+    fields.push(("file", "log"));
+    let saved = server
+        .post_form("/admin/documents/JD-2/edit", &alice, Some(&csrf), &fields)
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert_eq!(
+        saved.header("location"),
+        Some("/admin/documents/JD-2?file=log&done=edited")
+    );
+    let source = server
+        .get("/admin/documents/JD-2?file=log&view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("Then more."), "{}", source.body);
+    assert!(source.body.contains("- kept\n- new\n"), "{}", source.body);
+    // The main file kept its status.
+    let main = server
+        .get("/admin/documents/JD-2?view=source", Some(&alice))
+        .await?;
+    assert!(main.body.contains("status: draft"), "{}", main.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_stale_edit_is_a_conflict_that_keeps_the_text() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let first = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "One.\n", "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(first.status, 303, "{}", first.body);
+    let stale = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Two, from an old page.\n", "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(
+        stale.body.contains("Two, from an old page.\n</textarea>"),
+        "{}",
+        stale.body
+    );
+    assert!(
+        stale
+            .body
+            .contains("JD-2 changed since you opened this page at revision 3. <a href=\"/admin/documents/JD-2/diff?from=3\">See what changed</a>, then open the edit page again"),
+        "{}",
+        stale.body
+    );
+    let csp = stale.header("content-security-policy").unwrap_or("");
+    assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.update")?,
+        ["ok", "conflict"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_workflow_checks_an_edit_s_status() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let path = "/admin/documents/JD-2/edit";
+    let no_reason = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Kept text.\n", "alpha, beta", "review", ""),
+        )
+        .await?;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    assert!(no_reason.body.contains("summary"), "{}", no_reason.body);
+    assert!(
+        no_reason.body.contains("Kept text.\n</textarea>"),
+        "{}",
+        no_reason.body
+    );
+    let not_allowed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Kept text.\n", "alpha, beta", "done", "Finished"),
+        )
+        .await?;
+    assert_eq!(not_allowed.status, 400, "{}", not_allowed.body);
+    assert!(not_allowed.body.contains("review"), "{}", not_allowed.body);
+    // Text alone needs no reason.
+    let text = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Kept text.\n", "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(text.status, 303, "{}", text.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn only_an_editable_type_offers_edit_and_to_users_only() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let note = server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    assert!(
+        note.body
+            .contains("<a role=\"menuitem\" href=\"/admin/documents/JD-2/edit\">Edit</a>"),
+        "{}",
+        note.body
+    );
+    let file = server
+        .get("/admin/documents/JD-2?file=log", Some(&alice))
+        .await?;
+    assert!(
+        file.body
+            .contains("<a role=\"menuitem\" href=\"/admin/documents/JD-2/edit?file=log\">Edit</a>"),
+        "{}",
+        file.body
+    );
+    let old = server
+        .get("/admin/documents/JD-2?version=1", Some(&alice))
+        .await?;
+    assert!(!old.body.contains("/edit\">Edit</a>"), "{}", old.body);
+    // A plan is not an editable type by default.
+    let plan = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(!plan.body.contains("/edit\">Edit</a>"), "{}", plan.body);
+    let refused = server
+        .get("/admin/documents/JD-1/edit", Some(&alice))
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let posted = server
+        .post_form(
+            "/admin/documents/JD-1/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("1", "x\n", "", "draft", ""),
+        )
+        .await?;
+    assert_eq!(posted.status, 403, "{}", posted.body);
+    // An admin token's session edits nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let menu = server.get("/admin/documents/JD-2", Some(&token)).await?;
+    assert!(!menu.body.contains("/edit\">Edit</a>"), "{}", menu.body);
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    assert!(
+        page.body.contains("user_required") || page.body.contains("signed-in user"),
+        "{}",
+        page.body
+    );
+    let save = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &token,
+            Some(&token_csrf),
+            &edit_form("3", "x\n", "", "draft", ""),
+        )
+        .await?;
+    assert_eq!(save.status, 403, "{}", save.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:web.edit_page")?,
+        ["forbidden", "user_required"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_edit_over_the_form_limit_is_saved() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let text = format!("# Long\n\n{}\n", "word ".repeat(20_000));
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("3", &text, "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&alice))
+        .await?;
+    assert!(page.body.contains(&text), "the 100 KB text came back");
+    server.stop().await
+}

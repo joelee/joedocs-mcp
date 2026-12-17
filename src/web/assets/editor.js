@@ -591,4 +591,84 @@
   for (const editor of document.querySelectorAll("[data-editor]")) {
     setUp(editor);
   }
+
+  // --- The edit page's change warning ----------------------------------------
+
+  // The edit page (`form[data-edit-stream]`, JD-141 REQ-08) follows the
+  // document's live stream from the revision it was opened at, and when
+  // another write lands, says so above the form with a link to what
+  // changed; the text is left as it is. An archive says the document is
+  // gone. The stream closes while the tab is hidden and when the form is
+  // sent.
+  const followChanges = (form) => {
+    const notice = document.querySelector("[data-edit-changed]");
+    const opened = Number(form.dataset.revision || 0);
+    let source = null;
+    let ended = false;
+    const show = (text, href) => {
+      if (!(notice instanceof HTMLElement)) {
+        return;
+      }
+      notice.replaceChildren(text);
+      if (href) {
+        const link = document.createElement("a");
+        link.href = href;
+        link.textContent = "See what changed";
+        notice.append(" ", link, ".");
+      }
+      notice.hidden = false;
+    };
+    const close = () => {
+      source?.close();
+      source = null;
+      delete form.dataset.following;
+    };
+    const open = () => {
+      if (ended || source || document.hidden) {
+        return;
+      }
+      source = new EventSource(`${form.dataset.editStream}?revision=${encodeURIComponent(opened)}`);
+      // Marked while the stream is open, so a test can wait for it.
+      source.addEventListener("open", () => {
+        form.dataset.following = "";
+      });
+      source.addEventListener("revision", (event) => {
+        const now = Number(event.data);
+        if (now > opened) {
+          show(
+            `This document changed since you opened it (revision ${opened}, now ${now}); if this file changed, saving will be refused and your text kept.`,
+            `${form.dataset.diff}&to=${encodeURIComponent(now)}`,
+          );
+        }
+      });
+      source.addEventListener("gone", () => {
+        ended = true;
+        close();
+        show("This document was archived since you opened it: it can no longer be saved.", null);
+      });
+      source.addEventListener("error", () => {
+        if (source?.readyState === EventSource.CLOSED) {
+          // Refused on opening (the session ended): stop, quietly.
+          ended = true;
+          close();
+        }
+      });
+    };
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        close();
+      } else {
+        open();
+      }
+    });
+    form.addEventListener("submit", () => {
+      ended = true;
+      close();
+    });
+    open();
+  };
+
+  for (const form of document.querySelectorAll("form[data-edit-stream]")) {
+    followChanges(form);
+  }
 })();

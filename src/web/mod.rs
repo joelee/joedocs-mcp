@@ -343,6 +343,12 @@ pub(crate) enum Route {
     /// `POST /admin/preview`: the editor's preview of a text, rendered as
     /// its page would (JD-141 D-01); audited only when refused.
     Preview,
+    /// `GET /admin/documents/{id}/edit[?file=]`: the edit page (JD-141
+    /// REQ-08).
+    DocumentEditPage(String),
+    /// `POST /admin/documents/{id}/edit`: saves the edit page's body, tags
+    /// and status in one revision.
+    DocumentEdit(String),
     ProjectsList,
     ProjectsAdd,
     /// `GET /admin/projects/{name}` (JD-89).
@@ -453,6 +459,9 @@ impl Route {
             (_, ["documents", id, "history"]) if get && !id.is_empty() => {
                 Self::History(percent_decode(id))
             }
+            (_, ["documents", id, "edit"]) if get && !id.is_empty() => {
+                Self::DocumentEditPage(percent_decode(id))
+            }
             (_, ["documents", id, "diff"]) if get && !id.is_empty() => {
                 Self::Diff(percent_decode(id))
             }
@@ -513,6 +522,7 @@ impl Route {
             "status" => Self::DocumentStatus(id),
             "move-file" => Self::FileMove(id),
             "restore-file" => Self::FileRestore(id),
+            "edit" => Self::DocumentEdit(id),
             _ => Self::Unknown,
         }
     }
@@ -623,6 +633,8 @@ impl Route {
             Self::Search => "admin:documents.search",
             Self::SearchSuggest => "admin:documents.suggest",
             Self::Preview => "admin:web.preview",
+            Self::DocumentEditPage(_) => "admin:web.edit_page",
+            Self::DocumentEdit(_) => "admin:documents.update",
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::Project(_) => "admin:projects.get",
@@ -666,7 +678,7 @@ impl Route {
     /// MCP's request limit rather than [`BODY_LIMIT`] (JD-141 D-04). The
     /// content routes join this list as they are added.
     const fn carries_content(&self) -> bool {
-        matches!(self, Self::Preview)
+        matches!(self, Self::Preview | Self::DocumentEdit(_))
     }
 
     /// The most a request to this route may send: `content_limit`

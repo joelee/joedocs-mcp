@@ -4414,3 +4414,142 @@ async fn chrome_the_cancel_link_has_no_box() -> TestResult<()> {
 async fn firefox_the_cancel_link_has_no_box() -> TestResult<()> {
     in_browser(Browser::Firefox, "cancel-link", the_cancel_link_has_no_box).await
 }
+
+// --- The edit page (JD-141 REQ-08) ---------------------------------------------
+
+const EDIT_AREA: &str = "document.getElementById('document-text')";
+
+/// Opens document `id`'s page, then its edit page from the Actions menu
+/// by keyboard: Enter on the button, the arrow keys to Edit, Enter.
+async fn open_edit_by_keyboard(page: &Page, id: &str) -> TestResult<()> {
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.run(
+        "document.getElementById('doc-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the Actions menu to open with focus on its first item",
+        "return document.getElementById('doc-actions').matches(':popover-open') && document.activeElement?.closest('#doc-actions') !== null;",
+        WAIT,
+    )
+    .await?;
+    for _ in 0..8 {
+        let on_edit = s
+            .run(
+                "return document.activeElement?.textContent === 'Edit';",
+                &[],
+            )
+            .await?;
+        if on_edit == true {
+            break;
+        }
+        s.press(ARROW_DOWN).await?;
+    }
+    s.wait_for(
+        "focus on Edit",
+        "return document.activeElement?.textContent === 'Edit';",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the edit page",
+        "return location.pathname.endsWith('/edit') && document.readyState === 'complete' && document.activeElement?.id === 'document-text';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A signed-in user reaches the edit page from the Actions menu by
+/// keyboard, saves by keyboard, and, with the page open again, sees the
+/// warning a write by an agent brings, with a link to the diff; the text
+/// typed stays.
+async fn edit_from_the_document_page(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    open_edit_by_keyboard(page, &id).await?;
+    let s = &page.session;
+    editor_ready(page).await?;
+    // Type at the end, then save from the summary field with Enter.
+    s.run(
+        &format!(
+            "const a = {EDIT_AREA}; a.focus(); a.setSelectionRange(a.value.length, a.value.length);"
+        ),
+        &[],
+    )
+    .await?;
+    s.type_into(&s.find("#document-text").await?, "Second.\n")
+        .await?;
+    s.click(&s.find("#edit-summary").await?).await?;
+    s.type_into(&s.find("#edit-summary").await?, "Add a line")
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the document page with its notice",
+        "return !location.pathname.endsWith('/edit') && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Saved');",
+        WAIT,
+    )
+    .await?;
+    let body = s
+        .run(
+            "return document.querySelector('.markdown')?.textContent ?? '';",
+            &[],
+        )
+        .await?;
+    ensure(body.as_str().is_some_and(|t| t.contains("Second.")), || {
+        format!("the saved text is shown: {body}")
+    })?;
+    // Open again, then an agent writes: the warning shows, the text stays.
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    s.run(
+        &format!("const a = {EDIT_AREA}; a.value += 'Mine.'; a.dispatchEvent(new Event('input', {{ bubbles: true }}));"),
+        &[],
+    )
+    .await?;
+    // The page holds revision 2; the stream needs a moment to open.
+    s.wait_for(
+        "the page to follow the document's stream",
+        "return document.querySelector('form[data-edit-stream]')?.hasAttribute('data-following');",
+        WAIT,
+    )
+    .await?;
+    page.server
+        .update_document(&id, 2, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    let warning = s
+        .wait_for(
+            "the change warning",
+            "const n = document.querySelector('[data-edit-changed]'); return n && !n.hidden && n.querySelector('a')?.getAttribute('href');",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        warning.as_str() == Some(&*format!("/admin/documents/{id}/diff?from=2&to=3")),
+        || format!("the warning links to the diff: {warning}"),
+    )?;
+    let kept = s
+        .run(&format!("return {EDIT_AREA}.value.endsWith('Mine.');"), &[])
+        .await?;
+    ensure(kept == true, || "the text typed is kept".to_owned())?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_edit_from_the_document_page() -> TestResult<()> {
+    in_browser(Browser::Chrome, "edit-page", edit_from_the_document_page).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_edit_from_the_document_page() -> TestResult<()> {
+    in_browser(Browser::Firefox, "edit-page", edit_from_the_document_page).await
+}

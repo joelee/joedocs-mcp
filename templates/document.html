@@ -22,6 +22,7 @@
     {% if let Some(href) = archive_href %}<a role="menuitem" href="{{ href }}" download>Download all files (.tgz)</a>{% endif %}
     {% if menu.offer == Offer::Convert %}<button type="button" role="menuitem" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
     {% if menu.offer == Offer::Move %}<button type="button" role="menuitem" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
+    {% if let Some(href) = menu.edit %}<a role="menuitem" href="{{ href }}">Edit</a>{% endif %}
     {% if let Some(href) = menu.comment %}<a role="menuitem" href="{{ href }}">Add new comment…</a>{% endif %}
     {% if !menu.statuses.is_empty() %}<button type="button" role="menuitem" commandfor="status-dialog" command="show-modal">Change status</button>{% endif %}
     {% if menu.archive %}<button type="button" role="menuitem" commandfor="archive-dialog" command="show-modal" class="menu-danger">Archive document</button>{% endif %}

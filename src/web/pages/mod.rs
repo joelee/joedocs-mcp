@@ -331,6 +331,13 @@ pub(crate) fn page(
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),
         Route::Preview => editing::preview(store, state, request, session),
+        Route::DocumentEditPage(id) => editing::with_editor_policy(
+            editing::edit_page(store, state, request, session, id),
+            state,
+        ),
+        Route::DocumentEdit(id) => {
+            editing::with_editor_policy(editing::edit(store, state, request, session, id), state)
+        }
         Route::ProjectsList => projects::list(store, request, session),
         Route::ProjectsAdd => projects::add(store, request, session),
         Route::Project(name) => projects::project(store, state, request, session, name),

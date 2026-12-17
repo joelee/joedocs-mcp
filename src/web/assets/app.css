@@ -1225,8 +1225,12 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .qpick-option[aria-selected="true"], .qpick-option:hover { background: var(--accent-soft); }
 .qpick-title { overflow-wrap: anywhere; }
 .qpick-meta { grid-column: 2; color: var(--muted); font-size: var(--text-sm); }
+/* The edit page's tags and status sit side by side over 720 px. */
+.edit-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.edit-fields .hint, .document-edit .hint { margin: 0; }
 @media (max-width: 720px) {
   .editor .pop-menu .editor-wide-only { display: none; }
+  .edit-fields { grid-template-columns: minmax(0, 1fr); }
   .editor-toolbar > [data-narrow-more] { display: none; }
   .editor-toolbar > .editor-more-button { display: inline-block; }
   .editor-toolbar { gap: 0; }
