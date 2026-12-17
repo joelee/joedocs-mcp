@@ -13,7 +13,7 @@
 ├── Dockerfile              Image: a source build (`local`, the default) or a release's binary (`release`), on debian-slim with git
 ├── docker/entrypoint.sh    The image's entrypoint: init, the first user and its sign-in banner, then serve
 ├── compose.yaml            Local server; data bind-mounted from .local/data (git-ignored)
-├── .dockerignore           Sends only Cargo.toml, Cargo.lock, src/, templates/, dist/linux/ and docker/ to the build
+├── .dockerignore           Sends only LICENSE, Cargo.toml, Cargo.lock, src/, templates/, dist/linux/ and docker/ to the build
 ├── assets/android/         The icon set's Android icons (192 and 512 pixels), kept for a web app manifest: not served, not in the crate
 ├── CHANGELOG.md            Keep a Changelog
 ├── Cargo.toml              Manifest, MSRV, lint levels
@@ -32,7 +32,7 @@
 ├── scripts/scratch-lib.sh     Shell functions the scratch scripts share (sourced)
 ├── scripts/sync-plugin-skills.sh  Regenerates plugins/joedocs/skills from docs/skills (--check fails on drift)
 ├── scripts/docker-first-run-test.sh  just docker-first-run-test: the image's first run without Compose
-├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image (image, image-publish)
+├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image: version, licence notices, health, banner (image, image-publish)
 ├── scripts/image-layers-match.sh  image-publish: the pushed amd64 layers are the smoke-tested ones
 ├── scripts/release.sh         just release vX.Y.Z: checks, signs and pushes the tag, watches the Release run, approves on the version typed back (--dry-run changes nothing)
 ├── .claude-plugin/marketplace.json  Claude Code plugin marketplace catalog (/plugin marketplace add)

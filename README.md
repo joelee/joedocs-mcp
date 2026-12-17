@@ -142,7 +142,7 @@ gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber 
   mkdir -p ~/.local/bin && install -m 0755 joedocs ~/.local/bin/
 ```
 
-Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed. `gh attestation verify` checks that the archive was built by this repository's release workflow. `~/.local/bin` must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive.
+Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed. `gh attestation verify` checks that the archive was built by this repository's release workflow. `~/.local/bin` must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it.
 
 **Docker** (from 0.5.6; `linux/amd64` and `linux/arm64`, on Docker Hub and GHCR):
 
@@ -235,7 +235,7 @@ web_ui = true
 joedocs user create alice   # prints a one-time password for alice's first sign-in
 ```
 
-Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. A signed-in user edits, creates and reverts documents of the editable types (`documents.editable_types`), writes a project's `AGENTS.md` and `ABOUT.md`, and comments on any document, each change a revision written as that user; the other changes it offers are the admin commands' and, while the status workflow is on, a document's status.
+Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. A signed-in user edits and creates documents of the editable types (`documents.editable_types`), reverts any document to an earlier revision, writes a project's `AGENTS.md` and `ABOUT.md`, and comments on any document, each change a revision written as that user; the other changes it offers are the admin commands' and, while the status workflow is on, a document's status.
 
 ## Roadmap
 

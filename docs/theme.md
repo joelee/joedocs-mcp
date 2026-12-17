@@ -204,7 +204,7 @@ Every fault stops `serve`, so the server never starts with half its themes. `joe
 A bundled palette ships in the binary, so it needs a licence that allows it and a change to the source. Open an issue to suggest it first. The change has these parts ([developer guide](developer-guide.md) for the workflow):
 
 1. **The palette:** `src/web/themes/palettes/<name>.css`, in the format above (the bundled ones hold an Omarchy theme's `colors.toml` colours, unchanged).
-2. **Its notice:** `<name>.LICENSE` beside it, saying where the palette comes from, what JoeDocs shows it as and the project its colours come from, followed by each licence in full (the upstream project's, then Omarchy's for a palette taken from Omarchy).
+2. **Its notice:** `<name>.LICENSE` beside it, saying where the palette comes from, what JoeDocs shows it as and the project its colours come from, followed by each licence in full (the upstream project's, then Omarchy's for a palette taken from Omarchy). It ships with the binary too: in the release archives' `licenses/themes/` and the images' `/usr/share/doc/joedocs/licenses/themes/`.
 3. **The list:** an entry in `BUNDLED` (`src/web/themes/mod.rs`), with its name and title, in alphabetical order. Names are stable once shipped.
 4. **The tests,** in `src/web/themes/generate.rs`:
    - a row in `EXPECTED` with its 29 generated colours;
