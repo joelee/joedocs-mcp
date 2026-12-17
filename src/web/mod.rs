@@ -60,6 +60,12 @@
 //! | `POST /admin/documents/{id}/comments/{n}` | `admin:comments.edit` |
 //! | `POST /admin/documents/{id}/comments/{n}/remove` | `admin:comments.remove` |
 //! | `POST /admin/documents/{id}/comments/{n}/restore` | `admin:comments.restore` |
+//! | `POST /admin/preview` | `admin:web.preview`, only when refused |
+//! | `GET /admin/documents/new` | `admin:web.new_page` |
+//! | `POST /admin/documents` | `admin:documents.create` |
+//! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
+//! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
+//! | `POST /admin/documents/{id}/revert` | `admin:documents.revert` |
 //! | `GET /admin/diagrams/{key}.svg` | `admin:web.diagram` |
 //! | `GET /admin/search` | `admin:documents.search` |
 //! | `GET /admin/search/suggest` | `admin:documents.suggest`, only when refused |
@@ -354,6 +360,9 @@ pub(crate) enum Route {
     /// `POST /admin/documents/{id}/edit`: saves the edit page's body, tags
     /// and status in one revision.
     DocumentEdit(String),
+    /// `POST /admin/documents/{id}/revert`: makes an earlier revision the
+    /// latest (JD-141 REQ-10).
+    DocumentRevert(String),
     ProjectsList,
     ProjectsAdd,
     /// `GET /admin/projects/{name}` (JD-89).
@@ -530,6 +539,7 @@ impl Route {
             "move-file" => Self::FileMove(id),
             "restore-file" => Self::FileRestore(id),
             "edit" => Self::DocumentEdit(id),
+            "revert" => Self::DocumentRevert(id),
             _ => Self::Unknown,
         }
     }
@@ -644,6 +654,7 @@ impl Route {
             Self::DocumentCreate => "admin:documents.create",
             Self::DocumentEditPage(_) => "admin:web.edit_page",
             Self::DocumentEdit(_) => "admin:documents.update",
+            Self::DocumentRevert(_) => "admin:documents.revert",
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::Project(_) => "admin:projects.get",

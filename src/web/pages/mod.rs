@@ -377,6 +377,7 @@ pub(crate) fn page(
         Route::DocumentStatus(id) => document::change_status(store, request, session, id),
         Route::FileMove(id) => document::move_file(store, request, session, id),
         Route::FileRestore(id) => document::restore_file(store, request, session, id),
+        Route::DocumentRevert(id) => editing::revert(store, request, session, id),
         Route::Maintenance => maintenance::page(store, session),
         Route::Account => users::account(store, state, request, session),
         Route::ProjectSetSwitch => users::switch_project_set(store, request, session),

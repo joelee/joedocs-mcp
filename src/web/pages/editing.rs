@@ -769,3 +769,58 @@ fn create_document(
         .map_err(|e| WebError::from_store(&e))?;
     Ok(created.id)
 }
+
+// --- Revert (JD-141 REQ-10) ----------------------------------------------------
+
+/// `POST /admin/documents/{id}/revert` with `version`, `revision` (the
+/// latest revision the page showed) and a `reason`: makes revision
+/// `version` the latest, as `restore_document_version` does, with the
+/// reason as the summary (D-05). A document changed since is `409`; the
+/// status workflow checks the status it brings back.
+pub(crate) fn revert(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    may_write(session, &document.project)?;
+    let number = |key: &str| -> Result<u64, WebError> {
+        let text = request.form(key).unwrap_or("").trim();
+        text.parse::<u64>().map_err(|_| {
+            WebError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                format!("`{key}` must be a revision number, not \"{text}\""),
+            )
+        })
+    };
+    let version = number("version")?;
+    let revision = number("revision")?;
+    let reason = request.form("reason").unwrap_or("").trim();
+    let back = format!("/admin/documents/{}", document.id);
+    if reason.is_empty() {
+        return Err(WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            "Give a reason for the revert: it is the revision's summary.",
+        )
+        .with_link("Refused", (&back, "Back to the document"), None));
+    }
+    let changed = store
+        .restore_version(
+            &actor(session),
+            &document.id,
+            version,
+            Some(revision),
+            Some(reason),
+        )
+        .map_err(|e| super::refused_with_link(&e, &back, "Back to the document"))?;
+    Ok(redirect(&link(
+        &format!("/admin/documents/{}", changed.id),
+        &[
+            ("done", Some("reverted")),
+            ("from", Some(&version.to_string())),
+        ],
+    )))
+}

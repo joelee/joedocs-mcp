@@ -168,6 +168,17 @@ pub(crate) struct Menu {
     /// user `may_write` allows (JD-141 REQ-08); the edit page, when
     /// offered.
     pub(crate) edit: Option<String>,
+    /// Revert to this revision…, on an earlier revision of the main page,
+    /// to a user `may_write` allows (JD-141 REQ-10).
+    pub(crate) revert: Option<Revert>,
+}
+
+/// The revert dialog's revisions.
+pub(crate) struct Revert {
+    /// The revision shown, which the revert brings back.
+    pub(crate) version: u64,
+    /// The latest revision, as the page saw it.
+    pub(crate) latest: u64,
 }
 
 impl Menu {
@@ -182,6 +193,16 @@ impl Menu {
     ) -> Self {
         let main_latest = pinned.is_none() && file.is_none();
         Self {
+            revert: pinned
+                .filter(|version| {
+                    file.is_none()
+                        && *version < document.revision
+                        && super::editing::may_write(session, &document.project).is_ok()
+                })
+                .map(|version| Revert {
+                    version,
+                    latest: document.revision,
+                }),
             edit: (pinned.is_none() && super::editing::may_edit(state, session, document).is_ok())
                 .then(|| super::editing::edit_href(&document.id, file)),
             comment: (document.multifile && session.admin.user().is_some())
@@ -760,6 +781,12 @@ fn notice(
         )),
         "edited" => Some(format!("Saved {id}; it is now at revision {revision}.")),
         "created" => Some(format!("Created {id}.")),
+        "reverted" => {
+            let version = from?.parse::<u64>().ok()?;
+            Some(format!(
+                "Reverted {id} to revision {version}; it is now at revision {revision}."
+            ))
+        }
         "converted" => Some(format!(
             "Converted {id} to a multi-file document at revision {revision}."
         )),

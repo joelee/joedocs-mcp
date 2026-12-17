@@ -4631,3 +4631,111 @@ async fn firefox_create_from_the_documents_page() -> TestResult<()> {
     )
     .await
 }
+
+// --- Revert (JD-141 REQ-10) ------------------------------------------------------
+
+/// Whether the revert dialog is open.
+const REVERT_DIALOG_OPEN: &str = "return document.getElementById('revert-dialog')?.open === true;";
+
+/// Opens the revert dialog from the Actions menu by keyboard: Enter on
+/// the button, the arrow keys to Revert to this revision…, Enter.
+async fn open_revert_by_keyboard(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "document.getElementById('doc-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the Actions menu to open with focus on its first item",
+        "return document.getElementById('doc-actions').matches(':popover-open') && document.activeElement?.closest('#doc-actions') !== null;",
+        WAIT,
+    )
+    .await?;
+    let on_revert = "return document.activeElement?.textContent === 'Revert to this revision…';";
+    for _ in 0..8 {
+        if s.run(on_revert, &[]).await? == true {
+            break;
+        }
+        s.press(ARROW_DOWN).await?;
+    }
+    s.wait_for("focus on Revert", on_revert, WAIT).await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the revert dialog, its reason focused",
+        "return document.getElementById('revert-dialog').open && document.activeElement?.id === 'revert-reason';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A signed-in user reverts a note to its first revision from that
+/// revision's page: Escape cancels the dialog and gives the focus back,
+/// and Enter in the reason reverts.
+async fn revert_from_an_earlier_revision(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Rollback", "# Rollback\n\nFirst text.\n")
+        .await?;
+    page.server
+        .update_document(&id, 1, "# Rollback\n\nSecond text.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}?version=1"))
+        .await?;
+    let s = &page.session;
+    open_revert_by_keyboard(page).await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the dialog and give the focus back",
+        "return !document.getElementById('revert-dialog').open && document.activeElement?.id === 'doc-actions-button';",
+        WAIT,
+    )
+    .await?;
+    let open = s.run(REVERT_DIALOG_OPEN, &[]).await?;
+    ensure(open == false, || format!("the dialog stayed open: {open}"))?;
+    open_revert_by_keyboard(page).await?;
+    s.type_into(&s.find("#revert-reason").await?, "Back to the first text")
+        .await?;
+    s.press(ENTER).await?;
+    let shown = s
+        .wait_across_pages(
+            "the reverted document",
+            "return document.readyState === 'complete' && location.search.startsWith('?done=reverted') && document.querySelector('.notice.ok')?.textContent.trim();",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        shown.as_str().is_some_and(|n| {
+            n.starts_with(&format!(
+                "Reverted {id} to revision 1; it is now at revision 3."
+            ))
+        }),
+        || format!("the notice read {shown}"),
+    )?;
+    let text = s
+        .run(
+            "return document.querySelector('.doc-body')?.textContent ?? document.body.textContent;",
+            &[],
+        )
+        .await?;
+    ensure(
+        text.as_str()
+            .is_some_and(|t| t.contains("First text.") && !t.contains("Second text.")),
+        || format!("the page shows {text}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_revert_from_an_earlier_revision() -> TestResult<()> {
+    in_browser(Browser::Chrome, "revert", revert_from_an_earlier_revision).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_revert_from_an_earlier_revision() -> TestResult<()> {
+    in_browser(Browser::Firefox, "revert", revert_from_an_earlier_revision).await
+}

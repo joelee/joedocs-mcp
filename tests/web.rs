@@ -11075,8 +11075,8 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
         }
     }
     // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
-    // editor's quick-link picker.
-    assert_eq!(dialogs, 28, "every dialog is checked");
+    // editor's quick-link picker and Revert.
+    assert_eq!(dialogs, 29, "every dialog is checked");
     Ok(())
 }
 
@@ -17972,5 +17972,163 @@ async fn only_a_user_is_offered_new_document() -> TestResult<()> {
         )
         .await?;
     assert_eq!(posted.status, 403, "{}", posted.body);
+    server.stop().await
+}
+
+// --- JD-141 STEP-09: revert ---------------------------------------------------
+
+/// The revert dialog's form fields.
+fn revert_form<'a>(
+    version: &'a str,
+    revision: &'a str,
+    reason: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("version", version),
+        ("revision", revision),
+        ("reason", reason),
+    ]
+}
+
+/// Alice saves JD-2 at revision 3 with new text, tags and status, so it
+/// is at revision 4.
+async fn changed_after_revision_3(
+    server: &Server,
+    alice: &str,
+    csrf: &str,
+    summary: &str,
+) -> TestResult<()> {
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            alice,
+            Some(csrf),
+            &edit_form("3", "Changed.\n", "gamma", "review", summary),
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reverting_brings_back_an_earlier_revision_with_the_reason() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    changed_after_revision_3(&server, &alice, &csrf, "").await?;
+    let latest = server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    assert!(!latest.body.contains("revert-dialog"), "{}", latest.body);
+    let old = server
+        .get("/admin/documents/JD-2?version=3", Some(&alice))
+        .await?;
+    assert!(
+        old.body.contains(
+            "<button type=\"button\" role=\"menuitem\" commandfor=\"revert-dialog\" command=\"show-modal\">Revert to this revision…</button>"
+        ),
+        "{}",
+        old.body
+    );
+    assert!(
+        old.body
+            .contains("<input type=\"hidden\" name=\"revision\" value=\"4\">"),
+        "{}",
+        old.body
+    );
+    // Not on a file's page.
+    let file = server
+        .get("/admin/documents/JD-2?file=log&version=3", Some(&alice))
+        .await?;
+    assert!(!file.body.contains("revert-dialog"), "{}", file.body);
+    let reverted = server
+        .post_form(
+            "/admin/documents/JD-2/revert",
+            &alice,
+            Some(&csrf),
+            &revert_form("3", "4", "Undo the change"),
+        )
+        .await?;
+    assert_eq!(reverted.status, 303, "{}", reverted.body);
+    assert_eq!(
+        reverted.header("location"),
+        Some("/admin/documents/JD-2?done=reverted&from=3")
+    );
+    let page = server
+        .get("/admin/documents/JD-2?done=reverted&from=3", Some(&alice))
+        .await?;
+    assert!(
+        page.body
+            .contains("Reverted JD-2 to revision 3; it is now at revision 5."),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("First."), "{}", page.body);
+    assert!(!page.body.contains("Changed."), "{}", page.body);
+    assert!(page.body.contains("alpha"), "{}", page.body);
+    let history = server
+        .get("/admin/documents/JD-2/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Undo the change"), "{}", history.body);
+    assert_eq!(outcomes_of(&server, "admin:documents.revert")?, ["ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_revert_needs_a_reason_the_latest_revision_and_a_user() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    changed_after_revision_3(&server, &alice, &csrf, "").await?;
+    let path = "/admin/documents/JD-2/revert";
+    let no_reason = server
+        .post_form(path, &alice, Some(&csrf), &revert_form("3", "4", "  "))
+        .await?;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    assert!(no_reason.body.contains("reason"), "{}", no_reason.body);
+    let stale = server
+        .post_form(path, &alice, Some(&csrf), &revert_form("3", "3", "Undo"))
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let latest = server
+        .post_form(path, &alice, Some(&csrf), &revert_form("4", "4", "Undo"))
+        .await?;
+    assert_eq!(latest.status, 400, "{}", latest.body);
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let old = server
+        .get("/admin/documents/JD-2?version=3", Some(&token))
+        .await?;
+    assert!(!old.body.contains("revert-dialog"), "{}", old.body);
+    let refused = server
+        .post_form(
+            path,
+            &token,
+            Some(&token_csrf),
+            &revert_form("3", "4", "Undo"),
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.revert")?,
+        [
+            "invalid_argument",
+            "conflict",
+            "invalid_argument",
+            "user_required"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_workflow_checks_a_revert_s_status() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    changed_after_revision_3(&server, &alice, &csrf, "Ready for review").await?;
+    // A note in review may not go back to draft.
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-2/revert",
+            &alice,
+            Some(&csrf),
+            &revert_form("3", "4", "Undo the change"),
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("approved"), "{}", refused.body);
     server.stop().await
 }
