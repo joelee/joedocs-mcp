@@ -16714,7 +16714,7 @@ async fn an_edit_of_a_comment_removed_meanwhile_keeps_the_draft() -> TestResult<
     assert!(refused.body.contains("is removed"), "{}", refused.body);
     assert!(
         refused.body.contains(
-            "<textarea id=\"comment-text\" name=\"content\" rows=\"10\" required autofocus>Better: &#60;b&#62; &#38; &#34;quoted&#34;</textarea>"
+            "<textarea id=\"comment-text\" name=\"content\" rows=\"10\" required autofocus aria-describedby=\"comment-text-keys\">Better: &#60;b&#62; &#38; &#34;quoted&#34;</textarea>"
         ),
         "{}",
         refused.body

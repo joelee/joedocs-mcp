@@ -120,6 +120,72 @@
     },
   };
 
+  // Tab nests a list item one level, by the width of its parent's marker
+  // and the space after it (a nested number becomes 1.); Shift+Tab takes
+  // it back. With several lines selected every list line moves. Elsewhere
+  // Tab is a tab character, and Shift+Tab removes a tab or up to four
+  // spaces from the start of the line (amendment 01 D-05).
+  const indentOf = (match) => match[1].length;
+  const markerWidth = (match) => match[2].length + match[3].length;
+  const indent = (area, out) => {
+    const { selectionStart, selectionEnd, value } = area;
+    const from = lineStart(value, selectionStart);
+    const last = selectionEnd > selectionStart && value[selectionEnd - 1] === "\n" ? selectionEnd - 1 : selectionEnd;
+    const to = lineEnd(value, last);
+    const lines = value.slice(from, to).split("\n");
+    const upper = value.slice(0, from).split("\n").slice(0, -1);
+    const items = lines.map((line) => LIST_ITEM.exec(line));
+    const single = lines.length === 1;
+    if (!items.some(Boolean)) {
+      if (single && !out) {
+        insert(area, selectionStart, selectionEnd, "\t");
+        return;
+      }
+      const text = lines
+        .map((line) => (out ? line.replace(/^(?:\t| {1,4})/, "") : `\t${line}`))
+        .join("\n");
+      if (text !== lines.join("\n")) {
+        insert(area, from, to, text, single ? [text.length, text.length] : [0, text.length]);
+      }
+      return;
+    }
+    // The nearest list item above line `i` that `fits`, in the text as it
+    // was.
+    const above = (i, fits) => {
+      for (let j = i - 1; j >= -upper.length; j -= 1) {
+        const match = LIST_ITEM.exec(j >= 0 ? lines[j] : upper[upper.length + j]);
+        if (match && fits(match)) {
+          return match;
+        }
+      }
+      return null;
+    };
+    const moved = lines.map((line, i) => {
+      const item = items[i];
+      if (!item) {
+        return line;
+      }
+      const level = indentOf(item);
+      if (out) {
+        const parent = above(i, (m) => indentOf(m) < level);
+        const keep = parent ? indentOf(parent) : 0;
+        return line.slice(level - keep);
+      }
+      // A sibling above gives the width; the first item of a list uses
+      // its own marker's.
+      const sibling = above(i, (m) => indentOf(m) <= level);
+      const width = markerWidth(sibling && indentOf(sibling) === level ? sibling : item);
+      const marker = item[2].replace(/^\d+/, "1");
+      return " ".repeat(width) + item[1] + marker + line.slice(item[1].length + item[2].length);
+    });
+    const text = moved.join("\n");
+    if (text === lines.join("\n")) {
+      return;
+    }
+    const caret = Math.min(Math.max(selectionStart - from + text.length - (to - from), 0), text.length);
+    insert(area, from, to, text, single ? [caret, caret] : [0, text.length]);
+  };
+
   // Enter on a list item continues the list; on an empty item, ends it.
   const LIST_ITEM = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?/;
   const continueList = (area, event) => {
@@ -634,10 +700,31 @@
       }
     });
 
-    // Shortcuts, list continuation, and Escape out of full screen.
+    // Shortcuts, list continuation, and Escape out of full screen. Tab
+    // indents; Escape, then Tab or Shift+Tab, leaves the text, once, so
+    // the focus is never trapped (WCAG 2.1.2).
+    let leaving = false;
+    area.addEventListener("blur", () => {
+      leaving = false;
+    });
     area.addEventListener("keydown", (event) => {
       if (event.isComposing) {
         return;
+      }
+      if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (leaving) {
+          leaving = false;
+          return;
+        }
+        event.preventDefault();
+        if (editor.dataset.view === "preview") {
+          return;
+        }
+        indent(area, event.shiftKey);
+        return;
+      }
+      if (!["Shift", "Control", "Alt", "Meta"].includes(event.key)) {
+        leaving = event.key === "Escape";
       }
       const mod = (event.ctrlKey || event.metaKey) && !event.altKey;
       const key = event.key.toLowerCase();

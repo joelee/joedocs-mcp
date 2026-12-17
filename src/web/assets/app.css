@@ -1213,7 +1213,8 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .editor-preview[aria-busy="true"] { opacity: 0.7; }
 .editor[data-view="preview"] .editor-panes textarea { display: none; }
 .editor[data-view="side"] .editor-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-.editor-status { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.editor-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1) var(--space-3); }
+.editor-status, .editor-keys { margin: 0; color: var(--muted); font-size: var(--text-sm); }
 .editor[data-fullscreen] { position: fixed; inset: 0; z-index: 20; padding: var(--space-4); background: var(--bg); grid-template-rows: auto auto auto minmax(0, 1fr) auto; overflow: auto; }
 .editor[data-fullscreen] .editor-panes { min-height: 0; }
 .editor[data-fullscreen] .editor-panes textarea, .editor[data-fullscreen] .editor-preview { height: 100%; resize: none; }

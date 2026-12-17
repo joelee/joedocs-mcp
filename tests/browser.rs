@@ -3278,9 +3278,12 @@ async fn post_by_keyboard(page: &Page, text: &str, comment: &str, number: u64) -
     )
     .await?;
     s.type_into(&s.find("#comment-text").await?, text).await?;
+    // Tab indents in the text; Escape first lets it leave (amendment 01
+    // D-05).
+    s.press(ESCAPE).await?;
     s.press(TAB).await?;
     s.wait_for(
-        "Tab to reach Post comment",
+        "Escape, then Tab, to reach Post comment",
         "return document.activeElement?.matches('.comment-form button[type=submit]') ?? false;",
         WAIT,
     )
@@ -3936,6 +3939,21 @@ async fn clear_the_text(page: &Page) -> TestResult<()> {
     Ok(())
 }
 
+/// Puts `text` in the text area with the selection from `from` to `to`
+/// (UTF-16 offsets), focused.
+async fn put_text(page: &Page, text: &str, from: usize, to: usize) -> TestResult<()> {
+    let text = serde_json::to_string(text)?;
+    page.session
+        .run(
+            &format!(
+                "const a = {AREA}; a.value = {text}; a.focus(); a.setSelectionRange({from}, {to}); a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+            ),
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Waits for the text area to hold `want`.
 async fn text_is(page: &Page, what: &str, want: &str) -> TestResult<()> {
     let want = serde_json::to_string(want)?;
@@ -3970,7 +3988,9 @@ async fn the_editor_formats_and_continues_lists(page: &Page) -> TestResult<()> {
     }
     s.press(ENTER).await?;
     text_is(page, "Enter on an empty item to end the list", "- [ ] a\n").await?;
-    // One Tab stop: Shift+Tab from the text reaches Bold; the arrows move.
+    // One Tab stop: Escape, then Shift+Tab, from the text reaches Bold;
+    // the arrows move.
+    s.press(ESCAPE).await?;
     s.press_with(SHIFT, TAB).await?;
     let on =
         |selector: &str| format!("return document.activeElement?.matches('{selector}') ?? false;");
@@ -4368,6 +4388,100 @@ async fn chrome_the_editor_keeps_drafts() -> TestResult<()> {
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn firefox_the_editor_keeps_drafts() -> TestResult<()> {
     in_browser(Browser::Firefox, "editor-drafts", the_editor_keeps_drafts).await
+}
+
+/// Tab nests a list item by its parent's marker and Shift+Tab takes it
+/// back; selected list lines move together; elsewhere Tab is a tab
+/// character; Ctrl+Z undoes each; Escape, then Tab or Shift+Tab, leaves
+/// the text, once (JD-141 amendment 01 D-05).
+async fn the_editor_indents_with_tab(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    let s = &page.session;
+    let described = s
+        .run(
+            &format!("const a = {AREA}; return document.getElementById(a.getAttribute('aria-describedby'))?.textContent ?? '';"),
+            &[],
+        )
+        .await?;
+    ensure(
+        described
+            .as_str()
+            .is_some_and(|t| t.contains("Escape, then Tab")),
+        || format!("the text names the way out: {described}"),
+    )?;
+    put_text(page, "- b\n- a", 7, 7).await?;
+    s.press(TAB).await?;
+    text_is(page, "Tab nests a bullet by 2", "- b\n  - a").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z undoes the nesting", "- b\n- a").await?;
+    s.press(TAB).await?;
+    s.press_with(SHIFT, TAB).await?;
+    text_is(page, "Shift+Tab takes it back", "- b\n- a").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z undoes Shift+Tab", "- b\n  - a").await?;
+    put_text(page, "1. b\n2. a", 9, 9).await?;
+    s.press(TAB).await?;
+    text_is(page, "Tab nests a number by 3, as 1.", "1. b\n   1. a").await?;
+    put_text(page, "- x\n- a\n- [ ] b\n- c", 4, 19).await?;
+    s.press(TAB).await?;
+    text_is(
+        page,
+        "three selected list lines move together",
+        "- x\n  - a\n  - [ ] b\n  - c",
+    )
+    .await?;
+    s.press_with(SHIFT, TAB).await?;
+    text_is(page, "and back", "- x\n- a\n- [ ] b\n- c").await?;
+    put_text(page, "plain", 2, 2).await?;
+    s.press(TAB).await?;
+    text_is(page, "Tab on a plain line is a tab", "pl\tain").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z undoes the tab", "plain").await?;
+    put_text(page, "    four\n\tone", 0, 13).await?;
+    s.press_with(SHIFT, TAB).await?;
+    text_is(page, "Shift+Tab removes four spaces or a tab", "four\none").await?;
+    let on =
+        |selector: &str| format!("return document.activeElement?.matches('{selector}') ?? false;");
+    // Escape, then a letter, disarms: Tab indents again.
+    put_text(page, "", 0, 0).await?;
+    s.press(ESCAPE).await?;
+    s.type_into(&s.find("#comment-text").await?, "x").await?;
+    s.press(TAB).await?;
+    text_is(page, "a key after Escape disarms it", "x\t").await?;
+    s.press(ESCAPE).await?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "Escape, then Tab, to Post comment",
+        &on(".comment-form button[type=submit]"),
+        WAIT,
+    )
+    .await?;
+    s.press_with(SHIFT, TAB).await?;
+    s.wait_for("Shift+Tab back to the text", &on("#comment-text"), WAIT)
+        .await?;
+    s.press(TAB).await?;
+    text_is(page, "once back, Tab indents", "x\t\t").await?;
+    s.press(ESCAPE).await?;
+    s.press_with(SHIFT, TAB).await?;
+    s.wait_for(
+        "Escape, then Shift+Tab, to the toolbar",
+        &on("[data-toolbar] > button"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_indents_with_tab() -> TestResult<()> {
+    in_browser(Browser::Chrome, "editor-tab", the_editor_indents_with_tab).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_indents_with_tab() -> TestResult<()> {
+    in_browser(Browser::Firefox, "editor-tab", the_editor_indents_with_tab).await
 }
 
 /// Opens the editor's `menu` (heading or callout) by keyboard from its

@@ -61,8 +61,11 @@
     </div>
   </div>
   <div class="editor-panes">
-    <textarea id="{{ editor.id }}" name="{{ editor.name }}" rows="{{ editor.rows }}"{% if editor.required %} required{% endif %}{% if editor.autofocus %} autofocus{% endif %}>{{ editor.content }}</textarea>
+    <textarea id="{{ editor.id }}" name="{{ editor.name }}" rows="{{ editor.rows }}"{% if editor.required %} required{% endif %}{% if editor.autofocus %} autofocus{% endif %} aria-describedby="{{ editor.id }}-keys">{{ editor.content }}</textarea>
     <div class="editor-preview markdown" role="region" aria-label="Preview" aria-busy="false" data-preview hidden></div>
   </div>
-  <p class="editor-status" data-editor-status></p>
+  <div class="editor-foot">
+    <p class="editor-keys" id="{{ editor.id }}-keys">Tab indents. To leave the text, press Escape, then Tab.</p>
+    <p class="editor-status" data-editor-status></p>
+  </div>
 </div>
