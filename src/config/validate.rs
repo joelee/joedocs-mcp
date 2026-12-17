@@ -293,7 +293,10 @@ fn active_statuses(docs: &super::DocumentsConfig) -> Result<(), Violation> {
 /// types may not list ([`super::DocumentsConfig::editable_types`] drops
 /// them). An empty list makes no type editable.
 fn editable_types(docs: &super::DocumentsConfig) -> Result<(), Violation> {
-    if docs.editable_types == super::DEFAULT_EDITABLE_TYPES {
+    // Only the built-in default may name types a server does not list; a
+    // value set in a file or an override is checked even when it equals
+    // the default (JD-147 LOW-01).
+    if !docs.editable_types_set && docs.editable_types == super::DEFAULT_EDITABLE_TYPES {
         return Ok(());
     }
     match docs

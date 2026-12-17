@@ -262,6 +262,12 @@ pub struct DocumentsConfig {
     /// that the default's names a server does not list are dropped (see
     /// [`DocumentsConfig::editable_types`]).
     pub editable_types: Vec<String>,
+    /// Whether a layer other than the defaults set
+    /// [`Self::editable_types`], which validation then checks in full
+    /// (JD-147 LOW-01). Set by the resolver, never read from or written to
+    /// a file.
+    #[serde(skip)]
+    pub editable_types_set: bool,
     /// What to do with a front matter key the key list does not allow:
     /// refuse the write, warn, or check nothing.
     pub front_matter_keys: FrontMatterKeys,
@@ -358,6 +364,7 @@ impl Default for DocumentsConfig {
             closed_statuses: owned(&DEFAULT_CLOSED_STATUSES),
             active_statuses: owned(&DEFAULT_ACTIVE_STATUSES),
             editable_types: owned(&DEFAULT_EDITABLE_TYPES),
+            editable_types_set: false,
             front_matter_keys: FrontMatterKeys::Reject,
         }
     }

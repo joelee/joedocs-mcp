@@ -536,8 +536,13 @@ pub(crate) fn list(
         panel,
         view,
         results,
-        new_href: (user.is_some() && !state.options.editable_types.is_empty())
-            .then_some("/admin/documents/new"),
+        // Only while the user may write in some project (JD-147 MED-04).
+        new_href: (user.is_some()
+            && !state.options.editable_types.is_empty()
+            && projects
+                .iter()
+                .any(|p| super::editing::may_write(session, &p.name).is_ok()))
+        .then_some("/admin/documents/new"),
     };
     Ok(render(StatusCode::OK, &page))
 }

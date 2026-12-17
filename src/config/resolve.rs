@@ -140,6 +140,9 @@ pub fn resolve(
             .unwrap_or_default(),
         message,
     })?;
+    config.documents.editable_types_set = sources
+        .get("documents.editable_types")
+        .is_some_and(|source| *source != Source::Default);
     config
         .validate()
         .map_err(|violation| ConfigError::InvalidValue {
@@ -706,6 +709,38 @@ mod tests {
         let err = resolve_with(&env, &MemFs::new()).unwrap_err();
         assert!(
             err.to_string().contains("documents.editable_types"),
+            "{err}"
+        );
+    }
+
+    /// JD-147 LOW-01: `editable_types` set explicitly, even to the
+    /// default, is checked against `types`; left out, the default's names
+    /// a server does not list are dropped.
+    #[test]
+    fn editable_types_set_to_the_default_are_still_checked() {
+        let types = "[documents]\ntypes = [\"notes\", \"plans\"]\ndefault_type = \"notes\"\n";
+        let fs = MemFs::new().with("config.toml", types);
+        let resolved = resolve_with(&MapEnv::new(), &fs).unwrap();
+        assert_eq!(resolved.config.documents.editable_types(), ["notes"]);
+        let fs = MemFs::new().with(
+            "config.toml",
+            format!("{types}editable_types = [\"briefs\", \"notes\"]\n"),
+        );
+        let err = resolve_with(&MapEnv::new(), &fs).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid documents.editable_types (from file config.toml): \"briefs\" is not one of documents.types"
+        );
+        let fs = MemFs::new().with("config.toml", types);
+        let env = MapEnv::new().with(
+            "MY_APP__DOCUMENTS__EDITABLE_TYPES",
+            "[\"briefs\", \"notes\"]",
+        );
+        let err = resolve_with(&env, &fs).unwrap_err();
+        assert!(
+            err.to_string().starts_with(
+                "invalid documents.editable_types (from env MY_APP__DOCUMENTS__EDITABLE_TYPES)"
+            ),
             "{err}"
         );
     }

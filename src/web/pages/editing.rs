@@ -236,6 +236,27 @@ pub(crate) fn preview(
 mod tests {
     use super::*;
 
+    /// JD-147 MED-05: tags keep their first-seen order, without repeats,
+    /// in linear time: 200 000 short tags, half of them repeats, parse at
+    /// once (the quadratic parse took minutes).
+    #[test]
+    fn tags_parse_in_first_seen_order_in_linear_time() {
+        assert_eq!(parse_tags(" b, a ,, b, c, a "), ["b", "a", "c"]);
+        let text = (0..200_000)
+            .map(|n| format!("t{}", n % 100_000))
+            .collect::<Vec<_>>()
+            .join(",");
+        let started = std::time::Instant::now();
+        let tags = parse_tags(&text);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(tags.len(), 100_000);
+        assert_eq!((tags[0].as_str(), tags[99_999].as_str()), ("t0", "t99999"));
+    }
+
     #[test]
     fn an_editor_keeps_its_draft_under_the_key_it_is_given() {
         let editor = Editor::new("t", "Text", "Hi", "joedocs", "k".to_owned())
@@ -441,13 +462,14 @@ fn tags_text(fields: &front_matter::Fields) -> String {
 
 /// The tags in the edit page's field: comma-separated, trimmed, each once.
 fn parse_tags(text: &str) -> Vec<String> {
-    let mut tags: Vec<String> = Vec::new();
-    for tag in text.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-        if !tags.iter().any(|t| t == tag) {
-            tags.push(tag.to_owned());
-        }
-    }
-    tags
+    // A set beside the list keeps the parse linear: it runs while the
+    // store is locked (JD-147 MED-05).
+    let mut seen = std::collections::HashSet::new();
+    text.split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && seen.insert(*t))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `GET /admin/documents/{id}/edit[?file=]`: the edit page of a file's
@@ -648,16 +670,21 @@ fn new_form_page(
     refusal: Option<&WebError>,
 ) -> Result<Response, WebError> {
     let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    // The projects the user may write in (JD-147 MED-04).
     let projects: Vec<(String, String)> = session
         .view
         .scope(projects)
         .into_iter()
+        .filter(|p| may_write(session, &p.name).is_ok())
         .map(|p| (p.name, p.title))
         .collect();
-    // A session with one project creates in it unless told otherwise.
+    // A session with one project creates in it unless told otherwise; a
+    // project not offered leaves "Choose a project" selected, so the
+    // browser never picks one.
     let project = match projects.as_slice() {
         [(only, _)] if form.project.is_empty() => only.clone(),
-        _ => form.project.to_owned(),
+        _ if projects.iter().any(|(name, _)| name == form.project) => form.project.to_owned(),
+        _ => String::new(),
     };
     let types = &state.options.editable_types;
     let starts: std::collections::BTreeMap<&str, Vec<String>> = types

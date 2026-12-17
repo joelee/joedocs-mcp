@@ -18044,6 +18044,72 @@ async fn the_create_page_refuses_with_the_text_kept() -> TestResult<()> {
     server.stop().await
 }
 
+/// JD-147 MED-04: the create page offers the projects the user may write
+/// in, and a `?project=` it does not offer leaves "Choose a project"
+/// selected, so the browser picks none; a user who may write nowhere is
+/// not offered New document.
+#[tokio::test]
+async fn the_create_page_chooses_no_project_it_does_not_offer() -> TestResult<()> {
+    let (server, alice, _) = edit_server(false).await?;
+    for path in [
+        "/admin/documents/new?project=nope",
+        "/admin/documents/new?project=",
+        "/admin/documents/new",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let options = select_options(&page.body, "new-project");
+        let chosen: Vec<&str> = options
+            .iter()
+            .filter(|(_, _, selected)| *selected)
+            .map(|(value, _, _)| value.as_str())
+            .collect();
+        // One project: an empty or missing one is that project; an unknown
+        // one is no project.
+        let expected = if path.ends_with("nope") {
+            ""
+        } else {
+            "joedocs"
+        };
+        assert_eq!(chosen, [expected], "{path}: {options:?}");
+    }
+    server.stop().await?;
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, |_| Ok(())).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let list = server.get("/admin/documents", Some(&alice)).await?;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(!list.body.contains("New document"), "{}", list.body);
+    server.stop().await
+}
+
+/// JD-141 AMD01-D-04: a taken title gets a free file name, as over MCP;
+/// both documents open.
+#[tokio::test]
+async fn a_taken_title_creates_a_second_document() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let created = server
+            .post_form(
+                "/admin/documents",
+                &alice,
+                Some(&csrf),
+                &new_form("joedocs", "notes", "Same title", "draft", "Text.\n"),
+            )
+            .await?;
+        assert_eq!(created.status, 303, "{}", created.body);
+        let location = created.header("location").ok_or("no location")?;
+        ids.push(location.trim_end_matches("?done=created").to_owned());
+    }
+    assert_ne!(ids[0], ids[1]);
+    for id in &ids {
+        let page = server.get(id, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{id}: {}", page.body);
+        assert!(page.body.contains("Same title"), "{id}: {}", page.body);
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn only_a_user_is_offered_new_document() -> TestResult<()> {
     let (server, alice, _) = edit_server(false).await?;
