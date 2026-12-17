@@ -106,6 +106,10 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.2 to 0.7.3
+
+- **Line breaks show:** the web interface now shows a single line break inside a paragraph, a quote or a callout as a new line, as Obsidian does. Documents are not rewritten, so text that agents wrapped at a fixed width (as the skills' templates did before 0.7.3) shows its breaks; nothing needs doing, and rewrapping is optional.
+
 ### 0.7.1 to 0.7.2
 
 - **Names starting with `~` are reserved:** a document's comments live in its folder's `~comments/`, so the tools refuse a file or folder name, or a title, starting with `~` (`invalid_argument`). After upgrading, `joedocs check` lists any existing sub-file or title that starts with `~` as a problem; rename the document, or move the file out with `joedocs document move-file`. A key file (the server's or a project's `.joedocs.toml`) may no longer list a file pattern with a part starting with `~`, such as `~drafts/*`: in a key file written before, such a pattern is left out of the key list and the rest of the file stays in force. `joedocs check` (which counts each as a problem, so it exits `1` until it is removed), `joedocs front-matter check` and the project page's Fix front matter keys dialog list each one; remove it from the key file (`joedocs front-matter put`, or the web editor), since a key file with one cannot be written again.

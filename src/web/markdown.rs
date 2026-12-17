@@ -163,6 +163,8 @@ pub fn render_with(
         quick_documents: RefCell::new(HashMap::new()),
         quick_files: RefCell::new(HashMap::new()),
         key_lists: RefCell::new(HashMap::new()),
+        paragraphs: 0,
+        items: 0,
     };
     renderer.run(events.into_iter().map(Item::Md).collect());
     let mut html = String::new();
@@ -216,6 +218,10 @@ struct Renderer<'r, 'a> {
     /// Each project's key list, by project key, read once per render and
     /// only for a short form (AMD01-REQ-02).
     key_lists: RefCell<HashMap<String, Option<Arc<KeyList>>>>,
+    /// Open paragraphs and list items: a soft line break shows as one
+    /// in a paragraph outside list items, as Obsidian shows it (Q-48).
+    paragraphs: usize,
+    items: usize,
 }
 
 impl<'a> Renderer<'_, 'a> {
@@ -315,9 +321,36 @@ impl<'a> Renderer<'_, 'a> {
                     let parts = self.text(&text);
                     self.out.extend(parts);
                 }
-                other => self.out.push(other),
+                other => self.line_structure(other),
             }
         }
+    }
+
+    /// Any other event, keeping count of paragraphs and list items: a soft
+    /// line break shows as a line break in a paragraph outside list items
+    /// (Q-48).
+    fn line_structure(&mut self, event: Event<'a>) {
+        let event = match event {
+            Event::Start(Tag::Paragraph) => {
+                self.paragraphs += 1;
+                event
+            }
+            Event::End(TagEnd::Paragraph) => {
+                self.paragraphs = self.paragraphs.saturating_sub(1);
+                event
+            }
+            Event::Start(Tag::Item) => {
+                self.items += 1;
+                event
+            }
+            Event::End(TagEnd::Item) => {
+                self.items = self.items.saturating_sub(1);
+                event
+            }
+            Event::SoftBreak if self.paragraphs > 0 && self.items == 0 => Event::HardBreak,
+            other => other,
+        };
+        self.out.push(event);
     }
 
     fn html(&mut self, html: &'static str) {

@@ -335,6 +335,48 @@ fn callouts_get_their_type_title_and_folding() {
 }
 
 #[test]
+fn a_line_break_in_a_paragraph_shows_as_one() {
+    // Q-48: a paragraph, a quote and a callout's body keep their lines.
+    let out = html("first line\nsecond line\n");
+    assert!(out.contains("first line<br />\nsecond line"), "{out}");
+    let quote = html("> one\n> two\n");
+    assert!(quote.contains("one<br />\ntwo"), "{quote}");
+    let callout = html("> [!note] Title\n> body one\n> body two\n");
+    assert!(
+        callout.contains("<div class=\"callout-title\">Title</div>"),
+        "{callout}"
+    );
+    assert!(callout.contains("body one<br />\nbody two"), "{callout}");
+    assert!(!callout.contains("Title<br"), "{callout}");
+    // Links on either side of the break still render.
+    let links = html("See [[Other plan]]\nand ((JD-1)).\n");
+    assert!(links.contains("<br />"), "{links}");
+    assert!(links.contains("href=\"/admin/documents/JD-2\""), "{links}");
+    assert!(links.contains("href=\"/admin/documents/JD-1\""), "{links}");
+}
+
+#[test]
+fn line_breaks_stay_soft_in_lists_headings_tables_and_code() {
+    let tight = html("- one\n  more\n- two\n");
+    assert!(!tight.contains("<br"), "{tight}");
+    let loose = html("- one\n  more\n\n- two\n");
+    assert!(!loose.contains("<br"), "{loose}");
+    let numbered = html("1. one\n   more\n");
+    assert!(!numbered.contains("<br"), "{numbered}");
+    let quoted_list = html("> - one\n>   more\n");
+    assert!(!quoted_list.contains("<br"), "{quoted_list}");
+    let setext = html("a heading\non two lines\n===\n");
+    assert!(!setext.contains("<br"), "{setext}");
+    let table = html("| a | b |\n|---|---|\n| 1 | 2 |\n");
+    assert!(!table.contains("<br"), "{table}");
+    let code = html("```\nx\ny\n```\n");
+    assert!(!code.contains("<br"), "{code}");
+    // A paragraph after a list breaks again.
+    let after = html("- item\n\nnext\nline\n");
+    assert!(after.contains("next<br />\nline"), "{after}");
+}
+
+#[test]
 fn tables_task_lists_strikethrough_and_footnotes() {
     let out = html(
         "| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n~~old~~ and a note[^1].\n\n[^1]: The note.\n",

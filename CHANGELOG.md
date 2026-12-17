@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **A line break in text shows as one** (JD-141, Q-48): in everything the web interface renders (documents and their files at any revision, comments, a project's `ABOUT.md` and `AGENTS.md`, and the print page), a single line break inside a paragraph, a quote or a callout's body now starts a new line, as Obsidian shows it. List items, headings, tables and code are unchanged. Existing documents are not rewritten, so text wrapped at a fixed width now shows its breaks.
 - **The planner skill ends every plan with a documentation sweep:** `joedocs-planner` plans a last step, `Documentation sweep`, in every plan and every amendment, listing each of the repository's documentation rules and maintained documents, whether the plan's changes trigger it, and the file, section and change for each one that does (tables of migrations, commands, configuration keys and error codes, the changelog and the upgrade notes first). The builder re-reads the rules against the whole change, updates what they call for, and records a table of the rules in the plan's builder log. Reinstall the skills, or update the plugin, to pick this up.
 
 ### Fixed
