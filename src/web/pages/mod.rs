@@ -292,6 +292,44 @@ pub(crate) fn public(
     }
 }
 
+/// A route whose page hosts the editor (JD-141), with the policy its
+/// preview's diagrams need (REQ-05); a refused form shows the page again.
+fn editor_page(
+    store: &mut Store,
+    state: &WebState,
+    route: &Route,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    let result = match route {
+        Route::CommentNew(id) => comments::new_page(store, request, session, id),
+        Route::CommentEditPage(id, n) => comments::edit_page(store, session, id, *n),
+        Route::CommentAdd(id) => comments::add(store, request, session, id),
+        Route::CommentEdit(id, n) => comments::edit(store, request, session, id, *n),
+        Route::Preview => editing::preview(store, state, request, session),
+        Route::DocumentNew => editing::new_page(store, state, request, session),
+        Route::DocumentCreate => editing::create(store, state, request, session),
+        Route::DocumentEditPage(id) => editing::edit_page(store, state, request, session, id),
+        Route::DocumentEdit(id) => editing::edit(store, state, request, session, id),
+        Route::ProjectFileEditPage(name) => {
+            editing::project_file_page(store, state, request, session, name)
+        }
+        Route::ProjectFileWrite(name) => {
+            editing::project_file(store, state, request, session, name)
+        }
+        _ => Err(WebError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such page",
+        )),
+    };
+    if matches!(route, Route::Preview) {
+        result
+    } else {
+        editing::with_editor_policy(result, state)
+    }
+}
+
 /// A route for a signed-in admin.
 pub(crate) fn page(
     store: &mut Store,
@@ -301,6 +339,17 @@ pub(crate) fn page(
     session: &Session,
 ) -> Result<Response, WebError> {
     match route {
+        Route::CommentNew(_)
+        | Route::CommentEditPage(..)
+        | Route::CommentAdd(_)
+        | Route::CommentEdit(..)
+        | Route::Preview
+        | Route::DocumentNew
+        | Route::DocumentCreate
+        | Route::DocumentEditPage(_)
+        | Route::DocumentEdit(_)
+        | Route::ProjectFileEditPage(_)
+        | Route::ProjectFileWrite(_) => editor_page(store, state, route, request, session),
         Route::Logout => Ok(login::logout(store, session)),
         Route::Home => overview::page(store, state, session),
         Route::Board => board::page(store, state, request, session),
@@ -311,39 +360,11 @@ pub(crate) fn page(
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
         Route::Comments(id) => comments::list(store, state, request, session, id),
-        // The comment pages host the editor, whose preview may draw a
-        // diagram (JD-141 REQ-05); a refused form shows the page again.
-        Route::CommentNew(id) => {
-            editing::with_editor_policy(comments::new_page(store, request, session, id), state)
-        }
-        Route::CommentEditPage(id, n) => {
-            editing::with_editor_policy(comments::edit_page(store, session, id, *n), state)
-        }
-        Route::CommentAdd(id) => {
-            editing::with_editor_policy(comments::add(store, request, session, id), state)
-        }
-        Route::CommentEdit(id, n) => {
-            editing::with_editor_policy(comments::edit(store, request, session, id, *n), state)
-        }
         Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
         Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         Route::Print(id) => document::print(store, state, request, id),
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),
-        Route::Preview => editing::preview(store, state, request, session),
-        Route::DocumentNew => {
-            editing::with_editor_policy(editing::new_page(store, state, request, session), state)
-        }
-        Route::DocumentCreate => {
-            editing::with_editor_policy(editing::create(store, state, request, session), state)
-        }
-        Route::DocumentEditPage(id) => editing::with_editor_policy(
-            editing::edit_page(store, state, request, session, id),
-            state,
-        ),
-        Route::DocumentEdit(id) => {
-            editing::with_editor_policy(editing::edit(store, state, request, session, id), state)
-        }
         Route::ProjectsList => projects::list(store, request, session),
         Route::ProjectsAdd => projects::add(store, request, session),
         Route::Project(name) => projects::project(store, state, request, session, name),

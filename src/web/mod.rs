@@ -66,6 +66,8 @@
 //! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
 //! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
 //! | `POST /admin/documents/{id}/revert` | `admin:documents.revert` |
+//! | `GET /admin/projects/{name}/edit` | `admin:web.project_file_page` |
+//! | `POST /admin/projects/{name}/files` | `admin:projects.file` |
 //! | `GET /admin/diagrams/{key}.svg` | `admin:web.diagram` |
 //! | `GET /admin/search` | `admin:documents.search` |
 //! | `GET /admin/search/suggest` | `admin:documents.suggest`, only when refused |
@@ -371,6 +373,11 @@ pub(crate) enum Route {
     ProjectDiff(String),
     ProjectTitle(String),
     ProjectFields(String),
+    /// `GET /admin/projects/{name}/edit?file=agents|about`: a project
+    /// file in the editor (JD-141 REQ-11).
+    ProjectFileEditPage(String),
+    /// `POST /admin/projects/{name}/files`: writes it.
+    ProjectFileWrite(String),
     /// `POST /admin/projects/{name}/agents-reviewed`: a signed-in user only.
     AgentsReviewed(String),
     /// `POST /admin/projects/{name}/front-matter`: the project key file
@@ -568,6 +575,8 @@ impl Route {
             (["diff"], true, _) => Self::ProjectDiff(name),
             (["title"], _, true) => Self::ProjectTitle(name),
             (["fields"], _, true) => Self::ProjectFields(name),
+            (["edit"], true, _) => Self::ProjectFileEditPage(name),
+            (["files"], _, true) => Self::ProjectFileWrite(name),
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
@@ -662,6 +671,8 @@ impl Route {
             Self::ProjectDiff(_) => "admin:projects.diff",
             Self::ProjectTitle(_) => "admin:projects.title",
             Self::ProjectFields(_) => "admin:projects.fields",
+            Self::ProjectFileEditPage(_) => "admin:web.project_file_page",
+            Self::ProjectFileWrite(_) => "admin:projects.file",
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
             Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
             Self::ProjectKeyRename(_) => "admin:front_matter.rename",
@@ -700,7 +711,10 @@ impl Route {
     const fn carries_content(&self) -> bool {
         matches!(
             self,
-            Self::Preview | Self::DocumentEdit(_) | Self::DocumentCreate
+            Self::Preview
+                | Self::DocumentEdit(_)
+                | Self::DocumentCreate
+                | Self::ProjectFileWrite(_)
         )
     }
 

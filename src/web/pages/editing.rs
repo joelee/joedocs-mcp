@@ -10,7 +10,7 @@ use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{href, refused, render_markdown, render_project_file, with_pele_policy};
 use super::{Chrome, Section, actor, link};
 use crate::document::front_matter;
-use crate::store::{self, DocumentInfo, Store};
+use crate::store::{self, DocumentInfo, ProjectFile, ProjectWrite, Store};
 
 /// One Markdown editor on a page (`templates/markdown_editor.html`,
 /// `editor.js`; JD-141 REQ-06): its text area, and what its preview and
@@ -823,4 +823,170 @@ pub(crate) fn revert(
             ("from", Some(&version.to_string())),
         ],
     )))
+}
+
+// --- The project file editor (JD-141 REQ-11) -----------------------------------
+
+/// `GET /admin/projects/{name}/edit?file=agents|about`: a project's
+/// `AGENTS.md` or `ABOUT.md` in the editor.
+#[derive(Template)]
+#[template(path = "project_file_edit.html")]
+struct ProjectFilePage<'a> {
+    title: String,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    project: &'a str,
+    /// `agents` or `about`, as the address names it.
+    slug: &'static str,
+    /// `AGENTS.md` or `ABOUT.md`.
+    name: &'static str,
+    /// The project revision the text was read at, which the save sends.
+    revision: u64,
+    editor: Editor<'a>,
+    summary: &'a str,
+    error: Option<String>,
+    conflict: bool,
+    diff_href: String,
+    max_bytes: usize,
+}
+
+/// The project file `file=` names: `agents` or `about`, with its slug.
+fn project_file_named(name: Option<&str>) -> Result<(ProjectFile, &'static str), WebError> {
+    match name.unwrap_or("").trim() {
+        "agents" => Ok((ProjectFile::Agents, "agents")),
+        "about" => Ok((ProjectFile::About, "about")),
+        other => Err(WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!("`file` must be agents or about, not \"{other}\""),
+        )),
+    }
+}
+
+/// The project file page, with `content`, `summary` and the refusal of a
+/// save, if any.
+fn project_file_form_page(
+    state: &WebState,
+    session: &Session,
+    (project, file, slug): (&str, ProjectFile, &'static str),
+    (revision, content, summary): (u64, &str, &str),
+    refusal: Option<&WebError>,
+) -> Response {
+    let action = format!("/admin/projects/{project}/files");
+    let variant = format!("?file={slug}");
+    let editor = Editor::new("project-text", "Text", content, project, &action, &variant);
+    let conflict = refusal.is_some_and(|r| r.status == StatusCode::CONFLICT);
+    let page = ProjectFilePage {
+        title: format!("Edit {} of {project}", file.file_name()),
+        assets: assets::urls(&session.look),
+        chrome: Chrome::new(session, Section::Projects, ""),
+        project,
+        slug,
+        name: file.file_name(),
+        revision,
+        editor,
+        summary,
+        error: refusal.map(|r| {
+            if conflict {
+                format!(
+                    "Project {project} changed since you opened this page at revision {revision}."
+                )
+            } else {
+                r.message.clone()
+            }
+        }),
+        conflict,
+        diff_href: link(
+            &format!("/admin/projects/{project}/diff"),
+            &[("from", Some(&revision.to_string()))],
+        ),
+        max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
+    };
+    render(refusal.map_or(StatusCode::OK, |r| r.status), &page)
+}
+
+/// `GET /admin/projects/{name}/edit?file=agents|about`, to a user
+/// `may_write` allows.
+pub(crate) fn project_file_page(
+    store: &Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let (file, slug) = project_file_named(request.query("file"))?;
+    let files = store
+        .project_files(name, None)
+        .map_err(|e| WebError::from_store(&e))?;
+    may_write(session, &files.project.name)?;
+    let content = match file {
+        ProjectFile::Agents => files.agents.as_deref(),
+        _ => files.about.as_deref(),
+    }
+    .unwrap_or("");
+    Ok(project_file_form_page(
+        state,
+        session,
+        (&files.project.name, file, slug),
+        (files.revision, content, ""),
+        None,
+    ))
+}
+
+/// `POST /admin/projects/{name}/files` with `file`, `revision`, `content`
+/// and `summary`: writes the file as the user, as `update_project` does.
+pub(crate) fn project_file(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let (file, slug) = project_file_named(request.form("file"))?;
+    let project = store
+        .project_files(name, None)
+        .map_err(|e| WebError::from_store(&e))?
+        .project
+        .name;
+    may_write(session, &project)?;
+    let text = request.form("revision").unwrap_or("").trim();
+    let revision = text.parse::<u64>().map_err(|_| {
+        WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!("`revision` must be a revision number, not \"{text}\""),
+        )
+    })?;
+    let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
+    let summary = request.form("summary").unwrap_or("").trim();
+    let written = store.write_project_file(
+        &actor(session),
+        &ProjectWrite {
+            project: &project,
+            file,
+            content: &content,
+            expected_revision: revision,
+            summary: (!summary.is_empty()).then_some(summary),
+        },
+    );
+    match written {
+        Ok(written) => Ok(redirect(&link(
+            &format!("/admin/projects/{project}"),
+            &[
+                ("written", Some(file.param())),
+                ("revision", Some(&written.revision.to_string())),
+            ],
+        ))),
+        Err(e) => {
+            let refusal = WebError::from_store(&e);
+            let page = project_file_form_page(
+                state,
+                session,
+                (&project, file, slug),
+                (revision, &content, summary),
+                Some(&refusal),
+            );
+            Err(refusal.with_page(page))
+        }
+    }
 }

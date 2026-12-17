@@ -4739,3 +4739,94 @@ async fn chrome_revert_from_an_earlier_revision() -> TestResult<()> {
 async fn firefox_revert_from_an_earlier_revision() -> TestResult<()> {
     in_browser(Browser::Firefox, "revert", revert_from_an_earlier_revision).await
 }
+
+// --- The project file editor (JD-141 REQ-11) ----------------------------------------
+
+/// A signed-in user writes the project's ABOUT.md by keyboard: Edit
+/// ABOUT.md in the project's Actions menu, the text in the editor, a
+/// summary, Enter.
+async fn edit_about_from_the_project_page(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/projects/demo").await?;
+    let s = &page.session;
+    s.run(
+        "document.getElementById('project-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the Actions menu to open with focus on its first item",
+        "return document.getElementById('project-actions').matches(':popover-open') && document.activeElement?.closest('#project-actions') !== null;",
+        WAIT,
+    )
+    .await?;
+    let on_about = "return document.activeElement?.textContent === 'Edit ABOUT.md';";
+    for _ in 0..10 {
+        if s.run(on_about, &[]).await? == true {
+            break;
+        }
+        s.press(ARROW_DOWN).await?;
+    }
+    s.wait_for("focus on Edit ABOUT.md", on_about, WAIT).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the project file page, the text focused",
+        "return location.pathname === '/admin/projects/demo/edit' && document.readyState === 'complete' && document.activeElement?.id === 'project-text';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.type_into(
+        &s.find("#project-text").await?,
+        "# About\n\n**Demo** project.",
+    )
+    .await?;
+    s.run("document.getElementById('project-summary').focus();", &[])
+        .await?;
+    s.type_into(&s.find("#project-summary").await?, "Say what it is")
+        .await?;
+    s.press(ENTER).await?;
+    let shown = s
+        .wait_across_pages(
+            "the project page after the save",
+            "return document.readyState === 'complete' && location.pathname === '/admin/projects/demo' && document.querySelector('.notice.ok[role=status]')?.textContent.trim();",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        shown
+            .as_str()
+            .is_some_and(|n| n.starts_with("Wrote ABOUT.md of project demo")),
+        || format!("the notice read {shown}"),
+    )?;
+    let about = s
+        .run(
+            "return document.querySelector('#about-heading')?.closest('section')?.querySelector('strong')?.textContent;",
+            &[],
+        )
+        .await?;
+    ensure(about == json!("Demo"), || format!("ABOUT.md shows {about}"))
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_edit_about_from_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "project-file",
+        edit_about_from_the_project_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_edit_about_from_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "project-file",
+        edit_about_from_the_project_page,
+    )
+    .await
+}

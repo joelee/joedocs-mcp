@@ -225,6 +225,9 @@ struct ProjectPage<'a> {
     /// New document in the Actions menu, to a user `may_write` allows
     /// here while any type is editable (JD-141 REQ-09).
     new_href: Option<String>,
+    /// Edit AGENTS.md and Edit ABOUT.md in the Actions menu, to a user
+    /// `may_write` allows here (JD-141 REQ-11).
+    edit_files: bool,
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
@@ -417,6 +420,18 @@ pub(crate) fn project(
                 files.project.name
             )
         })
+    } else if let Some(written) = request.query("written") {
+        let file = crate::store::ProjectFile::from_param(written);
+        let revision = request
+            .query("revision")
+            .and_then(|r| r.parse::<u64>().ok());
+        file.zip(revision).map(|(file, revision)| {
+            format!(
+                "Wrote {} of project {}: project revision {revision}.",
+                file.file_name(),
+                files.project.name
+            )
+        })
     } else if request.query("fields").is_some() {
         Some(format!(
             "Changed the project fields of {}.",
@@ -536,6 +551,7 @@ fn project_page(
         new_href: (!state.options.editable_types.is_empty()
             && super::editing::may_write(session, name).is_ok())
         .then(|| format!("/admin/documents/new?project={name}")),
+        edit_files: super::editing::may_write(session, name).is_ok(),
         title: &files.project.title,
         assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, ""),

@@ -18132,3 +18132,223 @@ async fn the_workflow_checks_a_revert_s_status() -> TestResult<()> {
     assert!(refused.body.contains("approved"), "{}", refused.body);
     server.stop().await
 }
+
+// --- JD-141 STEP-10: the project file editor ---------------------------------
+
+/// The project file page's form fields.
+fn project_file_form<'a>(
+    file: &'a str,
+    revision: &'a str,
+    content: &'a str,
+    summary: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("file", file),
+        ("revision", revision),
+        ("content", content),
+        ("summary", summary),
+    ]
+}
+
+/// The project page offers Edit AGENTS.md and Edit ABOUT.md to Alice, and
+/// the ABOUT.md page opens at project revision 0 with the editor.
+async fn project_file_entries(server: &Server, alice: &str) -> TestResult<()> {
+    let project = server.get("/admin/projects/joedocs", Some(alice)).await?;
+    let menu = segment(&project.body, "id=\"project-actions\" popover", "</div>");
+    for (slug, name) in [("agents", "AGENTS.md"), ("about", "ABOUT.md")] {
+        assert!(
+            menu.contains(&format!(
+                "<a role=\"menuitem\" href=\"/admin/projects/joedocs/edit?file={slug}\">Edit {name}</a>"
+            )),
+            "{menu}"
+        );
+    }
+    assert!(
+        project
+            .body
+            .contains("or edit it with Edit ABOUT.md in the Actions menu"),
+        "{}",
+        project.body
+    );
+    let page = server
+        .get("/admin/projects/joedocs/edit?file=about", Some(alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("data-project=\"joedocs\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("data-draft-key=\"joedocs-draft:/admin/projects/joedocs/files?file=about\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("<input type=\"hidden\" name=\"revision\" value=\"0\">"),
+        "{}",
+        page.body
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_user_writes_the_project_s_about_and_agents_files() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    project_file_entries(&server, &alice).await?;
+    let path = "/admin/projects/joedocs/files";
+    let about = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form(
+                "about",
+                "0",
+                "# About\n\nSee [[Field notes]].\n",
+                "Say what it is",
+            ),
+        )
+        .await?;
+    assert_eq!(about.status, 303, "{}", about.body);
+    assert_eq!(
+        about.header("location"),
+        Some("/admin/projects/joedocs?written=ABOUT&revision=1")
+    );
+    let shown = server
+        .get(
+            "/admin/projects/joedocs?written=ABOUT&revision=1",
+            Some(&alice),
+        )
+        .await?;
+    assert!(
+        shown
+            .body
+            .contains("Wrote ABOUT.md of project joedocs: project revision 1."),
+        "{}",
+        shown.body
+    );
+    // Its links resolve in the project.
+    assert!(
+        shown.body.contains("href=\"/admin/documents/JD-2\""),
+        "{}",
+        shown.body
+    );
+    let agents = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form(
+                "agents",
+                "1",
+                "# Agents\n\nUse the backlog.\n",
+                "First rules",
+            ),
+        )
+        .await?;
+    assert_eq!(agents.status, 303, "{}", agents.body);
+    let after = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    let notice = segment(&after.body, "class=\"notice warn agents-notice\"", "</div>");
+    assert!(
+        notice.contains("AGENTS.md</code> changed by alice"),
+        "{notice}"
+    );
+    let history = server
+        .get("/admin/projects/joedocs/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Say what it is"), "{}", history.body);
+    assert!(history.body.contains("First rules"), "{}", history.body);
+    assert_eq!(outcomes_of(&server, "admin:projects.file")?, ["ok", "ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_file_save_is_refused_with_the_text_kept() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let path = "/admin/projects/joedocs/files";
+    let first = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("about", "0", "One.\n", ""),
+        )
+        .await?;
+    assert_eq!(first.status, 303, "{}", first.body);
+    let stale = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("about", "0", "Two, from an old page.\n", ""),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(
+        stale.body.contains("Two, from an old page.\n</textarea>"),
+        "{}",
+        stale.body
+    );
+    assert!(
+        stale.body.contains(
+            "Project joedocs changed since you opened this page at revision 0. <a href=\"/admin/projects/joedocs/diff?from=0\">See what changed</a>"
+        ),
+        "{}",
+        stale.body
+    );
+    let empty = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("about", "1", "", ""),
+        )
+        .await?;
+    assert_eq!(empty.status, 400, "{}", empty.body);
+    assert!(empty.body.contains("cannot be removed"), "{}", empty.body);
+    let keys = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("keys", "1", "x\n", ""),
+        )
+        .await?;
+    assert_eq!(keys.status, 400, "{}", keys.body);
+    // An admin token's session writes nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let menu = server.get("/admin/projects/joedocs", Some(&token)).await?;
+    assert!(!menu.body.contains("/edit?file=about"), "{}", menu.body);
+    let page = server
+        .get("/admin/projects/joedocs/edit?file=about", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    let save = server
+        .post_form(
+            path,
+            &token,
+            Some(&token_csrf),
+            &project_file_form("about", "1", "x\n", ""),
+        )
+        .await?;
+    assert_eq!(save.status, 403, "{}", save.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:projects.file")?,
+        [
+            "ok",
+            "conflict",
+            "invalid_argument",
+            "invalid_argument",
+            "user_required"
+        ]
+    );
+    let missing = server
+        .get("/admin/projects/nowhere/edit?file=about", Some(&alice))
+        .await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    server.stop().await
+}
