@@ -157,6 +157,9 @@ pub struct WebOptions {
     /// `admin.web_current_key_names`: whether pages show a renamed key's
     /// current name (JD-108).
     pub current_key_names: bool,
+    /// The editable types in effect (`DocumentsConfig::editable_types`):
+    /// the types users may create and edit here (JD-141 D-02).
+    pub editable_types: Vec<String>,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).

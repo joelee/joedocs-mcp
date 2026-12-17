@@ -113,6 +113,7 @@ impl ServerOptions {
                 },
                 text_width: config.admin.web_text_width,
                 current_key_names: config.admin.web_current_key_names,
+                editable_types: config.documents.editable_types(),
                 themes: std::sync::Arc::new(crate::web::themes::Catalogue::bundled(
                     &crate::web::themes::Settings::of(&config.admin),
                 )),
@@ -399,5 +400,15 @@ mod tests {
         assert_eq!(options.allowed_hosts, ["localhost", "127.0.0.1", "::1"]);
         assert_eq!(options.max_request_bytes, 40 + 64 * 1024);
         assert_eq!(options.bind, config.server.bind);
+    }
+
+    #[test]
+    fn the_web_interface_takes_the_editable_types_in_effect() {
+        let mut config = Config::default();
+        config.admin.enabled = true;
+        config.admin.web_ui = true;
+        config.documents.types = vec!["home".into(), "notes".into()];
+        let options = ServerOptions::from_config(&config);
+        assert_eq!(options.web.unwrap().editable_types, ["notes"]);
     }
 }

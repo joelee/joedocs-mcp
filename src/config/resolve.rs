@@ -465,7 +465,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 56);
+        assert_eq!(resolved.sources.len(), 57);
     }
 
     #[test]
@@ -689,6 +689,24 @@ mod tests {
         assert_eq!(
             resolved.config.documents.closed_statuses,
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn editable_types_have_a_default_and_an_override() {
+        let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
+        assert_eq!(
+            resolved.config.documents.editable_types,
+            ["briefs", "notes"]
+        );
+        let env = MapEnv::new().with("MY_APP__DOCUMENTS__EDITABLE_TYPES", "[\"specs\"]");
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert_eq!(resolved.config.documents.editable_types, ["specs"]);
+        let env = MapEnv::new().with("MY_APP__DOCUMENTS__EDITABLE_TYPES", "[\"memos\"]");
+        let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("documents.editable_types"),
+            "{err}"
         );
     }
 

@@ -1582,6 +1582,44 @@ mod tests {
     }
 
     #[test]
+    fn briefs_have_attention_and_plans_cite_briefs() {
+        // JD-141 D-10.
+        assert_eq!(
+            problems(
+                "briefs",
+                None,
+                json!({}),
+                json!({"attention": "Read me"}),
+                false
+            ),
+            NONE
+        );
+        assert_eq!(
+            problems(
+                "plans",
+                None,
+                json!({}),
+                json!({"source_briefs": ["JD-4"]}),
+                false
+            ),
+            NONE
+        );
+        let found = problems(
+            "plans",
+            None,
+            json!({}),
+            json!({"source_briefs": ["brief"]}),
+            false,
+        );
+        assert_eq!(found.len(), 1);
+        assert!(
+            found[0].message.starts_with("\"source_briefs\" must be"),
+            "{}",
+            found[0].message
+        );
+    }
+
+    #[test]
     fn a_plans_main_file_has_a_numeric_amendment_key() {
         let found = problems("plans", None, json!({}), json!({"amendment": "01"}), false);
         assert_eq!(found.len(), 1);

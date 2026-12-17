@@ -257,6 +257,11 @@ pub struct DocumentsConfig {
     /// must be in `statuses`, except that the default's names a server does
     /// not list are dropped (see [`DocumentsConfig::active_statuses`]).
     pub active_statuses: Vec<String>,
+    /// Types whose documents signed-in users may create and edit in the
+    /// web interface (JD-141 D-02). Every name must be in `types`, except
+    /// that the default's names a server does not list are dropped (see
+    /// [`DocumentsConfig::editable_types`]).
+    pub editable_types: Vec<String>,
     /// What to do with a front matter key the key list does not allow:
     /// refuse the write, warn, or check nothing.
     pub front_matter_keys: FrontMatterKeys,
@@ -270,6 +275,9 @@ pub fn warning_lines(config: &Config) -> Vec<String> {
 
 /// The default of `documents.closed_statuses`.
 pub const DEFAULT_CLOSED_STATUSES: [&str; 3] = ["done", "rejected", "superseded"];
+
+/// The default of `documents.editable_types` (JD-141 D-02).
+pub const DEFAULT_EDITABLE_TYPES: [&str; 2] = ["briefs", "notes"];
 
 /// The default of `documents.active_statuses` (JD-128 D-17).
 pub const DEFAULT_ACTIVE_STATUSES: [&str; 4] = ["draft", "review", "approved", "in-progress"];
@@ -287,6 +295,19 @@ impl DocumentsConfig {
         self.statuses
             .iter()
             .filter(|s| chosen.contains(&s.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    /// The editable types in effect, in `types` order: the configured
+    /// list, whose names validation keeps to `types`, or the default's
+    /// names the server lists, so a server that set `types` before
+    /// `briefs` existed still starts.
+    #[must_use]
+    pub fn editable_types(&self) -> Vec<String> {
+        self.types
+            .iter()
+            .filter(|t| self.editable_types.contains(t))
             .cloned()
             .collect()
     }
@@ -317,6 +338,7 @@ impl Default for DocumentsConfig {
         Self {
             types: owned(&[
                 "home", "plans", "ideas", "issues", "reviews", "research", "specs", "notes",
+                "briefs",
             ]),
             statuses: owned(&[
                 "draft",
@@ -335,6 +357,7 @@ impl Default for DocumentsConfig {
             max_files: 500,
             closed_statuses: owned(&DEFAULT_CLOSED_STATUSES),
             active_statuses: owned(&DEFAULT_ACTIVE_STATUSES),
+            editable_types: owned(&DEFAULT_EDITABLE_TYPES),
             front_matter_keys: FrontMatterKeys::Reject,
         }
     }
@@ -556,7 +579,7 @@ mod tests {
         assert_eq!(config.server.allowed_origins, Vec::<String>::new());
         assert_eq!(config.server.max_document_bytes, 1_048_576);
         assert_eq!(config.storage, StorageConfig::default());
-        assert_eq!(config.documents.types.len(), 8);
+        assert_eq!(config.documents.types.len(), 9);
         assert_eq!(config.documents.default_type, "home");
         assert_eq!(config.documents.default_status, "draft");
         assert_eq!(config.validate(), Ok(()));
@@ -597,6 +620,43 @@ mod tests {
             ["done", "superseded", "rejected"],
             "closed_statuses keeps its default names"
         );
+    }
+
+    #[test]
+    fn briefs_is_the_last_default_type_and_editable_with_notes() {
+        // JD-141 D-02, D-03.
+        let docs = Config::default().documents;
+        assert_eq!(
+            docs.types,
+            [
+                "home", "plans", "ideas", "issues", "reviews", "research", "specs", "notes",
+                "briefs"
+            ]
+        );
+        assert_eq!(docs.editable_types, ["briefs", "notes"]);
+        assert_eq!(docs.editable_types(), ["notes", "briefs"]);
+    }
+
+    #[test]
+    fn the_default_editable_types_keep_only_the_types_a_server_lists() {
+        // A server that set its own types before 0.7.3, without briefs.
+        let docs = DocumentsConfig {
+            types: ["home", "plans", "notes"].map(String::from).to_vec(),
+            ..DocumentsConfig::default()
+        };
+        assert_eq!(docs.editable_types(), ["notes"]);
+        // A configured list is taken as written, in `types` order.
+        let docs = DocumentsConfig {
+            editable_types: ["notes", "plans"].map(String::from).to_vec(),
+            ..DocumentsConfig::default()
+        };
+        assert_eq!(docs.editable_types(), ["plans", "notes"]);
+        // An empty list: nothing is editable.
+        let docs = DocumentsConfig {
+            editable_types: Vec::new(),
+            ..DocumentsConfig::default()
+        };
+        assert_eq!(docs.editable_types(), Vec::<String>::new());
     }
 
     #[test]

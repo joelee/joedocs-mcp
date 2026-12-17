@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **A `briefs` type** (JD-141): the default `documents.types` ends with `briefs`, for the briefs a user writes for agents. Its documents may have `attention`, and a plan cites briefs in `source_briefs` (document IDs), as it cites ideas in `source_ideas`. A server that sets `documents.types` keeps its own list; add `"briefs"` to it to use the type.
+- **`documents.editable_types`** (JD-141), default `["briefs", "notes"]` (`JOEDOCS__DOCUMENTS__EDITABLE_TYPES`): the types whose documents signed-in users may create and edit in the web interface. A name not in `documents.types` stops the server, naming the key; the default's names a server does not list are dropped.
+
 ### Changed
 
 - **A line break in text shows as one** (JD-141, Q-48): in everything the web interface renders (documents and their files at any revision, comments, a project's `ABOUT.md` and `AGENTS.md`, and the print page), a single line break inside a paragraph, a quote or a callout's body now starts a new line, as Obsidian shows it. List items, headings, tables and code are unchanged. Existing documents are not rewritten, so text wrapped at a fixed width now shows its breaks.
