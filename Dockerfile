@@ -33,6 +33,11 @@ RUN apt-get update \
 RUN useradd --system --uid 10001 --create-home --home-dir /home/joedocs joedocs \
     && mkdir -p /data/vault /data/state \
     && chown -R joedocs:joedocs /data
+# The licence notices of what joedocs embeds, as the release archives carry
+# them: JoeDocs' own, and each vendored browser file's and theme palette's.
+COPY LICENSE /usr/share/doc/joedocs/
+COPY src/web/assets/vendor/*.LICENSE /usr/share/doc/joedocs/licenses/
+COPY src/web/themes/palettes/*.LICENSE /usr/share/doc/joedocs/licenses/themes/
 
 USER joedocs
 WORKDIR /data

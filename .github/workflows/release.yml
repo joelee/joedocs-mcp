@@ -172,7 +172,12 @@ jobs:
           stage="$RUNNER_TEMP/$name"
           mkdir -p "$stage" dist
           cp "target/$TARGET/release/joedocs" LICENSE README.md "$stage/"
-          tar -czf "dist/$name.tar.gz" -C "$stage" joedocs LICENSE README.md
+          # The licence notices of what joedocs embeds: each vendored
+          # browser file's and theme palette's (JD-141 AMD02-D-04).
+          mkdir -p "$stage/licenses/themes"
+          cp src/web/assets/vendor/*.LICENSE "$stage/licenses/"
+          cp src/web/themes/palettes/*.LICENSE "$stage/licenses/themes/"
+          tar -czf "dist/$name.tar.gz" -C "$stage" joedocs LICENSE README.md licenses
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
