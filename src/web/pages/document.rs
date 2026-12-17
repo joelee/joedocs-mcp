@@ -792,7 +792,11 @@ fn saved_draft(
             &format!("/admin/documents/{}/edit", document.id),
             &file.map(|f| format!("?file={f}")).unwrap_or_default(),
         )),
-        "created" => Some(super::editing::draft_key(session, "/admin/documents", "")),
+        "created" => Some(super::editing::draft_key(
+            session,
+            "/admin/documents",
+            &format!("?project={}", document.project),
+        )),
         _ => None,
     }
 }

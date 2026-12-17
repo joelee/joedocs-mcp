@@ -330,7 +330,10 @@
     if (!(area instanceof HTMLTextAreaElement) || !toolbar || !preview || !form) {
       return;
     }
-    const draftKey = editor.dataset.draftKey;
+    // The create page keeps a draft per project (amendment 02 D-01): its
+    // key is `data-draft-projects` followed by the chosen project's name.
+    const perProject = editor.dataset.draftProjects;
+    let draftKey = editor.dataset.draftKey;
     // The token the text is written against; a restored stale draft keeps
     // its own (amendment 01 D-03).
     let draftBase = editor.dataset.draftBase ?? "";
@@ -340,6 +343,12 @@
     const projectField = form?.elements.namedItem("project");
     const chosenProject = () =>
       projectField instanceof HTMLSelectElement ? projectField.value : null;
+    const keyOf = (project) => `${perProject}${project}`;
+    if (perProject !== undefined && projectField instanceof HTMLSelectElement) {
+      draftKey = keyOf(projectField.value);
+      // Unreleased builds kept one create draft for every project.
+      dropDraft(perProject.replace(/\?project=$/, ""));
+    }
     const keepDraft = () => {
       if (!keepAlways && area.value === area.defaultValue) {
         dropDraft(draftKey);
@@ -809,11 +818,6 @@
         }
       });
     });
-    projectField?.addEventListener("change", () => {
-      if (area.value !== area.defaultValue || keepAlways) {
-        keepDraft();
-      }
-    });
 
     // A kept draft that differs from the page's text comes back, with a
     // notice offering to discard it.
@@ -821,17 +825,76 @@
     const kept = readDraft(draftKey);
     if (kept !== null && kept.text !== area.value) {
       area.value = kept.text;
-      if (
-        kept.project &&
-        projectField instanceof HTMLSelectElement &&
-        [...projectField.options].some((o) => o.value === kept.project && !o.disabled)
-      ) {
-        projectField.value = kept.project;
-        projectField.dispatchEvent(new Event("change", { bubbles: true }));
-      }
       if (notice instanceof HTMLElement) {
         notice.hidden = false;
       }
+    }
+    // Another project chosen on the create page: the text's draft moves
+    // with it, never over a different draft of that project without the
+    // user's choice (amendment 02 D-01).
+    const choice = editor.querySelector("[data-draft-choice]");
+    let offered = null;
+    const closeChoice = () => {
+      offered = null;
+      if (choice instanceof HTMLElement) {
+        choice.hidden = true;
+      }
+    };
+    const restore = (text) => {
+      area.value = text;
+      if (notice instanceof HTMLElement) {
+        notice.hidden = false;
+      }
+      area.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    if (perProject !== undefined && projectField instanceof HTMLSelectElement) {
+      projectField.addEventListener("change", () => {
+        closeChoice();
+        const next = keyOf(projectField.value);
+        if (next === draftKey) {
+          return;
+        }
+        const theirs = readDraft(next);
+        const typed = keepAlways || area.value !== area.defaultValue;
+        if (!typed) {
+          draftKey = next;
+          if (theirs !== null && theirs.text !== area.value) {
+            restore(theirs.text);
+          }
+        } else if (theirs === null || theirs.text === area.value) {
+          dropDraft(draftKey);
+          draftKey = next;
+          keepDraft();
+        } else if (choice instanceof HTMLElement) {
+          // Until the user chooses, the text stays under the old key.
+          offered = next;
+          const name = choice.querySelector("[data-draft-choice-project]");
+          if (name) {
+            name.textContent = projectField.value;
+          }
+          choice.hidden = false;
+        }
+      });
+      choice?.querySelector("[data-draft-restore]")?.addEventListener("click", () => {
+        const next = offered;
+        closeChoice();
+        const theirs = next === null ? null : readDraft(next);
+        if (next !== null && theirs !== null) {
+          draftKey = next;
+          restore(theirs.text);
+          area.focus();
+        }
+      });
+      choice?.querySelector("[data-draft-keep-text]")?.addEventListener("click", () => {
+        const next = offered;
+        closeChoice();
+        if (next !== null) {
+          dropDraft(draftKey);
+          draftKey = next;
+          keepDraft();
+          area.focus();
+        }
+      });
     }
     // The form's concurrency token: a document's or project's revision, or
     // a comment's `shown` hash (amendment 01 D-03).

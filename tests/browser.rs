@@ -5498,7 +5498,7 @@ async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
     // The create page's draft keeps its project (amendment 01 D-01).
     let project = s
         .run(
-            "const d = JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents')); return d.project !== '' && d.project === document.getElementById('new-project').value;",
+            "const d = JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo')); return d.project !== '' && d.project === document.getElementById('new-project').value;",
             &[],
         )
         .await?;
@@ -5526,7 +5526,7 @@ async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
     // The page the save landed on removed its draft.
     let kept = s
         .run(
-            "return localStorage.getItem('joedocs-draft:v2:alice:/admin/documents');",
+            "return localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo');",
             &[],
         )
         .await?;
@@ -5552,6 +5552,178 @@ async fn firefox_create_from_the_documents_page() -> TestResult<()> {
         Browser::Firefox,
         "create-page",
         create_from_the_documents_page,
+    )
+    .await
+}
+
+/// The create page's key for `project`'s draft (JD-141 AMD02-D-01).
+fn create_key(project: &str) -> String {
+    format!("joedocs-draft:v2:alice:/admin/documents?project={project}")
+}
+
+/// Chooses `project` on the create page, as a person does.
+async fn choose_project(page: &Page, project: &str) -> TestResult<()> {
+    page.session
+        .run(
+            "const p = document.getElementById('new-project'); p.value = arguments[0]; p.dispatchEvent(new Event('change', { bubbles: true }));",
+            &[json!(project)],
+        )
+        .await?;
+    Ok(())
+}
+
+/// The create page's text, whether the restored-draft notice and the
+/// choice are hidden, and the drafts kept for demo and other.
+async fn create_state(page: &Page) -> TestResult<Value> {
+    page.session
+        .run(
+            "const text = (k) => { const v = localStorage.getItem(k); return v === null ? null : JSON.parse(v).text; }; return [document.getElementById('document-text').value, document.querySelector('[data-draft-notice]').hidden, document.querySelector('[data-draft-choice]').hidden, text(arguments[0]), text(arguments[1])];",
+            &[json!(create_key("demo")), json!(create_key("other"))],
+        )
+        .await
+}
+
+/// JD-141 AMD02-D-01: the create page keeps a draft per project. Demo's
+/// draft does not show on other's page, an untouched page takes the chosen
+/// project's draft, and demo's page restores it; the key without a
+/// project, from unreleased builds, is removed.
+async fn create_drafts_stay_with_their_project(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.run(
+        "localStorage.setItem('joedocs-draft:v2:alice:/admin/documents', JSON.stringify({ v: 2, text: 'Unscoped', base: '', at: 1 }));",
+        &[],
+    )
+    .await?;
+    s.type_into(&s.find("#document-text").await?, "Demo draft")
+        .await?;
+    page.goto("/admin/documents/new?project=other").await?;
+    editor_ready(page).await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["", true, true, "Demo draft", null]), || {
+        format!("other's page shows no draft of demo's: {state}")
+    })?;
+    let unscoped = s
+        .run(
+            "return localStorage.getItem('joedocs-draft:v2:alice:/admin/documents');",
+            &[],
+        )
+        .await?;
+    ensure(unscoped.is_null(), || {
+        format!("the key without a project is removed: {unscoped}")
+    })?;
+    choose_project(page, "demo").await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Demo draft", false, true, "Demo draft", null]),
+        || format!("an untouched page takes demo's draft: {state}"),
+    )?;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Demo draft", false, true, "Demo draft", null]),
+        || format!("demo's page restores demo's draft: {state}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_drafts_stay_with_their_project() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-drafts-per-project",
+        create_drafts_stay_with_their_project,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_drafts_stay_with_their_project() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-drafts-per-project",
+        create_drafts_stay_with_their_project,
+    )
+    .await
+}
+
+/// JD-141 AMD02-D-01: choosing another project moves a typed draft to it,
+/// and never replaces a different draft of that project before the user
+/// chooses: Keep this text replaces it, Restore it brings it back and
+/// leaves the text under the old project.
+async fn a_project_change_never_overwrites_a_draft(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    choose_project(page, "other").await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["Mine", true, true, null, "Mine"]), || {
+        format!("the draft moved to other: {state}")
+    })?;
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: arguments[1], base: '', at: 1 }));";
+    s.run(keep, &[json!(create_key("demo")), json!("Earlier demo")])
+        .await?;
+    choose_project(page, "demo").await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Mine", true, false, "Earlier demo", "Mine"]),
+        || format!("demo's draft is offered, nothing overwritten: {state}"),
+    )?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["Mine", true, true, "Mine", null]), || {
+        format!("Keep this text replaced demo's draft: {state}")
+    })?;
+    s.run(keep, &[json!(create_key("other")), json!("Earlier other")])
+        .await?;
+    choose_project(page, "other").await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Earlier other", false, true, "Mine", "Earlier other"]),
+        || format!("Restore it brought other's draft back and kept the text under demo: {state}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_project_change_never_overwrites_a_draft() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-draft-choice",
+        a_project_change_never_overwrites_a_draft,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_project_change_never_overwrites_a_draft() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-draft-choice",
+        a_project_change_never_overwrites_a_draft,
     )
     .await
 }

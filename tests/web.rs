@@ -17932,10 +17932,17 @@ async fn a_user_creates_a_brief_from_the_create_page() -> TestResult<()> {
     assert_eq!(values("new-type"), ["notes", "briefs"]);
     // The workflow's starting statuses for a note.
     assert_eq!(values("new-status"), ["draft"]);
+    // A draft per project (JD-141 AMD02-D-01): the chosen project's key,
+    // and the key without a project's name for the page script.
     assert!(
-        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents\""),
+        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents?project=joedocs\""),
         "{body}"
     );
+    assert!(
+        body.contains("data-draft-projects=\"joedocs-draft:v2:alice:/admin/documents?project=\""),
+        "{body}"
+    );
+    assert!(body.contains("data-draft-choice hidden"), "{body}");
     let csp = page.header("content-security-policy").unwrap_or("");
     assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
 
@@ -17969,9 +17976,9 @@ async fn a_user_creates_a_brief_from_the_create_page() -> TestResult<()> {
         shown.body
     );
     assert!(
-        shown
-            .body
-            .contains("data-draft-done=\"joedocs-draft:v2:alice:/admin/documents\""),
+        shown.body.contains(
+            "data-draft-done=\"joedocs-draft:v2:alice:/admin/documents?project=joedocs\""
+        ),
         "{}",
         shown.body
     );
@@ -18078,6 +18085,11 @@ async fn the_create_page_chooses_no_project_it_does_not_offer() -> TestResult<()
             "joedocs"
         };
         assert_eq!(chosen, [expected], "{path}: {options:?}");
+        // The draft is that project's, or none's (AMD02-D-01).
+        let key = format!(
+            "data-draft-key=\"joedocs-draft:v2:alice:/admin/documents?project={expected}\""
+        );
+        assert!(page.body.contains(&key), "{path}: {}", page.body);
     }
     server.stop().await?;
     let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, |_| Ok(())).await?;

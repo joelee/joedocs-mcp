@@ -44,6 +44,9 @@ pub(crate) struct Editor<'a> {
     /// draft's notice links from the draft's base (AMD01-D-03); none where
     /// the base is not a revision.
     pub(crate) diff: Option<String>,
+    /// On the create page, the draft key without its project's name: the
+    /// page keeps a draft per project (JD-141 AMD02-D-01).
+    pub(crate) projects: Option<String>,
     /// The text area's height in lines.
     pub(crate) rows: u32,
     /// Whether the text must not be empty.
@@ -86,6 +89,7 @@ impl<'a> Editor<'a> {
             base: String::new(),
             keep: false,
             diff: None,
+            projects: None,
             rows: 16,
             required: true,
             autofocus: true,
@@ -126,6 +130,13 @@ impl<'a> Editor<'a> {
     /// (without `from`).
     pub(crate) fn diffs_at(mut self, diff: String) -> Self {
         self.diff = Some(diff);
+        self
+    }
+
+    /// The editor of the create page, its drafts kept per project under
+    /// `prefix` and the project's name (AMD02-D-01).
+    pub(crate) fn drafts_per_project(mut self, prefix: String) -> Self {
+        self.projects = Some(prefix);
         self
     }
 
@@ -714,8 +725,9 @@ fn new_form_page(
         "Text",
         form.content,
         &project,
-        draft_key(session, "/admin/documents", ""),
+        draft_key(session, "/admin/documents", &format!("?project={project}")),
     )
+    .drafts_per_project(draft_key(session, "/admin/documents", "?project="))
     .optional()
     .unfocused()
     .refused(refusal.is_some());
