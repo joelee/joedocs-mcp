@@ -11041,7 +11041,10 @@ async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() ->
 /// highlighted button and Escape cancels. So Cancel is not a submit
 /// button (Enter in a field sends the form with its one submit button,
 /// not Cancel); it closes its own dialog by an invoker command; and a
-/// dialog with no field opens with focus on that submit button.
+/// dialog with no field opens with focus on that submit button. A dialog
+/// that only informs (the editor's Markdown help, JD-141 amendment 01
+/// D-08) has no field and one button, Close, its submit, focused: Escape
+/// and Close do the same, so it has no Cancel.
 #[test]
 fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
@@ -11058,7 +11061,9 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             let cancel = format!(
                 "<button type=\"button\" class=\"secondary\" commandfor=\"{id}\" command=\"close\">Cancel</button>"
             );
-            assert!(body.contains(&cancel), "{name} {id}: {body}");
+            let informs = body.contains("<button type=\"submit\" autofocus>Close</button>")
+                && body.matches("<button").count() == 1;
+            assert!(informs || body.contains(&cancel), "{name} {id}: {body}");
             assert_eq!(
                 body.matches("type=\"submit\"").count(),
                 1,
@@ -11075,8 +11080,9 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
         }
     }
     // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
-    // editor's quick-link picker and Revert.
-    assert_eq!(dialogs, 29, "every dialog is checked");
+    // editor's quick-link picker and Revert, and its amendment 01 the
+    // Markdown help.
+    assert_eq!(dialogs, 30, "every dialog is checked");
     Ok(())
 }
 
@@ -18106,6 +18112,73 @@ async fn a_taken_title_creates_a_second_document() -> TestResult<()> {
         let page = server.get(id, Some(&alice)).await?;
         assert_eq!(page.status, 200, "{id}: {}", page.body);
         assert!(page.body.contains("Same title"), "{id}: {}", page.body);
+    }
+    server.stop().await
+}
+
+/// JD-141 amendment 01 D-08: every page with the editor has the Markdown
+/// help button after Full screen, More's item, and one help dialog, with
+/// every example and key.
+#[tokio::test]
+async fn every_editor_page_has_the_markdown_help() -> TestResult<()> {
+    let (server, alice, _) = edit_server(false).await?;
+    for path in [
+        "/admin/documents/new",
+        "/admin/documents/JD-2/edit",
+        "/admin/documents/JD-1/comments/new",
+        "/admin/projects/joedocs/edit?file=agents",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let id = page
+            .body
+            .split("<textarea id=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .ok_or_else(|| format!("{path}: no text area"))?;
+        let button = format!(
+            "<button type=\"button\" data-help-button data-narrow-more aria-haspopup=\"dialog\" aria-controls=\"{id}-help\" aria-label=\"Markdown help\""
+        );
+        assert_eq!(
+            page.body.matches(&button).count(),
+            1,
+            "{path}: {}",
+            page.body
+        );
+        let after_full = page
+            .body
+            .split("data-fullscreen-button")
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .unwrap_or_default();
+        assert!(after_full.contains(&button), "{path}: {after_full}");
+        assert_eq!(
+            page.body
+                .matches("role=\"menuitem\" data-help-button>Markdown help</button>")
+                .count(),
+            1,
+            "{path}"
+        );
+        assert_eq!(
+            page.body
+                .matches(&format!("<dialog id=\"{id}-help\""))
+                .count(),
+            1,
+            "{path}: {}",
+            page.body
+        );
+        assert_eq!(
+            page.body.matches("<dialog id=").count(),
+            2,
+            "{path}: the picker and the help"
+        );
+        for example in ["## A section", "((JD-2))", "%%not shown%%", "```plantuml"] {
+            assert!(page.body.contains(example), "{path}: {example}");
+        }
+        assert!(
+            page.body.contains("<dt><kbd>Escape, then Tab</kbd></dt>"),
+            "{path}"
+        );
     }
     server.stop().await
 }

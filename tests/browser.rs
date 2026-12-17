@@ -4010,8 +4010,8 @@ async fn the_editor_formats_and_continues_lists(page: &Page) -> TestResult<()> {
     s.press(ARROW_LEFT).await?;
     s.press(ARROW_LEFT).await?;
     s.wait_for(
-        "ArrowLeft from Bold to wrap to Full screen",
-        &on("[data-toolbar] [data-fullscreen-button]"),
+        "ArrowLeft from Bold to wrap to Markdown help, the last button",
+        &on("[data-toolbar] > [data-help-button]"),
         WAIT,
     )
     .await?;
@@ -4077,6 +4077,102 @@ async fn choose_view(page: &Page, view: &str) -> TestResult<()> {
     )
     .await?;
     Ok(())
+}
+
+/// Whether the help dialog is open as a modal, and what has the focus.
+const HELP_STATE: &str = "const d = document.getElementById('comment-text-help'); return { open: d.open && d.matches(':modal'), on: document.activeElement?.outerHTML.slice(0, 80) ?? '', close: d.contains(document.activeElement) && document.activeElement.textContent === 'Close' };";
+
+/// Waits for the help dialog to be closed with the focus on `selector`.
+async fn help_closed_on(page: &Page, what: &str, selector: &str) -> TestResult<()> {
+    page.session
+        .wait_for(
+            what,
+            &format!(
+                "return !document.getElementById('comment-text-help').open && (document.activeElement?.matches('{selector}') ?? false);"
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// The Markdown help opens from its button by keyboard, as a modal with
+/// the focus on Close; Escape or Close shuts it with the focus back on the
+/// button; on a narrow window More opens it, it fits with no sideways
+/// scroll, and the focus goes back to More (JD-141 amendment 01 D-08).
+async fn the_markdown_help_opens_and_closes(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    let opened = format!("const z = (() => {{ {HELP_STATE} }})(); return z.open && z.close;");
+    for (closer, what) in [(ESCAPE, "Escape"), (ENTER, "Close")] {
+        s.run(
+            "document.querySelector('[data-toolbar] > [data-help-button]').focus();",
+            &[],
+        )
+        .await?;
+        s.press(ENTER).await?;
+        s.wait_for("the help open, Close focused", &opened, WAIT)
+            .await?;
+        s.press(closer).await?;
+        help_closed_on(
+            page,
+            &format!("{what} to close the help, the focus on its button"),
+            "[data-toolbar] > [data-help-button]",
+        )
+        .await?;
+    }
+    s.window_size(390, 900).await?;
+    fits_narrow(page, &format!("/admin/documents/{id}/comments/new")).await?;
+    editor_ready(page).await?;
+    s.click(&s.find("[data-toolbar] .editor-more-button").await?)
+        .await?;
+    s.click(&s.find("#comment-text-more [data-help-button]").await?)
+        .await?;
+    s.wait_for("More's item to open the help", &opened, WAIT)
+        .await?;
+    let sizes = s
+        .run(
+            "const d = document.getElementById('comment-text-help'); const r = d.getBoundingClientRect(); return { page: document.documentElement.scrollWidth <= document.documentElement.clientWidth, inside: d.scrollWidth <= d.clientWidth, left: r.left, right: r.right, vw: innerWidth };",
+            &[],
+        )
+        .await?;
+    ensure(
+        sizes["page"] == json!(true)
+            && sizes["inside"] == json!(true)
+            && sizes["left"].as_f64().is_some_and(|l| l >= 0.0)
+            && sizes["right"].as_f64() <= sizes["vw"].as_f64(),
+        || format!("the help fits a narrow window: {sizes}"),
+    )?;
+    s.press(ESCAPE).await?;
+    help_closed_on(
+        page,
+        "Escape to close the help, the focus on More",
+        "[data-toolbar] .editor-more-button",
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_markdown_help_opens_and_closes() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-help",
+        the_markdown_help_opens_and_closes,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_markdown_help_opens_and_closes() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-help",
+        the_markdown_help_opens_and_closes,
+    )
+    .await
 }
 
 /// The sizes Side by side is checked by: the text area's and the

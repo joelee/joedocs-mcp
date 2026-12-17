@@ -1,0 +1,26 @@
+{#- The editor's Markdown help (JD-141 amendment 01 D-08), included after
+    the form that holds the editor, like the picker. Its examples are
+    `src/web/markdown_help.rs`, which a renderer test checks. -#}
+<dialog id="{{ editor.id }}-help" class="wide editor-help" aria-labelledby="{{ editor.id }}-help-heading" data-help>
+  <form method="dialog" class="stack">
+    <h2 id="{{ editor.id }}-help-heading">Markdown help</h2>
+    <p class="hint">What to type, and what it gives.</p>
+    <table class="help-table">
+      <thead><tr><th scope="col">Type</th><th scope="col">To get</th></tr></thead>
+      <tbody>
+        {%- for example in crate::web::markdown_help::EXAMPLES %}
+        <tr><td><pre><code>{{ example.typed }}</code></pre></td><td><strong>{{ example.what }}.</strong> {{ example.gives }}</td></tr>
+        {%- endfor %}
+      </tbody>
+    </table>
+    <h3>Keys</h3>
+    <dl class="help-keys">
+      {%- for (keys, does) in crate::web::markdown_help::KEYS %}
+      <dt><kbd>{{ keys }}</kbd></dt><dd>{{ does }}</dd>
+      {%- endfor %}
+    </dl>
+    <div class="dialog-actions">
+      <button type="submit" autofocus>Close</button>
+    </div>
+  </form>
+</dialog>

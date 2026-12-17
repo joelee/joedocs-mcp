@@ -116,6 +116,7 @@ mod icons;
 mod key_names;
 mod link_map;
 pub(crate) mod markdown;
+pub(crate) mod markdown_help;
 mod pages;
 pub mod plantuml;
 mod session;

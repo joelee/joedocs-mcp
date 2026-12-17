@@ -1049,3 +1049,28 @@ fn resolved_links_are_listed_for_the_link_map() {
         ]
     );
 }
+
+/// JD-141 amendment 01 D-08: every example in the editor's Markdown help
+/// renders as the help says it does.
+#[test]
+fn every_markdown_help_example_renders_as_it_says() {
+    let mut wrong = Vec::new();
+    for example in crate::web::markdown_help::EXAMPLES {
+        let got = render(example.typed, &Fixed, "https://plantuml.example").html;
+        let missing: Vec<&str> = example
+            .shows
+            .iter()
+            .copied()
+            .filter(|piece| !got.contains(piece))
+            .collect();
+        let leaked = !example.hides.is_empty() && got.contains(example.hides);
+        if !missing.is_empty() || leaked {
+            wrong.push(format!(
+                "{}: missing {missing:?}{}\n{got}",
+                example.what,
+                if leaked { ", hidden text shown" } else { "" }
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
+}

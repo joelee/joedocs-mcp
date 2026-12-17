@@ -19,6 +19,7 @@
     <button type="button" class="editor-more-button" popovertarget="{{ editor.id }}-more" aria-haspopup="menu" aria-label="More formatting" title="More formatting"><span aria-hidden="true">⋯</span></button>
     <button type="button" class="editor-views" popovertarget="{{ editor.id }}-views" aria-haspopup="menu" data-views-button><span data-views-label>Write</span> <span aria-hidden="true">▾</span></button>
     <button type="button" data-fullscreen-button aria-pressed="false" aria-label="Full screen" title="Full screen (Escape leaves)"><span aria-hidden="true">⛶</span></button>
+    <button type="button" data-help-button data-narrow-more aria-haspopup="dialog" aria-controls="{{ editor.id }}-help" aria-label="Markdown help" title="Markdown help"><span aria-hidden="true">?</span></button>
   </div>
   <div class="pop-menu" id="{{ editor.id }}-more" popover role="menu" aria-label="More formatting" data-menu>
     <div role="group" aria-label="Heading">
@@ -40,6 +41,7 @@
       <button type="button" role="menuitem" data-md="callout" data-kind="abstract">Abstract</button>
     </div>
     <button type="button" role="menuitem" data-md="table">Table</button>
+    <button type="button" role="menuitem" data-help-button>Markdown help</button>
   </div>
   <div class="pop-menu" id="{{ editor.id }}-heading" popover role="menu" aria-label="Heading" data-menu>
     <button type="button" role="menuitem" data-md="heading" data-level="1">Heading 1</button>

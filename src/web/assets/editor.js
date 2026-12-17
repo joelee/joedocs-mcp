@@ -691,6 +691,17 @@
       });
     }
 
+    // The Markdown help (amendment 01 D-08): a modal dialog, opened by the
+    // toolbar's button or More's item; closing it gives the focus back to
+    // the toolbar's button, or to More on a narrow screen.
+    const help = document.getElementById(`${area.id}-help`);
+    const helpButton = toolbar?.querySelector(":scope > [data-help-button]");
+    const moreButton = toolbar?.querySelector(":scope > .editor-more-button");
+    help?.addEventListener("close", () => {
+      const back = helpButton && helpButton.getClientRects().length > 0 ? helpButton : moreButton;
+      back?.focus();
+    });
+
     // The toolbar's buttons and the More menu's items.
     const act = (name, choice = {}) => {
       if (editor.dataset.view === "preview") {
@@ -707,6 +718,12 @@
       const md = target?.closest("[data-md]");
       if (md instanceof HTMLElement && md.dataset.md) {
         act(md.dataset.md, { level: md.dataset.level, kind: md.dataset.kind });
+        return;
+      }
+      const opener = target?.closest("[data-help-button]");
+      if (opener && help instanceof HTMLDialogElement) {
+        opener.closest("[popover]")?.hidePopover();
+        help.showModal();
         return;
       }
       const choice = target?.closest("[data-view-choice]");
