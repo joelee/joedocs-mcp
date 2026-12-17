@@ -410,6 +410,14 @@
       }
     };
     setView("write", false);
+    // The create page's project names where the preview's links resolve:
+    // a change renders it again (JD-147 LOW-02); `render` drops older
+    // replies.
+    form.elements.namedItem("project")?.addEventListener("change", () => {
+      if (editor.dataset.view !== "write") {
+        render();
+      }
+    });
     let pending = 0;
     area.addEventListener("input", () => {
       describe();
@@ -467,12 +475,15 @@
       const mine = ++looked;
       looking?.abort();
       activate(null);
+      // The old query's rows go at once: Enter, the arrows and a click
+      // choose only among this query's (amendment 01, JD-147 MED-03).
+      list.replaceChildren();
+      query.setAttribute("aria-expanded", "false");
       if (text.length < 2) {
-        list.replaceChildren();
-        query.setAttribute("aria-expanded", "false");
         said.textContent = "Type two characters or more of a title, an ID or the text.";
         return;
       }
+      said.textContent = "Searching…";
       looking = new AbortController();
       const address = new URLSearchParams({ q: text });
       const set = document.querySelector("main[data-project-set]")?.dataset.projectSet;
@@ -849,10 +860,18 @@
       close();
       open();
     });
-    form.addEventListener("submit", () => {
-      ended = true;
-      close();
+    // A sent form is done with the stream; one the page stopped (the size
+    // check) still follows it (JD-147 MED-06). The other listeners run
+    // first, so the check is after the event.
+    form.addEventListener("submit", (event) => {
+      setTimeout(() => {
+        if (!event.defaultPrevented) {
+          ended = true;
+          close();
+        }
+      });
     });
+    window.addEventListener("pagehide", close);
     open();
   };
 

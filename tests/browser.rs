@@ -4042,7 +4042,7 @@ async fn choose_view(page: &Page, view: &str) -> TestResult<()> {
     s.click(&s.find("[data-views-button]").await?).await?;
     s.wait_for(
         "the views menu to open",
-        "return document.getElementById('comment-text-views').matches(':popover-open');",
+        "const b = document.querySelector('[data-views-button]'); return document.getElementById(b.getAttribute('popovertarget')).matches(':popover-open');",
         WAIT,
     )
     .await?;
@@ -4738,6 +4738,210 @@ async fn a_stale_draft_saves_against_its_revision(page: &Page) -> TestResult<()>
     reopen_stale(page, &path, 4, 5).await?;
     save_and_see(page, ".notice.ok", "Saved").await?;
     Ok(())
+}
+
+// --- JD-147 MED-06, MED-03 and LOW-02 (JD-141 amendment 01) -----------------
+
+/// A save the size check stops in the page keeps following the document:
+/// an agent's write after it still shows the warning and its diff link.
+async fn a_stopped_save_keeps_the_live_warning(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    let s = &page.session;
+    let following =
+        "return document.querySelector('form[data-edit-stream]')?.hasAttribute('data-following');";
+    s.wait_for("the page to follow the document's stream", following, WAIT)
+        .await?;
+    s.run(
+        "const f = document.querySelector('form.document-edit'); f.dataset.maxBytes = '10'; f.requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the size check to stop the save",
+        "const n = document.querySelector('[data-too-long]'); return !!n && !n.hidden;",
+        WAIT,
+    )
+    .await?;
+    s.wait_for("the stream to stay open", following, WAIT)
+        .await?;
+    page.server
+        .update_document(&id, 1, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    let warning = s
+        .wait_for(
+            "the change warning after the stopped save",
+            "const n = document.querySelector('[data-edit-changed]'); return n && !n.hidden && n.querySelector('a[target=_blank]')?.getAttribute('href');",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        warning.as_str() == Some(&*format!("/admin/documents/{id}/diff?from=1&to=2")),
+        || format!("the warning links to the diff: {warning}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_stopped_save_keeps_the_live_warning() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "stopped-save",
+        a_stopped_save_keeps_the_live_warning,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_stopped_save_keeps_the_live_warning() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "stopped-save",
+        a_stopped_save_keeps_the_live_warning,
+    )
+    .await
+}
+
+/// In the quick-link picker, while the reply for a new query is held
+/// back, Enter, the down arrow then Enter, and a click insert nothing from
+/// the old query's rows.
+async fn the_picker_never_inserts_an_old_row(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.type_into(&s.find("[data-picker-query]").await?, "Rollout")
+        .await?;
+    let row = format!("[data-picker-list] [role=option][data-id=\"{id}\"]");
+    s.wait_for(
+        "the picker to list the document",
+        &format!("return !!document.querySelector('{row}');"),
+        WAIT,
+    )
+    .await?;
+    s.run(HOLD_SUGGESTIONS, &[]).await?;
+    s.type_into(&s.find("[data-picker-query]").await?, " zzz")
+        .await?;
+    s.wait_for(
+        "the request for the new query, the old rows gone",
+        &format!(
+            "return window.joedocsHeld > 0 && !document.querySelector('{row}') && document.querySelectorAll('[data-picker-list] [role=option]').length === 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ENTER).await?;
+    s.run("document.querySelector('[data-picker-list]').click();", &[])
+        .await?;
+    let state = s
+        .run(
+            &format!(
+                "return {{ open: document.getElementById('comment-text-picker').open, text: {AREA}.value }};"
+            ),
+            &[],
+        )
+        .await?;
+    s.run("window.joedocsRelease();", &[]).await?;
+    ensure(state == json!({ "open": true, "text": "" }), || {
+        format!("nothing old was inserted: {state}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_picker_never_inserts_an_old_row() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "picker-old-rows",
+        the_picker_never_inserts_an_old_row,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_picker_never_inserts_an_old_row() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "picker-old-rows",
+        the_picker_never_inserts_an_old_row,
+    )
+    .await
+}
+
+/// On the create page in Preview, choosing another project renders the
+/// preview again for it: a preview request names the new project.
+async fn the_preview_follows_the_project(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    let s = &page.session;
+    // Every preview request's project, in order.
+    s.run(
+        "const real = window.fetch; window.joedocsPreviews = []; window.fetch = (...args) => { if (String(args[0]).includes('/admin/preview')) window.joedocsPreviews.push(new URLSearchParams(args[1]?.body).get('project')); return real(...args); };",
+        &[],
+    )
+    .await?;
+    s.type_into(&s.find("#document-text").await?, "See [[Field notes]].")
+        .await?;
+    choose_view(page, "preview").await?;
+    let rendered = |project: &str| {
+        format!(
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && window.joedocsPreviews.at(-1) === '{project}';"
+        )
+    };
+    s.wait_for("the preview for demo", &rendered("demo"), WAIT)
+        .await?;
+    s.run(
+        "const p = document.getElementById('new-project'); p.value = 'other'; p.dispatchEvent(new Event('change', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the preview rendered again for other",
+        &rendered("other"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_preview_follows_the_project() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "preview-project",
+        the_preview_follows_the_project,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_preview_follows_the_project() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "preview-project",
+        the_preview_follows_the_project,
+    )
+    .await
 }
 
 #[tokio::test]
