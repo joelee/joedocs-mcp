@@ -108,6 +108,7 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ### 0.7.2 to 0.7.3
 
+- **`joedocs check` warns about a vault others may write:** on Linux and macOS, every vault directory and file the group or other users may write is listed (ten, and the count) and counts as a problem, so `check` exits `1` until it is fixed. A store created by JoeDocs with the usual umask (`0022`) has none. If yours is shared on purpose, see [Keeping the vault to JoeDocs](deployment.md#keeping-the-vault-to-joedocs); `chmod -R go-w <home>`, as the server's account, clears the warning.
 - **A new default type, `briefs`,** for the briefs users write for agents in the web interface, added last to the built-in `documents.types`. A `config.toml` that sets `[documents] types` keeps exactly its own list: add `"briefs"` there to use it. Nothing else changes for such a server: `documents.editable_types` (new, default `briefs` and `notes`) drops the default's names a server does not list, so it starts with `notes` editable.
 - **Line breaks show:** the web interface now shows a single line break inside a paragraph, a quote or a callout as a new line, as Obsidian does. Documents are not rewritten, so text that agents wrapped at a fixed width (as the skills' templates did before 0.7.3) shows its breaks; nothing needs doing, and rewrapping is optional.
 

@@ -3569,3 +3569,62 @@ fn restoring_a_comment_onto_an_unknown_file_exits_70() {
         b"Someone else's file\n".to_vec()
     );
 }
+
+/// JD-141 D-11: `check` warns about vault paths the group or others may
+/// write, listing ten and the count, as problems (exit 1).
+#[cfg(unix)]
+#[test]
+fn check_warns_about_vault_paths_others_may_write() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let home = vault(root.path());
+    // As created, with the umask the tests run under, nothing is open.
+    let open = |path: &Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    open(&home, 0o755);
+    cmd(root.path())
+        .arg("check")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No problems found."));
+
+    std::fs::create_dir_all(home.join("joedocs")).unwrap();
+    open(&home.join("joedocs"), 0o775);
+    let shared = home.join("joedocs/shared");
+    std::fs::create_dir(&shared).unwrap();
+    open(&shared, 0o777);
+    for n in 0..11 {
+        let file = shared.join(format!("n{n:02}.md"));
+        std::fs::write(&file, "x").unwrap();
+        open(&file, 0o664);
+    }
+    let out = cmd(root.path()).arg("check").assert().code(1);
+    let stdout = String::from_utf8_lossy(&out.get_output().stdout).into_owned();
+    assert!(
+        stdout.contains(
+            "Vault paths the group or other users may write (13): JoeDocs refuses to write over a change made by hand"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  joedocs\n  joedocs/shared\n  joedocs/shared/n00.md\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  joedocs/shared/n07.md\n  and 3 more\n"),
+        "{stdout}"
+    );
+    let warning = stdout
+        .split_once("may write (13)")
+        .map_or("", |(_, rest)| rest);
+    assert!(!warning.contains("n08.md"), "{warning}");
+    assert!(stdout.contains("chmod -R go-w '"), "{stdout}");
+    // The 11 files are unknown to the index too: 13 + 11 problems.
+    out.stderr("error: check found 24 problems\n");
+}

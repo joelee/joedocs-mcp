@@ -43,6 +43,11 @@ pub struct CheckReport {
     /// file <path>` or `<ID> title <title>`: names starting with `~` are
     /// the server's own since 0.7.2 (JD-137 D-04), so rename them.
     pub reserved_names: Vec<String>,
+    /// Vault directories and files the group or others may write, on Unix
+    /// (JD-141 D-11), vault-relative (`.` for the vault itself): the
+    /// server refuses to write over a change made by hand, so only its own
+    /// account should write the vault.
+    pub writable_by_others: Vec<String>,
 }
 
 impl CheckReport {
@@ -58,6 +63,7 @@ impl CheckReport {
             + self.key_files.len()
             + self.single_file.len()
             + self.reserved_names.len()
+            + self.writable_by_others.len()
     }
 }
 
@@ -127,6 +133,7 @@ impl Store {
             key_files: self.key_file_problems()?,
             single_file,
             reserved_names,
+            writable_by_others: writable_by_others(&self.paths.home)?,
         })
     }
 }
@@ -136,6 +143,60 @@ impl Store {
 fn is_index_file(path: &str, projects: &HashSet<String>) -> bool {
     path.split_once('/')
         .is_some_and(|(project, rest)| rest == index_file::FILE_NAME && projects.contains(project))
+}
+
+/// The paths under `home`, `home` itself included as `.`, whose mode lets
+/// the group or others write them (`g+w` or `o+w`, JD-141 D-11),
+/// vault-relative and sorted. Names starting with a dot are skipped, as
+/// [`walk`] skips them, except a project's key file; a symbolic link's own
+/// mode means nothing and is skipped.
+#[cfg(unix)]
+fn writable_by_others(home: &Path) -> Result<Vec<String>, Error> {
+    let mut found = Vec::new();
+    if open_mode(home)? {
+        found.push(".".to_owned());
+    }
+    open_under(home, "", &mut found)?;
+    found.sort();
+    Ok(found)
+}
+
+/// Whether `path` (not followed if a link) lets the group or others write.
+#[cfg(unix)]
+fn open_mode(path: &Path) -> Result<bool, Error> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let meta = fs::symlink_metadata(path).map_err(Error::io("read", path))?;
+    Ok(!meta.file_type().is_symlink() && meta.permissions().mode() & 0o022 != 0)
+}
+
+#[cfg(unix)]
+fn open_under(dir: &Path, prefix: &str, found: &mut Vec<String>) -> Result<(), Error> {
+    for entry in fs::read_dir(dir).map_err(Error::io("read", dir))? {
+        let entry = entry.map_err(Error::io("read", dir))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name != crate::document::keys::FILE_NAME {
+            continue;
+        }
+        let path = entry.path();
+        let relative = format!("{prefix}{name}");
+        if open_mode(&path)? {
+            found.push(relative.clone());
+        }
+        if entry
+            .file_type()
+            .map_err(Error::io("read", &path))?
+            .is_dir()
+        {
+            open_under(&path, &format!("{relative}/"), found)?;
+        }
+    }
+    Ok(())
+}
+
+/// On other systems the modes mean something else: nothing is checked.
+#[cfg(not(unix))]
+fn writable_by_others(_home: &Path) -> Result<Vec<String>, Error> {
+    Ok(Vec::new())
 }
 
 /// Collects the files under `dir`, skipping names that start with a dot.

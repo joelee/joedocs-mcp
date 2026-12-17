@@ -315,7 +315,16 @@ The admin API can also serve pages for a browser under `/admin/`: browse, search
 | Restore a backup | Stop the service, then `joedocs backup --restore --state-dir NEW_STATE --content-dir NEW_VAULT FILE.tgz` into empty or new directories. It checks the result and prints the `[storage]` settings to point the configuration at; set them (or move the directories into place), then start the service. |
 | Check consistency | `joedocs check` (exits `1` if it finds problems, and says how to fix each). `joedocs reindex` rebuilds the index from the history. |
 | Back up | Back up `state_dir` (the database holds the projects and keys; `history.git` holds every revision) and the vault. The document index can be rebuilt from `history.git` alone. `state_dir/cache/` (the PlantUML image cache) need not be backed up: `joedocs backup` leaves it out, and it fills again on its own. |
-| Read the files elsewhere | Copy the vault one way to another directory or machine on a schedule, for example `rsync -a --delete <home>/ <copy>/JoeDocs/`, and read it with any Markdown tool. Edit through JoeDocs, not in the vault: JoeDocs refuses to overwrite files changed behind its back. |
+| Read the files elsewhere | Copy the vault one way to another directory or machine on a schedule, for example `rsync -a --delete <home>/ <copy>/JoeDocs/`, and read it with any Markdown tool. Edit through JoeDocs, not in the vault: JoeDocs refuses to overwrite files changed behind its back (see [Keeping the vault to JoeDocs](#keeping-the-vault-to-joedocs)). |
+
+### Keeping the vault to JoeDocs
+
+JoeDocs keeps every revision in its history and checks each vault file against it before it writes. A file changed by hand, by a sync tool or by another program stops every write to its document with `integrity` until `joedocs check` resolves it, and nothing is overwritten. Keep the vault writable by the server's own account alone:
+
+- **The server's account owns the vault.** With systemd, the unit runs as the account that installed it (`joedocs systemd install`), with the usual `UMask=0022`. With `brew services`, it is your own account. In Docker, it is the image's user (uid 10001), or your own with `--user`, as [docker.md](docker.md) shows.
+- **Nothing else writes to it.** Leave the group and other users without write access: `chmod -R go-w <home>` as the server's account. From 0.7.3 `joedocs check` warns about every vault directory and file the group or others may write (on Linux and macOS), listing ten and the count, and counts each as a problem (exit `1`).
+- **Read it with other tools read-only.** Obsidian, an editor or a script reads the vault through another account with read access, or reads a copy (`rsync -a --delete <home>/ <copy>/`, as above). People change documents through the web interface (from 0.7.3 it edits them) and agents through MCP.
+- **If `integrity` stops a write,** `joedocs check` names the file and gives the `git` command that brings back the committed version; to keep the hand edit, copy it aside, restore the file, then send the text through JoeDocs.
 
 ### Encrypting off-site backups
 

@@ -1125,6 +1125,25 @@ pub(crate) fn report_check(
         )?;
     }
     report_key_checks(report, paths, out)?;
+    if !report.writable_by_others.is_empty() {
+        let count = report.writable_by_others.len();
+        let noun = if count == 1 { "path" } else { "paths" };
+        writeln!(
+            out,
+            "Vault {noun} the group or other users may write ({count}): JoeDocs refuses to write over a change made by hand, so only the server's own account should write the vault (see Keeping the vault to JoeDocs in docs/deployment.md):"
+        )?;
+        for path in report.writable_by_others.iter().take(10) {
+            writeln!(out, "  {path}")?;
+        }
+        if count > 10 {
+            writeln!(out, "  and {} more", count - 10)?;
+        }
+        writeln!(
+            out,
+            "  To fix them, as the server's account: chmod -R go-w '{}'",
+            paths.home.display()
+        )?;
+    }
     if !report.unknown_history.is_empty() {
         writeln!(
             out,
