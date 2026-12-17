@@ -465,6 +465,13 @@ button, .button {
   font-weight: 600;
 }
 button.secondary, .button.secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
+/* A link styled as a button (a page form's Cancel) takes a button's box,
+   which the form controls' rule above gives only to <button>, and, as the
+   lesser action beside the form's button, no background of its own
+   (JD-141 REQ-14). */
+a.button { padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius); }
+a.button.secondary { background: transparent; border-color: transparent; }
+a.button.secondary:hover { text-decoration: underline; }
 button.danger { background: var(--bad); border-color: var(--bad); color: var(--surface); }
 button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .icon-button { background: var(--surface); color: var(--text); border-color: var(--border); padding: var(--space-2); display: inline-flex; align-items: center; justify-content: center; }

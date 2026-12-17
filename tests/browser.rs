@@ -4361,3 +4361,56 @@ async fn firefox_the_editor_fits_a_narrow_window() -> TestResult<()> {
     )
     .await
 }
+
+// --- The Cancel link (JD-141 REQ-14) -----------------------------------------
+
+/// The comment page's Cancel link has no background of its own, in both
+/// themes: it sat on a box of the surface colour, tight around its text
+/// (seen first in Firefox's light theme), because `.button.secondary` gave
+/// it a background without a button's padding and border. It keeps the
+/// Post button's height and line.
+async fn the_cancel_link_has_no_box(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    for theme in ["light", "dark"] {
+        s.run(
+            &format!("localStorage.setItem('joedocs-theme', '{theme}');"),
+            &[],
+        )
+        .await?;
+        page.goto(&format!("/admin/documents/{id}/comments/new"))
+            .await?;
+        editor_ready(page).await?;
+        let seen = s
+            .run(
+                "const cancel = document.querySelector('.comment-form .form-actions a.button.secondary'); const post = document.querySelector('.comment-form .form-actions button[type=submit]'); const c = getComputedStyle(cancel); const a = cancel.getBoundingClientRect(); const b = post.getBoundingClientRect(); return { theme: document.documentElement.dataset.theme, background: c.backgroundColor, border: c.borderTopColor, height: Math.round(a.height) === Math.round(b.height), line: Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) < 1 };",
+                &[],
+            )
+            .await?;
+        ensure(
+            seen["theme"] == theme
+                && seen["background"] == "rgba(0, 0, 0, 0)"
+                && seen["border"] == "rgba(0, 0, 0, 0)"
+                && seen["height"] == true
+                && seen["line"] == true,
+            || {
+                format!(
+                    "{theme}: the Cancel link has a box of its own, or is off the button's line: {seen}"
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_cancel_link_has_no_box() -> TestResult<()> {
+    in_browser(Browser::Chrome, "cancel-link", the_cancel_link_has_no_box).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_cancel_link_has_no_box() -> TestResult<()> {
+    in_browser(Browser::Firefox, "cancel-link", the_cancel_link_has_no_box).await
+}
