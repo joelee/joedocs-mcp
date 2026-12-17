@@ -5912,6 +5912,205 @@ async fn firefox_a_project_change_never_overwrites_a_draft() -> TestResult<()> {
     .await
 }
 
+/// The create page while the project choice may be open: the address,
+/// whether the notice asks for a choice, whether Restore it has the focus,
+/// whether Create shows it is busy, and demo's and other's drafts with
+/// their `sent` marks.
+async fn choice_state(page: &Page) -> TestResult<Value> {
+    page.session
+        .run(
+            "const d = (k) => { const v = localStorage.getItem(k); if (v === null) return null; const j = JSON.parse(v); return [j.text, j.sent ?? null]; }; const b = document.querySelector('form.document-edit button[type=submit]'); return [location.pathname, !(document.querySelector('[data-draft-choice-ask]')?.hidden ?? true), document.activeElement?.matches('[data-draft-restore]') ?? false, b ? b.disabled || b.hasAttribute('aria-busy') : null, d(arguments[0]), d(arguments[1])];",
+            &[json!(create_key("demo")), json!(create_key("other"))],
+        )
+        .await
+}
+
+/// JD-141 AMD03-D-01: while the create page asks which draft to keep,
+/// neither Create nor Enter sends the form, and neither project's draft
+/// changes; after Keep this text, a refused create keeps the text under
+/// the chosen project, and after Restore it, Create sends the restored
+/// draft.
+async fn create_waits_for_the_project_choice(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#new-title").await?, "Chosen").await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: arguments[1], base: '', at: 1 }));";
+    s.run(keep, &[json!(create_key("other")), json!("Earlier other")])
+        .await?;
+    choose_project(page, "other").await?;
+    let waiting = json!([
+        "/admin/documents/new",
+        true,
+        true,
+        false,
+        ["Mine", null],
+        ["Earlier other", null]
+    ]);
+    s.click(&s.find("form.document-edit button[type=submit]").await?)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let state = choice_state(page).await?;
+    ensure(state == waiting, || {
+        format!("Create waits for the choice: {state}")
+    })?;
+    s.run("document.getElementById('new-title').focus();", &[])
+        .await?;
+    s.press(ENTER).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let state = choice_state(page).await?;
+    ensure(state == waiting, || {
+        format!("Enter waits for the choice: {state}")
+    })?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    let asked = s
+        .run(
+            "return document.querySelector('[data-draft-choice-ask]').hidden;",
+            &[],
+        )
+        .await?;
+    ensure(asked == json!(true), || {
+        format!("the request for a choice goes with it: {asked}")
+    })?;
+    s.run(
+        "document.getElementById('new-title').value = '   '; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the refused create page",
+        "return document.readyState === 'complete' && location.pathname === '/admin/documents' && document.querySelector('.notice.error[role=alert]:not([data-too-long])') !== null;",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["Mine", true, true, null, "Mine"]), || {
+        format!("the refused create keeps the text under other: {state}")
+    })?;
+    s.run(keep, &[json!(create_key("demo")), json!("Earlier demo")])
+        .await?;
+    choose_project(page, "demo").await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    s.run(
+        "document.getElementById('new-title').value = 'Chosen'; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    let created = s
+        .wait_across_pages(
+            "the new document's page",
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && [location.pathname, document.querySelector('main').textContent.includes('Earlier demo')];",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        created[0]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/admin/documents/DEMO-"))
+            && created[1] == json!(true),
+        || format!("Create sent demo's restored draft: {created}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_waits_for_the_project_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-choice-stops-send",
+        create_waits_for_the_project_choice,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_waits_for_the_project_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-choice-stops-send",
+        create_waits_for_the_project_choice,
+    )
+    .await
+}
+
+/// JD-141 AMD03-D-02: a send with the page's own text (only the tags
+/// changed) leaves the draft another tab keeps for the same form, whether
+/// the save succeeds or the send never reaches the server. The tests drive
+/// one window, so the other tab's write is made to storage here, after the
+/// page has loaded, as that tab's would be.
+async fn an_unchanged_send_leaves_drafts_alone(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let key = format!("joedocs-draft:v2:alice:{path}");
+    let other = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'The other tab', base: '1', at: 1 }));";
+    let s = &page.session;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.run(other, &[json!(key)]).await?;
+    // A listener after the editor's stops the send, as a send that never
+    // reaches the server leaves the page.
+    s.run(
+        "window.addEventListener('submit', (e) => e.preventDefault()); document.getElementById('edit-tags').value = 'later'; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept == json!(["The other tab", false, "1"]), || {
+        format!("a send that never arrived left the other tab's draft: {kept}")
+    })?;
+    s.run("localStorage.removeItem(arguments[0]);", &[json!(key)])
+        .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.run(other, &[json!(key)]).await?;
+    s.run("document.getElementById('edit-tags').value = 'later';", &[])
+        .await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept == json!(["The other tab", false, "1"]), || {
+        format!("a tags-only save left the other tab's draft: {kept}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_unchanged_send_leaves_drafts_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "unchanged-send-drafts",
+        an_unchanged_send_leaves_drafts_alone,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_unchanged_send_leaves_drafts_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "unchanged-send-drafts",
+        an_unchanged_send_leaves_drafts_alone,
+    )
+    .await
+}
+
 // --- Revert (JD-141 REQ-10) ------------------------------------------------------
 
 /// Whether the revert dialog is open.

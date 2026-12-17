@@ -361,6 +361,9 @@
       // Unreleased builds kept one create draft for every project.
       dropDraft(perProject.replace(/\?project=$/, ""));
     }
+    // The create page's project whose different draft the user is asked
+    // about, while the choice is open (amendment 02 D-01).
+    let offered = null;
     // A draft the browser would not keep is said once, under the text.
     const unkept = editor.querySelector("[data-draft-unkept]");
     const keepDraft = (sent = false) => {
@@ -830,7 +833,7 @@
       // stopped form stays editable. The draft stays until the page a
       // successful save lands on removes it (amendment 01 D-02).
       setTimeout(() => {
-        if (event.defaultPrevented && editor.dataset.view === "preview") {
+        if (event.defaultPrevented && editor.dataset.view === "preview" && offered === null) {
           setView("write");
         }
       });
@@ -839,9 +842,14 @@
     // Once the page lets the form go (a listener on the window runs after
     // the page's own checks on the document), the draft is marked as sent:
     // only the page a successful save lands on removes a marked draft, and
-    // any later write clears the mark (amendment 02 D-02).
+    // any later write clears the mark (amendment 02 D-02). A send of the
+    // page's own text leaves the draft key as it is: what it holds may be
+    // another tab's text (AMD03-D-02).
     window.addEventListener("submit", (event) => {
-      if (event.target === form && !event.defaultPrevented) {
+      if (event.target !== form || event.defaultPrevented) {
+        return;
+      }
+      if (keepAlways || area.value !== area.defaultValue) {
         keepDraft(true);
       }
     });
@@ -861,11 +869,14 @@
     // with it, never over a different draft of that project without the
     // user's choice (amendment 02 D-01).
     const choice = editor.querySelector("[data-draft-choice]");
-    let offered = null;
+    const ask = choice?.querySelector("[data-draft-choice-ask]");
     const closeChoice = () => {
       offered = null;
       if (choice instanceof HTMLElement) {
         choice.hidden = true;
+      }
+      if (ask instanceof HTMLElement) {
+        ask.hidden = true;
       }
     };
     const restore = (text) => {
@@ -911,6 +922,22 @@
           draftKey = next;
           restore(theirs.text);
           area.focus();
+        }
+      });
+      // While the choice is open, neither Create nor Enter sends the form:
+      // the text would go to one project with its draft under the other
+      // (AMD03-D-01). This runs before the page's checks and busy state.
+      form.addEventListener("submit", (event) => {
+        if (offered === null) {
+          return;
+        }
+        event.preventDefault();
+        if (ask instanceof HTMLElement) {
+          ask.hidden = false;
+        }
+        const restoreButton = choice?.querySelector("[data-draft-restore]");
+        if (restoreButton instanceof HTMLElement) {
+          restoreButton.focus();
         }
       });
       choice?.querySelector("[data-draft-keep-text]")?.addEventListener("click", () => {
