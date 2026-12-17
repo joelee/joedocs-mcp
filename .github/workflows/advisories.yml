@@ -1,5 +1,6 @@
-# Checks the dependency tree against the RustSec advisory database with
-# `just advisories`. It is not one of the required checks on `main`, so an
+# Checks the dependency tree against the RustSec advisory database, and the
+# vendored browser files' npm packages (package-lock.json) with npm audit,
+# with `just advisories`. It is not one of the required checks on `main`, so an
 # advisory does not block a merge, but it shows red on every pull request and
 # on `main` while one is active, and runs daily so a new or cleared advisory
 # shows without a push. An active advisory blocks a production release:
@@ -26,7 +27,7 @@ env:
 
 jobs:
   advisories:
-    name: cargo deny advisories
+    name: RustSec and npm advisories
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -40,6 +41,12 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: just@1.59.0,cargo-deny@0.20.2
+
+      # npm audit reads package-lock.json; nothing is installed.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
 
       - name: just advisories
         run: just advisories

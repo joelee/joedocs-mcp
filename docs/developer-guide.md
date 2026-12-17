@@ -29,7 +29,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just doc` | Build API docs with warnings as errors. |
 | `just deny` | Licences, bans and sources. |
 | `just plugin-skills` | Checks `plugins/joedocs/skills` matches `docs/skills`; regenerate with `scripts/sync-plugin-skills.sh` after editing a skill. Part of `just ci`. |
-| `just advisories` | RustSec advisories: its own CI check, not part of `just ci`; an active advisory blocks a production release (see Releasing). |
+| `just advisories` | RustSec advisories (`cargo deny check advisories`), then npm's for the vendored browser files' packages (`npm audit --package-lock-only`, which installs nothing): its own CI check, not part of `just ci`; an active advisory blocks a production release (see Releasing). |
 | `just actionlint` | Lint the GitHub Actions workflows (shellcheck and pyflakes integrations off). |
 | `just pre-commit` | The checks the git hook runs before each commit. |
 | `just secrets` | Scan git history for secrets: gitleaks' built-in rules plus a `.gitleaks.toml` rule for JoeDocs API keys (checked by `tests/secrets.rs`). |
@@ -218,12 +218,15 @@ DRIVE_PAUSE_MS=0 just board-drive-showcase   # also wait for a keystroke before 
 
 ### Vendored browser files
 
-Third-party browser files sit in `src/web/assets/vendor/`, unmodified, each with its licence text beside it. To update one, download the new version from the npm registry, check the tarball against the registry's `integrity` value, copy the file and its licence, and update this table.
+Third-party browser files sit in `src/web/assets/vendor/`, unmodified, each with its licence text beside it. Their npm packages are declared at exact versions in the root `package.json` (private, no scripts; nothing is installed or built from it) and pinned in `package-lock.json`, so GitHub's Dependabot alerts and `npm audit` (in `just advisories`) watch them, and Dependabot proposes new versions. `src/web/assets/vendor/vendored.toml` records each file's package, version and SHA-256, and `vendored_browser_files_match_their_manifest_and_lockfile` in `tests/web.rs` (part of `just ci`) checks the files, the manifest, `package.json` and the lockfile agree, so a Dependabot pull request stays red until the file itself is updated.
+
+To update one: set the new version in `package.json` (and `highlight.js` with `@highlightjs/cdn-assets`), run `npm install --package-lock-only --ignore-scripts`, download the package's tarball from the npm registry, check it against the lockfile's `integrity` value, copy the file and its licence unmodified, then update `vendored.toml` and this table, and run `just advisories`. `package.json` and `package-lock.json` are not in the published crate.
 
 | File | Version | Source | SHA-256 | Licence |
 | --- | --- | --- | --- | --- |
 | `htmx.min.js` | htmx 4.0.1 | `dist/htmx.min.js` from <https://registry.npmjs.org/htmx.org/-/htmx.org-4.0.1.tgz> (integrity `sha512-oF7JgXhDW9UXCy/k1ZYFUQgzu/rm19ORWPSPNL91vPluB2PB9+MV55tyQdH/w7o2EAbTYUG5SDW1R60mdkdqGg==`) | `a0abb04f2f45a1f89d1d4844023245537e5e6014c87b144553e0607b4cc32130` | 0BSD, `htmx.LICENSE` |
 | `pele.global.js` | Pele 1.13.0 (Mermaid diagrams) | `dist/pele.global.js` from <https://registry.npmjs.org/pele/-/pele-1.13.0.tgz> (integrity `sha512-Ie8UKY9x00MsuR3jO6AzUwzK2Z6MIV3Tf4EDdITiuk8Uaz8K7g0R082WqsqNaSU8DdgkrRvZThzhit83mi/uiw==`) | `0b0a46c57a5a6971670c09f5ec4066705bd78505f90fd11adf6260325efa0910` | MIT, with the Lucide ISC notice, `pele.LICENSE` |
+| `highlight.min.js` | highlight.js 11.13.0, the common build (code highlighting; 36 languages) | `highlight.min.js` from <https://registry.npmjs.org/@highlightjs/cdn-assets/-/cdn-assets-11.13.0.tgz> (integrity `sha512-MLjGCvvXhQmBPuCFA0UWl7FGwL8mAsHASG6XJ2PdEq2ZGy/bVwEZRejnUIWzvfbtxUFR0ULNYU0jaw6pHjYJPg==`); advisories are filed against `highlight.js` 11.13.0, declared beside it | `06304a5de1d3fa5b5d4029e6036b083d061e9f023f27e1ee9cc03a504fa92aba` | BSD-3-Clause, `highlight.LICENSE` |
 
 ## Running as a service
 
@@ -245,11 +248,11 @@ CI runs on GitHub Actions ([`.github/workflows/ci.yml`](../.github/workflows/ci.
 - `just docker-test`, which builds the image and runs the deployment tests against it, then `just docker-first-run-test`, which checks the image's first run without Compose.
 - `just test-browser` (job `browser`), with the Chrome, Firefox, chromedriver and geckodriver of the `ubuntu-24.04` runner image, whose versions it prints first. A failing test's screenshots are uploaded as the `browser-screenshots` artifact.
 
-The RustSec advisory check runs on its own, in [`.github/workflows/advisories.yml`](../.github/workflows/advisories.yml) (job `cargo deny advisories`, `just advisories`), on pushes to `main`, pull requests, daily and by hand. It is not one of the checks `main` requires, so an advisory does not block a merge; it shows red while one is active, and blocks a production release.
+The advisory check runs on its own, in [`.github/workflows/advisories.yml`](../.github/workflows/advisories.yml) (job `RustSec and npm advisories`, `just advisories`, with Node set up for `npm audit`), on pushes to `main`, pull requests, daily and by hand. It is not one of the checks `main` requires, so an advisory does not block a merge; it shows red while one is active, and blocks a production release.
 
 The same workflow runs as a reusable workflow (`workflow_call`) from [`.github/workflows/release.yml`](../.github/workflows/release.yml) on every release tag, before anything is published (see Releasing).
 
-Actions are pinned to commit SHAs and tools to exact versions (the `TOOLS`, `GITLEAKS_VERSION` and `ACTIONLINT_VERSION` variables, with gitleaks and actionlint checksums per platform). Keep the tool versions in step with what `just setup` installs locally. Dependabot proposes weekly updates for actions, crates and the Dockerfile's runtime base (`debian:trixie-slim`, pinned by digest; the build stage's `rust` image follows `rust-toolchain.toml` and is left out); every proposal runs CI, including `cargo deny`.
+Actions are pinned to commit SHAs and tools to exact versions (the `TOOLS`, `GITLEAKS_VERSION` and `ACTIONLINT_VERSION` variables, with gitleaks and actionlint checksums per platform). Keep the tool versions in step with what `just setup` installs locally. Dependabot proposes weekly updates for actions, crates, the vendored browser files' npm packages (`package.json`) and the Dockerfile's runtime base (`debian:trixie-slim`, pinned by digest; the build stage's `rust` image follows `rust-toolchain.toml` and is left out); every proposal runs CI, including `cargo deny`.
 
 ## Releasing
 
@@ -269,7 +272,7 @@ Pushing a signed tag runs [`.github/workflows/release.yml`](../.github/workflows
 
 ### Each release
 
-No production release while a RustSec advisory is active: `just advisories` (`cargo deny check advisories`) must pass with `ignore = []` in `deny.toml`. If it reports an advisory, of any kind (`unmaintained` included), do not release, and do not ignore the advisory or narrow the check: file an issue, and wait for or make a fixed dependency (see `AGENTS.md`, Security). Meanwhile the work can go out as a pre-release (below). The release workflow enforces this: for a `vX.Y.Z` tag its advisory check fails before anything is published.
+No production release while a RustSec or npm advisory is active: `just advisories` (`cargo deny check advisories`, then `npm audit --package-lock-only` for the vendored browser files' packages) must pass with `ignore = []` in `deny.toml`. If it reports an advisory, of any kind (`unmaintained` included), do not release, and do not ignore the advisory or narrow the check: file an issue, and wait for or make a fixed dependency (see `AGENTS.md`, Security). Meanwhile the work can go out as a pre-release (below). The release workflow enforces this: for a `vX.Y.Z` tag its advisory check (both audits) fails before anything is published, and so does an audit that could not run; a pre-release lists RustSec and GitHub (`GHSA-`) advisories alike. `just release` checks `cargo deny check advisories` before tagging; the npm audit is checked by `just advisories` and the workflow.
 
 1. On a release branch, move the `Unreleased` entries in `CHANGELOG.md` under `## [X.Y.Z] - YYYY-MM-DD` (the day you will tag, in UTC: `just release` refuses another day's date and names the line to change), add the compare links at the bottom, and set `version` in `Cargo.toml`. On the same branch, move `just docker-first-run-test`'s default release to the newest published one (`justfile`, `scripts/docker-first-run-test.sh` and its line in the recipe table above), so the `release` target is tested against a real archive; there is no separate pull request for it after a release. Also set the release in the `README.md` install commands (`V=X.Y.Z` and the `joeworks/joedocs:X.Y.Z` image), and bring its Roadmap in step.
 2. Check what would be published and that it builds on its own:

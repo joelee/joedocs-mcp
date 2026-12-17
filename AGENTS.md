@@ -19,21 +19,21 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 | The page scripts in headless Chrome and Firefox (not part of `just ci`) | `just test-browser` |
 | Coverage (fails under 80% lines) | `just coverage` |
 | Secret scan of staged changes | `just secrets-staged` |
-| RustSec advisories (its own CI check; blocks production releases) | `just advisories` |
+| RustSec advisories, and npm's for the vendored browser files (its own CI check; blocks production releases) | `just advisories` |
 | Pre-commit checks (what the git hook runs) | `just pre-commit` |
 | Check the MSRV builds (library profile) | `just msrv` |
 | Start the local Docker Compose stack (data in `.local/data`) | `just docker-up` |
 | Deployment tests against Docker Compose (needs Docker) | `just docker-test` |
 | The image's first run without Compose (needs Docker and network) | `just docker-first-run-test` |
 
-`just ci` runs, in order: `fetch` → `fmt-check` → `lint` → `actionlint` → `plugin-skills` → `coverage` → `doctest` → `doc` → `deny` (licences, bans and sources) → `secrets` → `build`. RustSec advisories run as their own CI check, `just advisories` (`.github/workflows/advisories.yml`): it does not block a merge, but an active advisory blocks a production release (see Security). Never weaken a gate (threshold, lint level, `--locked`) to make it pass.
+`just ci` runs, in order: `fetch` → `fmt-check` → `lint` → `actionlint` → `plugin-skills` → `coverage` → `doctest` → `doc` → `deny` (licences, bans and sources) → `secrets` → `build`. RustSec advisories, and npm's for the vendored browser files' packages (`npm audit --package-lock-only`), run as their own CI check, `just advisories` (`.github/workflows/advisories.yml`): it does not block a merge, but an active advisory blocks a production release (see Security). Never weaken a gate (threshold, lint level, `--locked`) to make it pass.
 
 ## Toolchain And Tools
 
 - The toolchain is pinned in `rust-toolchain.toml` (channel, plus `rustfmt`, `clippy`, `llvm-tools`). Do not change it unless the task is a toolchain bump.
 - Edition: Rust 2024. Resolver 3 is implied by the edition; do not set an older resolver.
 - `Cargo.lock` is committed. All CI commands use `--locked`.
-- Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, and `git` (the history store runs it, and so do the tests).
+- Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
 - Optional, for `just test-browser`: `chromedriver`, `geckodriver`, Chrome or Chromium, and Firefox.
 - Optional per project: `cargo-hack` (if the crate has Cargo features, to check the feature powerset), `cargo-semver-checks` (for published libraries), `insta` (snapshot tests for CLI output).
 
@@ -74,7 +74,7 @@ The MSRV is declared in `Cargo.toml` as `rust-version`. Do not use APIs newer th
 - `.env` is git-ignored. `.env.example` lists every supported secret variable with safe placeholder values and is kept in sync.
 - Secrets are not part of the `config.toml` schema and cannot be set through config env overrides. Hold them in `secrecy::SecretString` (or equivalent) so they cannot leak via `Debug` or logs.
 - Never commit tokens, passwords, API keys, private keys, or secret-bearing connection strings.
-- **No production release with an active RUSTSEC advisory.** Never make a production release (a `vX.Y.Z` tag, a crates.io publish, a Homebrew bump, the GitHub Latest release, container images tagged `X.Y.Z`, `X.Y` or `latest`, or a release by hand) while `cargo deny check advisories` reports an active RustSec advisory against the dependency tree, of any kind, `unmaintained` included. Never ignore an advisory in `deny.toml`, or narrow the advisory check, to make a release: file an issue, and wait for or make a fixed dependency. A pre-release (`vX.Y.Z-<pre>`, such as `v0.5.6-dev`, tagged from `main`) may go out with an active advisory, only as a GitHub pre-release that lists the advisory and as container images tagged with its exact version (`X.Y.Z-<pre>`), never `X.Y` or `latest`; the release workflow never publishes it to crates.io or Homebrew.
+- **No production release with an active RUSTSEC advisory.** Never make a production release (a `vX.Y.Z` tag, a crates.io publish, a Homebrew bump, the GitHub Latest release, container images tagged `X.Y.Z`, `X.Y` or `latest`, or a release by hand) while `cargo deny check advisories` reports an active RustSec advisory against the dependency tree, of any kind, `unmaintained` included, or `npm audit --package-lock-only` reports one against a vendored browser file's npm package (`package.json` declares them at their exact versions, `package-lock.json` pins them, and a test in `just ci` checks each vendored file against `src/web/assets/vendor/vendored.toml` and the lockfile). Never ignore an advisory in `deny.toml`, or narrow the advisory check, to make a release: file an issue, and wait for or make a fixed dependency. A pre-release (`vX.Y.Z-<pre>`, such as `v0.5.6-dev`, tagged from `main`) may go out with an active advisory, only as a GitHub pre-release that lists the advisory and as container images tagged with its exact version (`X.Y.Z-<pre>`), never `X.Y` or `latest`; the release workflow never publishes it to crates.io or Homebrew.
 - **Post-quantum protection is a high priority** (the maintainer, 2026-12-09). When planning, building or reviewing a change, look for post-quantum cryptography (PQC) protection JoeDocs can adopt, and recommend it.
   - The risk is "harvest now, decrypt later": recorded traffic or stored copies decrypted later by a quantum computer. That risk sits in classical public-key cryptography: key exchange (X25519, ECDHE) and signatures (RSA, ECDSA, Ed25519).
   - Prefer hybrid post-quantum key exchange (X25519 with ML-KEM-768) wherever a dependency or tool offers it. Prefer ML-DSA signatures once the tools in use support them.

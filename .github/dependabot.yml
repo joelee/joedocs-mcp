@@ -15,6 +15,13 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
+  # The vendored browser files' npm packages (package.json). A bump stays
+  # red in CI until the vendored file and vendored.toml are updated with it
+  # (docs/developer-guide.md, Vendored browser files).
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
   # The runtime base (debian:trixie-slim) is pinned by digest in the
   # Dockerfile. The build stage's rust image follows rust-toolchain.toml,
   # which changes only in a toolchain bump, so it is left out.

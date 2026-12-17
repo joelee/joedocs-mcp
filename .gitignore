@@ -11,6 +11,10 @@
 # Release binaries unpacked for the Dockerfile's `release` target
 /dist/
 
+# package.json only declares the vendored browser files' packages for
+# Dependabot and npm audit: nothing is installed, but keep any install out.
+/node_modules/
+
 # Coverage output
 *.profraw
 *.profdata

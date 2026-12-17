@@ -76,6 +76,11 @@ const FILES: &[Asset] = &[
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("assets/vendor/pele.global.js"),
     },
+    Asset {
+        name: "highlight.min.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("assets/vendor/highlight.min.js"),
+    },
 ];
 
 /// Where each file is served.
@@ -267,6 +272,7 @@ mod tests {
             (urls.css, "app.css"),
             (urls.js, "app.js"),
             (urls.htmx, "htmx.min.js"),
+            (url("highlight.min.js"), "highlight.min.js"),
             (urls.editor, "editor.js"),
             (urls.icon, "favicon.ico"),
             (urls.icon_svg, "favicon.svg"),

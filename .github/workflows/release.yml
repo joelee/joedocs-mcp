@@ -9,9 +9,11 @@
 # 3. binaries (alongside ci): builds the release binaries, Linux x86_64 and
 #    aarch64 (static, musl) and macOS Apple silicon, checks each, and keeps
 #    them as workflow artifacts. Nothing is published here.
-# 4. advisories (alongside ci): `cargo deny check advisories`. An active
-#    RustSec advisory fails a production release here, so nothing is
-#    published; a pre-release goes on and lists the advisories in its notes.
+# 4. advisories (alongside ci): `cargo deny check advisories`, and
+#    `npm audit --package-lock-only` for the vendored browser files'
+#    packages. An active RustSec or npm advisory fails a production release
+#    here, so nothing is published; a pre-release goes on and lists the
+#    advisories in its notes. A check that could not run fails either way.
 # 5. Production: publish waits for approval in the `release` environment,
 #    publishes to crates.io with Trusted Publishing (no stored token), then
 #    asks the Homebrew tap to bump the formula.
@@ -178,10 +180,10 @@ jobs:
           path: dist/*.tar.gz
           if-no-files-found: error
 
-  # An active RustSec advisory blocks a production release (AGENTS.md,
-  # Security); a pre-release reports it and goes on.
+  # An active RustSec or npm advisory blocks a production release
+  # (AGENTS.md, Security); a pre-release reports it and goes on.
   advisories:
-    name: RustSec advisories
+    name: RustSec and npm advisories
     needs: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -200,30 +202,51 @@ jobs:
         with:
           tool: cargo-deny@0.20.2
 
-      - name: cargo deny check advisories
+      # npm audit reads package-lock.json; nothing is installed.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          package-manager-cache: false
+
+      - name: cargo deny check advisories, npm audit
         id: check
         env:
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
         run: |
           fail() { echo "::error::$*"; exit 1; }
           report="$RUNNER_TEMP/advisories.txt"
-          if cargo deny check advisories > "$report" 2>&1; then clear=true; else clear=false; fi
+          if cargo deny check advisories > "$report" 2>&1; then rust_clear=true; else rust_clear=false; fi
           cat "$report"
-          ids="$( { grep -o 'RUSTSEC-[0-9]\{4\}-[0-9]\{4\}' "$report" || true; } | sort -u | paste -sd ' ' -)"
+          rust_ids="$( { grep -o 'RUSTSEC-[0-9]\{4\}-[0-9]\{4\}' "$report" || true; } | sort -u | paste -sd ' ' -)"
+          # npm audit exits 1 both for advisories and when it cannot run; its
+          # JSON tells the two apart.
+          npm_report="$RUNNER_TEMP/npm-audit.json"
+          npm audit --package-lock-only --json > "$npm_report" || true
+          cat "$npm_report"
+          npm_total="$(jq -r 'if .error then "error" else (.metadata.vulnerabilities.total // "error") end' "$npm_report" 2>/dev/null || echo error)"
+          npm_ids="$( { grep -o 'GHSA-[a-z0-9]\{4\}-[a-z0-9]\{4\}-[a-z0-9]\{4\}' "$npm_report" || true; } | sort -u | paste -sd ' ' -)"
+          ids="$(echo "$rust_ids $npm_ids" | xargs)"
+          if [ "$rust_clear" = true ] && [ "$npm_total" = 0 ]; then clear=true; else clear=false; fi
           echo "clear=$clear" >> "$GITHUB_OUTPUT"
           echo "ids=$ids" >> "$GITHUB_OUTPUT"
           {
-            echo "### RustSec advisories"
+            echo "### RustSec and npm advisories"
             echo
             if [ "$clear" = true ]; then echo "None active."; else echo "Active: ${ids:-none named}"; fi
           } >> "$GITHUB_STEP_SUMMARY"
           [ "$clear" = true ] && exit 0
-          # A failure that names no advisory means the check itself did not run
-          # (for example the advisory database could not be fetched).
-          [ -n "$ids" ] || fail "cargo deny check advisories failed without naming an advisory; see the report above"
+          # A failure that names no advisory means a check itself did not run
+          # (for example an advisory database could not be fetched).
+          if [ "$rust_clear" = false ] && [ -z "$rust_ids" ]; then
+            fail "cargo deny check advisories failed without naming an advisory; see the report above"
+          fi
+          [ "$npm_total" != error ] || fail "npm audit did not run; see the report above"
+          if [ "$npm_total" != 0 ] && [ -z "$npm_ids" ]; then
+            fail "npm audit found $npm_total advisories without naming them; see the report above"
+          fi
           [ "$PRERELEASE" = true ] \
-            || fail "active RustSec advisories ($ids): no production release until they are clear (AGENTS.md, Security)"
-          echo "::warning::pre-release with active RustSec advisories: $ids; it goes to GitHub only and lists them"
+            || fail "active advisories ($ids): no production release until they are clear (AGENTS.md, Security)"
+          echo "::warning::pre-release with active advisories: $ids; it goes to GitHub only and lists them"
 
   dry-run:
     name: Dry-run publish
@@ -320,7 +343,7 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           IDS: ${{ needs.advisories.outputs.ids }}
         run: |
-          echo "Pre-release $VERSION approved for GitHub only; active RustSec advisories: ${IDS:-none}"
+          echo "Pre-release $VERSION approved for GitHub only; active advisories: ${IDS:-none}"
 
   github-release:
     name: GitHub release
@@ -377,10 +400,13 @@ jobs:
             {
               if [ -n "$IDS" ]; then
                 echo
-                echo "### Active RustSec advisories"
+                echo "### Active advisories"
                 echo
                 for id in $IDS; do
-                  echo "- [$id](https://rustsec.org/advisories/$id)"
+                  case "$id" in
+                    GHSA-*) echo "- [$id](https://github.com/advisories/$id)" ;;
+                    *) echo "- [$id](https://rustsec.org/advisories/$id)" ;;
+                  esac
                 done
               fi
               echo

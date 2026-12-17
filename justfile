@@ -69,10 +69,13 @@ doc:
 deny:
     cargo deny check bans licenses sources
 
-# RustSec advisories: its own CI check, not part of `just ci`. An active
-# advisory blocks a production release (AGENTS.md, Security).
+# Advisories: RustSec for the Rust dependencies, then npm's for the vendored
+# browser files' packages (package-lock.json; it installs nothing). Its own
+# CI check, not part of `just ci`. An active advisory blocks a production
+# release (AGENTS.md, Security).
 advisories:
     cargo deny check advisories
+    npm audit --package-lock-only
 
 # Scan full git history (CI needs a full-depth checkout)
 secrets:

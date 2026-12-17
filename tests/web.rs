@@ -18640,3 +18640,86 @@ async fn a_project_file_save_is_refused_with_the_text_kept() -> TestResult<()> {
     assert_eq!(missing.status, 404, "{}", missing.body);
     server.stop().await
 }
+
+// --- Vendored browser files (JD-141 amendment 01 D-11) -----------------------
+
+/// Every file in `src/web/assets/vendor/` but the licences and the
+/// manifest is listed in `vendored.toml` with its bytes' SHA-256, and its
+/// npm package and version agree with `package.json` (an exact version)
+/// and `package-lock.json`, so a Dependabot pull request that bumps a
+/// package stays red until the vendored file is updated with it.
+#[test]
+fn vendored_browser_files_match_their_manifest_and_lockfile() -> TestResult<()> {
+    use sha2::{Digest as _, Sha256};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let vendor = root.join("src/web/assets/vendor");
+    let manifest: toml::Table = std::fs::read_to_string(vendor.join("vendored.toml"))?.parse()?;
+    let package: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("package.json"))?)?;
+    let lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("package-lock.json"))?)?;
+    assert_eq!(package["private"], serde_json::json!(true));
+    assert!(
+        package.get("scripts").is_none(),
+        "package.json runs nothing"
+    );
+    let declared = package["dependencies"]
+        .as_object()
+        .ok_or("package.json has no dependencies")?;
+    for (name, version) in declared {
+        let version = version.as_str().ok_or("a version is a string")?;
+        assert!(
+            version.chars().all(|c| c.is_ascii_digit() || c == '.'),
+            "{name}: {version} is not an exact version"
+        );
+        assert_eq!(
+            lock["packages"][format!("node_modules/{name}")]["version"].as_str(),
+            Some(version),
+            "{name}: package-lock.json"
+        );
+    }
+    let files = manifest
+        .get("file")
+        .and_then(toml::Value::as_array)
+        .ok_or("vendored.toml has no [[file]]")?;
+    let mut listed = Vec::new();
+    for file in files {
+        let field = |key: &str| {
+            file.get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("vendored.toml: a file has no {key}"))
+        };
+        let (path, name, version) = (field("path")?, field("package")?, field("version")?);
+        let bytes = std::fs::read(vendor.join(&path))?;
+        let sum = Sha256::digest(&bytes)
+            .iter()
+            .fold(String::new(), |mut hex, b| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+                hex
+            });
+        assert_eq!(sum, field("sha256")?, "{path}: its bytes changed");
+        assert_eq!(
+            declared.get(&name).and_then(serde_json::Value::as_str),
+            Some(version.as_str()),
+            "{path}: {name} in package.json"
+        );
+        assert!(vendor.join(field("licence")?).is_file(), "{path}: licence");
+        listed.push(path);
+    }
+    // highlight.js advisories are filed against `highlight.js`: it is
+    // declared at the CDN build's version.
+    assert_eq!(
+        declared.get("highlight.js"),
+        declared.get("@highlightjs/cdn-assets")
+    );
+    for entry in std::fs::read_dir(&vendor)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        assert!(
+            name.ends_with(".LICENSE") || name == "vendored.toml" || listed.contains(&name),
+            "{name} is not in vendored.toml"
+        );
+    }
+    Ok(())
+}

@@ -1,0 +1,30 @@
+# The vendored browser files (JD-141 amendment 01 D-11): each file's npm
+# package and version, its path in the package and its SHA-256. The test
+# vendored_browser_files_match_their_manifest_and_lockfile (tests/web.rs)
+# checks them against the files, package.json and package-lock.json, so
+# update all four together (docs/developer-guide.md, Vendored browser
+# files).
+
+[[file]]
+path = "htmx.min.js"
+package = "htmx.org"
+version = "4.0.1"
+source = "dist/htmx.min.js"
+sha256 = "a0abb04f2f45a1f89d1d4844023245537e5e6014c87b144553e0607b4cc32130"
+licence = "htmx.LICENSE"
+
+[[file]]
+path = "pele.global.js"
+package = "pele"
+version = "1.13.0"
+source = "dist/pele.global.js"
+sha256 = "0b0a46c57a5a6971670c09f5ec4066705bd78505f90fd11adf6260325efa0910"
+licence = "pele.LICENSE"
+
+[[file]]
+path = "highlight.min.js"
+package = "@highlightjs/cdn-assets"
+version = "11.13.0"
+source = "highlight.min.js"
+sha256 = "06304a5de1d3fa5b5d4029e6036b083d061e9f023f27e1ee9cc03a504fa92aba"
+licence = "highlight.LICENSE"
