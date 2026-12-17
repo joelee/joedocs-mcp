@@ -278,7 +278,8 @@
       draft.v === 2 &&
       typeof draft.text === "string" &&
       typeof draft.base === "string" &&
-      (draft.project === undefined || typeof draft.project === "string");
+      (draft.project === undefined || typeof draft.project === "string") &&
+      (draft.sent === undefined || typeof draft.sent === "boolean");
     if (!valid) {
       try {
         storage.removeItem(key);
@@ -301,19 +302,30 @@
   };
 
   // Keeps `text` as the draft under `key`, written against `base`, with the
-  // create page's `project` when there is one.
-  const writeDraft = (key, text, base, project) => {
-    if (!storage || !key) {
-      return;
+  // create page's `project` when there is one, and marked `sent` when its
+  // form has just been sent (amendment 02 D-02). False when the browser
+  // would not keep it.
+  const writeDraft = (key, text, base, project, sent = false) => {
+    if (!key) {
+      return true;
+    }
+    if (!storage) {
+      return false;
     }
     const draft = { v: 2, text, base, at: Date.now() };
     if (project !== null) {
       draft.project = project;
     }
+    if (sent) {
+      draft.sent = true;
+    }
     try {
       storage.setItem(key, JSON.stringify(draft));
+      return true;
     } catch {
-      // Storage full or refused: the editor works without drafts.
+      // Storage full or refused: the editor works without drafts, and says
+      // so (amendment 02 D-03).
+      return false;
     }
   };
 
@@ -349,11 +361,16 @@
       // Unreleased builds kept one create draft for every project.
       dropDraft(perProject.replace(/\?project=$/, ""));
     }
-    const keepDraft = () => {
+    // A draft the browser would not keep is said once, under the text.
+    const unkept = editor.querySelector("[data-draft-unkept]");
+    const keepDraft = (sent = false) => {
       if (!keepAlways && area.value === area.defaultValue) {
         dropDraft(draftKey);
-      } else {
-        writeDraft(draftKey, area.value, draftBase, chosenProject());
+      } else if (
+        !writeDraft(draftKey, area.value, draftBase, chosenProject(), sent) &&
+        unkept instanceof HTMLElement
+      ) {
+        unkept.hidden = false;
       }
     };
 
@@ -819,10 +836,21 @@
       });
     });
 
+    // Once the page lets the form go (a listener on the window runs after
+    // the page's own checks on the document), the draft is marked as sent:
+    // only the page a successful save lands on removes a marked draft, and
+    // any later write clears the mark (amendment 02 D-02).
+    window.addEventListener("submit", (event) => {
+      if (event.target === form && !event.defaultPrevented) {
+        keepDraft(true);
+      }
+    });
+
     // A kept draft that differs from the page's text comes back, with a
-    // notice offering to discard it.
+    // notice offering to discard it. A refused save's page keeps the text
+    // and token it was sent instead (amendment 02 D-03).
     const notice = editor.querySelector("[data-draft-notice]");
-    const kept = readDraft(draftKey);
+    const kept = keepAlways ? null : readDraft(draftKey);
     if (kept !== null && kept.text !== area.value) {
       area.value = kept.text;
       if (notice instanceof HTMLElement) {

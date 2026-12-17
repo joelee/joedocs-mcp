@@ -5431,6 +5431,15 @@ async fn a_stale_project_file_draft_is_refused(page: &Page) -> TestResult<()> {
     s.click(&s.find(".notice.error [data-use-revision]").await?)
         .await?;
     save_and_see(page, ".notice.ok", "Wrote ABOUT.md").await?;
+    // The page the save landed on removed the draft it sent (AMD02-D-02).
+    let kept = kept_draft(
+        page,
+        "joedocs-draft:v2:alice:/admin/projects/demo/files?file=about",
+    )
+    .await?;
+    ensure(kept.is_null(), || {
+        format!("the save removed its draft: {kept}")
+    })?;
     Ok(())
 }
 
@@ -5452,6 +5461,181 @@ async fn firefox_a_stale_project_file_draft_is_refused() -> TestResult<()> {
         Browser::Firefox,
         "stale-project-draft",
         a_stale_project_file_draft_is_refused,
+    )
+    .await
+}
+
+/// The text of the draft kept under `key`, and whether it is marked as
+/// sent (JD-141 AMD02-D-02); null when there is none.
+async fn kept_draft(page: &Page, key: &str) -> TestResult<Value> {
+    page.session
+        .run(
+            "const v = localStorage.getItem(arguments[0]); if (v === null) return null; const d = JSON.parse(v); return [d.text, d.sent === true, d.base];",
+            &[json!(key)],
+        )
+        .await
+}
+
+/// JD-141 AMD02-D-02: a save removes its own draft, but loading its result
+/// page again leaves a draft written afterwards, and a send the page stops
+/// (the size check) does not mark the draft as sent.
+async fn a_result_page_removes_only_the_draft_it_sent(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let key = format!("joedocs-draft:v2:alice:{path}");
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Mine.\n").await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    let s = &page.session;
+    let result = s
+        .run("return location.pathname + location.search;", &[])
+        .await?;
+    let result = result.as_str().ok_or("no result address")?.to_owned();
+    ensure(result.contains("done=edited"), || {
+        format!("the result page: {result}")
+    })?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept.is_null(), || {
+        format!("the save removed its draft: {kept}")
+    })?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Later.\n").await?;
+    page.goto(&result).await?;
+    s.wait_for(
+        "the result page again",
+        "return document.readyState === 'complete' && document.querySelector('main[data-draft-done]') !== null;",
+        WAIT,
+    )
+    .await?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(
+        kept[0].as_str().is_some_and(|t| t.contains("Later.")) && kept[1] == json!(false),
+        || format!("the later draft stays: {kept}"),
+    )?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.run(
+        "const f = document.querySelector('form.document-edit'); f.dataset.maxBytes = '10'; f.requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the size check to stop the send",
+        "return !document.querySelector('form.document-edit [data-too-long]').hidden;",
+        WAIT,
+    )
+    .await?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept[1] == json!(false), || {
+        format!("a stopped send leaves the draft unmarked: {kept}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_result_page_removes_only_the_draft_it_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "result-removes-sent-draft",
+        a_result_page_removes_only_the_draft_it_sent,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_result_page_removes_only_the_draft_it_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "result-removes-sent-draft",
+        a_result_page_removes_only_the_draft_it_sent,
+    )
+    .await
+}
+
+/// JD-141 AMD02-D-03: when the browser stops keeping drafts, the editor
+/// says so once; a refused save's page then shows the text it was sent,
+/// not an older draft still in storage, and keeps that text with the
+/// form's revision.
+async fn a_refused_page_keeps_the_text_it_was_sent(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let key = format!("joedocs-draft:v2:alice:{path}");
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Mine.\n").await?;
+    let s = &page.session;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'An older draft', base: '1', at: 1 })); Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };",
+        &[json!(key)],
+    )
+    .await?;
+    append_text(page, EDIT_AREA, "More.\n").await?;
+    let said = s
+        .run(
+            "const n = document.querySelectorAll('[data-draft-unkept]'); return n.length === 1 && !n[0].hidden;",
+            &[],
+        )
+        .await?;
+    ensure(said == json!(true), || {
+        format!("the editor says it keeps no draft: {said}")
+    })?;
+    server
+        .update_document(&id, 1, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    save_and_see(
+        page,
+        ".notice.error",
+        "changed since you opened this page at revision 1",
+    )
+    .await?;
+    editor_ready(page).await?;
+    let shown = s
+        .run(
+            "return [document.getElementById('document-text').value.includes('More.'), document.querySelector('[data-draft-notice]').hidden, document.querySelector('input[name=revision]').value];",
+            &[],
+        )
+        .await?;
+    ensure(shown == json!([true, true, "1"]), || {
+        format!("the refused page shows the text it was sent: {shown}")
+    })?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(
+        kept[0].as_str().is_some_and(|t| t.contains("More.")) && kept[2] == json!("1"),
+        || format!("the refused text is the draft, at revision 1: {kept}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_refused_page_keeps_the_text_it_was_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "refused-page-text",
+        a_refused_page_keeps_the_text_it_was_sent,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_refused_page_keeps_the_text_it_was_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "refused-page-text",
+        a_refused_page_keeps_the_text_it_was_sent,
     )
     .await
 }

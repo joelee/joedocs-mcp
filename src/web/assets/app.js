@@ -1173,11 +1173,18 @@
   // The page a successful save lands on names the editor draft it is done
   // with (JD-141 amendment 01 D-02), and it is removed here.
   const doneDraft = document.querySelector("main[data-draft-done]")?.dataset.draftDone;
+  // Only a draft marked as sent goes: one written after the save (in
+  // another tab, or before this page was loaded again) stays (JD-141
+  // AMD02-D-02).
   if (doneDraft) {
     try {
-      localStorage.removeItem(doneDraft);
+      const raw = localStorage.getItem(doneDraft);
+      if (raw !== null && JSON.parse(raw)?.sent === true) {
+        localStorage.removeItem(doneDraft);
+      }
     } catch {
-      // Without storage there are no drafts.
+      // Without storage there are no drafts; a value that is not JSON is
+      // not a draft this page sent.
     }
   }
 
