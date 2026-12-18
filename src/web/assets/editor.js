@@ -550,6 +550,16 @@
       }
     };
     setView("write", false);
+    // After a draft notice's button goes away, the focus goes to the text,
+    // or in Preview, where the text is hidden, to the View button, as
+    // choosing Preview does; the view stays as chosen (AMD05-D-01).
+    const focusText = () => {
+      if (editor.dataset.view === "preview") {
+        viewsButton?.focus();
+      } else {
+        area.focus();
+      }
+    };
     // The create page's project names where the preview's links resolve:
     // a change renders it again (JD-147 LOW-02); `render` drops older
     // replies.
@@ -968,7 +978,7 @@
             gone.hidden = false;
           }
         }
-        area.focus();
+        focusText();
       });
       // While the choice is open, neither Create nor Enter sends the form:
       // the text would go to one project with its draft under the other
@@ -993,7 +1003,7 @@
           dropDraft(draftKey);
           draftKey = next;
           keepDraft();
-          area.focus();
+          focusText();
         }
       });
     }
@@ -1066,7 +1076,7 @@
       const said = document.createElement("span");
       said.textContent = `Your next save replaces revision ${base}.`;
       use.replaceWith(said);
-      area.focus();
+      focusText();
     });
     if (keepAlways) {
       keepDraft();
@@ -1083,7 +1093,7 @@
       }
       describe();
       renderReplaced();
-      area.focus();
+      focusText();
     });
     describe();
   };

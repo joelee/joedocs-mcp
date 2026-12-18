@@ -6314,6 +6314,156 @@ async fn firefox_restore_it_when_the_offered_draft_has_gone() -> TestResult<()> 
     .await
 }
 
+/// Focuses `button` and presses Enter on it, as a keyboard user does, then
+/// says whether the View button has the focus, the editor's view, and the
+/// id of what has the focus.
+async fn press_in_editor(page: &Page, button: &str) -> TestResult<Value> {
+    let s = &page.session;
+    s.run(
+        "document.querySelector(arguments[0]).focus();",
+        &[json!(button)],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.run(
+        "const a = document.activeElement; return [a?.matches('[data-views-button]') ?? false, document.querySelector('[data-editor]').dataset.view, a?.id ?? null];",
+        &[],
+    )
+    .await
+}
+
+/// The create page for demo with "Mine" typed and other's draft kept, in
+/// `view`, with other chosen so the choice shows.
+async fn create_choice_in(page: &Page, view: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run("localStorage.clear();", &[]).await?;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    if view != "write" {
+        choose_view(page, view).await?;
+    }
+    choose_project(page, "other").await?;
+    Ok(())
+}
+
+/// JD-141 AMD05-D-01: a draft notice's button that goes away leaves the
+/// focus on the text area, or in Preview, where the text area is hidden,
+/// on the View button; the view stays as chosen.
+async fn draft_buttons_keep_the_focus_in_the_editor(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let in_preview = json!([true, "preview", null]);
+    let focus_id = |v: &Value| {
+        if v[2] == json!("") {
+            json!([v[0], v[1], null])
+        } else {
+            v.clone()
+        }
+    };
+    create_choice_in(page, "preview").await?;
+    let restored = focus_id(&press_in_editor(page, "[data-draft-restore]").await?);
+    let text = create_state(page).await?;
+    ensure(
+        restored == in_preview && text[0] == json!("Earlier other"),
+        || format!("Restore it in Preview: {restored} {text}"),
+    )?;
+    create_choice_in(page, "preview").await?;
+    page.session
+        .run(
+            "localStorage.removeItem(arguments[0]);",
+            &[json!(create_key("other"))],
+        )
+        .await?;
+    let gone = focus_id(&press_in_editor(page, "[data-draft-restore]").await?);
+    ensure(gone == in_preview, || {
+        format!("Restore it in Preview, the draft gone: {gone}")
+    })?;
+    create_choice_in(page, "preview").await?;
+    let kept = focus_id(&press_in_editor(page, "[data-draft-keep-text]").await?);
+    ensure(kept == in_preview, || {
+        format!("Keep this text in Preview: {kept}")
+    })?;
+    create_choice_in(page, "write").await?;
+    let written = press_in_editor(page, "[data-draft-keep-text]").await?;
+    ensure(written == json!([false, "write", "document-text"]), || {
+        format!("Keep this text in Write: {written}")
+    })?;
+    edit_notices_keep_the_focus(page).await
+}
+
+/// The edit page's Discard and "use revision", in Preview.
+async fn edit_notices_keep_the_focus(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let s = &page.session;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: '# Field notes\\n\\nRestored text.\\n', base: '1', at: 1 }));";
+    let key = json!(format!("joedocs-draft:v2:alice:{path}"));
+    s.run(keep, std::slice::from_ref(&key)).await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the restored draft's notice",
+        "const n = document.querySelector('[data-draft-notice]'); return n && !n.hidden;",
+        WAIT,
+    )
+    .await?;
+    choose_view(page, "preview").await?;
+    let discarded = press_in_editor(page, "[data-draft-notice] [data-draft-discard]").await?;
+    ensure(
+        discarded[0] == json!(true) && discarded[1] == json!("preview"),
+        || format!("Discard in Preview: {discarded}"),
+    )?;
+    server
+        .update_document(&id, 1, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    s.run(keep, &[key]).await?;
+    reopen_stale(page, &path, 1, 2).await?;
+    choose_view(page, "preview").await?;
+    let used = press_in_editor(page, "[data-draft-stale] [data-use-revision]").await?;
+    ensure(
+        used[0] == json!(true) && used[1] == json!("preview"),
+        || format!("use revision in Preview: {used}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_draft_buttons_keep_the_focus_in_the_editor() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "draft-buttons-focus",
+        draft_buttons_keep_the_focus_in_the_editor,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_draft_buttons_keep_the_focus_in_the_editor() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "draft-buttons-focus",
+        draft_buttons_keep_the_focus_in_the_editor,
+    )
+    .await
+}
+
 /// JD-141 AMD03-D-02: a send with the page's own text (only the tags
 /// changed) leaves the draft another tab keeps for the same form, whether
 /// the save succeeds or the send never reaches the server. The tests drive
