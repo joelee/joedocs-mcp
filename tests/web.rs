@@ -17943,6 +17943,8 @@ async fn a_user_creates_a_brief_from_the_create_page() -> TestResult<()> {
         "{body}"
     );
     assert!(body.contains("data-draft-choice hidden"), "{body}");
+    // Restore it with the offered draft gone says so (JD-141 AMD04-D-01).
+    assert!(body.contains("role=\"status\" data-draft-gone hidden>Project <b data-draft-gone-project></b> no longer has an unsaved draft: your text is kept for it.</p>"), "{body}");
     let csp = page.header("content-security-policy").unwrap_or("");
     assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
 

@@ -893,6 +893,7 @@
     // user's choice (amendment 02 D-01).
     const choice = editor.querySelector("[data-draft-choice]");
     const ask = choice?.querySelector("[data-draft-choice-ask]");
+    const gone = editor.querySelector("[data-draft-gone]");
     const closeChoice = () => {
       offered = null;
       if (choice instanceof HTMLElement) {
@@ -913,6 +914,9 @@
     if (perProject !== undefined && projectField instanceof HTMLSelectElement) {
       projectField.addEventListener("change", () => {
         closeChoice();
+        if (gone instanceof HTMLElement) {
+          gone.hidden = true;
+        }
         const next = keyOf(projectField.value);
         if (next === draftKey) {
           return;
@@ -938,15 +942,33 @@
           choice.hidden = false;
         }
       });
+      // Restore it reads the chosen project's draft before the choice
+      // closes. When another tab saved or discarded it meanwhile, the
+      // text's draft moves to that project, as choosing a project that
+      // keeps no draft does, and the page says so (AMD04-D-01).
       choice?.querySelector("[data-draft-restore]")?.addEventListener("click", () => {
         const next = offered;
-        closeChoice();
         const theirs = next === null ? null : readDraft(next);
-        if (next !== null && theirs !== null) {
+        closeChoice();
+        if (next === null) {
+          return;
+        }
+        if (theirs !== null) {
           draftKey = next;
           restore(theirs.text);
-          area.focus();
+        } else {
+          dropDraft(draftKey);
+          draftKey = next;
+          keepDraft();
+          if (gone instanceof HTMLElement) {
+            const name = gone.querySelector("[data-draft-gone-project]");
+            if (name) {
+              name.textContent = projectField.value;
+            }
+            gone.hidden = false;
+          }
         }
+        area.focus();
       });
       // While the choice is open, neither Create nor Enter sends the form:
       // the text would go to one project with its draft under the other

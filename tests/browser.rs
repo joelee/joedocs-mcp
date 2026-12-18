@@ -6203,6 +6203,117 @@ async fn firefox_create_waits_for_the_project_choice() -> TestResult<()> {
     .await
 }
 
+/// JD-141 AMD04-D-01: when the offered project's draft has gone before
+/// Restore it (another tab saved or discarded it), the text's draft moves
+/// to the chosen project and the page says so; Create then sends it
+/// there, and its result page leaves no copy under either key.
+async fn restore_it_when_the_offered_draft_has_gone(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    choose_project(page, "other").await?;
+    // Another tab saves or discards other's draft.
+    s.run(
+        "localStorage.removeItem(arguments[0]);",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    let gone = "const g = document.querySelector('[data-draft-gone]'); return [g !== null && !g.hidden, g?.querySelector('[data-draft-gone-project]')?.textContent ?? null, document.activeElement?.id ?? null];";
+    let state = create_state(page).await?;
+    let said = s.run(gone, &[]).await?;
+    ensure(
+        state == json!(["Mine", true, true, null, "Mine"])
+            && said == json!([true, "other", "document-text"]),
+        || format!("the text's draft moved to other, saying so: {state} {said}"),
+    )?;
+    s.run(
+        "document.getElementById('new-title').value = 'Moved'; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    let created = s
+        .wait_across_pages(
+            "the new document's page",
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && [location.pathname, document.querySelector('main').textContent.includes('Mine')];",
+            WAIT,
+        )
+        .await?;
+    let kept = s
+        .run(
+            "return [localStorage.getItem(arguments[0]), localStorage.getItem(arguments[1])];",
+            &[json!(create_key("demo")), json!(create_key("other"))],
+        )
+        .await?;
+    ensure(
+        created[0]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/admin/documents/OTHER-"))
+            && created[1] == json!(true)
+            && kept == json!([null, null]),
+        || format!("Create sent the text to other and left no draft: {created} {kept}"),
+    )?;
+    // The line goes with the next project change.
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Again")
+        .await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    choose_project(page, "other").await?;
+    s.run(
+        "localStorage.removeItem(arguments[0]);",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    choose_project(page, "demo").await?;
+    let said = s.run(gone, &[]).await?;
+    ensure(said[0] == json!(false), || {
+        format!("a project change hides the line: {said}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_restore_it_when_the_offered_draft_has_gone() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-choice-draft-gone",
+        restore_it_when_the_offered_draft_has_gone,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_restore_it_when_the_offered_draft_has_gone() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-choice-draft-gone",
+        restore_it_when_the_offered_draft_has_gone,
+    )
+    .await
+}
+
 /// JD-141 AMD03-D-02: a send with the page's own text (only the tags
 /// changed) leaves the draft another tab keeps for the same form, whether
 /// the save succeeds or the send never reaches the server. The tests drive
