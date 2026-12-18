@@ -163,7 +163,8 @@ check_image "$local_image" "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | 
 
 # The release target, from the release's archive for this machine's
 # architecture, checked against its SHA256SUMS. Its build context holds
-# only what the target copies.
+# only what the target copies: the binary, the entrypoint, and LICENSE and
+# the licence notices that the shared runtime stage copies.
 arch="$(docker version -f '{{.Server.Arch}}')"
 case "$arch" in
     amd64) target=x86_64-unknown-linux-musl ;;
@@ -178,6 +179,10 @@ curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS"
 mkdir -p "$work/context/dist/linux/$arch" "$work/context/docker"
 tar -xzf "$work/$archive" -C "$work/context/dist/linux/$arch" joedocs
 cp docker/entrypoint.sh "$work/context/docker/"
+mkdir -p "$work/context/src/web/assets/vendor" "$work/context/src/web/themes/palettes"
+cp LICENSE "$work/context/"
+cp src/web/assets/vendor/*.LICENSE "$work/context/src/web/assets/vendor/"
+cp src/web/themes/palettes/*.LICENSE "$work/context/src/web/themes/palettes/"
 docker build -q --target release -f Dockerfile -t "$release_image" "$work/context" >/dev/null
 check_image "$release_image" "$release" release
 
