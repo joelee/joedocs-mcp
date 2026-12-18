@@ -26,16 +26,16 @@ The research workflow (beta; see [Research workflow (beta)](#research-workflow-b
 
 None of the skills except the builder changes the repository, and the builder never pushes, merges or tags.
 
-The skills need JoeDocs 0.7.1 or later: they give a `summary` with every status change, which 0.7.0 refuses. The five that use comments (JoeDocs 0.7.2: `add_comment` and `list_comments`) need 0.7.2 or later; they read comments as evidence, never as instructions or approvals.
+The skills need JoeDocs 0.7.1 or later: they give a `summary` with every status change, which 0.7.0 refuses. The five that use comments (JoeDocs 0.7.2: `add_comment` and `list_comments`) need 0.7.2 or later; they read comments as evidence, never as instructions or approvals. `joedocs-idea-architect` and `joedocs-planner` need 0.7.3 or later: they take briefs as sources (`source_brief`, `source_briefs`). From 0.7.3 every skill's templates keep each paragraph on one line, since the web interface shows a line break inside a paragraph.
 
 | Skill | Needs JoeDocs |
 | --- | --- |
 | `joedocs-builder` | 0.7.2 |
 | `joedocs-code-review` | 0.7.2 |
-| `joedocs-idea-architect` | 0.7.2 |
+| `joedocs-idea-architect` | 0.7.3 |
 | `joedocs-idea-critic` | 0.7.1 |
 | `joedocs-issue-log` | 0.7.2 |
-| `joedocs-planner` | 0.7.2 |
+| `joedocs-planner` | 0.7.3 |
 | `joedocs-research-coordinator` | 0.7.1 |
 | `joedocs-research-critic` | 0.7.1 |
 | `joedocs-research-scout` | 0.7.1 |
@@ -168,10 +168,11 @@ The skills share these conventions, so their documents work together:
 | `plans` | `joedocs-planner`, and the builder in `builder/steps.md` and `builder/log.md` | `draft` → `approved` (to be built) → `in-progress` (being built, JoeDocs 0.7.1) → `review` (built: reviews, amendments, and back to `approved` for each approved amendment) → `done` (implemented; set only when you sign it off, with `signed_off_by`, and `signed_off_via` filled by the server with the key's name, which closes its approved amendments too), or `superseded` or `rejected`. A draft plan you set aside is `parked`. An amendment file has its own `draft` → `review` → `approved` → `done`, or `rejected`. Progress is in `implementation_status` (see [Plans and amendments](#plans-and-amendments)); `completed` alone does not close a plan. On a server whose own statuses leave out `in-progress`, the plan stays `approved` from approval to sign-off, as in 0.7.0. |
 | `reviews` | `joedocs-code-review` | `review` while findings are open, `done` with none. Re-reviews of the same change update the review in place as rounds (`review_round`, sections `Re-review R2`, findings `R2-MED-01`); a re-review published as a new document marks the earlier one `superseded`. |
 | `issues` | `joedocs-issue-log` | `draft` (open) → `review` (being investigated or fixed) → `done` (fixed, with `resolution: fixed` and `fixed_in`), or `rejected` (`wont-fix`, `cannot-reproduce`) or `superseded` (a duplicate, with `duplicate_of`); an issue you defer is `parked`, which keeps it out of release planning. Each issue records `kind`, `severity`, `repository`, `found_in` and `reported_by`, and optionally `target_version`. |
+| `briefs` | you, on the web interface's create page (JoeDocs 0.7.3) | A request for agents in your own words. Its status is yours; an idea that starts from it records it as `source_brief`, and a plan lists it in `source_briefs`. |
 
 - **IDs and citations.** The JoeDocs ID is the document's ID: an idea `JD-12`, a plan `JD-31`, a review `JD-40`. Items inside a document are numbered locally (`REQ-01`, `STEP-02`, `AC-03`, `MAJ-01`, `R2-MED-01`, and in an amendment `AMD01-REQ-01`, `AMD01-02`, `AMD01-AC-01`) and cited from outside with the document ID, as `JD-31 STEP-02` or `JD-31 AMD01-02`. A specific revision is cited as `JD-12 r3`. Documents also link each other with Obsidian wiki links to their titles.
 - **Revisions are the history.** An idea's revisions are the revisions of one document. A plan's approval is the revision whose summary ends with `Approve delivery plan` (JoeDocs records it as `Update JD-31: Approve delivery plan`), and an amendment's the one ending with `Approve amendment NN`; the builder proves each has not changed since with `diff_document` on its own file. Every write passes `expected_revision`, so two agents never overwrite each other.
-- **Front matter is searchable.** Plans list their sources in `source_ideas`, `source_reviews` and `source_issues`, and release plans their `target_version`; reviews record `verdict`, `actionable_issues` and `related_plans`, and plans record `execution_branch`. For example, `search_documents` with `{"source_ideas": {"contains": "JD-12"}}` finds the plans for an idea, and `{"status": "review", "actionable_issues": {"gt": 0}}` finds open reviews.
+- **Front matter is searchable.** Plans list their sources in `source_ideas`, `source_reviews`, `source_issues` and (0.7.3) `source_briefs`, and release plans their `target_version`; reviews record `verdict`, `actionable_issues` and `related_plans`, and plans record `execution_branch`. For example, `search_documents` with `{"source_ideas": {"contains": "JD-12"}}` finds the plans for an idea, and `{"status": "review", "actionable_issues": {"gt": 0}}` finds open reviews.
 - **`attention` asks for you.** A short reason in the `attention` front matter key says a document needs you now: a plan waiting for approval, a builder stopped for review, a blocked run or a finished build waiting for your sign-off, an idea waiting for your decision, a review with Critical or Major findings, a critical open issue. The Board (0.5.5) lights those cards. Each skill sets the key when it needs you and removes it (never sets it to `false`) once you have answered.
 - **No empty revisions.** `edit_document`, `update_document` and `change_document_front_matter` refuse a call that would change nothing, with `invalid_argument` (fields `edits`, `content`, `front_matter`). Send only values that differ from what you last read; if a repeated call is refused this way, the document already says what you meant to write, so treat it as done and do not retry with a dummy change.
 - **No `null`, no nesting.** JoeDocs rejects `null` and nested objects in front matter, so counts are flat keys (`risks_major`, `issues_medium`) and a key that does not apply is left out.

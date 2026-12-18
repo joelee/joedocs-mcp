@@ -34,6 +34,7 @@ baseline_branch = { description = "The branch the plan was written against" }
 baseline_commit = { description = "The commit the plan was written against" }
 baseline_clean = { description = "Whether the working tree was clean at the baseline", value = "boolean" }
 source_ideas = { description = "Ideas the plan comes from", value = "ids" }
+source_briefs = { description = "Briefs the plan comes from", value = "ids" }
 source_reviews = { description = "Reviews the plan comes from", value = "ids" }
 source_issues = { description = "Issues the plan comes from", value = "ids" }
 source_backlog = { description = "The backlog document whose items feed the plan", value = "id", aliases = ["related_backlog"] }
@@ -259,6 +260,9 @@ as_of_version = { description = "The release the note describes" }
 as_of_commit = { description = "The commit the note describes" }
 state = { description = "Where the note's item stands, such as planned or in-progress" }
 kind = { description = "What kind of item the note is, such as feature or chore" }
+
+[types.briefs.keys]
+attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
 
 [types.notes.files."*".keys]
 state = { description = "Where the item stands, such as planned or in-progress" }

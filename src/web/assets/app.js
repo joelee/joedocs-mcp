@@ -1170,6 +1170,50 @@
     item?.closest(MENU)?.hidePopover();
   });
 
+  // The page a successful save lands on names the editor draft it is done
+  // with (JD-141 amendment 01 D-02), and it is removed here.
+  const doneMain = document.querySelector("main[data-draft-done]");
+  const doneDraft = doneMain?.dataset.draftDone;
+  // Only the draft this save's send marked goes, by its ID: one written
+  // after the save (in another tab, or before this page was loaded again),
+  // or marked by a later send that never arrived, stays (JD-141 AMD02-D-02,
+  // AMD03-D-04).
+  const doneSent = doneMain?.dataset.draftSent;
+  if (doneDraft && doneSent) {
+    try {
+      const raw = localStorage.getItem(doneDraft);
+      if (raw !== null && JSON.parse(raw)?.sent === doneSent) {
+        localStorage.removeItem(doneDraft);
+      }
+    } catch {
+      // Without storage there are no drafts; a value that is not JSON is
+      // not a draft this page sent.
+    }
+  }
+
+  // Signing out removes every editor draft kept in this browser (JD-141
+  // D-12): `joedocs-draft:` keys, which `editor.js` writes.
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/admin/logout") {
+      return;
+    }
+    try {
+      const drafts = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key?.startsWith("joedocs-draft:")) {
+          drafts.push(key);
+        }
+      }
+      for (const key of drafts) {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // Without storage there are no drafts.
+    }
+  });
+
   // The project set switch in the username menu (JD-100 D-08): the chosen
   // set's name is kept for this tab, and the page the switch returns to
   // announces it once. The button beside the username shows it anyway.
@@ -1504,6 +1548,68 @@
     }
   };
 
+  // Code highlighting (JD-141 amendment 01 D-09): a fenced block that
+  // names its language comes as `<code class="language-…">`, inside an
+  // element whose `data-highlight-src` is highlight.js's address when the
+  // server's `admin.web_code_highlighting` is on. highlight.js is loaded
+  // from it the first time a page or a preview has such a block, and
+  // colours each block in a language it knows, with `hljs-*` classes and
+  // no `style`; others, and a block over 100 000 characters, stay plain.
+  const HIGHLIGHT_LIMIT = 100000;
+  let highlighter = null;
+  const loadHighlighter = (src) => {
+    if (typeof hljs !== "undefined") {
+      return Promise.resolve(true);
+    }
+    if (!highlighter) {
+      highlighter = new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = src;
+        script.addEventListener("load", () => resolve(true), { once: true });
+        script.addEventListener("error", () => {
+          highlighter = null;
+          resolve(false);
+        }, { once: true });
+        document.head.append(script);
+      });
+    }
+    return highlighter;
+  };
+  const highlightCode = (root) => {
+    const holders = [...root.querySelectorAll("[data-highlight-src]")];
+    const own = root instanceof Element ? root.closest("[data-highlight-src]") : null;
+    if (own) {
+      holders.push(own);
+    }
+    const blocks = holders.flatMap((holder) => [
+      ...holder.querySelectorAll('pre > code[class^="language-"]:not([data-highlighted])'),
+    ]);
+    if (blocks.length === 0) {
+      return;
+    }
+    loadHighlighter(holders[0].dataset.highlightSrc).then((loaded) => {
+      if (!loaded) {
+        return;
+      }
+      for (const code of blocks) {
+        if (!code.isConnected || code.dataset.highlighted) {
+          continue;
+        }
+        const language = code.className.slice("language-".length);
+        const text = code.textContent;
+        if (!hljs.getLanguage(language) || text.length > HIGHLIGHT_LIMIT) {
+          code.dataset.highlighted = "plain";
+          continue;
+        }
+        // highlight.js escapes the text it returns, and adds only spans
+        // with classes.
+        code.innerHTML = hljs.highlight(text, { language, ignoreIllegals: true }).value;
+        code.classList.add("hljs");
+        code.dataset.highlighted = "yes";
+      }
+    });
+  };
+
   // Mermaid diagrams: the server sends each as its source in a
   // `.diagram.mermaid` block; Pele draws it beside the source, with links
   // and images off. If it cannot draw, the source stays shown with the
@@ -1562,7 +1668,8 @@
     }
   };
 
-  // A form marked `data-max-bytes` (the comment page, JD-137 AMD01-REQ-04)
+  // A form marked `data-max-bytes` (the comment page, JD-137 AMD01-REQ-04;
+  // every form that carries a large text, JD-141 REQ-04)
   // is not sent when its body would be over the server's request limit,
   // counted as the browser sends it: `application/x-www-form-urlencoded`,
   // UTF-8, with line breaks as CRLF. The page says so in the form's
@@ -1693,6 +1800,7 @@
   };
 
   drawDiagrams(document);
+  highlightCode(document);
   expandImages(document);
   setUpSorting(document);
   setUpFiles(document);
@@ -1706,6 +1814,7 @@
       fillAgo(region);
       applyMapFold(region);
       drawDiagrams(region);
+      highlightCode(region);
       expandImages(region);
       setUpSorting(region);
       setUpFiles(region);
@@ -2377,6 +2486,7 @@
       }
     }
     drawDiagrams(region);
+    highlightCode(region);
     setUpSorting(region);
     setUpFiles(region);
     // Results can say what changed (the Documents order); otherwise the

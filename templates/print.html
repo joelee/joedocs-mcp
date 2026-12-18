@@ -24,7 +24,7 @@
     <p class="print-meta"><code>{{ id }}</code>{% if let Some(file) = file %} / {{ file }}{% endif %} · {{ facts.doc_type }} · {{ facts.status }} · revision {{ revision }} · {{ at }}</p>
     {% if facts.current %}<p class="print-meta" data-facts="current">The title and status shown are the document's current ones: a file of a multi-file document does not record them.</p>{% endif %}
   </header>
-  <div class="markdown">{{ rendered|safe }}</div>
+  <div class="markdown"{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ rendered|safe }}</div>
 </article>
 </body>
 </html>

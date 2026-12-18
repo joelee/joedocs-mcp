@@ -318,8 +318,7 @@ Version values are strings: send `"0.4.1"`, not a number.
 
 ## Evidence
 
-Logs, outputs, CI runs and document IDs, each with where it came from. Quote
-only what is needed; redact secrets.
+Logs, outputs, CI runs and document IDs, each with where it came from. Quote only what is needed; redact secrets.
 
 ## Impact
 

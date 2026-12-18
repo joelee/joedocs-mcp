@@ -24,7 +24,10 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use common::TestResult;
-use webdriver::{ARROW_DOWN, Browser, Driver, ENTER, ESCAPE, SPACE, Session};
+use webdriver::{
+    ARROW_DOWN, ARROW_LEFT, ARROW_RIGHT, Browser, CONTROL, Driver, END, ENTER, ESCAPE, SHIFT,
+    SPACE, Session,
+};
 
 /// How long a page may take to show what a test waits for.
 const WAIT: Duration = Duration::from_secs(15);
@@ -3275,9 +3278,12 @@ async fn post_by_keyboard(page: &Page, text: &str, comment: &str, number: u64) -
     )
     .await?;
     s.type_into(&s.find("#comment-text").await?, text).await?;
+    // Tab indents in the text; Escape first lets it leave (amendment 01
+    // D-05).
+    s.press(ESCAPE).await?;
     s.press(TAB).await?;
     s.wait_for(
-        "Tab to reach Post comment",
+        "Escape, then Tab, to reach Post comment",
         "return document.activeElement?.matches('.comment-form button[type=submit]') ?? false;",
         WAIT,
     )
@@ -3591,7 +3597,9 @@ fn draft(bytes: usize, kind: Draft) -> TestResult<String> {
 }
 
 /// The comment page's limit, and what its form sends besides the text
-/// (`csrf=...&shown=...&content=`), which the test reads from the page.
+/// (`csrf=...&shown=...&draft_sent=...&content=`), which the test reads
+/// from the page; `draft_sent` is the send's ID, 32 hex digits the editor
+/// sets at the send (JD-141 AMD03-D-04).
 async fn form_room(page: &Page) -> TestResult<(usize, usize)> {
     let room = page
         .session
@@ -3600,7 +3608,7 @@ async fn form_room(page: &Page) -> TestResult<(usize, usize)> {
              const hidden = [...f.querySelectorAll('input[type=hidden]')]; \
              if (!hidden.every((i) => /^[A-Za-z0-9_.-]*$/.test(i.name + i.value))) { return null; } \
              return { limit: Number(f.dataset.maxBytes), \
-                      other: hidden.map((i) => `${i.name}=${i.value}&`).join('').length + 'content='.length };",
+                      other: hidden.map((i) => `${i.name}=${i.name === 'draft_sent' ? '0'.repeat(32) : i.value}&`).join('').length + 'content='.length };",
             &[],
         )
         .await?;
@@ -3750,6 +3758,3152 @@ async fn firefox_the_comment_page_checks_the_request_size() -> TestResult<()> {
         Browser::Firefox,
         "comment-size",
         the_comment_page_checks_the_request_size,
+    )
+    .await
+}
+
+// --- JD-141 STEP-03: the key-file forms check the request size --------------
+
+/// The limit of the form in dialog `dialog`, and what it sends besides its
+/// text area's text, which the test reads from the page.
+async fn dialog_form_room(page: &Page, dialog: &str) -> TestResult<(usize, usize)> {
+    let room = page
+        .session
+        .run(
+            "const f = document.getElementById(arguments[0]).querySelector('form'); \
+             const area = f.querySelector('textarea'); const kept = area.value; area.value = ''; \
+             const pairs = new URLSearchParams(); \
+             for (const [n, v] of new FormData(f)) { if (typeof v === 'string') { pairs.append(n, v); } } \
+             area.value = kept; \
+             return { limit: Number(f.dataset.maxBytes), other: pairs.toString().length };",
+            &[json!(dialog)],
+        )
+        .await?;
+    let limit = room["limit"]
+        .as_u64()
+        .ok_or_else(|| format!("no limit: {room}"))?;
+    let other = room["other"]
+        .as_u64()
+        .ok_or_else(|| format!("no fields: {room}"))?;
+    Ok((usize::try_from(limit)?, usize::try_from(other)?))
+}
+
+/// A key file whose text takes `bytes` in the form body: `version = 1`
+/// and a comment of letters.
+fn key_file_draft(bytes: usize) -> TestResult<String> {
+    let head = "version = 1\n#";
+    let text = format!("{head}{}", "a".repeat(bytes - form_size(head)));
+    ensure(form_size(&text) == bytes, || {
+        format!("the key file takes {} bytes, not {bytes}", form_size(&text))
+    })?;
+    Ok(text)
+}
+
+/// Opens dialog `dialog`, puts `text` in its text area and clicks Save.
+async fn submit_key_file(page: &Page, dialog: &str, text: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "window.joedocsStayed = true; const d = document.getElementById(arguments[0]); \
+         if (!d.open) { d.showModal(); } d.querySelector('textarea').value = arguments[1];",
+        &[json!(dialog), json!(text)],
+    )
+    .await?;
+    s.click(&s.find(&format!("#{dialog} button[type=submit]")).await?)
+        .await
+}
+
+/// Each key-file form refuses, in the page, a key file one byte over its
+/// limit once encoded, keeping the text and the focus, and sends one that
+/// fills it exactly.
+async fn the_key_file_forms_check_the_request_size(page: &Page) -> TestResult<()> {
+    page.server.new_document("Rollout", "# Rollout\n").await?;
+    let s = &page.session;
+    for (path, dialog, written) in [
+        (
+            "/admin/front-matter",
+            "server-keys",
+            "location.search.includes('written')",
+        ),
+        (
+            "/admin/projects/demo",
+            "project-keys",
+            "location.search.includes('keys=')",
+        ),
+    ] {
+        page.goto(path).await?;
+        let (limit, other) = dialog_form_room(page, dialog).await?;
+        let over = key_file_draft(limit - other + 1)?;
+        submit_key_file(page, dialog, &over).await?;
+        s.wait_for(
+            &format!("{path} to refuse the key file"),
+            &format!(
+                "return document.querySelector('#{dialog} [data-too-long]')?.hidden === false;"
+            ),
+            WAIT,
+        )
+        .await?;
+        let state = s
+            .run(
+                "const d = document.getElementById(arguments[0]); \
+                 const area = d.querySelector('textarea'); \
+                 return { stayed: window.joedocsStayed === true, \
+                          says: d.querySelector('[data-too-long]').textContent, \
+                          same: area.value === arguments[1], focus: document.activeElement === area };",
+                &[json!(dialog), json!(over)],
+            )
+            .await?;
+        ensure(
+            state["stayed"] == json!(true)
+                && state["says"].as_str().is_some_and(|t| {
+                    t.starts_with(&format!(
+                        "This is too long to send: {} bytes once encoded, ",
+                        limit + 1
+                    ))
+                })
+                && state["same"] == json!(true)
+                && state["focus"] == json!(true),
+            || format!("{path} did not refuse the key file in the page: {state}"),
+        )?;
+        submit_key_file(page, dialog, &key_file_draft(limit - other)?).await?;
+        s.wait_across_pages(
+            &format!("{path} to save the full key file"),
+            &format!("return document.readyState === 'complete' && {written};"),
+            WAIT,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_key_file_forms_check_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "key-file-size",
+        the_key_file_forms_check_the_request_size,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_key_file_forms_check_the_request_size() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "key-file-size",
+        the_key_file_forms_check_the_request_size,
+    )
+    .await
+}
+
+// --- JD-141 STEP-05: the Markdown editor, on the comment page ----------------
+
+/// The comment page's text area.
+const AREA: &str = "document.getElementById('comment-text')";
+
+/// A new document, alice signed in, and its comment page open with the
+/// editor set up; returns the document's ID.
+async fn open_the_editor(page: &Page) -> TestResult<String> {
+    let id = page
+        .server
+        .new_document("Rollout", "# Rollout\n\nThe plan.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    editor_ready(page).await?;
+    Ok(id)
+}
+
+/// Waits for the editor's script to have set the page up.
+async fn editor_ready(page: &Page) -> TestResult<()> {
+    page.session
+        .wait_across_pages(
+            "the editor to be set up",
+            "return document.readyState === 'complete' && document.querySelector('[data-editor-status]')?.textContent !== '';",
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Empties the text area, with focus and the cursor in it.
+async fn clear_the_text(page: &Page) -> TestResult<()> {
+    page.session
+        .run(
+            &format!(
+                "const a = {AREA}; a.value = ''; a.focus(); a.setSelectionRange(0, 0); a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+            ),
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Puts `text` in the text area with the selection from `from` to `to`
+/// (UTF-16 offsets), focused.
+async fn put_text(page: &Page, text: &str, from: usize, to: usize) -> TestResult<()> {
+    let text = serde_json::to_string(text)?;
+    page.session
+        .run(
+            &format!(
+                "const a = {AREA}; a.value = {text}; a.focus(); a.setSelectionRange({from}, {to}); a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+            ),
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Waits for the text area to hold `want`.
+async fn text_is(page: &Page, what: &str, want: &str) -> TestResult<()> {
+    let want = serde_json::to_string(want)?;
+    page.session
+        .wait_for(what, &format!("return {AREA}.value === {want};"), WAIT)
+        .await?;
+    Ok(())
+}
+
+/// Ctrl+B wraps and Ctrl+Z undoes it; Enter continues and ends lists; the
+/// toolbar is one Tab stop with the arrow keys between its buttons.
+async fn the_editor_formats_and_continues_lists(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    let s = &page.session;
+    let area = s.find("#comment-text").await?;
+    s.type_into(&area, "hello").await?;
+    s.run(&format!("{AREA}.setSelectionRange(0, 5);"), &[])
+        .await?;
+    s.press_with(CONTROL, "b").await?;
+    text_is(page, "Ctrl+B to wrap the selection", "**hello**").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z to undo the bold", "hello").await?;
+    for (typed, then) in [
+        ("- a", "- a\n- "),
+        ("1. a", "1. a\n2. "),
+        ("- [ ] a", "- [ ] a\n- [ ] "),
+    ] {
+        clear_the_text(page).await?;
+        s.type_into(&area, typed).await?;
+        s.press(ENTER).await?;
+        text_is(page, &format!("Enter after {typed:?}"), then).await?;
+    }
+    s.press(ENTER).await?;
+    text_is(page, "Enter on an empty item to end the list", "- [ ] a\n").await?;
+    // One Tab stop: Escape, then Shift+Tab, from the text reaches Bold;
+    // the arrows move.
+    s.press(ESCAPE).await?;
+    s.press_with(SHIFT, TAB).await?;
+    let on =
+        |selector: &str| format!("return document.activeElement?.matches('{selector}') ?? false;");
+    s.wait_for(
+        "Shift+Tab to reach Bold",
+        &on("[data-toolbar] [data-md=bold]"),
+        WAIT,
+    )
+    .await?;
+    s.press(ARROW_RIGHT).await?;
+    s.wait_for(
+        "ArrowRight to reach Italic",
+        &on("[data-toolbar] [data-md=italic]"),
+        WAIT,
+    )
+    .await?;
+    s.press(ARROW_LEFT).await?;
+    s.press(ARROW_LEFT).await?;
+    s.wait_for(
+        "ArrowLeft from Bold to wrap to Markdown help, the last button",
+        &on("[data-toolbar] > [data-help-button]"),
+        WAIT,
+    )
+    .await?;
+    let stops = s
+        .run(
+            "return [...document.querySelectorAll('[data-toolbar] > button')].filter((b) => b.tabIndex === 0).length;",
+            &[],
+        )
+        .await?;
+    ensure(stops == json!(1), || {
+        format!("the toolbar has {stops} Tab stops")
+    })?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "Tab from the toolbar to the text",
+        &on("#comment-text"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_formats_and_continues_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-format",
+        the_editor_formats_and_continues_lists,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_formats_and_continues_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-format",
+        the_editor_formats_and_continues_lists,
+    )
+    .await
+}
+
+/// Chooses `view` in the views menu.
+async fn choose_view(page: &Page, view: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find("[data-views-button]").await?).await?;
+    s.wait_for(
+        "the views menu to open",
+        "const b = document.querySelector('[data-views-button]'); return document.getElementById(b.getAttribute('popovertarget')).matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find(&format!("[data-view-choice={view}]")).await?)
+        .await?;
+    s.wait_for(
+        &format!("the {view} view"),
+        &format!(
+            "return document.querySelector('[data-editor]').dataset.view === '{view}' && document.querySelector('[data-view-choice={view}]').getAttribute('aria-checked') === 'true';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Whether the help dialog is open as a modal, and what has the focus.
+const HELP_STATE: &str = "const d = document.getElementById('comment-text-help'); return { open: d.open && d.matches(':modal'), on: document.activeElement?.outerHTML.slice(0, 80) ?? '', close: d.contains(document.activeElement) && document.activeElement.textContent === 'Close' };";
+
+/// Waits for the help dialog to be closed with the focus on `selector`.
+async fn help_closed_on(page: &Page, what: &str, selector: &str) -> TestResult<()> {
+    page.session
+        .wait_for(
+            what,
+            &format!(
+                "return !document.getElementById('comment-text-help').open && (document.activeElement?.matches('{selector}') ?? false);"
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// The Markdown help opens from its button by keyboard, as a modal with
+/// the focus on Close; Escape or Close shuts it with the focus back on the
+/// button; on a narrow window More opens it, it fits with no sideways
+/// scroll, and the focus goes back to More (JD-141 amendment 01 D-08).
+async fn the_markdown_help_opens_and_closes(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    let opened = format!("const z = (() => {{ {HELP_STATE} }})(); return z.open && z.close;");
+    for (closer, what) in [(ESCAPE, "Escape"), (ENTER, "Close")] {
+        s.run(
+            "document.querySelector('[data-toolbar] > [data-help-button]').focus();",
+            &[],
+        )
+        .await?;
+        s.press(ENTER).await?;
+        s.wait_for("the help open, Close focused", &opened, WAIT)
+            .await?;
+        s.press(closer).await?;
+        help_closed_on(
+            page,
+            &format!("{what} to close the help, the focus on its button"),
+            "[data-toolbar] > [data-help-button]",
+        )
+        .await?;
+    }
+    s.window_size(390, 900).await?;
+    fits_narrow(page, &format!("/admin/documents/{id}/comments/new")).await?;
+    editor_ready(page).await?;
+    s.click(&s.find("[data-toolbar] .editor-more-button").await?)
+        .await?;
+    s.click(&s.find("#comment-text-more [data-help-button]").await?)
+        .await?;
+    s.wait_for("More's item to open the help", &opened, WAIT)
+        .await?;
+    let sizes = s
+        .run(
+            "const d = document.getElementById('comment-text-help'); const r = d.getBoundingClientRect(); return { page: document.documentElement.scrollWidth <= document.documentElement.clientWidth, inside: d.scrollWidth <= d.clientWidth, left: r.left, right: r.right, vw: innerWidth };",
+            &[],
+        )
+        .await?;
+    ensure(
+        sizes["page"] == json!(true)
+            && sizes["inside"] == json!(true)
+            && sizes["left"].as_f64().is_some_and(|l| l >= 0.0)
+            && sizes["right"].as_f64() <= sizes["vw"].as_f64(),
+        || format!("the help fits a narrow window: {sizes}"),
+    )?;
+    s.press(ESCAPE).await?;
+    help_closed_on(
+        page,
+        "Escape to close the help, the focus on More",
+        "[data-toolbar] .editor-more-button",
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_markdown_help_opens_and_closes() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-help",
+        the_markdown_help_opens_and_closes,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_markdown_help_opens_and_closes() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-help",
+        the_markdown_help_opens_and_closes,
+    )
+    .await
+}
+
+/// The sizes Side by side is checked by: the text area's and the
+/// preview's heights, the panes' height, the toolbar's top, and how far
+/// each pane is scrolled (0 to 1).
+const SIDE_SIZES: &str = "const a = document.getElementById('comment-text'); const p = document.querySelector('[data-preview]'); const ratio = (e) => e.scrollHeight > e.clientHeight ? e.scrollTop / (e.scrollHeight - e.clientHeight) : 0; return { area: a.offsetHeight, preview: p.offsetHeight, panes: document.querySelector('.editor-panes').getBoundingClientRect().height, toolbar: document.querySelector('[data-toolbar]').getBoundingClientRect().top, inner: innerHeight, areaAt: ratio(a), previewAt: ratio(p), longer: p.scrollHeight > p.clientHeight };";
+
+/// In Side by side the preview is as high as the text area and scrolls
+/// with it, a long text does not stretch the editor, and the preview
+/// follows a drag of the text area's grip (JD-141 amendment 01 D-07).
+async fn side_by_side_keeps_the_text_areas_height(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    open_the_editor(page).await?;
+    let text = (1..=400)
+        .map(|n| format!("Line {n} of the text."))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    put_text(page, &text, 0, 0).await?;
+    choose_view(page, "side").await?;
+    s.wait_for(
+        "the preview of all 400 lines",
+        "const p = document.querySelector('[data-preview]'); return p.getAttribute('aria-busy') === 'false' && p.textContent.includes('Line 400 of');",
+        WAIT,
+    )
+    .await?;
+    let sizes = s.run(SIDE_SIZES, &[]).await?;
+    let height = |key: &str| sizes[key].as_f64().unwrap_or(-1.0);
+    ensure(
+        (height("area") - height("preview")).abs() <= 1.0
+            && (height("panes") - height("area")).abs() <= 1.0
+            && sizes["longer"] == json!(true),
+        || format!("the preview is as high as the text area, and scrolls: {sizes}"),
+    )?;
+    s.press_with(CONTROL, END).await?;
+    s.wait_for(
+        "the text at its end, the toolbar in the window, the preview at its end",
+        &format!(
+            "const z = (() => {{ {SIDE_SIZES} }})(); return z.areaAt > 0.99 && z.toolbar >= 0 && z.toolbar < z.inner && z.previewAt > 0.99;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "document.getElementById('comment-text').scrollTop = 0;",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the preview back at its start",
+        &format!("const z = (() => {{ {SIDE_SIZES} }})(); return z.previewAt < 0.01;"),
+        WAIT,
+    )
+    .await?;
+    let before = height("area");
+    // The comment page is too short to scroll the grip up: a taller window
+    // leaves room for the drag.
+    s.window_size(1280, 1000).await?;
+    let area = s.find("#comment-text").await?;
+    let grip = s
+        .run(
+            "const a = document.getElementById('comment-text'); a.scrollIntoView({ block: 'start' }); const r = a.getBoundingClientRect(); return [Math.floor(r.width / 2) - 4, Math.floor(r.height / 2) - 4, Math.round(r.bottom), innerHeight];",
+            &[],
+        )
+        .await?;
+    let at = |i: usize| grip[i].as_i64().unwrap_or(0);
+    ensure(at(2) + 200 < at(3), || {
+        format!("the grip can be dragged 200 px down in the window: {grip}")
+    })?;
+    s.drag_down(&area, at(0), at(1), 200).await?;
+    s.wait_for(
+        "the text area 200 px taller, the preview with it",
+        &format!(
+            "const z = (() => {{ {SIDE_SIZES} }})(); return Math.abs(z.area - {before} - 200) <= 2 && Math.abs(z.preview - z.area) <= 1;"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_side_by_side_keeps_the_text_areas_height() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-side",
+        side_by_side_keeps_the_text_areas_height,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_side_by_side_keeps_the_text_areas_height() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-side",
+        side_by_side_keeps_the_text_areas_height,
+    )
+    .await
+}
+
+/// Preview and Side by side show the server's rendering; Escape leaves
+/// full screen.
+async fn the_editor_previews_and_goes_full_screen(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    let area = s.find("#comment-text").await?;
+    s.type_into(&area, &format!("Some **bold** and (({id}))."))
+        .await?;
+    choose_view(page, "preview").await?;
+    s.wait_for(
+        "the preview to show the server's rendering",
+        &format!(
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && p.querySelector('strong')?.textContent === 'bold' && !!p.querySelector('a.quicklink[href=\"/admin/documents/{id}\"]') && {AREA}.getClientRects().length === 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    choose_view(page, "side").await?;
+    s.type_into(&area, " More *words*").await?;
+    s.wait_for(
+        "Side by side to show both, the preview following the text",
+        &format!(
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && {AREA}.getClientRects().length > 0 && p.querySelector('em')?.textContent === 'words';"
+        ),
+        WAIT,
+    )
+    .await?;
+    choose_view(page, "write").await?;
+    s.click(&s.find("[data-fullscreen-button]").await?).await?;
+    s.wait_for(
+        "full screen",
+        "return document.querySelector('[data-editor]').hasAttribute('data-fullscreen') && document.querySelector('[data-fullscreen-button]').getAttribute('aria-pressed') === 'true';",
+        WAIT,
+    )
+    .await?;
+    s.run(&format!("{AREA}.focus();"), &[]).await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to leave full screen",
+        "return !document.querySelector('[data-editor]').hasAttribute('data-fullscreen') && !document.documentElement.classList.contains('editor-fullscreen');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_previews_and_goes_full_screen() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-preview",
+        the_editor_previews_and_goes_full_screen,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_previews_and_goes_full_screen() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-preview",
+        the_editor_previews_and_goes_full_screen,
+    )
+    .await
+}
+
+/// The quick-link picker lists documents for a query; Enter inserts
+/// `((ID))` and gives focus back to the text.
+async fn the_picker_inserts_a_quick_link(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    let area = s.find("#comment-text").await?;
+    s.type_into(&area, "See ").await?;
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.wait_for(
+        "the picker to open with focus in its box",
+        "const d = document.getElementById('comment-text-picker'); return d.open && d.matches(':modal') && document.activeElement?.matches('[data-picker-query]');",
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("[data-picker-query]").await?, "Rollout")
+        .await?;
+    s.wait_for(
+        "the picker to list the document",
+        &format!(
+            "return document.querySelector('[data-picker-list] [role=option][aria-selected=true]')?.dataset.id === '{id}';"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    text_is(
+        page,
+        "Enter to insert the quick link",
+        &format!("See (({id}))"),
+    )
+    .await?;
+    s.wait_for(
+        "the picker closed, focus back in the text",
+        "return !document.getElementById('comment-text-picker').open && document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    // Escape cancels, focus back in the text, nothing inserted.
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.wait_for(
+        "the picker to open again",
+        "return document.getElementById('comment-text-picker').open;",
+        WAIT,
+    )
+    .await?;
+    // With text in its box: Escape cancels the dialog, not only the text.
+    s.type_into(&s.find("[data-picker-query]").await?, "Roll")
+        .await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the picker, focus back in the text",
+        "return !document.getElementById('comment-text-picker').open && document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    text_is(page, "nothing more inserted", &format!("See (({id}))")).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_picker_inserts_a_quick_link() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-picker",
+        the_picker_inserts_a_quick_link,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_picker_inserts_a_quick_link() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-picker",
+        the_picker_inserts_a_quick_link,
+    )
+    .await
+}
+
+/// The browser's `joedocs-draft:` keys.
+const DRAFT_KEYS: &str =
+    "return Object.keys(localStorage).filter((k) => k.startsWith('joedocs-draft:')).sort();";
+
+/// Nothing but a v2 draft of the signed-in user is restored on `path`,
+/// whose draft is kept under `key` (JD-141 amendment 01 D-01): raw text
+/// and the throwaway demo's JSON under the key, and an older key, are
+/// removed unseen; another user's draft is not this page's.
+async fn only_v2_drafts_come_back(page: &Page, path: &str, key: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "const key = arguments[0]; localStorage.setItem(key, 'raw text'); localStorage.setItem(key.replace('v2:alice:', ''), 'old format'); localStorage.setItem(key.replace(':alice:', ':bob:'), JSON.stringify({ v: 2, text: 'Bob', base: '', at: 1 }));",
+        &[json!(key)],
+    )
+    .await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    let left = s.run(DRAFT_KEYS, &[]).await?;
+    let shown = s.run(&format!("return {AREA}.value;"), &[]).await?;
+    ensure(
+        shown == json!("") && left == json!([key.replace(":alice:", ":bob:")]),
+        || format!("no draft shown ({shown}), the bad ones removed: {left}"),
+    )?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ text: '{\"text\":\"x\"}', at: 1, base: '' }));",
+        &[json!(key)],
+    )
+    .await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the demo's JSON to be dropped unseen",
+        &format!(
+            "return {AREA}.value === '' && localStorage.getItem('{key}') === null && document.querySelector('[data-draft-notice]').getClientRects().length === 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "localStorage.removeItem(arguments[0].replace(':alice:', ':bob:'));",
+        &[json!(key)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// A draft survives a reload with its notice; Discard removes it; a
+/// refused save keeps it; posting removes it on the page it lands on;
+/// signing out removes every draft. Only a v2 draft of the signed-in user
+/// is ever restored (JD-141 amendment 01 D-01, D-02).
+async fn the_editor_keeps_drafts(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let path = format!("/admin/documents/{id}/comments/new");
+    let key = format!("joedocs-draft:v2:alice:/admin/documents/{id}/comments");
+    let s = &page.session;
+    only_v2_drafts_come_back(page, &path, &key).await?;
+    s.type_into(&s.find("#comment-text").await?, "Half a thought")
+        .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the draft to come back with its notice",
+        &format!(
+            "return {AREA}.value === 'Half a thought' && document.querySelector('[data-draft-notice]').getClientRects().length > 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("[data-draft-discard]").await?).await?;
+    s.wait_for(
+        "Discard to empty the text and drop the draft",
+        &format!(
+            "return {AREA}.value === '' && document.querySelector('[data-draft-notice]').getClientRects().length === 0 && !Object.keys(localStorage).some((k) => k.startsWith('joedocs-draft:'));"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("#comment-text").await?, "Sent at last")
+        .await?;
+    let kept = s
+        .run(
+            "const d = JSON.parse(localStorage.getItem(arguments[0])); return [d.v, d.text, d.base, typeof d.at];",
+            &[json!(key)],
+        )
+        .await?;
+    ensure(kept == json!([2, "Sent at last", "", "number"]), || {
+        format!("the draft is kept as {kept}")
+    })?;
+    // A refused save keeps the text as the draft: blank text is refused
+    // by the server, and comes back on the next visit.
+    s.run(
+        &format!(
+            "const a = {AREA}; a.value = '   '; a.dispatchEvent(new Event('input', {{ bubbles: true }})); localStorage.removeItem(arguments[0]); a.form.requestSubmit();"
+        ),
+        &[json!(key)],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the refused page, its text kept as the draft",
+        &format!(
+            "return document.readyState === 'complete' && document.querySelector('.notice.error') !== null && JSON.parse(localStorage.getItem('{key}') ?? 'null')?.text === '   ';"
+        ),
+        WAIT,
+    )
+    .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the refused text to come back",
+        &format!(
+            "return {AREA}.value === '   ' && document.querySelector('[data-draft-notice]').getClientRects().length > 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.run(
+        &format!(
+            "const a = {AREA}; a.value = 'Sent at last'; a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+        ),
+        &[],
+    )
+    .await?;
+    s.click(&s.find(".comment-form button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the Comments tab after posting, with no draft left",
+        "return location.pathname.endsWith('/comments') && document.readyState === 'complete' && !Object.keys(localStorage).some((k) => k.startsWith('joedocs-draft:'));",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "localStorage.setItem('joedocs-draft:/a', 'x'); localStorage.setItem('joedocs-draft:/b?reply_to=JD-1-1', 'y'); localStorage.setItem('joedocs-theme', 'dark');",
+        &[],
+    )
+    .await?;
+    s.run(
+        "document.querySelector('form[action=\"/admin/logout\"]').requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the sign-in page, with no draft left and other settings kept",
+        "return location.pathname === '/admin/login' && document.readyState === 'complete' && !Object.keys(localStorage).some((k) => k.startsWith('joedocs-draft:')) && localStorage.getItem('joedocs-theme') === 'dark';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_keeps_drafts() -> TestResult<()> {
+    in_browser(Browser::Chrome, "editor-drafts", the_editor_keeps_drafts).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_keeps_drafts() -> TestResult<()> {
+    in_browser(Browser::Firefox, "editor-drafts", the_editor_keeps_drafts).await
+}
+
+/// Tab nests a list item by its parent's marker and Shift+Tab takes it
+/// back; selected list lines move together; elsewhere Tab is a tab
+/// character; Ctrl+Z undoes each; Escape, then Tab or Shift+Tab, leaves
+/// the text, once (JD-141 amendment 01 D-05).
+async fn the_editor_indents_with_tab(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    let s = &page.session;
+    let described = s
+        .run(
+            &format!("const a = {AREA}; return document.getElementById(a.getAttribute('aria-describedby'))?.textContent ?? '';"),
+            &[],
+        )
+        .await?;
+    ensure(
+        described
+            .as_str()
+            .is_some_and(|t| t.contains("Escape, then Tab")),
+        || format!("the text names the way out: {described}"),
+    )?;
+    put_text(page, "- b\n- a", 7, 7).await?;
+    s.press(TAB).await?;
+    text_is(page, "Tab nests a bullet by 2", "- b\n  - a").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z undoes the nesting", "- b\n- a").await?;
+    s.press(TAB).await?;
+    s.press_with(SHIFT, TAB).await?;
+    text_is(page, "Shift+Tab takes it back", "- b\n- a").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z undoes Shift+Tab", "- b\n  - a").await?;
+    put_text(page, "1. b\n2. a", 9, 9).await?;
+    s.press(TAB).await?;
+    text_is(page, "Tab nests a number by 3, as 1.", "1. b\n   1. a").await?;
+    put_text(page, "- x\n- a\n- [ ] b\n- c", 4, 19).await?;
+    s.press(TAB).await?;
+    text_is(
+        page,
+        "three selected list lines move together",
+        "- x\n  - a\n  - [ ] b\n  - c",
+    )
+    .await?;
+    s.press_with(SHIFT, TAB).await?;
+    text_is(page, "and back", "- x\n- a\n- [ ] b\n- c").await?;
+    put_text(page, "plain", 2, 2).await?;
+    s.press(TAB).await?;
+    text_is(page, "Tab on a plain line is a tab", "pl\tain").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z undoes the tab", "plain").await?;
+    put_text(page, "    four\n\tone", 0, 13).await?;
+    s.press_with(SHIFT, TAB).await?;
+    text_is(page, "Shift+Tab removes four spaces or a tab", "four\none").await?;
+    let on =
+        |selector: &str| format!("return document.activeElement?.matches('{selector}') ?? false;");
+    // Escape, then a letter, disarms: Tab indents again.
+    put_text(page, "", 0, 0).await?;
+    s.press(ESCAPE).await?;
+    s.type_into(&s.find("#comment-text").await?, "x").await?;
+    s.press(TAB).await?;
+    text_is(page, "a key after Escape disarms it", "x\t").await?;
+    s.press(ESCAPE).await?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "Escape, then Tab, to Post comment",
+        &on(".comment-form button[type=submit]"),
+        WAIT,
+    )
+    .await?;
+    s.press_with(SHIFT, TAB).await?;
+    s.wait_for("Shift+Tab back to the text", &on("#comment-text"), WAIT)
+        .await?;
+    s.press(TAB).await?;
+    text_is(page, "once back, Tab indents", "x\t\t").await?;
+    s.press(ESCAPE).await?;
+    s.press_with(SHIFT, TAB).await?;
+    s.wait_for(
+        "Escape, then Shift+Tab, to the toolbar",
+        &on("[data-toolbar] > button"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_indents_with_tab() -> TestResult<()> {
+    in_browser(Browser::Chrome, "editor-tab", the_editor_indents_with_tab).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_indents_with_tab() -> TestResult<()> {
+    in_browser(Browser::Firefox, "editor-tab", the_editor_indents_with_tab).await
+}
+
+/// Opens the editor's `menu` (heading or callout) by keyboard from its
+/// toolbar button, moves `down` items with the arrow key, and presses
+/// Enter.
+async fn choose_from(page: &Page, menu: &str, down: usize) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        &format!("document.querySelector('[data-toolbar] [data-md-menu={menu}]').focus();"),
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        &format!("the {menu} menu to open, its first item focused"),
+        &format!(
+            "const m = document.getElementById('comment-text-{menu}'); return m.matches(':popover-open') && m.contains(document.activeElement);"
+        ),
+        WAIT,
+    )
+    .await?;
+    for _ in 0..down {
+        s.press(ARROW_DOWN).await?;
+    }
+    s.press(ENTER).await?;
+    Ok(())
+}
+
+/// The heading button's menu sets level 1, 2 or 3, replacing a heading's
+/// own; the callout button's inserts the kind chosen; Ctrl+Z undoes each;
+/// Escape closes a menu with focus back on its button (JD-141 amendment 01
+/// D-06).
+async fn the_editor_offers_heading_levels_and_callout_kinds(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    let s = &page.session;
+    s.type_into(&s.find("#comment-text").await?, "Title")
+        .await?;
+    choose_from(page, "heading", 2).await?;
+    text_is(page, "Heading 3", "### Title").await?;
+    choose_from(page, "heading", 0).await?;
+    text_is(page, "Heading 1 over Heading 3", "# Title").await?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z back to Heading 3", "### Title").await?;
+    s.run(
+        "document.querySelector('[data-toolbar] [data-md-menu=heading]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the menu, focus back on its button",
+        "return !document.getElementById('comment-text-heading').matches(':popover-open') && document.activeElement?.matches('[data-md-menu=heading]');",
+        WAIT,
+    )
+    .await?;
+    clear_the_text(page).await?;
+    choose_from(page, "callout", 2).await?;
+    text_is(page, "a Warning callout", "> [!warning] Title\n> Text").await?;
+    let selected = s
+        .run(
+            &format!("const a = {AREA}; return a.value.slice(a.selectionStart, a.selectionEnd);"),
+            &[],
+        )
+        .await?;
+    ensure(selected == json!("Title"), || {
+        format!("the callout's title is selected: {selected}")
+    })?;
+    s.press_with(CONTROL, "z").await?;
+    text_is(page, "Ctrl+Z to undo the callout", "").await?;
+    for (down, kind) in [(0, "note"), (1, "tip"), (3, "danger"), (4, "abstract")] {
+        clear_the_text(page).await?;
+        choose_from(page, "callout", down).await?;
+        text_is(page, kind, &format!("> [!{kind}] Title\n> Text")).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_offers_heading_levels_and_callout_kinds() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-menus",
+        the_editor_offers_heading_levels_and_callout_kinds,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_offers_heading_levels_and_callout_kinds() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-menus",
+        the_editor_offers_heading_levels_and_callout_kinds,
+    )
+    .await
+}
+
+/// At 390 px (500 px in headless Firefox) nothing scrolls sideways, the
+/// less-used buttons are under More, which works, and Side by side is
+/// gone.
+async fn the_editor_fits_a_narrow_window(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    s.window_size(390, 900).await?;
+    let path = format!("/admin/documents/{id}/comments/new");
+    fits_narrow(page, &path).await?;
+    editor_ready(page).await?;
+    let shown = s
+        .run(
+            "const seen = (q) => document.querySelector(q).getClientRects().length > 0; return { notice: seen('[data-draft-notice]'), preview: seen('[data-preview]'), bold: seen('[data-toolbar] [data-md=bold]'), heading: seen('[data-toolbar] [data-md-menu=heading]'), more: seen('[data-toolbar] .editor-more-button'), rows: Math.round(document.querySelector('[data-toolbar]').getBoundingClientRect().height / document.querySelector('[data-toolbar] [data-md=bold]').getBoundingClientRect().height) };",
+            &[],
+        )
+        .await?;
+    ensure(
+        shown["notice"] == json!(false)
+            && shown["preview"] == json!(false)
+            && shown["bold"] == json!(true)
+            && shown["heading"] == json!(false)
+            && shown["more"] == json!(true)
+            && shown["rows"].as_u64() == Some(1),
+        || format!("the narrow toolbar shows {shown}"),
+    )?;
+    // The View menu, open, has no Side by side.
+    s.click(&s.find("[data-views-button]").await?).await?;
+    s.wait_for(
+        "the View menu to open without Side by side",
+        "return document.getElementById('comment-text-views').matches(':popover-open') && document.querySelector('[data-view-choice=preview]').getClientRects().length > 0 && document.querySelector('[data-view-choice=side]').getClientRects().length === 0;",
+        WAIT,
+    )
+    .await?;
+    s.press(ESCAPE).await?;
+    s.click(&s.find("[data-toolbar] .editor-more-button").await?)
+        .await?;
+    s.wait_for(
+        "the More menu to open",
+        "return document.getElementById('comment-text-more').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    // The same choices as the wide toolbar's menus, in labelled groups.
+    let offered = s
+        .run(
+            "const m = document.getElementById('comment-text-more'); const all = (g) => [...m.querySelectorAll(`[role=group][aria-label=${g}] [role=menuitem]`)].map((b) => b.dataset.level ?? b.dataset.kind); return [all('Heading'), all('Callout')];",
+            &[],
+        )
+        .await?;
+    ensure(
+        offered
+            == json!([
+                ["1", "2", "3"],
+                ["note", "tip", "warning", "danger", "abstract"]
+            ]),
+        || format!("More offers the heading levels and callout kinds: {offered}"),
+    )?;
+    s.click(
+        &s.find("#comment-text-more [data-md=heading][data-level=\"2\"]")
+            .await?,
+    )
+    .await?;
+    text_is(page, "More's Heading to start the line", "## ").await?;
+    s.wait_for(
+        "the More menu closed",
+        "return !document.getElementById('comment-text-more').matches(':popover-open') && document.activeElement?.id === 'comment-text';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_editor_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "editor-narrow",
+        the_editor_fits_a_narrow_window,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_editor_fits_a_narrow_window() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "editor-narrow",
+        the_editor_fits_a_narrow_window,
+    )
+    .await
+}
+
+// --- The Cancel link (JD-141 REQ-14) -----------------------------------------
+
+/// The comment page's Cancel link has no background of its own, in both
+/// themes: it sat on a box of the surface colour, tight around its text
+/// (seen first in Firefox's light theme), because `.button.secondary` gave
+/// it a background without a button's padding and border. It keeps the
+/// Post button's height and line.
+async fn the_cancel_link_has_no_box(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    for theme in ["light", "dark"] {
+        s.run(
+            &format!("localStorage.setItem('joedocs-theme', '{theme}');"),
+            &[],
+        )
+        .await?;
+        page.goto(&format!("/admin/documents/{id}/comments/new"))
+            .await?;
+        editor_ready(page).await?;
+        let seen = s
+            .run(
+                "const cancel = document.querySelector('.comment-form .form-actions a.button.secondary'); const post = document.querySelector('.comment-form .form-actions button[type=submit]'); const c = getComputedStyle(cancel); const a = cancel.getBoundingClientRect(); const b = post.getBoundingClientRect(); return { theme: document.documentElement.dataset.theme, background: c.backgroundColor, border: c.borderTopColor, height: Math.round(a.height) === Math.round(b.height), line: Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) < 1 };",
+                &[],
+            )
+            .await?;
+        ensure(
+            seen["theme"] == theme
+                && seen["background"] == "rgba(0, 0, 0, 0)"
+                && seen["border"] == "rgba(0, 0, 0, 0)"
+                && seen["height"] == true
+                && seen["line"] == true,
+            || {
+                format!(
+                    "{theme}: the Cancel link has a box of its own, or is off the button's line: {seen}"
+                )
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_cancel_link_has_no_box() -> TestResult<()> {
+    in_browser(Browser::Chrome, "cancel-link", the_cancel_link_has_no_box).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_cancel_link_has_no_box() -> TestResult<()> {
+    in_browser(Browser::Firefox, "cancel-link", the_cancel_link_has_no_box).await
+}
+
+// --- The edit page (JD-141 REQ-08) ---------------------------------------------
+
+const EDIT_AREA: &str = "document.getElementById('document-text')";
+
+/// Opens document `id`'s page, then its edit page from the Actions menu
+/// by keyboard: Enter on the button, the arrow keys to Edit, Enter.
+async fn open_edit_by_keyboard(page: &Page, id: &str) -> TestResult<()> {
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.run(
+        "document.getElementById('doc-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the Actions menu to open with focus on its first item",
+        "return document.getElementById('doc-actions').matches(':popover-open') && document.activeElement?.closest('#doc-actions') !== null;",
+        WAIT,
+    )
+    .await?;
+    for _ in 0..8 {
+        let on_edit = s
+            .run(
+                "return document.activeElement?.textContent === 'Edit';",
+                &[],
+            )
+            .await?;
+        if on_edit == true {
+            break;
+        }
+        s.press(ARROW_DOWN).await?;
+    }
+    s.wait_for(
+        "focus on Edit",
+        "return document.activeElement?.textContent === 'Edit';",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the edit page",
+        "return location.pathname.endsWith('/edit') && document.readyState === 'complete' && document.activeElement?.id === 'document-text';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A signed-in user reaches the edit page from the Actions menu by
+/// keyboard, saves by keyboard, and, with the page open again, sees the
+/// warning a write by an agent brings, with a link to the diff; the text
+/// typed stays.
+async fn edit_from_the_document_page(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    open_edit_by_keyboard(page, &id).await?;
+    let s = &page.session;
+    editor_ready(page).await?;
+    // Type at the end, then save from the summary field with Enter.
+    s.run(
+        &format!(
+            "const a = {EDIT_AREA}; a.focus(); a.setSelectionRange(a.value.length, a.value.length);"
+        ),
+        &[],
+    )
+    .await?;
+    s.type_into(&s.find("#document-text").await?, "Second.\n")
+        .await?;
+    s.click(&s.find("#edit-summary").await?).await?;
+    s.type_into(&s.find("#edit-summary").await?, "Add a line")
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the document page with its notice",
+        "return !location.pathname.endsWith('/edit') && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Saved');",
+        WAIT,
+    )
+    .await?;
+    let body = s
+        .run(
+            "return document.querySelector('.markdown')?.textContent ?? '';",
+            &[],
+        )
+        .await?;
+    ensure(body.as_str().is_some_and(|t| t.contains("Second.")), || {
+        format!("the saved text is shown: {body}")
+    })?;
+    // Open again, then an agent writes: the warning shows, the text stays.
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    s.run(
+        &format!("const a = {EDIT_AREA}; a.value += 'Mine.'; a.dispatchEvent(new Event('input', {{ bubbles: true }}));"),
+        &[],
+    )
+    .await?;
+    // The page holds revision 2; the stream needs a moment to open.
+    s.wait_for(
+        "the page to follow the document's stream",
+        "return document.querySelector('form[data-edit-stream]')?.hasAttribute('data-following');",
+        WAIT,
+    )
+    .await?;
+    page.server
+        .update_document(&id, 2, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    let warning = s
+        .wait_for(
+            "the change warning",
+            "const n = document.querySelector('[data-edit-changed]'); return n && !n.hidden && n.querySelector('a')?.getAttribute('href');",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        warning.as_str() == Some(&*format!("/admin/documents/{id}/diff?from=2&to=3")),
+        || format!("the warning links to the diff: {warning}"),
+    )?;
+    let kept = s
+        .run(&format!("return {EDIT_AREA}.value.endsWith('Mine.');"), &[])
+        .await?;
+    ensure(kept == true, || "the text typed is kept".to_owned())?;
+    Ok(())
+}
+
+// --- JD-141 amendment 01 D-03: stale drafts ---------------------------------
+
+/// Appends `text` to the edit page's text area as typing would.
+async fn append_text(page: &Page, area: &str, text: &str) -> TestResult<()> {
+    page.session
+        .run(
+            &format!(
+                "const a = {area}; a.value += arguments[0]; a.dispatchEvent(new Event('input', {{ bubbles: true }}));"
+            ),
+            &[json!(text)],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Opens `path` and waits for the stale draft's notice, which names both
+/// revisions; the form then saves against `from`.
+async fn reopen_stale(page: &Page, path: &str, from: u64, now: u64) -> TestResult<()> {
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    page.session
+        .wait_for(
+            "the stale draft's notice",
+            &format!(
+                "const n = document.querySelector('[data-draft-stale]'); return n && !n.hidden && n.textContent.includes('revision {from}') && n.textContent.includes('revision {now}') && n.querySelector('a[target=_blank]') !== null && document.querySelector('input[name=revision]').value === '{from}';"
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Sends the edit form, and waits for the page it lands on to say `what`
+/// (a `.notice.ok` or `.notice.error` text start).
+async fn save_and_see(page: &Page, notice: &str, what: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        &format!("the page after saving to say {what}"),
+        &format!(
+            "return document.readyState === 'complete' && (document.querySelector('{notice}')?.textContent ?? '').includes('{what}');"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A draft kept at revision 2 of a document whose file then changed is
+/// saved against revision 2, so it is refused with the text kept, even
+/// after the diff is opened in the same tab; Use revision 3 then saves it.
+/// A change to another file only does not stop the save.
+async fn a_stale_draft_saves_against_its_revision(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": id, "file": "log", "content": "Log.\n", "expected_revision": 1 }),
+        )
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Mine.\n").await?;
+    server
+        .update_document(&id, 2, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    reopen_stale(page, &path, 2, 3).await?;
+    save_and_see(
+        page,
+        ".notice.error",
+        "changed since you opened this page at revision 2",
+    )
+    .await?;
+    // Leaving for the diff in this tab, then coming back, keeps the text.
+    page.goto(&format!("/admin/documents/{id}/diff?from=2"))
+        .await?;
+    reopen_stale(page, &path, 2, 3).await?;
+    let s = &page.session;
+    s.click(&s.find("[data-draft-stale] [data-use-revision]").await?)
+        .await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    let text = server
+        .mcp("get_document", json!({ "document_id": id }))
+        .await?;
+    ensure(
+        text["markdown"]
+            .as_str()
+            .is_some_and(|m| m.contains("Mine.")),
+        || format!("the draft was saved over revision 3: {text}"),
+    )?;
+    // Revision 4 now; a draft kept there survives a change to the log.
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Again.\n").await?;
+    server
+        .mcp(
+            "update_document",
+            json!({ "document_id": id, "file": "log", "content": "Log, later.\n", "expected_revision": 4 }),
+        )
+        .await?;
+    reopen_stale(page, &path, 4, 5).await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    Ok(())
+}
+
+// --- JD-147 MED-06, MED-03 and LOW-02 (JD-141 amendment 01) -----------------
+
+/// A save the size check stops in the page keeps following the document:
+/// an agent's write after it still shows the warning and its diff link.
+async fn a_stopped_save_keeps_the_live_warning(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    let s = &page.session;
+    let following =
+        "return document.querySelector('form[data-edit-stream]')?.hasAttribute('data-following');";
+    s.wait_for("the page to follow the document's stream", following, WAIT)
+        .await?;
+    s.run(
+        "const f = document.querySelector('form.document-edit'); f.dataset.maxBytes = '10'; f.requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the size check to stop the save",
+        "const n = document.querySelector('[data-too-long]'); return !!n && !n.hidden;",
+        WAIT,
+    )
+    .await?;
+    s.wait_for("the stream to stay open", following, WAIT)
+        .await?;
+    page.server
+        .update_document(&id, 1, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    let warning = s
+        .wait_for(
+            "the change warning after the stopped save",
+            "const n = document.querySelector('[data-edit-changed]'); return n && !n.hidden && n.querySelector('a[target=_blank]')?.getAttribute('href');",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        warning.as_str() == Some(&*format!("/admin/documents/{id}/diff?from=1&to=2")),
+        || format!("the warning links to the diff: {warning}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_stopped_save_keeps_the_live_warning() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "stopped-save",
+        a_stopped_save_keeps_the_live_warning,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_stopped_save_keeps_the_live_warning() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "stopped-save",
+        a_stopped_save_keeps_the_live_warning,
+    )
+    .await
+}
+
+/// In the quick-link picker, while the reply for a new query is held
+/// back, Enter, the down arrow then Enter, and a click insert nothing from
+/// the old query's rows.
+async fn the_picker_never_inserts_an_old_row(page: &Page) -> TestResult<()> {
+    let id = open_the_editor(page).await?;
+    let s = &page.session;
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.type_into(&s.find("[data-picker-query]").await?, "Rollout")
+        .await?;
+    let row = format!("[data-picker-list] [role=option][data-id=\"{id}\"]");
+    s.wait_for(
+        "the picker to list the document",
+        &format!("return !!document.querySelector('{row}');"),
+        WAIT,
+    )
+    .await?;
+    s.run(HOLD_SUGGESTIONS, &[]).await?;
+    s.type_into(&s.find("[data-picker-query]").await?, " zzz")
+        .await?;
+    s.wait_for(
+        "the request for the new query, the old rows gone",
+        &format!(
+            "return window.joedocsHeld > 0 && !document.querySelector('{row}') && document.querySelectorAll('[data-picker-list] [role=option]').length === 0;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ENTER).await?;
+    s.run("document.querySelector('[data-picker-list]').click();", &[])
+        .await?;
+    let state = s
+        .run(
+            &format!(
+                "return {{ open: document.getElementById('comment-text-picker').open, text: {AREA}.value }};"
+            ),
+            &[],
+        )
+        .await?;
+    s.run("window.joedocsRelease();", &[]).await?;
+    ensure(state == json!({ "open": true, "text": "" }), || {
+        format!("nothing old was inserted: {state}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_picker_never_inserts_an_old_row() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "picker-old-rows",
+        the_picker_never_inserts_an_old_row,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_picker_never_inserts_an_old_row() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "picker-old-rows",
+        the_picker_never_inserts_an_old_row,
+    )
+    .await
+}
+
+/// On the create page in Preview, choosing another project renders the
+/// preview again for it: a preview request names the new project.
+async fn the_preview_follows_the_project(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    let s = &page.session;
+    // Every preview request's project, in order.
+    s.run(
+        "const real = window.fetch; window.joedocsPreviews = []; window.fetch = (...args) => { if (String(args[0]).includes('/admin/preview')) window.joedocsPreviews.push(new URLSearchParams(args[1]?.body).get('project')); return real(...args); };",
+        &[],
+    )
+    .await?;
+    s.type_into(&s.find("#document-text").await?, "See [[Field notes]].")
+        .await?;
+    choose_view(page, "preview").await?;
+    let rendered = |project: &str| {
+        format!(
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && window.joedocsPreviews.at(-1) === '{project}';"
+        )
+    };
+    s.wait_for("the preview for demo", &rendered("demo"), WAIT)
+        .await?;
+    s.run(
+        "const p = document.getElementById('new-project'); p.value = 'other'; p.dispatchEvent(new Event('change', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the preview rendered again for other",
+        &rendered("other"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_preview_follows_the_project() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "preview-project",
+        the_preview_follows_the_project,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_preview_follows_the_project() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "preview-project",
+        the_preview_follows_the_project,
+    )
+    .await
+}
+
+/// Wraps the page's `fetch` for preview requests: after
+/// `window.joedocsHoldNext = true`, the next preview reply is held back
+/// until a later one has come back, so the earlier reply arrives last.
+async fn hold_preview_replies(page: &Page) -> TestResult<()> {
+    page.session
+        .run(
+            "const real = window.fetch; let release = null; window.joedocsHoldNext = false; window.fetch = async (...args) => { const reply = await real(...args); if (!String(args[0]).includes('/admin/preview')) return reply; if (window.joedocsHoldNext) { window.joedocsHoldNext = false; await new Promise((r) => { release = r; }); return reply; } if (release) { const r = release; release = null; setTimeout(r, 50); } return reply; };",
+            &[],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Waits for the preview to show `wanted` and not `unwanted`, and checks it
+/// still does once a held-back reply has had time to arrive.
+async fn preview_shows(page: &Page, wanted: &str, unwanted: &str) -> TestResult<()> {
+    let s = &page.session;
+    let check = format!(
+        "const p = document.querySelector('[data-preview]'); const a = document.querySelector('[data-editor] textarea'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && a.value.includes({w}) && p.textContent.includes({w}) && !p.textContent.includes({u});",
+        w = json!(wanted),
+        u = json!(unwanted),
+    );
+    s.wait_for(&format!("the preview to show {wanted}"), &check, WAIT)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let still = s.run(&check, &[]).await?;
+    ensure(still == json!(true), || {
+        format!("an earlier reply replaced the preview of {wanted}")
+    })?;
+    Ok(())
+}
+
+/// JD-141 AMD03-D-03: whenever the editor replaces the text (the draft an
+/// untouched create page takes on a project change, Restore it, Discard),
+/// Preview renders it again, and an earlier reply arriving last never
+/// replaces it.
+async fn the_preview_follows_replaced_text(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    cli(
+        server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: arguments[1], base: arguments[2], at: 1 }));";
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    hold_preview_replies(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Typed for demo")
+        .await?;
+    choose_view(page, "preview").await?;
+    preview_shows(page, "Typed for demo", "Other draft").await?;
+    // An untouched page: its text back to the page's own, then another
+    // project with a draft.
+    s.run(
+        "const a = document.getElementById('document-text'); a.value = ''; a.dispatchEvent(new Event('input', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    s.run(
+        keep,
+        &[json!(create_key("other")), json!("Other draft"), json!("")],
+    )
+    .await?;
+    s.run("window.joedocsHoldNext = true;", &[]).await?;
+    choose_project(page, "other").await?;
+    preview_shows(page, "Other draft", "Typed for demo").await?;
+    // Restore it, with a text of the page's own (the restored draft).
+    s.run(
+        keep,
+        &[json!(create_key("demo")), json!("Demo draft"), json!("")],
+    )
+    .await?;
+    s.run("window.joedocsHoldNext = true;", &[]).await?;
+    choose_project(page, "demo").await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    preview_shows(page, "Demo draft", "Other draft").await?;
+    // Discard, on an edit page whose draft came back.
+    let path = format!("/admin/documents/{id}/edit");
+    s.run(
+        keep,
+        &[
+            json!(format!("joedocs-draft:v2:alice:{path}")),
+            json!("# Field notes\n\nRestored text.\n"),
+            json!("1"),
+        ],
+    )
+    .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    hold_preview_replies(page).await?;
+    choose_view(page, "preview").await?;
+    preview_shows(page, "Restored text.", "First.").await?;
+    choose_view(page, "write").await?;
+    s.run("window.joedocsHoldNext = true;", &[]).await?;
+    choose_view(page, "preview").await?;
+    s.click(&s.find("[data-draft-discard]").await?).await?;
+    preview_shows(page, "First.", "Restored text.").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_preview_follows_replaced_text() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "preview-replaced-text",
+        the_preview_follows_replaced_text,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_preview_follows_replaced_text() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "preview-replaced-text",
+        the_preview_follows_replaced_text,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_stale_draft_saves_against_its_revision() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "stale-draft",
+        a_stale_draft_saves_against_its_revision,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_stale_draft_saves_against_its_revision() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "stale-draft",
+        a_stale_draft_saves_against_its_revision,
+    )
+    .await
+}
+
+/// The same for a project's `ABOUT.md`: a draft kept at project revision
+/// 0 is refused once an agent wrote revision 1, and Use revision 1 on the
+/// conflict notice saves it.
+async fn a_stale_project_file_draft_is_refused(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    sign_in_as_a_user(page).await?;
+    let path = "/admin/projects/demo/edit?file=about";
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    let area = "document.getElementById('project-text')";
+    append_text(page, area, "Ours.\n").await?;
+    server
+        .mcp(
+            "update_project",
+            json!({ "project": "demo", "file": "ABOUT", "content": "# About\n\nTheirs.\n", "expected_revision": 0 }),
+        )
+        .await?;
+    reopen_stale(page, path, 0, 1).await?;
+    save_and_see(
+        page,
+        ".notice.error",
+        "changed since you opened this page at revision 0",
+    )
+    .await?;
+    let s = &page.session;
+    let link = s
+        .run(
+            "return document.querySelector('.notice.error a[target=_blank]')?.getAttribute('href');",
+            &[],
+        )
+        .await?;
+    ensure(
+        link == json!("/admin/projects/demo/diff?file=ABOUT&from=0"),
+        || format!("the conflict links to the file's changes: {link}"),
+    )?;
+    s.click(&s.find(".notice.error [data-use-revision]").await?)
+        .await?;
+    save_and_see(page, ".notice.ok", "Wrote ABOUT.md").await?;
+    // The page the save landed on removed the draft it sent (AMD02-D-02).
+    let kept = kept_draft(
+        page,
+        "joedocs-draft:v2:alice:/admin/projects/demo/files?file=about",
+    )
+    .await?;
+    ensure(kept.is_null(), || {
+        format!("the save removed its draft: {kept}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_stale_project_file_draft_is_refused() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "stale-project-draft",
+        a_stale_project_file_draft_is_refused,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_stale_project_file_draft_is_refused() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "stale-project-draft",
+        a_stale_project_file_draft_is_refused,
+    )
+    .await
+}
+
+/// The text of the draft kept under `key`, whether a send marked it
+/// (JD-141 AMD02-D-02, AMD03-D-04), and its base; null when there is none.
+async fn kept_draft(page: &Page, key: &str) -> TestResult<Value> {
+    page.session
+        .run(
+            "const v = localStorage.getItem(arguments[0]); if (v === null) return null; const d = JSON.parse(v); return [d.text, d.sent !== undefined, d.base];",
+            &[json!(key)],
+        )
+        .await
+}
+
+/// JD-141 AMD02-D-02 and AMD03-D-04: a save removes its own draft, its
+/// result address naming its send's ID; loading that page again leaves a
+/// draft a later send marked (a send that never reached the server), and
+/// one marked `sent: true` by an unreleased build; a send the page stops
+/// (the size check) does not mark the draft.
+async fn a_result_page_removes_only_the_draft_it_sent(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let key = format!("joedocs-draft:v2:alice:{path}");
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Mine.\n").await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    let s = &page.session;
+    let result = s
+        .run("return location.pathname + location.search;", &[])
+        .await?;
+    let result = result.as_str().ok_or("no result address")?.to_owned();
+    let sent = result.split("sent=").nth(1).unwrap_or("");
+    ensure(
+        result.contains("done=edited")
+            && sent.len() == 32
+            && sent.bytes().all(|b| b.is_ascii_hexdigit()),
+        || format!("the result page names its send: {result}"),
+    )?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept.is_null(), || {
+        format!("the save removed its draft: {kept}")
+    })?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Later.\n").await?;
+    // A later send that never reaches the server: a listener after the
+    // editor's stops it, once the editor has marked the draft.
+    s.run(
+        "window.addEventListener('submit', (e) => e.preventDefault()); document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    let result_again = async || -> TestResult<Value> {
+        page.goto(&result).await?;
+        s.wait_for(
+            "the result page again",
+            "return document.readyState === 'complete' && document.querySelector('main[data-draft-done][data-draft-sent]') !== null;",
+            WAIT,
+        )
+        .await?;
+        kept_draft(page, &key).await
+    };
+    let kept = result_again().await?;
+    ensure(
+        kept[0].as_str().is_some_and(|t| t.contains("Later.")) && kept[1] == json!(true),
+        || format!("the later send's draft stays: {kept}"),
+    )?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Older build', base: '1', at: 1, sent: true }));",
+        &[json!(key)],
+    )
+    .await?;
+    let kept = result_again().await?;
+    ensure(kept == json!(["Older build", true, "1"]), || {
+        format!("a draft marked by an unreleased build stays: {kept}")
+    })?;
+    s.run("localStorage.removeItem(arguments[0]);", &[json!(key)])
+        .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Stopped.\n").await?;
+    s.run(
+        "const f = document.querySelector('form.document-edit'); f.dataset.maxBytes = '10'; f.requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the size check to stop the send",
+        "return !document.querySelector('form.document-edit [data-too-long]').hidden;",
+        WAIT,
+    )
+    .await?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept[1] == json!(false), || {
+        format!("a stopped send leaves the draft unmarked: {kept}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_result_page_removes_only_the_draft_it_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "result-removes-sent-draft",
+        a_result_page_removes_only_the_draft_it_sent,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_result_page_removes_only_the_draft_it_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "result-removes-sent-draft",
+        a_result_page_removes_only_the_draft_it_sent,
+    )
+    .await
+}
+
+/// JD-141 AMD02-D-03: when the browser stops keeping drafts, the editor
+/// says so once; a refused save's page then shows the text it was sent,
+/// not an older draft still in storage, and keeps that text with the
+/// form's revision.
+async fn a_refused_page_keeps_the_text_it_was_sent(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let key = format!("joedocs-draft:v2:alice:{path}");
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    append_text(page, EDIT_AREA, "Mine.\n").await?;
+    let s = &page.session;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'An older draft', base: '1', at: 1 })); Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError'); };",
+        &[json!(key)],
+    )
+    .await?;
+    append_text(page, EDIT_AREA, "More.\n").await?;
+    let said = s
+        .run(
+            "const n = document.querySelectorAll('[data-draft-unkept]'); return n.length === 1 && !n[0].hidden;",
+            &[],
+        )
+        .await?;
+    ensure(said == json!(true), || {
+        format!("the editor says it keeps no draft: {said}")
+    })?;
+    server
+        .update_document(&id, 1, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    save_and_see(
+        page,
+        ".notice.error",
+        "changed since you opened this page at revision 1",
+    )
+    .await?;
+    editor_ready(page).await?;
+    let shown = s
+        .run(
+            "return [document.getElementById('document-text').value.includes('More.'), document.querySelector('[data-draft-notice]').hidden, document.querySelector('input[name=revision]').value];",
+            &[],
+        )
+        .await?;
+    ensure(shown == json!([true, true, "1"]), || {
+        format!("the refused page shows the text it was sent: {shown}")
+    })?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(
+        kept[0].as_str().is_some_and(|t| t.contains("More.")) && kept[2] == json!("1"),
+        || format!("the refused text is the draft, at revision 1: {kept}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_refused_page_keeps_the_text_it_was_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "refused-page-text",
+        a_refused_page_keeps_the_text_it_was_sent,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_refused_page_keeps_the_text_it_was_sent() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "refused-page-text",
+        a_refused_page_keeps_the_text_it_was_sent,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_edit_from_the_document_page() -> TestResult<()> {
+    in_browser(Browser::Chrome, "edit-page", edit_from_the_document_page).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_edit_from_the_document_page() -> TestResult<()> {
+    in_browser(Browser::Firefox, "edit-page", edit_from_the_document_page).await
+}
+
+// --- Create new document (JD-141 REQ-09) -----------------------------------------
+
+/// A signed-in user creates a note from the Documents page by keyboard:
+/// New document, the title (focused first), the text, the tags, Enter.
+async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/documents").await?;
+    let s = &page.session;
+    s.run(
+        "document.querySelector('.page-head a.button[href=\"/admin/documents/new\"]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the create page, the title focused",
+        "return location.pathname === '/admin/documents/new' && document.readyState === 'complete' && document.activeElement?.id === 'new-title';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#new-title").await?, "Typed by keyboard")
+        .await?;
+    s.run("document.getElementById('document-text').focus();", &[])
+        .await?;
+    s.type_into(&s.find("#document-text").await?, "# Typed\n\nA new note.")
+        .await?;
+    // The create page's draft keeps its project (amendment 01 D-01).
+    let project = s
+        .run(
+            "const d = JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo')); return d.project !== '' && d.project === document.getElementById('new-project').value;",
+            &[],
+        )
+        .await?;
+    ensure(project == json!(true), || {
+        format!("the draft keeps the project: {project}")
+    })?;
+    s.run("document.getElementById('edit-tags').focus();", &[])
+        .await?;
+    s.type_into(&s.find("#edit-tags").await?, "keyboard")
+        .await?;
+    s.press(ENTER).await?;
+    let shown = s
+        .wait_across_pages(
+            "the new document's page",
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && document.querySelector('h1')?.textContent;",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        shown
+            .as_str()
+            .is_some_and(|t| t.contains("Typed by keyboard")),
+        || format!("the new document's page: {shown}"),
+    )?;
+    // The page the save landed on removed its draft.
+    let kept = s
+        .run(
+            "return localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo');",
+            &[],
+        )
+        .await?;
+    ensure(kept.is_null(), || format!("the draft is gone: {kept}"))?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_from_the_documents_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-page",
+        create_from_the_documents_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_from_the_documents_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-page",
+        create_from_the_documents_page,
+    )
+    .await
+}
+
+/// The create page's key for `project`'s draft (JD-141 AMD02-D-01).
+fn create_key(project: &str) -> String {
+    format!("joedocs-draft:v2:alice:/admin/documents?project={project}")
+}
+
+/// Chooses `project` on the create page, as a person does.
+async fn choose_project(page: &Page, project: &str) -> TestResult<()> {
+    page.session
+        .run(
+            "const p = document.getElementById('new-project'); p.value = arguments[0]; p.dispatchEvent(new Event('change', { bubbles: true }));",
+            &[json!(project)],
+        )
+        .await?;
+    Ok(())
+}
+
+/// The create page's text, whether the restored-draft notice and the
+/// choice are hidden, and the drafts kept for demo and other.
+async fn create_state(page: &Page) -> TestResult<Value> {
+    page.session
+        .run(
+            "const text = (k) => { const v = localStorage.getItem(k); return v === null ? null : JSON.parse(v).text; }; return [document.getElementById('document-text').value, document.querySelector('[data-draft-notice]').hidden, document.querySelector('[data-draft-choice]').hidden, text(arguments[0]), text(arguments[1])];",
+            &[json!(create_key("demo")), json!(create_key("other"))],
+        )
+        .await
+}
+
+/// JD-141 AMD02-D-01: the create page keeps a draft per project. Demo's
+/// draft does not show on other's page, an untouched page takes the chosen
+/// project's draft, and demo's page restores it; the key without a
+/// project, from unreleased builds, is removed.
+async fn create_drafts_stay_with_their_project(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.run(
+        "localStorage.setItem('joedocs-draft:v2:alice:/admin/documents', JSON.stringify({ v: 2, text: 'Unscoped', base: '', at: 1 }));",
+        &[],
+    )
+    .await?;
+    s.type_into(&s.find("#document-text").await?, "Demo draft")
+        .await?;
+    page.goto("/admin/documents/new?project=other").await?;
+    editor_ready(page).await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["", true, true, "Demo draft", null]), || {
+        format!("other's page shows no draft of demo's: {state}")
+    })?;
+    let unscoped = s
+        .run(
+            "return localStorage.getItem('joedocs-draft:v2:alice:/admin/documents');",
+            &[],
+        )
+        .await?;
+    ensure(unscoped.is_null(), || {
+        format!("the key without a project is removed: {unscoped}")
+    })?;
+    choose_project(page, "demo").await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Demo draft", false, true, "Demo draft", null]),
+        || format!("an untouched page takes demo's draft: {state}"),
+    )?;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Demo draft", false, true, "Demo draft", null]),
+        || format!("demo's page restores demo's draft: {state}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_drafts_stay_with_their_project() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-drafts-per-project",
+        create_drafts_stay_with_their_project,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_drafts_stay_with_their_project() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-drafts-per-project",
+        create_drafts_stay_with_their_project,
+    )
+    .await
+}
+
+/// JD-141 AMD02-D-01: choosing another project moves a typed draft to it,
+/// and never replaces a different draft of that project before the user
+/// chooses: Keep this text replaces it, Restore it brings it back and
+/// leaves the text under the old project.
+async fn a_project_change_never_overwrites_a_draft(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    choose_project(page, "other").await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["Mine", true, true, null, "Mine"]), || {
+        format!("the draft moved to other: {state}")
+    })?;
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: arguments[1], base: '', at: 1 }));";
+    s.run(keep, &[json!(create_key("demo")), json!("Earlier demo")])
+        .await?;
+    choose_project(page, "demo").await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Mine", true, false, "Earlier demo", "Mine"]),
+        || format!("demo's draft is offered, nothing overwritten: {state}"),
+    )?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["Mine", true, true, "Mine", null]), || {
+        format!("Keep this text replaced demo's draft: {state}")
+    })?;
+    s.run(keep, &[json!(create_key("other")), json!("Earlier other")])
+        .await?;
+    choose_project(page, "other").await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    let state = create_state(page).await?;
+    ensure(
+        state == json!(["Earlier other", false, true, "Mine", "Earlier other"]),
+        || format!("Restore it brought other's draft back and kept the text under demo: {state}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_project_change_never_overwrites_a_draft() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-draft-choice",
+        a_project_change_never_overwrites_a_draft,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_project_change_never_overwrites_a_draft() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-draft-choice",
+        a_project_change_never_overwrites_a_draft,
+    )
+    .await
+}
+
+/// The create page while the project choice may be open: the address,
+/// whether the notice asks for a choice, whether Restore it has the focus,
+/// whether Create shows it is busy, and demo's and other's drafts with
+/// their `sent` marks.
+async fn choice_state(page: &Page) -> TestResult<Value> {
+    page.session
+        .run(
+            "const d = (k) => { const v = localStorage.getItem(k); if (v === null) return null; const j = JSON.parse(v); return [j.text, j.sent ?? null]; }; const b = document.querySelector('form.document-edit button[type=submit]'); return [location.pathname, !(document.querySelector('[data-draft-choice-ask]')?.hidden ?? true), document.activeElement?.matches('[data-draft-restore]') ?? false, b ? b.disabled || b.hasAttribute('aria-busy') : null, d(arguments[0]), d(arguments[1])];",
+            &[json!(create_key("demo")), json!(create_key("other"))],
+        )
+        .await
+}
+
+/// JD-141 AMD03-D-01: while the create page asks which draft to keep,
+/// neither Create nor Enter sends the form, and neither project's draft
+/// changes; after Keep this text, a refused create keeps the text under
+/// the chosen project, and after Restore it, Create sends the restored
+/// draft.
+async fn create_waits_for_the_project_choice(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#new-title").await?, "Chosen").await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: arguments[1], base: '', at: 1 }));";
+    s.run(keep, &[json!(create_key("other")), json!("Earlier other")])
+        .await?;
+    choose_project(page, "other").await?;
+    let waiting = json!([
+        "/admin/documents/new",
+        true,
+        true,
+        false,
+        ["Mine", null],
+        ["Earlier other", null]
+    ]);
+    s.click(&s.find("form.document-edit button[type=submit]").await?)
+        .await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let state = choice_state(page).await?;
+    ensure(state == waiting, || {
+        format!("Create waits for the choice: {state}")
+    })?;
+    s.run("document.getElementById('new-title').focus();", &[])
+        .await?;
+    s.press(ENTER).await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let state = choice_state(page).await?;
+    ensure(state == waiting, || {
+        format!("Enter waits for the choice: {state}")
+    })?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    let asked = s
+        .run(
+            "return document.querySelector('[data-draft-choice-ask]').hidden;",
+            &[],
+        )
+        .await?;
+    ensure(asked == json!(true), || {
+        format!("the request for a choice goes with it: {asked}")
+    })?;
+    s.run(
+        "document.getElementById('new-title').value = '   '; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the refused create page",
+        "return document.readyState === 'complete' && location.pathname === '/admin/documents' && document.querySelector('.notice.error[role=alert]:not([data-too-long])') !== null;",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    let state = create_state(page).await?;
+    ensure(state == json!(["Mine", true, true, null, "Mine"]), || {
+        format!("the refused create keeps the text under other: {state}")
+    })?;
+    s.run(keep, &[json!(create_key("demo")), json!("Earlier demo")])
+        .await?;
+    choose_project(page, "demo").await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    s.run(
+        "document.getElementById('new-title').value = 'Chosen'; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    let created = s
+        .wait_across_pages(
+            "the new document's page",
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && [location.pathname, document.querySelector('main').textContent.includes('Earlier demo')];",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        created[0]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/admin/documents/DEMO-"))
+            && created[1] == json!(true),
+        || format!("Create sent demo's restored draft: {created}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_waits_for_the_project_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-choice-stops-send",
+        create_waits_for_the_project_choice,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_waits_for_the_project_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-choice-stops-send",
+        create_waits_for_the_project_choice,
+    )
+    .await
+}
+
+/// JD-141 AMD04-D-01: when the offered project's draft has gone before
+/// Restore it (another tab saved or discarded it), the text's draft moves
+/// to the chosen project and the page says so; Create then sends it
+/// there, and its result page leaves no copy under either key.
+async fn restore_it_when_the_offered_draft_has_gone(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    choose_project(page, "other").await?;
+    // Another tab saves or discards other's draft.
+    s.run(
+        "localStorage.removeItem(arguments[0]);",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    let gone = "const g = document.querySelector('[data-draft-gone]'); return [g !== null && !g.hidden, g?.querySelector('[data-draft-gone-project]')?.textContent ?? null, document.activeElement?.id ?? null];";
+    let state = create_state(page).await?;
+    let said = s.run(gone, &[]).await?;
+    ensure(
+        state == json!(["Mine", true, true, null, "Mine"])
+            && said == json!([true, "other", "document-text"]),
+        || format!("the text's draft moved to other, saying so: {state} {said}"),
+    )?;
+    s.run(
+        "document.getElementById('new-title').value = 'Moved'; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    let created = s
+        .wait_across_pages(
+            "the new document's page",
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && [location.pathname, document.querySelector('main').textContent.includes('Mine')];",
+            WAIT,
+        )
+        .await?;
+    let kept = s
+        .run(
+            "return [localStorage.getItem(arguments[0]), localStorage.getItem(arguments[1])];",
+            &[json!(create_key("demo")), json!(create_key("other"))],
+        )
+        .await?;
+    ensure(
+        created[0]
+            .as_str()
+            .is_some_and(|p| p.starts_with("/admin/documents/OTHER-"))
+            && created[1] == json!(true)
+            && kept == json!([null, null]),
+        || format!("Create sent the text to other and left no draft: {created} {kept}"),
+    )?;
+    // The line goes with the next project change.
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Again")
+        .await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    choose_project(page, "other").await?;
+    s.run(
+        "localStorage.removeItem(arguments[0]);",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    choose_project(page, "demo").await?;
+    let said = s.run(gone, &[]).await?;
+    ensure(said[0] == json!(false), || {
+        format!("a project change hides the line: {said}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_restore_it_when_the_offered_draft_has_gone() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "create-choice-draft-gone",
+        restore_it_when_the_offered_draft_has_gone,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_restore_it_when_the_offered_draft_has_gone() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "create-choice-draft-gone",
+        restore_it_when_the_offered_draft_has_gone,
+    )
+    .await
+}
+
+/// Focuses `button` and presses Enter on it, as a keyboard user does, then
+/// says whether the View button has the focus, the editor's view, and the
+/// id of what has the focus.
+async fn press_in_editor(page: &Page, button: &str) -> TestResult<Value> {
+    let s = &page.session;
+    s.run(
+        "document.querySelector(arguments[0]).focus();",
+        &[json!(button)],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.run(
+        "const a = document.activeElement; return [a?.matches('[data-views-button]') ?? false, document.querySelector('[data-editor]').dataset.view, a?.id ?? null];",
+        &[],
+    )
+    .await
+}
+
+/// The create page for demo with "Mine" typed and other's draft kept, in
+/// `view`, with other chosen so the choice shows.
+async fn create_choice_in(page: &Page, view: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run("localStorage.clear();", &[]).await?;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Mine")
+        .await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    if view != "write" {
+        choose_view(page, view).await?;
+    }
+    choose_project(page, "other").await?;
+    Ok(())
+}
+
+/// JD-141 AMD05-D-01: a draft notice's button that goes away leaves the
+/// focus on the text area, or in Preview, where the text area is hidden,
+/// on the View button; the view stays as chosen.
+async fn draft_buttons_keep_the_focus_in_the_editor(page: &Page) -> TestResult<()> {
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    sign_in_as_a_user(page).await?;
+    let in_preview = json!([true, "preview", null]);
+    let focus_id = |v: &Value| {
+        if v[2] == json!("") {
+            json!([v[0], v[1], null])
+        } else {
+            v.clone()
+        }
+    };
+    create_choice_in(page, "preview").await?;
+    let restored = focus_id(&press_in_editor(page, "[data-draft-restore]").await?);
+    let text = create_state(page).await?;
+    ensure(
+        restored == in_preview && text[0] == json!("Earlier other"),
+        || format!("Restore it in Preview: {restored} {text}"),
+    )?;
+    create_choice_in(page, "preview").await?;
+    page.session
+        .run(
+            "localStorage.removeItem(arguments[0]);",
+            &[json!(create_key("other"))],
+        )
+        .await?;
+    let gone = focus_id(&press_in_editor(page, "[data-draft-restore]").await?);
+    ensure(gone == in_preview, || {
+        format!("Restore it in Preview, the draft gone: {gone}")
+    })?;
+    create_choice_in(page, "preview").await?;
+    let kept = focus_id(&press_in_editor(page, "[data-draft-keep-text]").await?);
+    ensure(kept == in_preview, || {
+        format!("Keep this text in Preview: {kept}")
+    })?;
+    create_choice_in(page, "write").await?;
+    let written = press_in_editor(page, "[data-draft-keep-text]").await?;
+    ensure(written == json!([false, "write", "document-text"]), || {
+        format!("Keep this text in Write: {written}")
+    })?;
+    edit_notices_keep_the_focus(page).await
+}
+
+/// The edit page's Discard and "use revision", in Preview.
+async fn edit_notices_keep_the_focus(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let s = &page.session;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let keep = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: '# Field notes\\n\\nRestored text.\\n', base: '1', at: 1 }));";
+    let key = json!(format!("joedocs-draft:v2:alice:{path}"));
+    s.run(keep, std::slice::from_ref(&key)).await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.wait_for(
+        "the restored draft's notice",
+        "const n = document.querySelector('[data-draft-notice]'); return n && !n.hidden;",
+        WAIT,
+    )
+    .await?;
+    choose_view(page, "preview").await?;
+    let discarded = press_in_editor(page, "[data-draft-notice] [data-draft-discard]").await?;
+    ensure(
+        discarded[0] == json!(true) && discarded[1] == json!("preview"),
+        || format!("Discard in Preview: {discarded}"),
+    )?;
+    server
+        .update_document(&id, 1, "# Field notes\n\nAn agent's text.\n")
+        .await?;
+    s.run(keep, &[key]).await?;
+    reopen_stale(page, &path, 1, 2).await?;
+    choose_view(page, "preview").await?;
+    let used = press_in_editor(page, "[data-draft-stale] [data-use-revision]").await?;
+    ensure(
+        used[0] == json!(true) && used[1] == json!("preview"),
+        || format!("use revision in Preview: {used}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_draft_buttons_keep_the_focus_in_the_editor() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "draft-buttons-focus",
+        draft_buttons_keep_the_focus_in_the_editor,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_draft_buttons_keep_the_focus_in_the_editor() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "draft-buttons-focus",
+        draft_buttons_keep_the_focus_in_the_editor,
+    )
+    .await
+}
+
+/// JD-141 AMD03-D-02: a send with the page's own text (only the tags
+/// changed) leaves the draft another tab keeps for the same form, whether
+/// the save succeeds or the send never reaches the server. The tests drive
+/// one window, so the other tab's write is made to storage here, after the
+/// page has loaded, as that tab's would be.
+async fn an_unchanged_send_leaves_drafts_alone(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document("Field notes", "# Field notes\n\nFirst.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let path = format!("/admin/documents/{id}/edit");
+    let key = format!("joedocs-draft:v2:alice:{path}");
+    let other = "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'The other tab', base: '1', at: 1 }));";
+    let s = &page.session;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.run(other, &[json!(key)]).await?;
+    // A listener after the editor's stops the send, as a send that never
+    // reaches the server leaves the page.
+    s.run(
+        "window.addEventListener('submit', (e) => e.preventDefault()); document.getElementById('edit-tags').value = 'later'; document.querySelector('form.document-edit').requestSubmit();",
+        &[],
+    )
+    .await?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept == json!(["The other tab", false, "1"]), || {
+        format!("a send that never arrived left the other tab's draft: {kept}")
+    })?;
+    s.run("localStorage.removeItem(arguments[0]);", &[json!(key)])
+        .await?;
+    page.goto(&path).await?;
+    editor_ready(page).await?;
+    s.run(other, &[json!(key)]).await?;
+    s.run("document.getElementById('edit-tags').value = 'later';", &[])
+        .await?;
+    save_and_see(page, ".notice.ok", "Saved").await?;
+    let kept = kept_draft(page, &key).await?;
+    ensure(kept == json!(["The other tab", false, "1"]), || {
+        format!("a tags-only save left the other tab's draft: {kept}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_unchanged_send_leaves_drafts_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "unchanged-send-drafts",
+        an_unchanged_send_leaves_drafts_alone,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_unchanged_send_leaves_drafts_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "unchanged-send-drafts",
+        an_unchanged_send_leaves_drafts_alone,
+    )
+    .await
+}
+
+// --- Revert (JD-141 REQ-10) ------------------------------------------------------
+
+/// Whether the revert dialog is open.
+const REVERT_DIALOG_OPEN: &str = "return document.getElementById('revert-dialog')?.open === true;";
+
+/// Opens the revert dialog from the Actions menu by keyboard: Enter on
+/// the button, the arrow keys to Revert to this revision…, Enter.
+async fn open_revert_by_keyboard(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        "document.getElementById('doc-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the Actions menu to open with focus on its first item",
+        "return document.getElementById('doc-actions').matches(':popover-open') && document.activeElement?.closest('#doc-actions') !== null;",
+        WAIT,
+    )
+    .await?;
+    let on_revert = "return document.activeElement?.textContent === 'Revert to this revision…';";
+    for _ in 0..8 {
+        if s.run(on_revert, &[]).await? == true {
+            break;
+        }
+        s.press(ARROW_DOWN).await?;
+    }
+    s.wait_for("focus on Revert", on_revert, WAIT).await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the revert dialog, its reason focused",
+        "return document.getElementById('revert-dialog').open && document.activeElement?.id === 'revert-reason';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A signed-in user reverts a note to its first revision from that
+/// revision's page: Escape cancels the dialog and gives the focus back,
+/// and Enter in the reason reverts.
+async fn revert_from_an_earlier_revision(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Rollback", "# Rollback\n\nFirst text.\n")
+        .await?;
+    page.server
+        .update_document(&id, 1, "# Rollback\n\nSecond text.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}?version=1"))
+        .await?;
+    let s = &page.session;
+    open_revert_by_keyboard(page).await?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the dialog and give the focus back",
+        "return !document.getElementById('revert-dialog').open && document.activeElement?.id === 'doc-actions-button';",
+        WAIT,
+    )
+    .await?;
+    let open = s.run(REVERT_DIALOG_OPEN, &[]).await?;
+    ensure(open == false, || format!("the dialog stayed open: {open}"))?;
+    open_revert_by_keyboard(page).await?;
+    s.type_into(&s.find("#revert-reason").await?, "Back to the first text")
+        .await?;
+    s.press(ENTER).await?;
+    let shown = s
+        .wait_across_pages(
+            "the reverted document",
+            "return document.readyState === 'complete' && location.search.startsWith('?done=reverted') && document.querySelector('.notice.ok')?.textContent.trim();",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        shown.as_str().is_some_and(|n| {
+            n.starts_with(&format!(
+                "Reverted {id} to revision 1; it is now at revision 3."
+            ))
+        }),
+        || format!("the notice read {shown}"),
+    )?;
+    let text = s
+        .run(
+            "return document.querySelector('.doc-body')?.textContent ?? document.body.textContent;",
+            &[],
+        )
+        .await?;
+    ensure(
+        text.as_str()
+            .is_some_and(|t| t.contains("First text.") && !t.contains("Second text.")),
+        || format!("the page shows {text}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_revert_from_an_earlier_revision() -> TestResult<()> {
+    in_browser(Browser::Chrome, "revert", revert_from_an_earlier_revision).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_revert_from_an_earlier_revision() -> TestResult<()> {
+    in_browser(Browser::Firefox, "revert", revert_from_an_earlier_revision).await
+}
+
+// --- The project file editor (JD-141 REQ-11) ----------------------------------------
+
+/// A signed-in user writes the project's ABOUT.md by keyboard: Edit
+/// ABOUT.md in the project's Actions menu, the text in the editor, a
+/// summary, Enter.
+async fn edit_about_from_the_project_page(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/projects/demo").await?;
+    let s = &page.session;
+    s.run(
+        "document.getElementById('project-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the Actions menu to open with focus on its first item",
+        "return document.getElementById('project-actions').matches(':popover-open') && document.activeElement?.closest('#project-actions') !== null;",
+        WAIT,
+    )
+    .await?;
+    let on_about = "return document.activeElement?.textContent === 'Edit ABOUT.md';";
+    for _ in 0..10 {
+        if s.run(on_about, &[]).await? == true {
+            break;
+        }
+        s.press(ARROW_DOWN).await?;
+    }
+    s.wait_for("focus on Edit ABOUT.md", on_about, WAIT).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the project file page, the text focused",
+        "return location.pathname === '/admin/projects/demo/edit' && document.readyState === 'complete' && document.activeElement?.id === 'project-text';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.type_into(
+        &s.find("#project-text").await?,
+        "# About\n\n**Demo** project.",
+    )
+    .await?;
+    s.run("document.getElementById('project-summary').focus();", &[])
+        .await?;
+    s.type_into(&s.find("#project-summary").await?, "Say what it is")
+        .await?;
+    s.press(ENTER).await?;
+    let shown = s
+        .wait_across_pages(
+            "the project page after the save",
+            "return document.readyState === 'complete' && location.pathname === '/admin/projects/demo' && document.querySelector('.notice.ok[role=status]')?.textContent.trim();",
+            WAIT,
+        )
+        .await?;
+    ensure(
+        shown
+            .as_str()
+            .is_some_and(|n| n.starts_with("Wrote ABOUT.md of project demo")),
+        || format!("the notice read {shown}"),
+    )?;
+    let about = s
+        .run(
+            "return document.querySelector('#about-heading')?.closest('section')?.querySelector('strong')?.textContent;",
+            &[],
+        )
+        .await?;
+    ensure(about == json!("Demo"), || format!("ABOUT.md shows {about}"))
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_edit_about_from_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "project-file",
+        edit_about_from_the_project_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_edit_about_from_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "project-file",
+        edit_about_from_the_project_page,
+    )
+    .await
+}
+
+// --- JD-141 amendment 01 AMD01-10: code highlighting -------------------------
+
+/// A Python block with a comment, a keyword, a function's name, a string,
+/// a number and a literal.
+const PYTHON_SAMPLE: &str = "```python\n# A greeting\ndef greet(name):\n    return \"hi \" * 2 + name if True else None\n```\n";
+
+/// The colours of the highlighted Python sample's tokens: for each class,
+/// its contrast on the code's ground in the theme `arguments[0]`, and
+/// whether any token in the page has a `style` attribute.
+const TOKEN_CONTRAST: &str = r"
+document.documentElement.dataset.theme = arguments[0];
+const code = document.querySelector('code.language-python.hljs');
+const rgb = (text) => {
+  const n = text.match(/[\d.]+/g).map(Number);
+  return text.startsWith('color(') ? n.slice(0, 3).map((v) => v * 255) : n.slice(0, 3);
+};
+const lum = (text) => {
+  const [r, g, b] = rgb(text).map((v) => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const ground = lum(getComputedStyle(code.closest('pre')).backgroundColor);
+const ratios = {};
+for (const name of ['keyword', 'title', 'string', 'number', 'literal', 'comment']) {
+  const token = code.querySelector('.hljs-' + name);
+  if (!token) { ratios[name] = 0; continue; }
+  const a = lum(getComputedStyle(token).color);
+  ratios[name] = (Math.max(a, ground) + 0.05) / (Math.min(a, ground) + 0.05);
+}
+return { ratios, styled: document.querySelectorAll('.markdown [style]').length };
+";
+
+/// JD-141 amendment 01 D-09: a block in a language highlight.js knows is
+/// coloured with `hljs-*` classes and no `style`, in the theme's colours at
+/// 4.5:1 or more on the code's ground in the light and dark themes; a block
+/// in an unknown language, one with no language, and one of 100 001
+/// characters stay plain. A live update that brings a page its first code
+/// block colours it.
+async fn code_is_highlighted_in_both_themes(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let big = format!("{}{}\n", "def f(): pass\n".repeat(7142), "#".repeat(12));
+    ensure(big.chars().count() == 100_001, || {
+        "the big block's length".to_owned()
+    })?;
+    let body = format!(
+        "# Code\n\n{PYTHON_SAMPLE}\n```klingon\ndef nothing\n```\n\n```\ndef plain\n```\n\n```python\n{big}```\n"
+    );
+    let id = page.server.new_document("Code sample", &body).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.wait_for(
+        "the Python block to be highlighted",
+        "return !!document.querySelector('code.language-python.hljs .hljs-keyword');",
+        WAIT,
+    )
+    .await?;
+    let plain = s
+        .run(
+            "const c = [...document.querySelectorAll('.markdown pre > code')]; return c.map((e) => ({ class: e.className, spans: e.querySelectorAll('span').length, state: e.dataset.highlighted ?? null }));",
+            &[],
+        )
+        .await?;
+    let blocks = plain.as_array().ok_or("no code blocks")?;
+    ensure(blocks.len() == 4, || format!("four blocks: {plain}"))?;
+    let spans = |i: usize| blocks.get(i).and_then(|b| b["spans"].as_u64()).unwrap_or(0);
+    ensure(spans(0) > 0, || {
+        format!("the Python block has no spans: {plain}")
+    })?;
+    ensure(spans(1) == 0 && spans(2) == 0 && spans(3) == 0, || {
+        format!("the unknown, the unnamed and the 100 001-character blocks stay plain: {plain}")
+    })?;
+    ensure(
+        blocks.get(2).is_some_and(|b| b["class"] == json!("")),
+        || format!("the block with no language has no class: {plain}"),
+    )?;
+    for theme in ["light", "dark"] {
+        let seen = s.run(TOKEN_CONTRAST, &[json!(theme)]).await?;
+        ensure(seen["styled"] == json!(0), || {
+            format!("highlighting set a style attribute: {seen}")
+        })?;
+        let ratios = seen["ratios"].as_object().ok_or("no ratios")?;
+        for (name, ratio) in ratios {
+            let ratio = ratio.as_f64().unwrap_or(0.0);
+            ensure(ratio >= 4.5, || {
+                format!(
+                    "the {name} colour is {ratio:.2}:1 on the code in the {theme} theme: {seen}"
+                )
+            })?;
+        }
+    }
+    // A live update brings a page with no code its first block.
+    let live = page
+        .server
+        .new_document("Live code", "No code yet.\n")
+        .await?;
+    page.goto(&format!("/admin/documents/{live}")).await?;
+    s.run(
+        "window.joedocsSwaps = 0; document.addEventListener('joedocs:swapped', () => { window.joedocsSwaps += 1; });",
+        &[],
+    )
+    .await?;
+    let none = s
+        .run("return typeof hljs === 'undefined' && !document.querySelector('[data-highlight-src]');", &[])
+        .await?;
+    ensure(none == json!(true), || {
+        "a page with no code loaded highlight.js".to_owned()
+    })?;
+    page.server
+        .update_document(&live, 1, &format!("Now with code.\n\n{PYTHON_SAMPLE}"))
+        .await?;
+    s.wait_for(
+        "the live update's block to be highlighted",
+        "return window.joedocsSwaps > 0 && !!document.querySelector('code.language-python.hljs .hljs-keyword');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_code_is_highlighted_in_both_themes() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "highlight",
+        code_is_highlighted_in_both_themes,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_code_is_highlighted_in_both_themes() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "highlight",
+        code_is_highlighted_in_both_themes,
+    )
+    .await
+}
+
+/// The editor's preview colours a block as the page does.
+async fn the_preview_highlights_code(page: &Page) -> TestResult<()> {
+    open_the_editor(page).await?;
+    put_text(page, PYTHON_SAMPLE, 0, 0).await?;
+    choose_view(page, "preview").await?;
+    page.session
+        .wait_for(
+            "the preview to highlight the Python block",
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && !!p.querySelector('code.language-python.hljs .hljs-keyword');",
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_preview_highlights_code() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "highlight-preview",
+        the_preview_highlights_code,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_preview_highlights_code() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "highlight-preview",
+        the_preview_highlights_code,
     )
     .await
 }

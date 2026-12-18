@@ -1,0 +1,76 @@
+<div class="editor" data-editor data-view="write" data-project="{{ editor.project }}"{% if let Some(id) = editor.document %} data-document="{{ id }}"{% endif %} data-draft-key="{{ editor.draft }}" data-draft-base="{{ editor.base }}"{% if editor.keep %} data-draft-keep{% endif %}{% if let Some(diff) = editor.diff %} data-draft-diff="{{ diff }}"{% endif %}{% if let Some(prefix) = editor.projects %} data-draft-projects="{{ prefix }}"{% endif %} data-pele-src="{{ assets.pele|safe }}">
+  <input type="hidden" name="draft_sent" value="" autocomplete="off">
+  <label for="{{ editor.id }}">{{ editor.label }} <span class="hint">Markdown</span></label>
+  <p class="notice warn editor-draft" role="status" data-draft-notice hidden><span>Your unsent draft is back.</span> <span data-draft-stale hidden></span> <button type="button" class="secondary" data-draft-discard>Discard draft</button></p>
+  {% if editor.projects.is_some() %}<p class="notice warn editor-draft" role="status" data-draft-choice hidden><span>Project <b data-draft-choice-project></b> has an unsaved draft.</span> <span data-draft-choice-ask hidden>Choose one before you create the document.</span> <button type="button" class="secondary" data-draft-restore>Restore it</button> <button type="button" class="secondary" data-draft-keep-text>Keep this text</button></p><p class="notice warn editor-draft" role="status" data-draft-gone hidden>Project <b data-draft-gone-project></b> no longer has an unsaved draft: your text is kept for it.</p>{% endif %}
+  <div class="editor-toolbar" role="toolbar" aria-label="Formatting" aria-controls="{{ editor.id }}" data-toolbar>
+    <button type="button" data-md="bold" aria-label="Bold (Ctrl+B)" title="Bold (Ctrl+B)"><b aria-hidden="true">B</b></button>
+    <button type="button" data-md="italic" aria-label="Italic (Ctrl+I)" title="Italic (Ctrl+I)"><i aria-hidden="true">I</i></button>
+    <button type="button" data-md-menu="heading" data-narrow-more popovertarget="{{ editor.id }}-heading" aria-haspopup="menu" aria-label="Heading" title="Heading"><span aria-hidden="true">H</span></button>
+    <button type="button" data-md="quote" data-narrow-more aria-label="Quote" title="Quote"><span aria-hidden="true">“ ”</span></button>
+    <button type="button" data-md="bullets" aria-label="Bulleted list" title="Bulleted list"><span aria-hidden="true">•≡</span></button>
+    <button type="button" data-md="numbers" data-narrow-more aria-label="Numbered list" title="Numbered list"><span aria-hidden="true">1.</span></button>
+    <button type="button" data-md="tasks" data-narrow-more aria-label="Task list" title="Task list"><span aria-hidden="true">☑</span></button>
+    <button type="button" data-md="code" data-narrow-more aria-label="Inline code" title="Inline code"><span aria-hidden="true">&lt;/&gt;</span></button>
+    <button type="button" data-md="block" data-narrow-more aria-label="Code block" title="Code block"><span aria-hidden="true">{ }</span></button>
+    <button type="button" data-md="link" aria-label="Link (Ctrl+K)" title="Link (Ctrl+K)"><span aria-hidden="true">🔗</span></button>
+    <button type="button" data-md="wiki" data-narrow-more aria-label="Wiki link" title="Wiki link"><span aria-hidden="true">[[ ]]</span></button>
+    <button type="button" data-md="quick" aria-label="Quick link to a document" title="Quick link to a document"><span aria-hidden="true">(( ))</span></button>
+    <button type="button" data-md-menu="callout" data-narrow-more popovertarget="{{ editor.id }}-callout" aria-haspopup="menu" aria-label="Callout" title="Callout"><span aria-hidden="true">!</span></button>
+    <button type="button" data-md="table" data-narrow-more aria-label="Table" title="Table"><span aria-hidden="true">▦</span></button>
+    <button type="button" class="editor-more-button" popovertarget="{{ editor.id }}-more" aria-haspopup="menu" aria-label="More formatting" title="More formatting"><span aria-hidden="true">⋯</span></button>
+    <button type="button" class="editor-views" popovertarget="{{ editor.id }}-views" aria-haspopup="menu" data-views-button><span data-views-label>Write</span> <span aria-hidden="true">▾</span></button>
+    <button type="button" data-fullscreen-button aria-pressed="false" aria-label="Full screen" title="Full screen (Escape leaves)"><span aria-hidden="true">⛶</span></button>
+    <button type="button" data-help-button data-narrow-more aria-haspopup="dialog" aria-controls="{{ editor.id }}-help" aria-label="Markdown help" title="Markdown help"><span aria-hidden="true">?</span></button>
+  </div>
+  <div class="pop-menu" id="{{ editor.id }}-more" popover role="menu" aria-label="More formatting" data-menu>
+    <div role="group" aria-label="Heading">
+      <button type="button" role="menuitem" data-md="heading" data-level="1">Heading 1</button>
+      <button type="button" role="menuitem" data-md="heading" data-level="2">Heading 2</button>
+      <button type="button" role="menuitem" data-md="heading" data-level="3">Heading 3</button>
+    </div>
+    <button type="button" role="menuitem" data-md="quote">Quote</button>
+    <button type="button" role="menuitem" data-md="numbers">Numbered list</button>
+    <button type="button" role="menuitem" data-md="tasks">Task list</button>
+    <button type="button" role="menuitem" data-md="code">Inline code</button>
+    <button type="button" role="menuitem" data-md="block">Code block</button>
+    <button type="button" role="menuitem" data-md="wiki">Wiki link</button>
+    <div role="group" aria-label="Callout">
+      <button type="button" role="menuitem" data-md="callout" data-kind="note">Note</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="tip">Tip</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="warning">Warning</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="danger">Danger</button>
+      <button type="button" role="menuitem" data-md="callout" data-kind="abstract">Abstract</button>
+    </div>
+    <button type="button" role="menuitem" data-md="table">Table</button>
+    <button type="button" role="menuitem" data-help-button>Markdown help</button>
+  </div>
+  <div class="pop-menu" id="{{ editor.id }}-heading" popover role="menu" aria-label="Heading" data-menu>
+    <button type="button" role="menuitem" data-md="heading" data-level="1">Heading 1</button>
+    <button type="button" role="menuitem" data-md="heading" data-level="2">Heading 2</button>
+    <button type="button" role="menuitem" data-md="heading" data-level="3">Heading 3</button>
+  </div>
+  <div class="pop-menu" id="{{ editor.id }}-callout" popover role="menu" aria-label="Callout" data-menu>
+    <button type="button" role="menuitem" data-md="callout" data-kind="note">Note</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="tip">Tip</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="warning">Warning</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="danger">Danger</button>
+    <button type="button" role="menuitem" data-md="callout" data-kind="abstract">Abstract</button>
+  </div>
+  <div class="pop-menu" id="{{ editor.id }}-views" popover role="menu" aria-label="View" data-menu>
+    <div role="group" aria-label="View">
+      <button type="button" role="menuitemradio" aria-checked="true" data-view-choice="write">Write</button>
+      <button type="button" role="menuitemradio" aria-checked="false" data-view-choice="preview">Preview</button>
+      <button type="button" role="menuitemradio" aria-checked="false" data-view-choice="side" class="editor-wide-only">Side by side</button>
+    </div>
+  </div>
+  <div class="editor-panes">
+    <textarea id="{{ editor.id }}" name="{{ editor.name }}" rows="{{ editor.rows }}"{% if editor.required %} required{% endif %}{% if editor.autofocus %} autofocus{% endif %} aria-describedby="{{ editor.id }}-keys">{{ editor.content }}</textarea>
+    <div class="editor-preview markdown" role="region" aria-label="Preview" aria-busy="false" data-preview hidden></div>
+  </div>
+  <p class="notice warn" role="status" data-draft-unkept hidden>This browser is not keeping a draft of this text: copy it before you leave the page.</p>
+  <div class="editor-foot">
+    <p class="editor-keys" id="{{ editor.id }}-keys">Tab indents. To leave the text, press Escape, then Tab.</p>
+    <p class="editor-status" data-editor-status></p>
+  </div>
+</div>

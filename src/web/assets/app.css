@@ -99,6 +99,22 @@ code, pre, kbd { font-family: var(--mono); font-size: 0.9em; }
 code { background: var(--surface-2); padding: 0.1em 0.3em; border-radius: 4px; }
 pre { background: var(--surface-2); padding: var(--space-3); border-radius: var(--radius); overflow-x: auto; }
 pre code { background: none; padding: 0; }
+/* Highlighted code (JD-141 amendment 01 D-09): highlight.js's classes in
+   the theme's own colours, each one that every theme keeps at 4.5:1 on
+   --surface-2, the code's ground (src/web/themes/generate.rs, PAIRS). */
+.hljs-keyword, .hljs-doctag, .hljs-template-tag, .hljs-template-variable,
+.hljs-type, .hljs-variable.language_, .hljs-meta .hljs-keyword { color: var(--bad); }
+.hljs-title, .hljs-section, .hljs-name, .hljs-selector-id,
+.hljs-selector-class, .hljs-selector-tag { color: var(--accent); }
+.hljs-string, .hljs-regexp, .hljs-char.escape_, .hljs-meta .hljs-string { color: var(--ok); }
+.hljs-number, .hljs-literal, .hljs-built_in, .hljs-symbol, .hljs-attr,
+.hljs-attribute, .hljs-selector-attr, .hljs-selector-pseudo, .hljs-bullet,
+.hljs-link, .hljs-meta { color: var(--warn); }
+.hljs-comment, .hljs-quote { color: var(--muted); font-style: italic; }
+.hljs-section, .hljs-strong { font-weight: 600; }
+.hljs-emphasis { font-style: italic; }
+.hljs-addition { background: var(--added); }
+.hljs-deletion { background: var(--removed); }
 mark { background: var(--mark); color: inherit; padding: 0 0.1em; border-radius: 2px; }
 hr { border: 0; border-top: 1px solid var(--border); margin: var(--space-6) 0; }
 
@@ -465,6 +481,13 @@ button, .button {
   font-weight: 600;
 }
 button.secondary, .button.secondary { background: var(--surface); color: var(--text); border-color: var(--border); }
+/* A link styled as a button (a page form's Cancel) takes a button's box,
+   which the form controls' rule above gives only to <button>, and, as the
+   lesser action beside the form's button, no background of its own
+   (JD-141 REQ-14). */
+a.button { padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius); }
+a.button.secondary { background: transparent; border-color: transparent; }
+a.button.secondary:hover { text-decoration: underline; }
 button.danger { background: var(--bad); border-color: var(--bad); color: var(--surface); }
 button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .icon-button { background: var(--surface); color: var(--text); border-color: var(--border); padding: var(--space-2); display: inline-flex; align-items: center; justify-content: center; }
@@ -1186,4 +1209,65 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 ::view-transition-new(joedocs-caption) { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .caption { transition: none; }
+}
+
+/* --- Markdown editor (JD-141) ---------------------------------------------
+   A toolbar over the browser's own text area (templates/markdown_editor.html,
+   editor.js). The toolbar is one Tab stop; at 720 px and below the
+   less-used buttons move under "More" and Side by side goes. */
+.editor { display: grid; gap: var(--space-2); min-width: 0; }
+.editor-draft:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+.editor-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: var(--space-1); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); min-width: 0; }
+.editor-toolbar > button { background: transparent; color: var(--text); border-color: transparent; min-width: 2.5rem; min-height: 2.5rem; padding: 0 var(--space-2); font-weight: 600; line-height: 1; }
+.editor-toolbar > button:hover, .editor-toolbar > button:focus-visible { background: var(--accent-soft); border-color: var(--accent); outline: none; }
+.editor-toolbar > button[aria-pressed="true"] { border-color: var(--accent); }
+.editor-toolbar > .editor-views { margin-left: auto; font-weight: 400; }
+.editor-toolbar > .editor-more-button { display: none; }
+.editor-panes { display: grid; gap: var(--space-2); min-width: 0; }
+.editor-panes textarea { width: 100%; min-width: 0; resize: vertical; font-family: var(--mono); font-variant-ligatures: none; line-height: 1.5; }
+.editor-preview { min-width: 0; min-height: 12rem; overflow: auto; padding: var(--space-3) var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.editor-preview[aria-busy="true"] { opacity: 0.7; }
+.editor[data-view="preview"] .editor-panes textarea { display: none; }
+.editor[data-view="side"] .editor-panes { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+/* Side by side (amendment 01 D-07): the text area keeps its own height and
+   the preview takes it (editor.js sets --editor-pane-height), scrolling
+   inside itself; full screen fills the window as before. */
+.editor[data-view="side"]:not([data-fullscreen]) .editor-panes { align-items: start; }
+.editor[data-view="side"]:not([data-fullscreen]) .editor-preview { height: var(--editor-pane-height, auto); min-height: 0; }
+.editor-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-1) var(--space-3); }
+.editor-status, .editor-keys { margin: 0; color: var(--muted); font-size: var(--text-sm); }
+.editor[data-fullscreen] { position: fixed; inset: 0; z-index: 20; padding: var(--space-4); background: var(--bg); grid-template-rows: auto auto auto minmax(0, 1fr) auto; overflow: auto; }
+.editor[data-fullscreen] .editor-panes { min-height: 0; }
+.editor[data-fullscreen] .editor-panes textarea, .editor[data-fullscreen] .editor-preview { height: 100%; resize: none; }
+:root.editor-fullscreen { overflow: hidden; }
+.editor-picker { width: min(36rem, calc(100vw - 2rem)); }
+/* The Markdown help (JD-141 amendment 01 D-08): it scrolls inside itself,
+   and its examples wrap rather than scroll a narrow window sideways. */
+.editor-help { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+.help-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.help-table th, .help-table td { text-align: left; vertical-align: top; padding: var(--space-2); border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.help-table pre { margin: 0; padding: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.help-keys { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; }
+.help-keys dd { margin: 0; }
+.editor-picker input[type=text] { width: 100%; }
+.qpick-list { display: grid; gap: 2px; max-height: min(20rem, 50vh); overflow: auto; }
+.qpick-option { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-2); padding: var(--space-2); border-radius: var(--radius); cursor: pointer; }
+.qpick-option[aria-selected="true"], .qpick-option:hover { background: var(--accent-soft); }
+.qpick-title { overflow-wrap: anywhere; }
+.qpick-meta { grid-column: 2; color: var(--muted); font-size: var(--text-sm); }
+/* A page head with an action beside its title (Documents: New document). */
+.page-head-action { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+/* The create page's project, type and status sit in a row over 720 px. */
+.new-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+/* The edit page's tags and status sit side by side over 720 px. */
+.edit-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.edit-fields .hint, .document-edit .hint { margin: 0; }
+@media (max-width: 720px) {
+  .editor .pop-menu .editor-wide-only { display: none; }
+  .edit-fields, .new-fields { grid-template-columns: minmax(0, 1fr); }
+  .editor-toolbar > [data-narrow-more] { display: none; }
+  .editor-toolbar > .editor-more-button { display: inline-block; }
+  .editor-toolbar { gap: 0; }
+  .editor-toolbar > button { min-width: 2.25rem; padding: 0 var(--space-1); }
+  .editor[data-fullscreen] { padding: var(--space-2); }
 }

@@ -562,8 +562,7 @@ shows zero.
 
 ### Checks not performed
 
-- Tests, builds, linters, formatters, scanners, hooks, migrations and runtime
-  execution were not run by this read-only review.
+- Tests, builds, linters, formatters, scanners, hooks, migrations and runtime execution were not run by this read-only review.
 
 ## Positive notes
 
@@ -575,14 +574,11 @@ shows zero.
 
 ## Hand-off
 
-For a re-review published as a new document: every earlier finding with its
-disposition. In place, the disposition lines and the `Re-review R<n>`
-sections carry it; say here which round is the latest.
+For a re-review published as a new document: every earlier finding with its disposition. In place, the disposition lines and the `Re-review R<n>` sections carry it; say here which round is the latest.
 
 ## Confidence
 
-**High / Medium / Low.** Coverage and the main uncertainty, in two or three
-sentences.
+**High / Medium / Low.** Coverage and the main uncertainty, in two or three sentences.
 ```
 
 Use wiki links for other JoeDocs documents (`[[Title]] (JD-33)`), backticked
@@ -594,8 +590,7 @@ With no actionable findings, put this under Findings:
 
 ```markdown
 > [!success] No actionable findings
-> No Critical, Major, Medium or Low issues were found within the reviewed
-> scope. This does not prove the change is defect-free; see Review coverage.
+> No Critical, Major, Medium or Low issues were found within the reviewed scope. This does not prove the change is defect-free; see Review coverage.
 ```
 
 When evidence is materially incomplete, set `verdict: incomplete` and

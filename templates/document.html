@@ -22,10 +22,29 @@
     {% if let Some(href) = archive_href %}<a role="menuitem" href="{{ href }}" download>Download all files (.tgz)</a>{% endif %}
     {% if menu.offer == Offer::Convert %}<button type="button" role="menuitem" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
     {% if menu.offer == Offer::Move %}<button type="button" role="menuitem" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
+    {% if let Some(href) = menu.edit %}<a role="menuitem" href="{{ href }}">Edit</a>{% endif %}
+    {% if menu.revert.is_some() %}<button type="button" role="menuitem" commandfor="revert-dialog" command="show-modal">Revert to this revision…</button>{% endif %}
     {% if let Some(href) = menu.comment %}<a role="menuitem" href="{{ href }}">Add new comment…</a>{% endif %}
     {% if !menu.statuses.is_empty() %}<button type="button" role="menuitem" commandfor="status-dialog" command="show-modal">Change status</button>{% endif %}
     {% if menu.archive %}<button type="button" role="menuitem" commandfor="archive-dialog" command="show-modal" class="menu-danger">Archive document</button>{% endif %}
   </div>
+  {% if let Some(revert) = menu.revert %}
+  <dialog id="revert-dialog" aria-labelledby="revert-heading">
+    <form method="post" action="/admin/documents/{{ fetched.document.id }}/revert" class="stack" data-busy="Reverting…">
+      <h2 id="revert-heading">Revert {{ fetched.document.id }} to revision {{ revert.version }}?</h2>
+      <p>Revision {{ revert.version }}'s text, status, tags and other keys{% if fetched.document.multifile %}, with every file as it was then,{% endif %} become a new revision, {{ revert.latest + 1 }}. The title and type stay. The history keeps every revision, and the reason goes into it under your name.</p>
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <input type="hidden" name="version" value="{{ revert.version }}">
+      <input type="hidden" name="revision" value="{{ revert.latest }}">
+      <label for="revert-reason">Reason <span class="hint">kept in the history</span></label>
+      <input id="revert-reason" name="reason" required autocomplete="off" placeholder="The later change was a mistake">
+      <div class="dialog-actions">
+        <button type="button" class="secondary" commandfor="revert-dialog" command="close">Cancel</button>
+        <button type="submit">Revert</button>
+      </div>
+    </form>
+  </dialog>
+  {% endif %}
   {% if !menu.statuses.is_empty() %}
   <dialog id="status-dialog" aria-labelledby="status-heading">
     <form method="post" action="/admin/documents/{{ fetched.document.id }}/status" class="stack" data-busy="Changing…">
@@ -108,7 +127,7 @@
     {% if source %}
     <pre class="source"><code>{{ markdown }}</code></pre>
     {% else %}
-    <div class="markdown"{% if text_width > 0 %} data-text-width="{{ text_width }}"{% endif %}>{{ rendered|safe }}</div>
+    <div class="markdown"{% if text_width > 0 %} data-text-width="{{ text_width }}"{% endif %}{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ rendered|safe }}</div>
     {% endif %}
   </article>
 

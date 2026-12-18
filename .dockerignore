@@ -1,8 +1,10 @@
 # An allow-list. The source build (the default `local` target) needs
 # Cargo.toml, Cargo.lock, src/ and templates/ (the web interface's Askama
 # templates); the `release` target needs the prebuilt binaries in
-# dist/linux/<arch>/; both need docker/ (the entrypoint script).
+# dist/linux/<arch>/; both need docker/ (the entrypoint script), and LICENSE
+# and the licence notices under src/ (copied to /usr/share/doc/joedocs/).
 *
+!LICENSE
 !Cargo.toml
 !Cargo.lock
 !src/

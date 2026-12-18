@@ -22,7 +22,7 @@
 # would run; it changes nothing (it reads the remote with `git ls-remote`
 # instead of pulling) and never waits or re-runs.
 #
-# Needs: git, gh, curl, cargo-deny. Linux and macOS (no GNU-only flags).
+# Needs: git, gh, curl, cargo-deny, npm. Linux and macOS (no GNU-only flags).
 #
 # Test-only settings, for scripts/release-test.sh (`just release-test`);
 # never set them for a real release:
@@ -207,11 +207,18 @@ else
     pass "$crate $version is not on crates.io"
 fi
 
-# 8. No active RustSec advisory (AGENTS.md, Security).
+# 8. No active RustSec advisory, nor npm advisory against the vendored
+# browser files' packages (AGENTS.md, Security): the two checks of
+# `just advisories`. npm audit reads package-lock.json and installs nothing.
 if cargo deny check advisories >/dev/null 2>&1; then
     pass "cargo deny check advisories"
 else
     fail "advisories" "cargo deny check advisories fails (just advisories): no production release while an advisory is active"
+fi
+if npm audit --package-lock-only >/dev/null 2>&1; then
+    pass "npm audit --package-lock-only"
+else
+    fail "advisories" "npm audit --package-lock-only fails (just advisories): no production release while an advisory is active"
 fi
 
 # The jobs of run $1 that failed, were cancelled or timed out, one per line:

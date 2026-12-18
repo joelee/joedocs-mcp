@@ -24,10 +24,13 @@
 //! note that uses every form, resolved and not, with a comment that links
 //! the plan's amendment.
 //!
+//! Then a sample brief (JD-141), a `briefs` document waiting for a plan.
+//!
 //! `SCRATCH_ONLY=links` writes only the link map's documents,
-//! `SCRATCH_ONLY=comments` only the comments' document, and
-//! `SCRATCH_ONLY=quicklinks` only the quick links' documents, to add them
-//! to a store seeded before they existed.
+//! `SCRATCH_ONLY=comments` only the comments' document,
+//! `SCRATCH_ONLY=quicklinks` only the quick links' documents, and
+//! `SCRATCH_ONLY=briefs` only the brief, to add them to a store seeded
+//! before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -94,6 +97,9 @@ async fn main() -> Result<()> {
     }
     if only.is_empty() || only == "quicklinks" {
         quick_links(&client).await?;
+    }
+    if only.is_empty() || only == "briefs" {
+        briefs(&client).await?;
     }
 
     client.cancel().await?;
@@ -978,4 +984,21 @@ async fn quick_links(client: &Client) -> Result<()> {
     say(&format!(
         "quick links on {note}, naming {plan}; {plan}'s link map shows {note} linking in, from its text and its comment"
     ))
+}
+
+/// A brief (the type JD-141 added, editable in the browser), to try the
+/// edit page on.
+async fn briefs(client: &Client) -> Result<()> {
+    let text = "# Faster search on phones\n\n## What\n\nSearch suggestions should show within a quarter of a second on a phone.\n\n## Why\n\nOn a slow connection the list lags behind the typing.\n\n## Done when\n\n- [ ] Measured on a phone\n- [ ] A plan cites this brief in `source_briefs`\n";
+    create(
+        client,
+        "demo",
+        ("briefs", "draft"),
+        "Faster search on phones",
+        text,
+        json!({"tags": ["sample", "briefs"], "attention": "Brief waiting for a plan"}),
+    )
+    .await?;
+    say("a brief")?;
+    Ok(())
 }

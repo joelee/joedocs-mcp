@@ -114,6 +114,9 @@ struct DocumentPage<'a> {
     /// `admin.web_text_width` for the text's cap (`app.js`); 0 for none.
     text_width: u32,
     needs_pele: bool,
+    /// highlight.js's address when the text has code for it (`app.js`
+    /// loads it).
+    highlight: Option<&'static str>,
     markdown: &'a str,
     tags: Vec<String>,
     aliases: Vec<String>,
@@ -164,6 +167,21 @@ pub(crate) struct Menu {
     /// Add new comment…, to a signed-in user on a multi-file document
     /// (JD-137 REQ-13); the page it opens, when offered.
     pub(crate) comment: Option<String>,
+    /// Edit, on the latest revision of a file of an editable type, to a
+    /// user `may_write` allows (JD-141 REQ-08); the edit page, when
+    /// offered.
+    pub(crate) edit: Option<String>,
+    /// Revert to this revision…, on an earlier revision of the main page,
+    /// to a user `may_write` allows (JD-141 REQ-10).
+    pub(crate) revert: Option<Revert>,
+}
+
+/// The revert dialog's revisions.
+pub(crate) struct Revert {
+    /// The revision shown, which the revert brings back.
+    pub(crate) version: u64,
+    /// The latest revision, as the page saw it.
+    pub(crate) latest: u64,
 }
 
 impl Menu {
@@ -171,12 +189,25 @@ impl Menu {
     /// (`None` for the latest) of `file` (`None` for the main file).
     fn of(
         store: &Store,
+        state: &WebState,
         session: &Session,
         document: &store::DocumentInfo,
         (pinned, file): (Option<u64>, Option<&str>),
     ) -> Self {
         let main_latest = pinned.is_none() && file.is_none();
         Self {
+            revert: pinned
+                .filter(|version| {
+                    file.is_none()
+                        && *version < document.revision
+                        && super::editing::may_write(session, &document.project).is_ok()
+                })
+                .map(|version| Revert {
+                    version,
+                    latest: document.revision,
+                }),
+            edit: (pinned.is_none() && super::editing::may_edit(state, session, document).is_ok())
+                .then(|| super::editing::edit_href(&document.id, file)),
             comment: (document.multifile && session.admin.user().is_some())
                 .then(|| format!("/admin/documents/{}/comments/new", document.id)),
             archive: main_latest,
@@ -399,10 +430,14 @@ pub(crate) fn view(
         title: &facts.title,
         facts: &facts,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Documents, ""),
+        chrome: Chrome::new(session, Section::Documents, "").draft_done(
+            saved_draft(request, session, document, file),
+            request.query("sent"),
+        ),
         file,
         source,
         needs_pele: rendered.needs_pele,
+        highlight: highlight_src(&rendered),
         rendered: rendered.html,
         text_width: state.options.text_width,
         markdown: &fetched.markdown,
@@ -421,7 +456,7 @@ pub(crate) fn view(
             .then(|| format!("/admin/documents/{}/stream", document.id)),
         notice: notice(request, document, file),
         notice_kind: notice_kind(request, document),
-        menu: Menu::of(store, session, document, (pinned, file)),
+        menu: Menu::of(store, state, session, document, (pinned, file)),
         history_href: link(
             &format!("/admin/documents/{}/history", document.id),
             &[("file", file)],
@@ -529,13 +564,24 @@ pub(crate) fn render_markdown(
     render_body(store, state, markdown, &resolver)
 }
 
+/// highlight.js's address when `rendered` has code for it (JD-141
+/// amendment 01 D-09), for the `data-highlight-src` `app.js` loads it from.
+pub(crate) fn highlight_src(rendered: &markdown::Rendered) -> Option<&'static str> {
+    rendered
+        .needs_highlight
+        .then(|| crate::web::assets::url("highlight.min.js"))
+}
+
 fn render_body(
     store: &Store,
     state: &WebState,
     markdown: &str,
     resolver: &StoreResolver<'_>,
 ) -> markdown::Rendered {
-    let rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    let mut rendered = markdown::render_with(markdown, resolver, &state.options.diagrams);
+    // With `admin.web_code_highlighting` off, no page offers highlight.js
+    // (JD-141 amendment 01 D-10).
+    rendered.needs_highlight &= state.options.code_highlighting;
     let cache = super::super::plantuml::Cache::new(&store.paths().state_dir);
     if let Err(error) = cache.save_sources(&rendered.diagrams) {
         tracing::warn!(%error, "cannot save PlantUML sources to the image cache");
@@ -554,6 +600,7 @@ struct PrintPage<'a> {
     at: &'a str,
     rendered: String,
     needs_pele: bool,
+    highlight: Option<&'static str>,
     back_href: String,
 }
 
@@ -597,6 +644,7 @@ pub(crate) fn print(
         revision: shown,
         at: &fetched.revision.at,
         needs_pele: rendered.needs_pele,
+        highlight: highlight_src(&rendered),
         rendered: rendered.html,
         back_href: href(&document.id, file, pinned, false),
     };
@@ -732,6 +780,29 @@ fn download_name(id: &str, file: Option<&str>, version: Option<u64>, extension: 
     }
 }
 
+/// The draft a successful edit or create is done with (JD-141 AMD01-D-02):
+/// the edit page's for `done=edited`, the create page's for `done=created`.
+fn saved_draft(
+    request: &WebRequest,
+    session: &Session,
+    document: &crate::store::DocumentInfo,
+    file: Option<&str>,
+) -> Option<String> {
+    match request.query("done")? {
+        "edited" => Some(super::editing::draft_key(
+            session,
+            &format!("/admin/documents/{}/edit", document.id),
+            &file.map(|f| format!("?file={f}")).unwrap_or_default(),
+        )),
+        "created" => Some(super::editing::draft_key(
+            session,
+            "/admin/documents",
+            &format!("?project={}", document.project),
+        )),
+        _ => None,
+    }
+}
+
 /// The line that reports what an action did, from the `done` (and `from`)
 /// the action redirected with. Only these known codes are shown.
 fn notice(
@@ -751,6 +822,14 @@ fn notice(
         "unarchived-single" if !document.multifile => Some(format!(
             "Restored {id} from the archive at revision {revision}, as a single-file document: it could not be converted to multi-file."
         )),
+        "edited" => Some(format!("Saved {id}; it is now at revision {revision}.")),
+        "created" => Some(format!("Created {id}.")),
+        "reverted" => {
+            let version = from?.parse::<u64>().ok()?;
+            Some(format!(
+                "Reverted {id} to revision {version}; it is now at revision {revision}."
+            ))
+        }
         "converted" => Some(format!(
             "Converted {id} to a multi-file document at revision {revision}."
         )),

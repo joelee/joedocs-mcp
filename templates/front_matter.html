@@ -43,8 +43,9 @@
 </section>
 
 <dialog id="server-keys" class="wide" aria-labelledby="server-keys-heading"{% if open %} open{% endif %}>
-  <form method="post" action="/admin/front-matter" class="stack">
+  <form method="post" action="/admin/front-matter" class="stack" data-max-bytes="{{ max_bytes }}">
     <h2 id="server-keys-heading">Edit the server key file</h2>
+    <p class="notice error" role="alert" data-too-long hidden></p>
     {% if open %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
     <p class="hint">TOML, starting <code>version = 1</code>. The server checks the file before it writes it.</p>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">

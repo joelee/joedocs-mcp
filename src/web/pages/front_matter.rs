@@ -33,6 +33,9 @@ struct FrontMatterPage<'a> {
     base_revision: u64,
     /// Whether the dialog opens with the page, after a refusal.
     open: bool,
+    /// The form's request limit, which the page checks before sending
+    /// (JD-141 REQ-04).
+    max_bytes: usize,
 }
 
 /// `GET /admin/front-matter`, saying what was written when the URL says
@@ -103,6 +106,7 @@ fn show(
         chrome: Chrome::new(session, Section::Projects, ""),
         revision,
         open: sent.is_some(),
+        max_bytes: crate::mcp::BODY_LIMIT,
         base_revision: sent
             .as_ref()
             .and_then(|(_, base)| *base)

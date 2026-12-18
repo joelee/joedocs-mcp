@@ -117,6 +117,9 @@ pub struct Rendered {
     pub headings: Vec<Heading>,
     /// Whether it has a Mermaid diagram, so the page loads Pele.
     pub needs_pele: bool,
+    /// Whether it has a fenced code block with a language class, so the
+    /// page offers highlight.js (JD-141 amendment 01 D-09).
+    pub needs_highlight: bool,
     /// Its `PlantUML` diagrams when the server draws them, each once, for
     /// the image cache.
     pub diagrams: Vec<plantuml::Diagram>,
@@ -157,12 +160,15 @@ pub fn render_with(
         headings: Vec::new(),
         ids: HashMap::new(),
         needs_pele: false,
+        needs_highlight: false,
         closings: Vec::new(),
         quotes: Vec::new(),
         links: RefCell::new(Vec::new()),
         quick_documents: RefCell::new(HashMap::new()),
         quick_files: RefCell::new(HashMap::new()),
         key_lists: RefCell::new(HashMap::new()),
+        paragraphs: 0,
+        items: 0,
     };
     renderer.run(events.into_iter().map(Item::Md).collect());
     let mut html = String::new();
@@ -171,6 +177,7 @@ pub fn render_with(
         html,
         headings: renderer.headings,
         needs_pele: renderer.needs_pele,
+        needs_highlight: renderer.needs_highlight,
         diagrams: renderer.diagrams,
         links: renderer.links.into_inner(),
     }
@@ -203,6 +210,7 @@ struct Renderer<'r, 'a> {
     headings: Vec<Heading>,
     ids: HashMap<String, usize>,
     needs_pele: bool,
+    needs_highlight: bool,
     /// How to close each open link: `</a>`, `</span>` or nothing.
     closings: Vec<&'static str>,
     quotes: Vec<Quote>,
@@ -216,6 +224,10 @@ struct Renderer<'r, 'a> {
     /// Each project's key list, by project key, read once per render and
     /// only for a short form (AMD01-REQ-02).
     key_lists: RefCell<HashMap<String, Option<Arc<KeyList>>>>,
+    /// Open paragraphs and list items: a soft line break shows as one
+    /// in a paragraph outside list items, as Obsidian shows it (Q-48).
+    paragraphs: usize,
+    items: usize,
 }
 
 impl<'a> Renderer<'_, 'a> {
@@ -315,9 +327,36 @@ impl<'a> Renderer<'_, 'a> {
                     let parts = self.text(&text);
                     self.out.extend(parts);
                 }
-                other => self.out.push(other),
+                other => self.line_structure(other),
             }
         }
+    }
+
+    /// Any other event, keeping count of paragraphs and list items: a soft
+    /// line break shows as a line break in a paragraph outside list items
+    /// (Q-48).
+    fn line_structure(&mut self, event: Event<'a>) {
+        let event = match event {
+            Event::Start(Tag::Paragraph) => {
+                self.paragraphs += 1;
+                event
+            }
+            Event::End(TagEnd::Paragraph) => {
+                self.paragraphs = self.paragraphs.saturating_sub(1);
+                event
+            }
+            Event::Start(Tag::Item) => {
+                self.items += 1;
+                event
+            }
+            Event::End(TagEnd::Item) => {
+                self.items = self.items.saturating_sub(1);
+                event
+            }
+            Event::SoftBreak if self.paragraphs > 0 && self.items == 0 => Event::HardBreak,
+            other => other,
+        };
+        self.out.push(event);
     }
 
     fn html(&mut self, html: &'static str) {
@@ -476,8 +515,22 @@ impl<'a> Renderer<'_, 'a> {
                 } else {
                     format!("<span class=\"code-lang\">{}</span>", escape(lang))
                 };
+                // The language as a class for highlight.js, only when it
+                // is a plain name (JD-141 amendment 01 D-09).
+                let name = lang.to_ascii_lowercase();
+                let class = if !name.is_empty()
+                    && name.bytes().all(|b| {
+                        b.is_ascii_lowercase()
+                            || b.is_ascii_digit()
+                            || matches!(b, b'+' | b'#' | b'.' | b'_' | b'-')
+                    }) {
+                    self.needs_highlight = true;
+                    format!(" class=\"language-{name}\"")
+                } else {
+                    String::new()
+                };
                 format!(
-                    "<figure class=\"code\">{label}<pre><code>{}</code></pre></figure>",
+                    "<figure class=\"code\">{label}<pre><code{class}>{}</code></pre></figure>",
                     escape(text)
                 )
             }

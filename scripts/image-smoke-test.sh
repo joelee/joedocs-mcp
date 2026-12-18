@@ -4,9 +4,12 @@
 #
 # Usage: scripts/image-smoke-test.sh IMAGE VERSION
 #
-# Checks that the image's `joedocs --version` prints VERSION, then starts it
-# with no volumes of its own and checks that it becomes healthy within 60 s
-# and prints the first-run banner for `admin`. Everything it starts is
+# Checks that the image's `joedocs --version` prints VERSION and that the
+# image holds the licence notices of what joedocs embeds (JoeDocs' own, and
+# each vendored browser file's and theme palette's in this checkout, under
+# /usr/share/doc/joedocs/), then starts it with no volumes of its own and
+# checks that it becomes healthy within 60 s and prints the first-run banner
+# for `admin`. Everything it starts is
 # removed on exit, with its anonymous volumes. Needs Docker.
 set -euo pipefail
 
@@ -16,6 +19,7 @@ if [ "$#" -ne 2 ]; then
 fi
 image="$1"
 version="$2"
+root="$(cd "$(dirname "$0")/.." && pwd)"
 name="joedocs-smoke-$$"
 
 cleanup() {
@@ -31,6 +35,19 @@ fail() {
 
 printed="$(docker run --rm "$image" joedocs --version)"
 [ "$printed" = "joedocs $version" ] || fail "the image's joedocs --version printed '$printed', not 'joedocs $version'"
+
+# The licence notices, as the release archives carry them (JD-141
+# AMD02-D-04): each must be there and not empty.
+notices=(LICENSE)
+for file in "$root"/src/web/assets/vendor/*.LICENSE; do
+    notices+=("licenses/$(basename "$file")")
+done
+for file in "$root"/src/web/themes/palettes/*.LICENSE; do
+    notices+=("licenses/themes/$(basename "$file")")
+done
+missing="$(docker run --rm --entrypoint sh "$image" -c \
+    'for f in "$@"; do [ -s "/usr/share/doc/joedocs/$f" ] || echo "$f"; done' sh "${notices[@]}")"
+[ -z "$missing" ] || fail "the image lacks these licence notices under /usr/share/doc/joedocs/: ${missing//$'\n'/ }"
 
 docker run -d --name "$name" "$image" >/dev/null
 status=""

@@ -31,7 +31,7 @@ state_dir = ""
 
 [documents]
 # Document types; each is a folder under every project. "all" is reserved.
-types = ["home", "plans", "ideas", "issues", "reviews", "research", "specs", "notes"]
+types = ["home", "plans", "ideas", "issues", "reviews", "research", "specs", "notes", "briefs"]
 # Allowed values of the status front matter key, in the Board's column order.
 # "in-progress" is approved work being done; "parked" is work set aside to do
 # something more important first, to come back to later.
@@ -51,6 +51,10 @@ closed_statuses = ["done", "rejected", "superseded"]
 # the default's names a server does not list are dropped, and if none is
 # left the Board lights every status not closed.
 active_statuses = ["draft", "review", "approved", "in-progress"]
+# Types whose documents signed-in users may create and edit in the web
+# interface. Every name must be in types; the default's names a server does
+# not list are dropped. An empty list makes no type editable.
+editable_types = ["briefs", "notes"]
 # What to do with a front matter key the key list does not allow (see
 # `list_front_matter_keys`): "reject" the write, "warn" (accept it and
 # return the problems as warnings), or "off" (check nothing). Keys starting
@@ -114,6 +118,10 @@ web_themes_dir = ""
 # Documents list and History, with the recorded name kept in view. Stored
 # documents, search and filters keep the recorded names.
 web_current_key_names = false
+# Colour fenced code blocks that name their language (```python) in the web
+# interface (0.7.3), with highlight.js, which the browser loads only for a
+# page with such a block. false shows code uncoloured, as in 0.7.2.
+web_code_highlighting = true
 
 [client]
 # The server whose admin API this machine uses, e.g.

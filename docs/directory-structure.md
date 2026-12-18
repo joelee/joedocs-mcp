@@ -5,14 +5,15 @@
 ├── .github/
 │   ├── workflows/ci.yml    just ci on Linux and macOS, just docker-test and just docker-first-run-test
 │   ├── workflows/release.yml  Signed vX.Y.Z tag: checks, CI and binaries, approval, crates.io, tap, GitHub release with binaries, container images
-│   └── dependabot.yml      Weekly action, crate and Docker base update proposals
+│   ├── workflows/advisories.yml  just advisories (RustSec and npm) on pushes to main, pull requests and daily
+│   └── dependabot.yml      Weekly action, crate, npm (the vendored browser files) and Docker base update proposals
 ├── AGENTS.md               Instructions for coding agents
 ├── CLAUDE.md               Imports AGENTS.md for Claude Code
 ├── DESIGN.md               Design rules for the admin web interface (JavaScript required, Chrome and Firefox, filter parts)
 ├── Dockerfile              Image: a source build (`local`, the default) or a release's binary (`release`), on debian-slim with git
 ├── docker/entrypoint.sh    The image's entrypoint: init, the first user and its sign-in banner, then serve
 ├── compose.yaml            Local server; data bind-mounted from .local/data (git-ignored)
-├── .dockerignore           Sends only Cargo.toml, Cargo.lock, src/, templates/, dist/linux/ and docker/ to the build
+├── .dockerignore           Sends only LICENSE, Cargo.toml, Cargo.lock, src/, templates/, dist/linux/ and docker/ to the build
 ├── assets/android/         The icon set's Android icons (192 and 512 pixels), kept for a web app manifest: not served, not in the crate
 ├── CHANGELOG.md            Keep a Changelog
 ├── Cargo.toml              Manifest, MSRV, lint levels
@@ -21,6 +22,8 @@
 ├── README.md
 ├── clippy.toml             Test allowances for restriction lints
 ├── config.example.toml     Every config key with its default (checked by a test)
+├── package.json            The vendored browser files' npm packages at their exact versions, for Dependabot and npm audit: private, no scripts, nothing installed or built, not in the crate
+├── package-lock.json       Their lockfile, which npm audit --package-lock-only reads
 ├── deny.toml               cargo-deny: advisories, licences, bans, sources
 ├── justfile                Local and CI entry points
 ├── scripts/scratch-server.sh  just scratch-server: a throwaway server from the working tree, kept in .local/scratch (git-ignored)
@@ -29,7 +32,7 @@
 ├── scripts/scratch-lib.sh     Shell functions the scratch scripts share (sourced)
 ├── scripts/sync-plugin-skills.sh  Regenerates plugins/joedocs/skills from docs/skills (--check fails on drift)
 ├── scripts/docker-first-run-test.sh  just docker-first-run-test: the image's first run without Compose
-├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image (image, image-publish)
+├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image: version, licence notices, health, banner (image, image-publish)
 ├── scripts/image-layers-match.sh  image-publish: the pushed amd64 layers are the smoke-tested ones
 ├── scripts/release.sh         just release vX.Y.Z: checks, signs and pushes the tag, watches the Release run, approves on the version typed back (--dry-run changes nothing)
 ├── .claude-plugin/marketplace.json  Claude Code plugin marketplace catalog (/plugin marketplace add)
@@ -43,7 +46,7 @@
 ├── .env.example            Supported secret variables with placeholders
 ├── .gitleaks.toml          Secret-scan rules and allowlists
 ├── .githooks/pre-commit    Git hook running `just pre-commit` (enabled by just setup)
-├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, suggest.html (with suggest_row.html) the top bar's suggestion list, link_map.html the document page's link map, and card_reason.html the attention line the Board's cards and the map's cards share; comments.html is the Comments tab, comment_form.html the comment page
+├── templates/              Askama templates of the admin web interface (compiled into the binary); filter_parts.html holds the shared picker macro; print.html is the print page, star.html the star toggle, suggest.html (with suggest_row.html) the top bar's suggestion list, link_map.html the document page's link map, and card_reason.html the attention line the Board's cards and the map's cards share; comments.html is the Comments tab, comment_form.html the comment page; markdown_editor.html is the Markdown editor every Markdown form includes, markdown_picker.html its quick-link picker and markdown_help.html its Markdown help dialog, both included after the form (JD-141); document_edit.html is the edit page, document_new.html the create page and project_file_edit.html a project's AGENTS.md or ABOUT.md in the editor
 ├── docs/                   Maintained documentation (rules in docs/AGENTS.md)
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
@@ -118,13 +121,14 @@
 │   │   ├── mod.rs          Routes and their audit tools, request checks, rendering, security headers
 │   │   ├── session.rs      Session cookie, CSRF token, same-origin and HTTPS rules
 │   │   ├── assets.rs       Static files and the generated themes.css under content-hashed paths
-│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), the icons (favicon.svg, favicon.ico and apple-touch-icon.png, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and their licences)
+│   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), editor.js (the Markdown editor, JD-141), the icons (favicon.svg, favicon.ico and apple-touch-icon.png, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and highlight.js, each with its licence, and vendored.toml, their packages, versions and SHA-256, checked by a test against the files and package-lock.json)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
+│   │   ├── markdown_help.rs  The editor's Markdown help: each example and key (each example checked against the renderer)
 │   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   ├── themes/         Themes (0.6.6): mod.rs (the catalogue: the built-in, bundled and themes-directory themes, the keys' checks, themes.css), palette.rs (the palette reader), colour.rs (contrast, mixing, OKLCH), generate.rs (the tokens from a palette and the pair list), palettes/ (the bundled palettes and their licences)
-│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, comments (the Comments tab, the comment page, removal and restore; JD-137), history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
+│   │   └── pages/          One module per workspace: login, setup, overview, documents, document, comments (the Comments tab, the comment page, removal and restore; JD-137), editing (the editor's preview, the edit and create pages and the one check every web write asks, `may_write`; JD-141), history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
 │   ├── search/
 │   │   ├── mod.rs          Re-exports and the Invalid error
 │   │   ├── query.rs        Query grammar and FTS5 expressions (the full search's and the suggestion steps')

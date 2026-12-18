@@ -1,0 +1,41 @@
+{% extends "layout.html" %}
+{% block scripts %}<script src="{{ assets.editor|safe }}" defer></script>{% endblock %}
+{% block content %}
+<div class="page-head doc-head">
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="/admin/documents/{{ document.id }}"><code>{{ document.id }}</code></a>{% if let Some(name) = file %} / <a href="{{ back_href }}">{{ name }}</a>{% endif %}</p>
+  <h1>Edit {% if let Some(name) = file %}{{ name }}{% else %}{{ document.title }}{% endif %}</h1>
+  <p class="doc-meta"><span>{{ document.title }}</span><span>{{ document.doc_type }}</span><span>revision {{ revision }}</span></p>
+</div>
+{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}{% if conflict %} <a href="{{ diff_href }}" target="_blank" rel="noopener">See what changed</a> (it opens in a new tab): your text is kept here, and as a draft. Once you have looked, <button type="button" class="secondary" data-use-revision="{{ latest }}">Use revision {{ latest }}</button> saves your text over it.{% endif %}</p>{% endif %}
+<p class="notice warn" role="status" data-edit-changed hidden></p>
+<form method="post" action="/admin/documents/{{ document.id }}/edit" class="stack document-edit" data-busy="Saving…" data-max-bytes="{{ max_bytes }}" data-edit-stream="{{ stream }}" data-revision="{{ revision }}" data-diff="{{ diff_href }}">
+  <p class="notice error" role="alert" data-too-long hidden></p>
+  <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  {% if let Some(name) = file %}<input type="hidden" name="file" value="{{ name }}">{% endif %}
+  {% include "markdown_editor.html" %}
+  <div class="edit-fields">
+    <div class="stack">
+      <label for="edit-tags">Tags</label>
+      <input type="text" id="edit-tags" name="tags" value="{{ tags }}" autocomplete="off" spellcheck="false" aria-describedby="edit-tags-hint">
+      <p class="hint" id="edit-tags-hint">Separated by commas. Leave it empty for none.</p>
+    </div>
+    {% if !statuses.is_empty() %}
+    <div class="stack">
+      <label for="edit-status">Status</label>
+      <select id="edit-status" name="status">{% for choice in statuses %}<option value="{{ choice }}"{% if choice == status %} selected{% endif %}>{{ choice }}</option>{% endfor %}</select>
+    </div>
+    {% endif %}
+  </div>
+  <div class="stack">
+    <label for="edit-summary">Summary <span class="hint">what changed and why; needed for a status change while the status workflow is on</span></label>
+    <input type="text" id="edit-summary" name="summary" value="{{ summary }}" maxlength="500" autocomplete="off">
+  </div>
+  <div class="form-actions">
+    <button type="submit">Save</button>
+    <a class="button secondary" href="{{ back_href }}">Cancel</a>
+  </div>
+</form>
+{% include "markdown_picker.html" %}
+{% include "markdown_help.html" %}
+{% endblock %}

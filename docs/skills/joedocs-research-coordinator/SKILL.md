@@ -335,8 +335,7 @@ The request, word for word, and the decision the research serves.
 
 ## Perspectives
 
-The angles worth covering (people affected, disciplines, critics of the
-mainstream view), and what each would ask.
+The angles worth covering (people affected, disciplines, critics of the mainstream view), and what each would ask.
 
 ## Research questions
 
@@ -344,8 +343,7 @@ mainstream view), and what each would ask.
 
 ## Scope
 
-In scope; out of scope; time period; places; source types the user wants or
-excludes.
+In scope; out of scope; time period; places; source types the user wants or excludes.
 
 ## Audience and deliverable
 
@@ -370,8 +368,7 @@ nothing found then counts as evidence. Approve at CP1 (Checkpoints).
 
 ## Sources
 
-Source types, inclusion criteria, the quality bar (for example "every key
-claim on at least one primary source"), JoeDocs documents to use.
+Source types, inclusion criteria, the quality bar (for example "every key claim on at least one primary source"), JoeDocs documents to use.
 
 ## Method
 
@@ -379,8 +376,7 @@ How the evidence is weighed, how conflicts are handled.
 
 ## Critique
 
-The lenses for each round (for example `citations`, `methodology`,
-`counter-evidence`), the maximum number of rounds.
+The lenses for each round (for example `citations`, `methodology`, `counter-evidence`), the maximum number of rounds.
 
 ## Budget and limits
 
@@ -393,13 +389,11 @@ The lenses for each round (for example `citations`, `methodology`,
 
 ## Stopping rule
 
-When gathering stops: every RQ answered by enough evidence at the quality
-bar, or the limits reached.
+When gathering stops: every RQ answered by enough evidence at the quality bar, or the limits reached.
 
 ## Checkpoint profile
 
-`standard` (CP1, CP2, CP4, CP6, CP7), or `strict` or `light`, as the user
-chooses.
+`standard` (CP1, CP2, CP4, CP6, CP7), or `strict` or `light`, as the user chooses.
 ```
 
 On the user's approval of the plan: pin it (Checkpoints), set the main

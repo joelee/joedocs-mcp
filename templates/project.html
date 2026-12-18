@@ -10,6 +10,9 @@
   <div class="pop-menu" id="project-actions" popover role="menu" aria-label="Project actions" data-menu>
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
+    {% if let Some(href) = new_href %}<a role="menuitem" href="{{ href }}">New document</a>{% endif %}
+    {% if edit_files %}<a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=agents">Edit AGENTS.md</a>
+    <a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=about">Edit ABOUT.md</a>{% endif %}
     <button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
     <button type="button" role="menuitem" commandfor="project-fields" command="show-modal">Edit project fields</button>
     <button type="button" role="menuitem" commandfor="project-keys" command="show-modal">Edit front matter keys</button>
@@ -62,9 +65,9 @@
 <section class="project-file" aria-labelledby="{{ panel.slug }}-heading">
   <h2 id="{{ panel.slug }}-heading"><code>{{ panel.name }}</code></h2>
   {% if let Some(html) = panel.html %}
-  <article class="doc-body"><div class="markdown">{{ html|safe }}</div></article>
+  <article class="doc-body"><div class="markdown"{% if let Some(src) = panel.highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ html|safe }}</div></article>
   {% else %}
-  <p class="empty">No {{ panel.name }} yet. Agents write it with <code>update_project</code>{% if panel.slug == "agents" %}: instructions for agents working on this project{% else %}: about this project{% endif %}.</p>
+  <p class="empty">No {{ panel.name }} yet. Agents write it with <code>update_project</code>{% if panel.slug == "agents" %}: instructions for agents working on this project{% else %}: about this project{% endif %}{% if edit_files %}, or edit it with Edit {{ panel.name }} in the Actions menu{% endif %}.</p>
   {% endif %}
 </section>
 {% endfor %}
@@ -116,8 +119,9 @@
 </dialog>
 
 <dialog id="project-keys" class="wide" aria-labelledby="project-keys-heading"{% if open == Some(Dialog::Keys) %} open{% endif %}>
-  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter" class="stack">
+  <form method="post" action="/admin/projects/{{ files.project.name }}/front-matter" class="stack" data-max-bytes="{{ max_bytes }}">
     <h2 id="project-keys-heading">Edit front matter keys</h2>
+    <p class="notice error" role="alert" data-too-long hidden></p>
     {% if open == Some(Dialog::Keys) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
     <p class="hint">This project's <code>.joedocs.toml</code>: TOML, starting <code>version = 1</code>. It adds to the server and built-in lists, key by key. The server checks the file before it writes it.</p>
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">

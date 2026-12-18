@@ -47,6 +47,11 @@ const FILES: &[Asset] = &[
         bytes: include_bytes!("assets/document.js"),
     },
     Asset {
+        name: "editor.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("assets/editor.js"),
+    },
+    Asset {
         name: "htmx.min.js",
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("assets/vendor/htmx.min.js"),
@@ -70,6 +75,11 @@ const FILES: &[Asset] = &[
         name: "pele.global.js",
         content_type: "text/javascript; charset=utf-8",
         bytes: include_bytes!("assets/vendor/pele.global.js"),
+    },
+    Asset {
+        name: "highlight.min.js",
+        content_type: "text/javascript; charset=utf-8",
+        bytes: include_bytes!("assets/vendor/highlight.min.js"),
     },
 ];
 
@@ -118,6 +128,9 @@ pub struct Urls {
     pub filters: &'static str,
     /// `document.js`, loaded only by a document's latest revision.
     pub document: &'static str,
+    /// `editor.js`, the Markdown editor (JD-141), loaded only by pages
+    /// with one.
+    pub editor: &'static str,
     /// `favicon.ico`: 16, 32 and 48 pixels, transparent, drawn from
     /// `favicon.svg` with `rsvg-convert` and `magick` (the developer guide's
     /// Icons has the commands).
@@ -143,6 +156,7 @@ pub(crate) fn urls(look: &Look) -> Urls {
         board: url("board.js"),
         filters: url("filters.js"),
         document: url("document.js"),
+        editor: url("editor.js"),
         icon: url("favicon.ico"),
         icon_svg: url("favicon.svg"),
         touch_icon: url("apple-touch-icon.png"),
@@ -258,6 +272,8 @@ mod tests {
             (urls.css, "app.css"),
             (urls.js, "app.js"),
             (urls.htmx, "htmx.min.js"),
+            (url("highlight.min.js"), "highlight.min.js"),
+            (urls.editor, "editor.js"),
             (urls.icon, "favicon.ico"),
             (urls.icon_svg, "favicon.svg"),
             (urls.touch_icon, "apple-touch-icon.png"),

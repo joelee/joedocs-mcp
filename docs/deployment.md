@@ -39,7 +39,7 @@ gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber 
   mkdir -p ~/.local/bin && install -m 0755 joedocs ~/.local/bin/
 ```
 
-Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed; `~/.local/bin` is created if it is missing and must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Install it wherever your service expects it: `joedocs systemd install` pins the binary's path in the unit, so put it on `PATH` first (here `~/.local/bin`) and run `systemd install` from there. The macOS binary is not notarised: if you downloaded it in a browser, run `xattr -d com.apple.quarantine joedocs` once (files fetched with `gh` or `curl` are not quarantined).
+Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed; `~/.local/bin` is created if it is missing and must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Install it wherever your service expects it: `joedocs systemd install` pins the binary's path in the unit, so put it on `PATH` first (here `~/.local/bin`) and run `systemd install` from there. The macOS binary is not notarised: if you downloaded it in a browser, run `xattr -d com.apple.quarantine joedocs` once (files fetched with `gh` or `curl` are not quarantined). Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it.
 
 ## 2. Configure
 
@@ -274,7 +274,7 @@ A name that is no user's is locked the same way, so a refusal never says whether
 
 ## 6b. Admin web interface
 
-The admin API can also serve pages for a browser under `/admin/`: browse, search and read documents, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
+The admin API can also serve pages for a browser under `/admin/`: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
 
 1. On the server, turn both on and restart the service:
 
@@ -297,6 +297,8 @@ The admin API can also serve pages for a browser under `/admin/`: browse, search
 
 **PlantUML diagrams.** The bundled renderer draws Mermaid diagrams in the browser. With `admin.use_plantuml_cli = true` (0.5.7) and the `plantuml` command installed on the server (for example `pacman -S plantuml`, `apt install plantuml` or `brew install plantuml`; it needs Java), JoeDocs draws PlantUML diagrams itself and no diagram text leaves the server. `serve` looks for `plantuml` on its own `PATH` when it starts: a systemd unit gets systemd's default `PATH` (`/usr/local/bin` and `/usr/bin`, among others), so a `plantuml` installed elsewhere needs a symlink in one of those, or an `Environment=PATH=...` line in a drop-in (`systemctl --user edit joedocs`). When it is not found, `serve` logs a warning and uses the next mode below; `joedocs status` shows the mode in use (`PlantUML diagrams: ...`). Otherwise, PlantUML diagrams are shown as source unless `admin.web_plantuml_url` names a PlantUML server, such as `https://www.plantuml.com/plantuml`. The admin's browser then fetches each diagram from `<url>/svg/<encoded diagram text>`, so **that server receives the text of every diagram you view**; JoeDocs itself sends nothing. For private diagrams run your own server, for example the `plantuml/plantuml-server` container on the same machine, and set its address (`http://127.0.0.1:8080` is allowed only on loopback; use `https://` otherwise).
 
+**Code highlighting.** A fenced code block that names its language is coloured in the browser (0.7.3) by highlight.js, which JoeDocs serves itself (`src/web/assets/vendor/`), so a page fetches nothing from elsewhere and the content security policy is unchanged; the browser loads it only for a page with such a block. `admin.web_code_highlighting = false` turns it off, and code then shows uncoloured.
+
 **Themes.** The web interface's colours can follow a bundled theme or one of your own (0.6.6; see [the reference](reference.md#themes)). `admin.web_theme_light` and `admin.web_theme_dark` set the server's default for everyone who has not chosen their own on the Account page. To add themes, put palette files in the themes directory: by default `themes` beside the config file (`/etc/joedocs/themes` beside `/etc/joedocs/config.toml`), or the absolute path in `admin.web_themes_dir`. Each `<name>.css` file there is a theme named `<name>`; the [themes guide](theme.md#5-adding-your-own-theme) has the format, an example, and a script that converts an Omarchy theme. The service account needs to read the directory. It is read at start: run `joedocs check` on the server as the service account, with the service's config file (it reports a bad file or a key naming no theme, which would stop `serve`), then restart the service. A `joedocs check` from a client machine asks the running server, which does not see a key changed since it started.
 
 ## 7. Operate
@@ -315,7 +317,16 @@ The admin API can also serve pages for a browser under `/admin/`: browse, search
 | Restore a backup | Stop the service, then `joedocs backup --restore --state-dir NEW_STATE --content-dir NEW_VAULT FILE.tgz` into empty or new directories. It checks the result and prints the `[storage]` settings to point the configuration at; set them (or move the directories into place), then start the service. |
 | Check consistency | `joedocs check` (exits `1` if it finds problems, and says how to fix each). `joedocs reindex` rebuilds the index from the history. |
 | Back up | Back up `state_dir` (the database holds the projects and keys; `history.git` holds every revision) and the vault. The document index can be rebuilt from `history.git` alone. `state_dir/cache/` (the PlantUML image cache) need not be backed up: `joedocs backup` leaves it out, and it fills again on its own. |
-| Read the files elsewhere | Copy the vault one way to another directory or machine on a schedule, for example `rsync -a --delete <home>/ <copy>/JoeDocs/`, and read it with any Markdown tool. Edit through JoeDocs, not in the vault: JoeDocs refuses to overwrite files changed behind its back. |
+| Read the files elsewhere | Copy the vault one way to another directory or machine on a schedule, for example `rsync -a --delete <home>/ <copy>/JoeDocs/`, and read it with any Markdown tool. Edit through JoeDocs, not in the vault: JoeDocs refuses to overwrite files changed behind its back (see [Keeping the vault to JoeDocs](#keeping-the-vault-to-joedocs)). |
+
+### Keeping the vault to JoeDocs
+
+JoeDocs keeps every revision in its history and checks each vault file against it before it writes. A file changed by hand, by a sync tool or by another program stops every write to its document with `integrity` until `joedocs check` resolves it, and nothing is overwritten. Keep the vault writable by the server's own account alone:
+
+- **The server's account owns the vault.** With systemd, the unit runs as the account that installed it (`joedocs systemd install`), with the usual `UMask=0022`. With `brew services`, it is your own account. In Docker, it is the image's user (uid 10001), or your own with `--user`, as [docker.md](docker.md) shows.
+- **Nothing else writes to it.** Leave the group and other users without write access: `chmod -R go-w <home>` as the server's account. From 0.7.3 `joedocs check` warns about every vault directory and file the group or others may write (on Linux and macOS), listing ten and the count, and counts each as a problem (exit `1`).
+- **Read it with other tools read-only.** Obsidian, an editor or a script reads the vault through another account with read access, or reads a copy (`rsync -a --delete <home>/ <copy>/`, as above). People change documents through the web interface (from 0.7.3 it edits them) and agents through MCP.
+- **If `integrity` stops a write,** `joedocs check` names the file and gives the `git` command that brings back the committed version; to keep the hand edit, copy it aside, restore the file, then send the text through JoeDocs.
 
 ### Encrypting off-site backups
 

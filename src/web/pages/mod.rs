@@ -7,6 +7,7 @@ mod board;
 mod comments;
 mod document;
 mod documents;
+mod editing;
 mod filters;
 mod front_matter;
 mod history;
@@ -186,6 +187,12 @@ pub(crate) struct Chrome<'a> {
     /// admin token's session (JD-100 REQ-09).
     pub(crate) set_token: Option<String>,
     pub(crate) path: &'a str,
+    /// The editor draft a successful save is done with (JD-141
+    /// AMD01-D-02): its key, on `<main>`, for `app.js` to remove.
+    pub(crate) draft_done: Option<String>,
+    /// The send ID of the save (AMD03-D-04): `app.js` removes the draft
+    /// only when the draft holds it.
+    pub(crate) draft_sent: Option<String>,
 }
 
 impl<'a> Chrome<'a> {
@@ -218,6 +225,8 @@ impl<'a> Chrome<'a> {
             sets,
             path: &session.path,
             set_token: view::page_token(session),
+            draft_done: None,
+            draft_sent: None,
             sprite: crate::web::icons::sprite(),
             section_icon: section.icon(),
             nav: Section::ALL
@@ -233,6 +242,17 @@ impl<'a> Chrome<'a> {
                 })
                 .collect(),
         }
+    }
+}
+
+impl Chrome<'_> {
+    /// The layout, telling the browser the draft `key` is done with: the
+    /// page a successful save lands on (JD-141 AMD01-D-02), with `sent`,
+    /// the save's send ID its address names, when it is one (AMD03-D-04).
+    pub(crate) fn draft_done(mut self, key: Option<String>, sent: Option<&str>) -> Self {
+        self.draft_done = key;
+        self.draft_sent = editing::send_id(sent).map(str::to_owned);
+        self
     }
 }
 
@@ -291,6 +311,44 @@ pub(crate) fn public(
     }
 }
 
+/// A route whose page hosts the editor (JD-141), with the policy its
+/// preview's diagrams need (REQ-05); a refused form shows the page again.
+fn editor_page(
+    store: &mut Store,
+    state: &WebState,
+    route: &Route,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    let result = match route {
+        Route::CommentNew(id) => comments::new_page(store, request, session, id),
+        Route::CommentEditPage(id, n) => comments::edit_page(store, session, id, *n),
+        Route::CommentAdd(id) => comments::add(store, request, session, id),
+        Route::CommentEdit(id, n) => comments::edit(store, request, session, id, *n),
+        Route::Preview => editing::preview(store, state, request, session),
+        Route::DocumentNew => editing::new_page(store, state, request, session),
+        Route::DocumentCreate => editing::create(store, state, request, session),
+        Route::DocumentEditPage(id) => editing::edit_page(store, state, request, session, id),
+        Route::DocumentEdit(id) => editing::edit(store, state, request, session, id),
+        Route::ProjectFileEditPage(name) => {
+            editing::project_file_page(store, state, request, session, name)
+        }
+        Route::ProjectFileWrite(name) => {
+            editing::project_file(store, state, request, session, name)
+        }
+        _ => Err(WebError::new(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "no such page",
+        )),
+    };
+    if matches!(route, Route::Preview) {
+        result
+    } else {
+        editing::with_editor_policy(result, state)
+    }
+}
+
 /// A route for a signed-in admin.
 pub(crate) fn page(
     store: &mut Store,
@@ -300,6 +358,17 @@ pub(crate) fn page(
     session: &Session,
 ) -> Result<Response, WebError> {
     match route {
+        Route::CommentNew(_)
+        | Route::CommentEditPage(..)
+        | Route::CommentAdd(_)
+        | Route::CommentEdit(..)
+        | Route::Preview
+        | Route::DocumentNew
+        | Route::DocumentCreate
+        | Route::DocumentEditPage(_)
+        | Route::DocumentEdit(_)
+        | Route::ProjectFileEditPage(_)
+        | Route::ProjectFileWrite(_) => editor_page(store, state, route, request, session),
         Route::Logout => Ok(login::logout(store, session)),
         Route::Home => overview::page(store, state, session),
         Route::Board => board::page(store, state, request, session),
@@ -310,10 +379,6 @@ pub(crate) fn page(
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
         Route::Comments(id) => comments::list(store, state, request, session, id),
-        Route::CommentNew(id) => comments::new_page(store, request, session, id),
-        Route::CommentEditPage(id, n) => comments::edit_page(store, session, id, *n),
-        Route::CommentAdd(id) => comments::add(store, request, session, id),
-        Route::CommentEdit(id, n) => comments::edit(store, request, session, id, *n),
         Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
         Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         Route::Print(id) => document::print(store, state, request, id),
@@ -352,6 +417,7 @@ pub(crate) fn page(
         Route::DocumentStatus(id) => document::change_status(store, request, session, id),
         Route::FileMove(id) => document::move_file(store, request, session, id),
         Route::FileRestore(id) => document::restore_file(store, request, session, id),
+        Route::DocumentRevert(id) => editing::revert(store, request, session, id),
         Route::Maintenance => maintenance::page(store, session),
         Route::Account => users::account(store, state, request, session),
         Route::ProjectSetSwitch => users::switch_project_set(store, request, session),

@@ -60,6 +60,14 @@
 //! | `POST /admin/documents/{id}/comments/{n}` | `admin:comments.edit` |
 //! | `POST /admin/documents/{id}/comments/{n}/remove` | `admin:comments.remove` |
 //! | `POST /admin/documents/{id}/comments/{n}/restore` | `admin:comments.restore` |
+//! | `POST /admin/preview` | `admin:web.preview`, only when refused |
+//! | `GET /admin/documents/new` | `admin:web.new_page` |
+//! | `POST /admin/documents` | `admin:documents.create` |
+//! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
+//! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
+//! | `POST /admin/documents/{id}/revert` | `admin:documents.revert` |
+//! | `GET /admin/projects/{name}/edit` | `admin:web.project_file_page` |
+//! | `POST /admin/projects/{name}/files` | `admin:projects.file` |
 //! | `GET /admin/diagrams/{key}.svg` | `admin:web.diagram` |
 //! | `GET /admin/search` | `admin:documents.search` |
 //! | `GET /admin/search/suggest` | `admin:documents.suggest`, only when refused |
@@ -108,6 +116,7 @@ mod icons;
 mod key_names;
 mod link_map;
 pub(crate) mod markdown;
+pub(crate) mod markdown_help;
 mod pages;
 pub mod plantuml;
 mod session;
@@ -157,6 +166,12 @@ pub struct WebOptions {
     /// `admin.web_current_key_names`: whether pages show a renamed key's
     /// current name (JD-108).
     pub current_key_names: bool,
+    /// The editable types in effect (`DocumentsConfig::editable_types`):
+    /// the types users may create and edit here (JD-141 D-02).
+    pub editable_types: Vec<String>,
+    /// `admin.web_code_highlighting`: whether pages with a fenced block
+    /// naming its language offer highlight.js (JD-141 amendment 01 D-10).
+    pub code_highlighting: bool,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).
@@ -199,6 +214,9 @@ pub(crate) struct WebState {
     board_signal: Arc<board_signal::BoardSignal>,
     /// [`plantuml::DRAW_SLOTS`] places for drawing `PlantUML` diagrams.
     diagram_slots: Arc<tokio::sync::Semaphore>,
+    /// `ServerOptions::max_request_bytes`, MCP's limit: the request body
+    /// limit of the routes that carry a whole document (JD-141 D-04).
+    content_limit: usize,
     /// `themes.css`, made from `options.themes` at start.
     stylesheet: assets::Generated,
 }
@@ -248,6 +266,7 @@ pub(crate) fn routes(
             shutdown.child_token(),
         ),
         diagram_slots: Arc::new(tokio::sync::Semaphore::new(plantuml::DRAW_SLOTS)),
+        content_limit: server.max_request_bytes,
         stylesheet: assets::Generated::new("themes.css", web.themes.stylesheet()),
     });
     Router::new()
@@ -333,6 +352,23 @@ pub(crate) enum Route {
     Search,
     /// `GET /admin/search/suggest?q=`: the top bar's suggestions (JD-112).
     SearchSuggest,
+    /// `POST /admin/preview`: the editor's preview of a text, rendered as
+    /// its page would (JD-141 D-01); audited only when refused.
+    Preview,
+    /// `GET /admin/documents/new[?project=][&type=]`: the create page
+    /// (JD-141 REQ-09), matched before a document's address.
+    DocumentNew,
+    /// `POST /admin/documents`: creates a document.
+    DocumentCreate,
+    /// `GET /admin/documents/{id}/edit[?file=]`: the edit page (JD-141
+    /// REQ-08).
+    DocumentEditPage(String),
+    /// `POST /admin/documents/{id}/edit`: saves the edit page's body, tags
+    /// and status in one revision.
+    DocumentEdit(String),
+    /// `POST /admin/documents/{id}/revert`: makes an earlier revision the
+    /// latest (JD-141 REQ-10).
+    DocumentRevert(String),
     ProjectsList,
     ProjectsAdd,
     /// `GET /admin/projects/{name}` (JD-89).
@@ -341,6 +377,11 @@ pub(crate) enum Route {
     ProjectDiff(String),
     ProjectTitle(String),
     ProjectFields(String),
+    /// `GET /admin/projects/{name}/edit?file=agents|about`: a project
+    /// file in the editor (JD-141 REQ-11).
+    ProjectFileEditPage(String),
+    /// `POST /admin/projects/{name}/files`: writes it.
+    ProjectFileWrite(String),
     /// `POST /admin/projects/{name}/agents-reviewed`: a signed-in user only.
     AgentsReviewed(String),
     /// `POST /admin/projects/{name}/front-matter`: the project key file
@@ -439,9 +480,14 @@ impl Route {
                 Self::BoardPreview(percent_decode(id))
             }
             (_, ["documents"]) if get => Self::DocumentsList,
+            (_, ["documents"]) if post => Self::DocumentCreate,
+            (_, ["documents", "new"]) if get => Self::DocumentNew,
             (_, ["documents", id]) if get && !id.is_empty() => Self::Document(percent_decode(id)),
             (_, ["documents", id, "history"]) if get && !id.is_empty() => {
                 Self::History(percent_decode(id))
+            }
+            (_, ["documents", id, "edit"]) if get && !id.is_empty() => {
+                Self::DocumentEditPage(percent_decode(id))
             }
             (_, ["documents", id, "diff"]) if get && !id.is_empty() => {
                 Self::Diff(percent_decode(id))
@@ -464,6 +510,7 @@ impl Route {
             },
             ("/admin/search", _) if get => Self::Search,
             ("/admin/search/suggest", _) if get => Self::SearchSuggest,
+            ("/admin/preview", _) if post => Self::Preview,
             ("/admin/projects", _) if get => Self::ProjectsList,
             ("/admin/projects", _) if post => Self::ProjectsAdd,
             ("/admin/front-matter", _) if get => Self::FrontMatter,
@@ -484,20 +531,26 @@ impl Route {
                 Self::ArchiveRestore(percent_decode(id))
             }
             (_, ["documents", id, action]) if post && !id.is_empty() => {
-                let id = percent_decode(id);
-                match *action {
-                    "convert" => Self::DocumentConvert(id),
-                    "star" => Self::Star(id),
-                    "archive" => Self::DocumentArchive(id),
-                    "status" => Self::DocumentStatus(id),
-                    "move-file" => Self::FileMove(id),
-                    "restore-file" => Self::FileRestore(id),
-                    _ => Self::Unknown,
-                }
+                Self::document_action(action, percent_decode(id))
             }
             (_, ["keys", name, action]) if post && !name.is_empty() => {
                 Self::key_action(action, percent_decode(name))
             }
+            _ => Self::Unknown,
+        }
+    }
+
+    /// A form posted to `/admin/documents/{id}/{action}`.
+    fn document_action(action: &str, id: String) -> Self {
+        match action {
+            "convert" => Self::DocumentConvert(id),
+            "star" => Self::Star(id),
+            "archive" => Self::DocumentArchive(id),
+            "status" => Self::DocumentStatus(id),
+            "move-file" => Self::FileMove(id),
+            "restore-file" => Self::FileRestore(id),
+            "edit" => Self::DocumentEdit(id),
+            "revert" => Self::DocumentRevert(id),
             _ => Self::Unknown,
         }
     }
@@ -526,6 +579,8 @@ impl Route {
             (["diff"], true, _) => Self::ProjectDiff(name),
             (["title"], _, true) => Self::ProjectTitle(name),
             (["fields"], _, true) => Self::ProjectFields(name),
+            (["edit"], true, _) => Self::ProjectFileEditPage(name),
+            (["files"], _, true) => Self::ProjectFileWrite(name),
             (["agents-reviewed"], _, true) => Self::AgentsReviewed(name),
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
@@ -607,6 +662,12 @@ impl Route {
             Self::Diagram(_) => "admin:web.diagram",
             Self::Search => "admin:documents.search",
             Self::SearchSuggest => "admin:documents.suggest",
+            Self::Preview => "admin:web.preview",
+            Self::DocumentNew => "admin:web.new_page",
+            Self::DocumentCreate => "admin:documents.create",
+            Self::DocumentEditPage(_) => "admin:web.edit_page",
+            Self::DocumentEdit(_) => "admin:documents.update",
+            Self::DocumentRevert(_) => "admin:documents.revert",
             Self::ProjectsList => "admin:projects.list",
             Self::ProjectsAdd => "admin:projects.add",
             Self::Project(_) => "admin:projects.get",
@@ -614,6 +675,8 @@ impl Route {
             Self::ProjectDiff(_) => "admin:projects.diff",
             Self::ProjectTitle(_) => "admin:projects.title",
             Self::ProjectFields(_) => "admin:projects.fields",
+            Self::ProjectFileEditPage(_) => "admin:web.project_file_page",
+            Self::ProjectFileWrite(_) => "admin:projects.file",
             Self::AgentsReviewed(_) => "admin:projects.agents_reviewed",
             Self::ProjectFrontMatter(_) => "admin:projects.front_matter",
             Self::ProjectKeyRename(_) => "admin:front_matter.rename",
@@ -646,6 +709,30 @@ impl Route {
         }
     }
 
+    /// Whether the route carries a whole document, so it reads up to
+    /// MCP's request limit rather than [`BODY_LIMIT`] (JD-141 D-04). The
+    /// content routes join this list as they are added.
+    const fn carries_content(&self) -> bool {
+        matches!(
+            self,
+            Self::Preview
+                | Self::DocumentEdit(_)
+                | Self::DocumentCreate
+                | Self::ProjectFileWrite(_)
+        )
+    }
+
+    /// The most a request to this route may send: `content_limit`
+    /// (`ServerOptions::max_request_bytes`, never under [`BODY_LIMIT`])
+    /// for a content route, [`BODY_LIMIT`] for every other.
+    pub(crate) const fn body_limit(&self, content_limit: usize) -> usize {
+        if self.carries_content() && content_limit > BODY_LIMIT {
+            content_limit
+        } else {
+            BODY_LIMIT
+        }
+    }
+
     /// Whether only a refused request is audited: a star, and a user's
     /// own project sets, are private to the user, and every admin reads
     /// the audit log (JD-84 D-04; JD-100 D-14); a suggestion is asked for
@@ -655,6 +742,7 @@ impl Route {
             self,
             Self::Star(_)
                 | Self::SearchSuggest
+                | Self::Preview
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme
                 | Self::SetCreate
@@ -920,6 +1008,12 @@ impl WebError {
         self
     }
 
+    /// The refusal, its own page (if it has one) changed by `change`.
+    pub(crate) fn map_page(mut self, change: impl FnOnce(Response) -> Response) -> Self {
+        self.page = self.page.map(|page| Box::new(change(*page)));
+        self
+    }
+
     /// The reply: the handler's own page, or the error page as the
     /// session's look, else `look`, says.
     pub(crate) fn into_response(self, look: &assets::Look) -> Response {
@@ -993,12 +1087,13 @@ async fn dispatch(State(state): State<Arc<WebState>>, request: axum::extract::Re
         return secured(redirect("/admin/"), &state.csp);
     }
     let route = Route::of(&parts.method, path);
-    let Ok(body) = axum::body::to_bytes(body, BODY_LIMIT).await else {
+    let limit = route.body_limit(state.content_limit);
+    let Ok(body) = axum::body::to_bytes(body, limit).await else {
         let request = WebRequest::new(&parts, &Bytes::new());
         let too_large = WebError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "payload_too_large",
-            format!("request bodies are limited to {BODY_LIMIT} bytes"),
+            format!("request bodies are limited to {limit} bytes"),
         );
         return run(state, route, request, Err(too_large)).await;
     };
@@ -1487,6 +1582,29 @@ mod tests {
             Some("http://localhost:8080")
         );
         assert_eq!(plantuml_origin("nonsense"), None);
+    }
+
+    #[test]
+    fn only_content_routes_read_past_the_form_limit() {
+        let content = 4 * 1024 * 1024 + BODY_LIMIT;
+        for (method, path) in [
+            (Method::POST, "/admin/front-matter"),
+            (Method::POST, "/admin/projects/p/front-matter"),
+            (Method::POST, "/admin/documents/JD-1/comments"),
+            (Method::POST, "/admin/login"),
+            (Method::GET, "/admin/"),
+        ] {
+            let route = Route::of(&method, path);
+            assert_eq!(route.body_limit(content), BODY_LIMIT, "{path}");
+        }
+        let preview = Route::of(&Method::POST, "/admin/preview");
+        assert_eq!(preview, Route::Preview);
+        assert_eq!(preview.body_limit(content), content);
+        // Never under the form limit, whatever the configuration.
+        assert_eq!(preview.body_limit(10), BODY_LIMIT);
+        assert_eq!(preview.operation(), "admin:web.preview");
+        assert!(preview.audited_only_when_refused());
+        assert_eq!(Route::of(&Method::GET, "/admin/preview"), Route::Unknown);
     }
 
     #[test]

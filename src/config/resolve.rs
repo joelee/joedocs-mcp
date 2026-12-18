@@ -140,6 +140,9 @@ pub fn resolve(
             .unwrap_or_default(),
         message,
     })?;
+    config.documents.editable_types_set = sources
+        .get("documents.editable_types")
+        .is_some_and(|source| *source != Source::Default);
     config
         .validate()
         .map_err(|violation| ConfigError::InvalidValue {
@@ -465,7 +468,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 56);
+        assert_eq!(resolved.sources.len(), 58);
     }
 
     #[test]
@@ -640,6 +643,27 @@ mod tests {
         assert!(err.to_string().contains("admin.web_ui"), "{err}");
     }
 
+    /// JD-141 amendment 01 D-10: code highlighting is on by default, with
+    /// an override and a file key.
+    #[test]
+    fn code_highlighting_is_on_by_default_and_has_an_override() {
+        let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
+        assert!(resolved.config.admin.web_code_highlighting);
+        let env = MapEnv::new().with("MY_APP__ADMIN__WEB_CODE_HIGHLIGHTING", "false");
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert!(!resolved.config.admin.web_code_highlighting);
+        let fs = MemFs::new().with("config.toml", "[admin]\nweb_code_highlighting = false\n");
+        let resolved = resolve_with(&MapEnv::new(), &fs).unwrap();
+        assert!(!resolved.config.admin.web_code_highlighting);
+        let env = MapEnv::new().with("MY_APP__ADMIN__WEB_CODE_HIGHLIGHTING", "no");
+        let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("MY_APP__ADMIN__WEB_CODE_HIGHLIGHTING"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn user_sign_in_keys_have_defaults_and_overrides() {
         let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
@@ -689,6 +713,56 @@ mod tests {
         assert_eq!(
             resolved.config.documents.closed_statuses,
             Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn editable_types_have_a_default_and_an_override() {
+        let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
+        assert_eq!(
+            resolved.config.documents.editable_types,
+            ["briefs", "notes"]
+        );
+        let env = MapEnv::new().with("MY_APP__DOCUMENTS__EDITABLE_TYPES", "[\"specs\"]");
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert_eq!(resolved.config.documents.editable_types, ["specs"]);
+        let env = MapEnv::new().with("MY_APP__DOCUMENTS__EDITABLE_TYPES", "[\"memos\"]");
+        let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+        assert!(
+            err.to_string().contains("documents.editable_types"),
+            "{err}"
+        );
+    }
+
+    /// JD-147 LOW-01: `editable_types` set explicitly, even to the
+    /// default, is checked against `types`; left out, the default's names
+    /// a server does not list are dropped.
+    #[test]
+    fn editable_types_set_to_the_default_are_still_checked() {
+        let types = "[documents]\ntypes = [\"notes\", \"plans\"]\ndefault_type = \"notes\"\n";
+        let fs = MemFs::new().with("config.toml", types);
+        let resolved = resolve_with(&MapEnv::new(), &fs).unwrap();
+        assert_eq!(resolved.config.documents.editable_types(), ["notes"]);
+        let fs = MemFs::new().with(
+            "config.toml",
+            format!("{types}editable_types = [\"briefs\", \"notes\"]\n"),
+        );
+        let err = resolve_with(&MapEnv::new(), &fs).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid documents.editable_types (from file config.toml): \"briefs\" is not one of documents.types"
+        );
+        let fs = MemFs::new().with("config.toml", types);
+        let env = MapEnv::new().with(
+            "MY_APP__DOCUMENTS__EDITABLE_TYPES",
+            "[\"briefs\", \"notes\"]",
+        );
+        let err = resolve_with(&env, &fs).unwrap_err();
+        assert!(
+            err.to_string().starts_with(
+                "invalid documents.editable_types (from env MY_APP__DOCUMENTS__EDITABLE_TYPES)"
+            ),
+            "{err}"
         );
     }
 

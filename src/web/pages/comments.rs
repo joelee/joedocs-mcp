@@ -17,6 +17,7 @@ use axum::response::Response;
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{href, refused, render_markdown, with_pele_policy};
+use super::editing::Editor;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::db::CommentRow;
 use crate::document::front_matter;
@@ -101,6 +102,8 @@ struct CommentsPage<'a> {
     /// Whether the session may write comments: a signed-in user's.
     writes: bool,
     needs_pele: bool,
+    /// highlight.js's address when a comment has code for it.
+    highlight: Option<&'static str>,
 }
 
 /// Every comment of live document `id`, oldest first.
@@ -146,6 +149,7 @@ pub(crate) fn list(
     let live = page.comments.len() - removed.len();
     let mut texts = removed_texts(store, &document.id, &removed);
     let mut needs_pele = false;
+    let mut highlight = None;
     let comments = page
         .comments
         .into_iter()
@@ -155,6 +159,7 @@ pub(crate) fn list(
                 Some(text) => {
                     let rendered = render_markdown(store, state, &document, text);
                     needs_pele |= rendered.needs_pele;
+                    highlight = highlight.or(super::document::highlight_src(&rendered));
                     (rendered.html, None)
                 }
                 None => (
@@ -186,7 +191,10 @@ pub(crate) fn list(
     let view = CommentsPage {
         title: &document.title,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Documents, ""),
+        chrome: Chrome::new(session, Section::Documents, "").draft_done(
+            saved_draft(store, request, session, &document),
+            request.query("sent"),
+        ),
         tab: CommentsTab {
             href: tab_href(&document.id),
             live,
@@ -198,6 +206,7 @@ pub(crate) fn list(
         notice: notice(request, &document.id),
         writes: user.is_some(),
         needs_pele,
+        highlight,
         document: &document,
     };
     let response = render(StatusCode::OK, &view);
@@ -251,6 +260,34 @@ fn removed_of(file: Option<Result<String, store::Error>>, id: &str, row: &Commen
     }
 }
 
+/// The draft a comment added or edited is done with (JD-141 AMD01-D-02):
+/// the comment page's, a reply's with its `reply_to`.
+fn saved_draft(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    document: &DocumentInfo,
+) -> Option<String> {
+    let number: u64 = request.query("comment")?.parse().ok()?;
+    let tab = tab_href(&document.id);
+    match request.query("done")? {
+        "added" => {
+            let row = comment_row(store, document, number).ok()?;
+            let variant = row
+                .reply_to
+                .map(|to| format!("?reply_to={}-{to}", document.id))
+                .unwrap_or_default();
+            Some(super::editing::draft_key(session, &tab, &variant))
+        }
+        "edited" => Some(super::editing::draft_key(
+            session,
+            &format!("{tab}/{number}"),
+            "",
+        )),
+        _ => None,
+    }
+}
+
 /// The notice for `?done=<action>&comment=<n>`.
 fn notice(request: &WebRequest, id: &str) -> Option<String> {
     let number: u64 = request.query("comment")?.parse().ok()?;
@@ -279,7 +316,8 @@ struct CommentForm<'a> {
     /// The hash of the comment being edited as shown (hex), so a stale edit
     /// is refused.
     shown: Option<String>,
-    content: &'a str,
+    /// The comment's editor (JD-141 REQ-06), with its text.
+    editor: Editor<'a>,
     error: Option<String>,
     submit: &'static str,
     back_href: String,
@@ -312,6 +350,22 @@ fn form_page(
     error: Option<String>,
     status: StatusCode,
 ) -> Response {
+    let variant = parts
+        .reply
+        .as_ref()
+        .map(|target| format!("?reply_to={}", target.id))
+        .unwrap_or_default();
+    let editor = Editor::new(
+        "comment-text",
+        "Comment",
+        content,
+        &document.project,
+        super::editing::draft_key(session, &parts.action, &variant),
+    )
+    .of_document(&document.id)
+    .rows(10)
+    .based_on(parts.shown.clone().unwrap_or_default())
+    .refused(error.is_some());
     let page = CommentForm {
         title: &document.title,
         assets: assets::urls(&session.look),
@@ -320,7 +374,7 @@ fn form_page(
         action: parts.action,
         reply: parts.reply,
         shown: parts.shown,
-        content,
+        editor,
         error,
         submit: parts.submit,
         back_href: tab_href(&document.id),
@@ -466,6 +520,7 @@ pub(crate) fn add(
             &added.document_id,
             "added",
             added.number,
+            super::editing::send_id(request.form("draft_sent")),
         ))),
         Err(error) => {
             let refusal = WebError::from_store(&error);
@@ -490,13 +545,17 @@ pub(crate) fn add(
 }
 
 /// The tab at comment `number`, saying what was `done`.
-fn shown_at(id: &str, done: &str, number: u64) -> String {
+fn shown_at(id: &str, done: &str, number: u64, sent: Option<&str>) -> String {
     let number = number.to_string();
     format!(
         "{}#c{number}",
         link(
             &tab_href(id),
-            &[("done", Some(done)), ("comment", Some(&number))]
+            &[
+                ("done", Some(done)),
+                ("comment", Some(&number)),
+                ("sent", sent),
+            ]
         )
     )
 }
@@ -615,7 +674,12 @@ pub(crate) fn edit(
             .map_err(|e| WebError::from_store(&e))
     };
     match edited {
-        Ok(_) => Ok(redirect(&shown_at(&document.id, "edited", number))),
+        Ok(_) => Ok(redirect(&shown_at(
+            &document.id,
+            "edited",
+            number,
+            super::editing::send_id(request.form("draft_sent")),
+        ))),
         Err(refusal) => {
             parts.shown = Some(shown.to_owned());
             let page = form_page(
@@ -644,7 +708,12 @@ pub(crate) fn remove(
     let removed = store
         .remove_comment(&actor(session), &format!("{id}-{number}"), reason)
         .map_err(|e| refused_with_link(&e, &tab_href(id), "Back to the comments"))?;
-    Ok(redirect(&shown_at(&removed.document_id, "removed", number)))
+    Ok(redirect(&shown_at(
+        &removed.document_id,
+        "removed",
+        number,
+        None,
+    )))
 }
 
 /// `POST /admin/documents/{id}/comments/{n}/restore`: an administrator's
@@ -662,5 +731,6 @@ pub(crate) fn restore(
         &restored.document_id,
         "restored",
         number,
+        None,
     )))
 }

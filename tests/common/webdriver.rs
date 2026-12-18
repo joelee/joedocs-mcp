@@ -40,6 +40,16 @@ pub const SPACE: &str = " ";
 pub const ARROW_DOWN: &str = "\u{e015}";
 /// The Escape key, for [`Session::press`].
 pub const ESCAPE: &str = "\u{e00c}";
+/// The Shift key, for [`Session::press_with`].
+pub const SHIFT: &str = "\u{e008}";
+/// The Control key, for [`Session::press_with`].
+pub const CONTROL: &str = "\u{e009}";
+/// The left arrow key, for [`Session::press`].
+pub const ARROW_LEFT: &str = "\u{e012}";
+/// The right arrow key, for [`Session::press`].
+pub const ARROW_RIGHT: &str = "\u{e014}";
+/// The End key, for [`Session::press_with`].
+pub const END: &str = "\u{e010}";
 
 /// A browser the tests drive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -657,6 +667,22 @@ impl Session {
         .await
     }
 
+    /// Presses `key` while `modifier` (such as [`CONTROL`]) is held, on
+    /// whatever has focus.
+    pub async fn press_with(&self, modifier: &str, key: &str) -> TestResult<()> {
+        self.perform(json!({
+            "type": "key",
+            "id": "keyboard",
+            "actions": [
+                { "type": "keyDown", "value": modifier },
+                { "type": "keyDown", "value": key },
+                { "type": "keyUp", "value": key },
+                { "type": "keyUp", "value": modifier },
+            ],
+        }))
+        .await
+    }
+
     /// Moves the mouse to the centre of `element`, as a hover.
     pub async fn hover(&self, element: &Element) -> TestResult<()> {
         self.perform(json!({
@@ -684,6 +710,31 @@ impl Session {
                 { "type": "pointerDown", "button": 0 },
                 { "type": "pointerUp", "button": 0 },
             ],
+        }))
+        .await
+    }
+
+    /// Presses the mouse at (`x`, `y`) from the centre of `element`, moves
+    /// it `dy` pixels down in steps, and lets go: a drag, such as a text
+    /// area's resize grip.
+    pub async fn drag_down(&self, element: &Element, x: i64, y: i64, dy: i64) -> TestResult<()> {
+        let mut actions = vec![
+            json!({ "type": "pointerMove", "duration": 0, "x": x, "y": y,
+                    "origin": { (ELEMENT): &element.0 } }),
+            json!({ "type": "pointerDown", "button": 0 }),
+        ];
+        for _ in 0..4 {
+            actions.push(
+                json!({ "type": "pointerMove", "duration": 20, "x": 0, "y": dy / 4,
+                                 "origin": "pointer" }),
+            );
+        }
+        actions.push(json!({ "type": "pointerUp", "button": 0 }));
+        self.perform(json!({
+            "type": "pointer",
+            "id": "mouse",
+            "parameters": { "pointerType": "mouse" },
+            "actions": actions,
         }))
         .await
     }

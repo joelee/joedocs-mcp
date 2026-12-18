@@ -157,6 +157,8 @@ pub(crate) struct FilePanel {
     pub(crate) name: &'static str,
     /// Rendered HTML; `None` before the file exists.
     pub(crate) html: Option<String>,
+    /// highlight.js's address when the file has code for it.
+    pub(crate) highlight: Option<&'static str>,
 }
 
 /// The `AGENTS.md` notice, as shown.
@@ -222,6 +224,12 @@ pub(crate) fn diff_href(project: &str, file: ProjectFile, from: u64, to: u64) ->
 #[derive(Template)]
 #[template(path = "project.html")]
 struct ProjectPage<'a> {
+    /// New document in the Actions menu, to a user `may_write` allows
+    /// here while any type is editable (JD-141 REQ-09).
+    new_href: Option<String>,
+    /// Edit AGENTS.md and Edit ABOUT.md in the Actions menu, to a user
+    /// `may_write` allows here (JD-141 REQ-11).
+    edit_files: bool,
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
@@ -262,6 +270,9 @@ struct ProjectPage<'a> {
     fix: Option<FixView>,
     /// Which dialog opens with the page, after a refusal.
     open: Option<Dialog>,
+    /// The key file form's request limit, which the page checks before
+    /// sending (JD-141 REQ-04).
+    max_bytes: usize,
 }
 
 /// A Project page dialog that the server can send open.
@@ -385,6 +396,10 @@ struct Outcome {
     /// The Fix front matter keys dialog's content.
     fix: Option<FixView>,
     open: Option<Dialog>,
+    /// The editor draft a project file write is done with (JD-141
+    /// AMD01-D-02), and the send ID the address names (AMD03-D-04).
+    draft_done: Option<String>,
+    draft_sent: Option<String>,
 }
 
 /// `GET /admin/projects/{name}`, with the outcome of the last action when
@@ -408,6 +423,18 @@ pub(crate) fn project(
         revision.parse::<u64>().is_ok().then(|| {
             format!(
                 "Wrote the key file of project {}: project revision {revision}",
+                files.project.name
+            )
+        })
+    } else if let Some(written) = request.query("written") {
+        let file = crate::store::ProjectFile::from_param(written);
+        let revision = request
+            .query("revision")
+            .and_then(|r| r.parse::<u64>().ok());
+        file.zip(revision).map(|(file, revision)| {
+            format!(
+                "Wrote {} of project {}: project revision {revision}.",
+                file.file_name(),
                 files.project.name
             )
         })
@@ -436,10 +463,22 @@ pub(crate) fn project(
             |found| FixView::of(&found),
         )
     });
+    let draft_done = request
+        .query("written")
+        .and_then(crate::store::ProjectFile::from_param)
+        .map(|file| {
+            super::editing::draft_key(
+                session,
+                &format!("/admin/projects/{name}/files"),
+                &format!("?file={}", file.param().to_lowercase()),
+            )
+        });
     let outcome = Outcome {
         message,
         open: fix.is_some().then_some(Dialog::Fix),
         fix,
+        draft_done,
+        draft_sent: request.query("sent").map(str::to_owned),
         ..Outcome::default()
     };
     project_page(store, state, session, StatusCode::OK, &files, outcome)
@@ -513,23 +552,27 @@ fn project_page(
     ]
     .into_iter()
     .map(|(file, slug, text)| {
-        let html = text.map(|text| {
-            let rendered = super::document::render_project_file(store, state, name, text);
-            needs_pele |= rendered.needs_pele;
-            rendered.html
-        });
+        let rendered =
+            text.map(|text| super::document::render_project_file(store, state, name, text));
+        needs_pele |= rendered.as_ref().is_some_and(|r| r.needs_pele);
         FilePanel {
             slug,
             name: file.file_name(),
-            html,
+            highlight: rendered.as_ref().and_then(super::document::highlight_src),
+            html: rendered.map(|r| r.html),
         }
     })
     .collect();
     let (rename_old, rename_new) = outcome.rename.unwrap_or_default();
     let page = ProjectPage {
+        new_href: (!state.options.editable_types.is_empty()
+            && super::editing::may_write(session, name).is_ok())
+        .then(|| format!("/admin/documents/new?project={name}")),
+        edit_files: super::editing::may_write(session, name).is_ok(),
         title: &files.project.title,
         assets: assets::urls(&session.look),
-        chrome: Chrome::new(session, Section::Projects, ""),
+        chrome: Chrome::new(session, Section::Projects, "")
+            .draft_done(outcome.draft_done.clone(), outcome.draft_sent.as_deref()),
         files,
         archived,
         attention,
@@ -556,6 +599,7 @@ fn project_page(
         owners,
         fix: outcome.fix,
         open: outcome.open,
+        max_bytes: crate::mcp::BODY_LIMIT,
     };
     let response = render(status, &page);
     Ok(if needs_pele {

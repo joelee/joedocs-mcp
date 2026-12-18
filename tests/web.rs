@@ -9289,7 +9289,8 @@ fn listed_ids(body: &str) -> Vec<String> {
         .filter(|t| t.name == "a")
         .filter_map(|t| t.get("href").map(str::to_owned))
         .filter_map(|href| href.strip_prefix("/admin/documents/").map(str::to_owned))
-        .filter(|id| !id.contains('/') && !id.contains('?'))
+        // The create page (`new`, beside the title) is no document.
+        .filter(|id| !id.contains('/') && !id.contains('?') && id != "new")
         .fold(Vec::new(), |mut ids, id| {
             if ids.last() != Some(&id) {
                 ids.push(id);
@@ -11040,7 +11041,10 @@ async fn the_board_and_overview_show_the_agents_notice_until_it_is_reviewed() ->
 /// highlighted button and Escape cancels. So Cancel is not a submit
 /// button (Enter in a field sends the form with its one submit button,
 /// not Cancel); it closes its own dialog by an invoker command; and a
-/// dialog with no field opens with focus on that submit button.
+/// dialog with no field opens with focus on that submit button. A dialog
+/// that only informs (the editor's Markdown help, JD-141 amendment 01
+/// D-08) has no field and one button, Close, its submit, focused: Escape
+/// and Close do the same, so it has no Cancel.
 #[test]
 fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<()> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
@@ -11057,7 +11061,9 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             let cancel = format!(
                 "<button type=\"button\" class=\"secondary\" commandfor=\"{id}\" command=\"close\">Cancel</button>"
             );
-            assert!(body.contains(&cancel), "{name} {id}: {body}");
+            let informs = body.contains("<button type=\"submit\" autofocus>Close</button>")
+                && body.matches("<button").count() == 1;
+            assert!(informs || body.contains(&cancel), "{name} {id}: {body}");
             assert_eq!(
                 body.matches("type=\"submit\"").count(),
                 1,
@@ -11073,8 +11079,10 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             assert_eq!(focused, !has_field, "{name} {id}: autofocus");
         }
     }
-    // JD-137 added the Remove and Restore dialogs of a comment.
-    assert_eq!(dialogs, 27, "every dialog is checked");
+    // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
+    // editor's quick-link picker and Revert, and its amendment 01 the
+    // Markdown help.
+    assert_eq!(dialogs, 30, "every dialog is checked");
     Ok(())
 }
 
@@ -16712,7 +16720,7 @@ async fn an_edit_of_a_comment_removed_meanwhile_keeps_the_draft() -> TestResult<
     assert!(refused.body.contains("is removed"), "{}", refused.body);
     assert!(
         refused.body.contains(
-            "<textarea id=\"comment-text\" name=\"content\" rows=\"10\" required autofocus>Better: &#60;b&#62; &#38; &#34;quoted&#34;</textarea>"
+            "<textarea id=\"comment-text\" name=\"content\" rows=\"10\" required autofocus aria-describedby=\"comment-text-keys\">Better: &#60;b&#62; &#38; &#34;quoted&#34;</textarea>"
         ),
         "{}",
         refused.body
@@ -17032,4 +17040,2071 @@ async fn short_forms_resolve_through_the_key_list() -> TestResult<()> {
         assert!(page.body.contains(part), "{part}: {}", page.body);
     }
     server.stop().await
+}
+
+// --- JD-141 STEP-03: request limits and the key-file size checks -------------
+
+#[tokio::test]
+async fn a_form_over_the_request_limit_is_refused_and_key_file_forms_carry_it() -> TestResult<()> {
+    let server = start_full(|_| {}, project_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    // A route that carries no whole document keeps the 64 KiB limit.
+    let big = "a".repeat(64 * 1024);
+    let reply = server
+        .post_form(
+            "/admin/front-matter",
+            &cookie,
+            Some(&csrf),
+            &[("content", &big)],
+        )
+        .await?;
+    assert_eq!(reply.status, 413, "{}", reply.body);
+    assert!(
+        reply
+            .body
+            .contains("request bodies are limited to 65536 bytes"),
+        "{}",
+        reply.body
+    );
+    // Both key-file forms carry the limit, and an alert for the check.
+    for path in ["/admin/front-matter", "/admin/projects/joedocs"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let keys = if path == "/admin/front-matter" {
+            segment(&page.body, "<dialog id=\"server-keys\"", "</dialog>")
+        } else {
+            segment(&page.body, "<dialog id=\"project-keys\"", "</dialog>")
+        };
+        assert!(keys.contains("data-max-bytes=\"65536\""), "{path}: {keys}");
+        assert!(
+            keys.contains("<p class=\"notice error\" role=\"alert\" data-too-long hidden></p>"),
+            "{path}: {keys}"
+        );
+    }
+    server.stop().await
+}
+
+// --- JD-141 STEP-04: the preview route ---------------------------------------
+
+/// A text with a wiki link, a quick link, a line break and a callout.
+const PREVIEW_TEXT: &str =
+    "Follows [[Rollout plan]] and ((JD-1)).\nNext line.\n\n> [!note] Heads up\n> Body\n";
+
+#[tokio::test]
+async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // The same text as a comment of JD-1, rendered on its Comments tab.
+    let added = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", PREVIEW_TEXT)],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let tab = server
+        .get("/admin/documents/JD-1/comments", Some(&alice))
+        .await?;
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-1"),
+                ("content", PREVIEW_TEXT),
+            ],
+        )
+        .await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let html = preview.body.trim();
+    assert!(html.contains("Heads up"), "{html}");
+    assert!(html.contains("Next line"), "{html}");
+    assert!(html.contains("<br />"), "{html}");
+    assert!(html.contains("href=\"/admin/documents/JD-1\""), "{html}");
+    assert!(!html.contains("<html"), "a fragment: {html}");
+    assert!(
+        tab.body.contains(html),
+        "the tab renders it the same: {html}"
+    );
+    assert_eq!(preview.header("cache-control"), Some("no-store"));
+    assert_eq!(preview.header("x-joedocs-needs-pele"), Some("false"));
+    // Without a document, links resolve in the project.
+    let in_project = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", "See [[Rollout plan]].")],
+        )
+        .await?;
+    assert_eq!(in_project.status, 200, "{}", in_project.body);
+    assert!(
+        in_project.body.contains("href=\"/admin/documents/JD-1\""),
+        "{}",
+        in_project.body
+    );
+    // A Mermaid diagram needs Pele.
+    let diagram = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("content", "```mermaid\ngraph TD\n  A --> B\n```\n"),
+            ],
+        )
+        .await?;
+    assert_eq!(diagram.header("x-joedocs-needs-pele"), Some("true"));
+    // A long text: the preview reads past the 64 KiB form limit.
+    let long = "word ".repeat(20_000);
+    let big = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", &long)],
+        )
+        .await?;
+    assert_eq!(big.status, 200, "{}", big.body);
+    // Accepted previews are not audited.
+    assert_eq!(
+        outcomes_of(&server, "admin:web.preview")?,
+        Vec::<String>::new()
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |_| {},
+        |store| {
+            comments_fixture(store)?;
+            store.add_project("notes", "NT", None)?;
+            Ok(())
+        },
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let fields = [("project", "joedocs"), ("content", "Hello")];
+    // No CSRF token.
+    let no_csrf = server
+        .post_form("/admin/preview", &alice, None, &fields)
+        .await?;
+    assert_eq!(no_csrf.status, 403, "{}", no_csrf.body);
+    // Another origin.
+    let headers = format!(
+        "Cookie: {alice}\r\nOrigin: https://evil.example\r\nSec-Fetch-Site: cross-site\r\n"
+    );
+    let body = form(&[
+        ("csrf", &csrf),
+        ("project", "joedocs"),
+        ("content", "Hello"),
+    ]);
+    let cross = server
+        .send("POST", "/admin/preview", &headers, &body)
+        .await?;
+    assert_eq!(cross.status, 403, "{}", cross.body);
+    // No project, an unknown project, an unknown document, a document of
+    // another project.
+    let missing = server
+        .post_form("/admin/preview", &alice, Some(&csrf), &[("content", "Hi")])
+        .await?;
+    assert_eq!(missing.status, 400, "{}", missing.body);
+    let unknown = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "nowhere"), ("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(unknown.status, 404, "{}", unknown.body);
+    let no_document = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-999"),
+                ("content", "Hi"),
+            ],
+        )
+        .await?;
+    assert_eq!(no_document.status, 404, "{}", no_document.body);
+    let elsewhere = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "notes"),
+                ("document", "JD-1"),
+                ("content", "Hi"),
+            ],
+        )
+        .await?;
+    assert_eq!(elsewhere.status, 400, "{}", elsewhere.body);
+    // An admin token's session writes nothing, so it previews nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let refused = server
+        .post_form("/admin/preview", &token, Some(&token_csrf), &fields)
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(
+        refused.body.contains("user_required") || refused.body.contains("signed-in user"),
+        "{}",
+        refused.body
+    );
+    // Every refusal is audited.
+    let outcomes = outcomes_of(&server, "admin:web.preview")?;
+    assert_eq!(outcomes.len(), 7, "{outcomes:?}");
+    assert!(outcomes.iter().all(|o| o != "ok"), "{outcomes:?}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_refuses_a_project_outside_the_active_set() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let inside = server
+        .post_form(
+            "/admin/preview",
+            &cookie,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(inside.status, 200, "{}", inside.body);
+    let outside = server
+        .post_form(
+            "/admin/preview",
+            &cookie,
+            Some(&csrf),
+            &[("project", "notes"), ("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(outside.status, 403, "{}", outside.body);
+    server.stop().await
+}
+
+// --- JD-141 STEP-05: the editor on the comment pages --------------------------
+
+#[tokio::test]
+async fn the_comment_pages_carry_the_editor() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // Alice's own comment, JD-1-4, to edit.
+    let added = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            &alice,
+            Some(&csrf),
+            &[("content", "Mine")],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    for (path, draft) in [
+        (
+            "/admin/documents/JD-1/comments/new",
+            "joedocs-draft:v2:alice:/admin/documents/JD-1/comments\"",
+        ),
+        (
+            "/admin/documents/JD-1/comments/new?reply_to=JD-1-1",
+            "joedocs-draft:v2:alice:/admin/documents/JD-1/comments?reply_to=JD-1-1\"",
+        ),
+        (
+            "/admin/documents/JD-1/comments/4/edit",
+            "joedocs-draft:v2:alice:/admin/documents/JD-1/comments/4\"",
+        ),
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let body = &page.body;
+        assert!(
+            body.contains("<div class=\"editor\" data-editor"),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains("data-project=\"joedocs\" data-document=\"JD-1\""),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(&format!("data-draft-key=\"{draft}")),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(
+                "role=\"toolbar\" aria-label=\"Formatting\" aria-controls=\"comment-text\""
+            ),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains(
+                "<textarea id=\"comment-text\" name=\"content\" rows=\"10\" required autofocus"
+            ),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains("/editor.js\" defer></script>"),
+            "{path}: {body}"
+        );
+        assert!(
+            body.contains("data-pele-src=\"/admin/assets/"),
+            "{path}: {body}"
+        );
+        // One Tab stop: no button of the toolbar is skipped by markup
+        // alone; the script sets the roving tabindex.
+        assert!(body.contains("role=\"menuitemradio\" aria-checked=\"false\" data-view-choice=\"side\" class=\"editor-wide-only\""), "{path}: {body}");
+        assert!(
+            body.contains("<dialog id=\"comment-text-picker\""),
+            "{path}: {body}"
+        );
+        // The picker's own form comes after the page's, never inside it.
+        let form = segment(
+            body,
+            "<form method=\"post\" action=\"/admin/documents/JD-1/comments",
+            "</form>",
+        );
+        assert!(!form.contains("<dialog"), "{path}: {form}");
+        let picker = segment(body, "<dialog id=\"comment-text-picker\"", "</dialog>");
+        assert!(
+            picker.contains("<form method=\"dialog\" class=\"stack\" data-picker-form>"),
+            "{path}: {picker}"
+        );
+        let csp = page.header("content-security-policy").ok_or("no policy")?;
+        assert_eq!(
+            csp,
+            format!("{CSP}; style-src-attr 'unsafe-inline'"),
+            "{path}"
+        );
+    }
+    comment_saves_name_their_drafts(&server, &alice, &csrf, added.header("location")).await?;
+    server.stop().await
+}
+
+/// A refused comment shows its page again with the editor, the policy and
+/// the text kept as the draft at once, and the page each comment save
+/// lands on names the draft it is done with (JD-141 AMD01-D-02): the
+/// comment page's, a reply's, and an edit's.
+/// `added` is where alice's comment JD-1-4 landed.
+async fn comment_saves_name_their_drafts(
+    server: &Server,
+    alice: &str,
+    csrf: &str,
+    added: Option<&str>,
+) -> TestResult<()> {
+    // A refused form shows the page again with the editor and the policy.
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            alice,
+            Some(csrf),
+            &[("content", "   ")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("data-editor"), "{}", refused.body);
+    assert_eq!(
+        refused.header("content-security-policy"),
+        Some(format!("{CSP}; style-src-attr 'unsafe-inline'").as_str())
+    );
+    // The refused text is kept as the draft at once (JD-141 AMD01-D-02).
+    assert!(
+        refused
+            .body
+            .contains("data-draft-base=\"\" data-draft-keep"),
+        "{}",
+        refused.body
+    );
+    let landed = |location: Option<&str>| location.map(str::to_owned).ok_or("no location");
+    let tab = "joedocs-draft:v2:alice:/admin/documents/JD-1/comments";
+    let shown = server.get(&landed(added)?, Some(alice)).await?;
+    assert!(
+        shown.body.contains(&format!("data-draft-done=\"{tab}\"")),
+        "{}",
+        shown.body
+    );
+    let reply = server
+        .post_form(
+            "/admin/documents/JD-1/comments",
+            alice,
+            Some(csrf),
+            &[("content", "Agreed"), ("reply_to", "JD-1-1")],
+        )
+        .await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let shown = server
+        .get(&landed(reply.header("location"))?, Some(alice))
+        .await?;
+    assert!(
+        shown
+            .body
+            .contains(&format!("data-draft-done=\"{tab}?reply_to=JD-1-1\"")),
+        "{}",
+        shown.body
+    );
+    let page = server
+        .get("/admin/documents/JD-1/comments/4/edit", Some(alice))
+        .await?;
+    let hash = page.field("shown").ok_or("no shown field")?;
+    // An edit's draft is written against the hash it was shown.
+    assert!(
+        page.body
+            .contains(&format!("data-draft-base=\"{hash}\" data-pele-src")),
+        "{}",
+        page.body
+    );
+    let edited = server
+        .post_form(
+            "/admin/documents/JD-1/comments/4",
+            alice,
+            Some(csrf),
+            &[("content", "Mine, edited"), ("shown", &hash)],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    let shown = server
+        .get(&landed(edited.header("location"))?, Some(alice))
+        .await?;
+    assert!(
+        shown.body.contains(&format!("data-draft-done=\"{tab}/4\"")),
+        "{}",
+        shown.body
+    );
+    Ok(())
+}
+
+// --- JD-141 STEP-07: the edit page --------------------------------------------
+
+/// `status_fixture` (JD-1, a plan) and JD-2, a multi-file note tagged
+/// `alpha` and `beta`, with the file `log` tagged `kept`.
+fn edit_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile};
+    let fields = |value: serde_json::Value| match value {
+        serde_json::Value::Object(map) => map.into_iter().collect(),
+        _ => joedocs::document::front_matter::Fields::new(),
+    };
+    status_fixture(store)?;
+    let agent = Actor::new("laptop-key", "claude-code");
+    store.create(
+        &agent,
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("notes".into()),
+            title: "Field notes".into(),
+            content: "# Field notes\n\nFirst.\n".into(),
+            front_matter: fields(serde_json::json!({"tags": ["alpha", "beta"]})),
+            ..NewDocument::default()
+        },
+    )?;
+    store.create_file(
+        &agent,
+        &NewFile {
+            document_id: "JD-2".into(),
+            file: "log".into(),
+            content: "Started.\n".into(),
+            front_matter: fields(serde_json::json!({"tags": ["kept"]})),
+            ..NewFile::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// A server with `edit_fixture` and the status workflow on: Alice's
+/// cookie and CSRF token.
+async fn edit_server(workflow: bool) -> TestResult<(Server, String, String)> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        move |c| c.status_workflow.enabled = workflow,
+        edit_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    Ok((server, alice, csrf))
+}
+
+/// The edit page's form fields.
+fn edit_form<'a>(
+    revision: &'a str,
+    content: &'a str,
+    tags: &'a str,
+    status: &'a str,
+    summary: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("revision", revision),
+        ("content", content),
+        ("tags", tags),
+        ("status", status),
+        ("summary", summary),
+    ]
+}
+
+/// The page an edit lands on (`body`) names the draft it is done with
+/// (JD-141 AMD01-D-02); the same page without `done` does not.
+async fn edit_names_its_draft(server: &Server, alice: &str, body: &str) -> TestResult<()> {
+    assert!(
+        body.contains("data-draft-done=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit\""),
+        "{body}"
+    );
+    let plain = server.get("/admin/documents/JD-2", Some(alice)).await?;
+    assert!(!plain.body.contains("data-draft-done"), "{}", plain.body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_edit_page_saves_text_tags_and_status_in_one_revision() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("data-editor"), "{body}");
+    assert!(body.contains("First.\n</textarea>"), "{body}");
+    assert!(
+        body.contains("name=\"tags\" value=\"alpha, beta\""),
+        "{body}"
+    );
+    assert!(
+        body.contains("<input type=\"hidden\" name=\"revision\" value=\"3\">"),
+        "{body}"
+    );
+    assert!(
+        body.contains("data-edit-stream=\"/admin/documents/JD-2/stream\""),
+        "{body}"
+    );
+    // The draft names its user and its base, and is kept only once typed
+    // (JD-141 AMD01-D-01).
+    assert!(
+        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit\" data-draft-base=\"3\" data-draft-diff=\"/admin/documents/JD-2/diff\" data-pele-src"),
+        "{body}"
+    );
+    // The workflow's choices from draft, the current status first.
+    assert_eq!(
+        select_options(body, "edit-status")
+            .into_iter()
+            .map(|(value, _, _)| value)
+            .collect::<Vec<_>>(),
+        ["draft", "review", "approved", "rejected", "parked"]
+    );
+    let csp = page.header("content-security-policy").unwrap_or("");
+    assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
+
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form(
+                "2",
+                "# Field notes\r\n\r\nSecond.\r\n",
+                "beta, gamma, beta",
+                "review",
+                "Ready to read",
+            ),
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert_eq!(
+        saved.header("location"),
+        Some("/admin/documents/JD-2?done=edited")
+    );
+    let shown = server
+        .get("/admin/documents/JD-2?done=edited", Some(&alice))
+        .await?;
+    assert!(
+        shown.body.contains(
+            "<p class=\"notice ok\" role=\"status\">Saved JD-2; it is now at revision 4.</p>"
+        ),
+        "{}",
+        shown.body
+    );
+    edit_names_its_draft(&server, &alice, &shown.body).await?;
+    let source = server
+        .get("/admin/documents/JD-2?view=source", Some(&alice))
+        .await?;
+    let text = &source.body;
+    assert!(text.contains("status: review"), "{text}");
+    assert!(text.contains("- beta\n- gamma\n"), "{text}");
+    assert!(!text.contains("alpha"), "{text}");
+    assert!(text.contains("updated_by: alice"), "{text}");
+    assert!(text.contains("Second.\n"), "{text}");
+    assert!(!text.contains('\r'), "{text}");
+    let history = server
+        .get("/admin/documents/JD-2/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Ready to read"), "{}", history.body);
+    assert!(history.body.contains("joedocs-web"), "{}", history.body);
+    // Every tag removed: an empty list.
+    let cleared = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("4", "# Field notes\n\nSecond.\n", "", "review", ""),
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let source = server
+        .get("/admin/documents/JD-2?view=source", Some(&alice))
+        .await?;
+    assert!(!source.body.contains("- beta"), "{}", source.body);
+    assert_eq!(outcomes_of(&server, "admin:web.edit_page")?, ["ok"]);
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.update")?,
+        ["ok", "ok"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_file_is_edited_with_its_tags_and_no_status() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let page = server
+        .get("/admin/documents/JD-2/edit?file=log", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(page.body.contains("Started.\n</textarea>"), "{}", page.body);
+    assert!(!page.body.contains("edit-status"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("<input type=\"hidden\" name=\"file\" value=\"log\">"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains(
+            "data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-2/edit?file=log\""
+        ),
+        "{}",
+        page.body
+    );
+    let mut fields = edit_form("3", "Started.\nThen more.\n", "kept, new", "", "");
+    fields.push(("file", "log"));
+    let saved = server
+        .post_form("/admin/documents/JD-2/edit", &alice, Some(&csrf), &fields)
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    assert_eq!(
+        saved.header("location"),
+        Some("/admin/documents/JD-2?file=log&done=edited")
+    );
+    let source = server
+        .get("/admin/documents/JD-2?file=log&view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("Then more."), "{}", source.body);
+    assert!(source.body.contains("- kept\n- new\n"), "{}", source.body);
+    // The main file kept its status.
+    let main = server
+        .get("/admin/documents/JD-2?view=source", Some(&alice))
+        .await?;
+    assert!(main.body.contains("status: draft"), "{}", main.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_stale_edit_is_a_conflict_that_keeps_the_text() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let first = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "One.\n", "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(first.status, 303, "{}", first.body);
+    let stale = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Two, from an old page.\n", "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(
+        stale.body.contains("Two, from an old page.\n</textarea>"),
+        "{}",
+        stale.body
+    );
+    // The refused text is kept as the draft at once, against the revision
+    // it was written for (AMD01-D-02).
+    assert!(
+        stale.body.contains("data-draft-base=\"3\" data-draft-keep"),
+        "{}",
+        stale.body
+    );
+    assert!(
+        stale
+            .body
+            .contains("JD-2 changed since you opened this page at revision 3. <a href=\"/admin/documents/JD-2/diff?from=3\" target=\"_blank\" rel=\"noopener\">See what changed</a> (it opens in a new tab): your text is kept here, and as a draft. Once you have looked, <button type=\"button\" class=\"secondary\" data-use-revision=\"4\">Use revision 4</button>"),
+        "{}",
+        stale.body
+    );
+    let csp = stale.header("content-security-policy").unwrap_or("");
+    assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.update")?,
+        ["ok", "conflict"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_workflow_checks_an_edit_s_status() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let path = "/admin/documents/JD-2/edit";
+    let no_reason = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Kept text.\n", "alpha, beta", "review", ""),
+        )
+        .await?;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    assert!(no_reason.body.contains("summary"), "{}", no_reason.body);
+    assert!(
+        no_reason.body.contains("Kept text.\n</textarea>"),
+        "{}",
+        no_reason.body
+    );
+    let not_allowed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Kept text.\n", "alpha, beta", "done", "Finished"),
+        )
+        .await?;
+    assert_eq!(not_allowed.status, 400, "{}", not_allowed.body);
+    assert!(not_allowed.body.contains("review"), "{}", not_allowed.body);
+    // Text alone needs no reason.
+    let text = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &edit_form("3", "Kept text.\n", "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(text.status, 303, "{}", text.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn only_an_editable_type_offers_edit_and_to_users_only() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let note = server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    assert!(
+        note.body
+            .contains("<a role=\"menuitem\" href=\"/admin/documents/JD-2/edit\">Edit</a>"),
+        "{}",
+        note.body
+    );
+    let file = server
+        .get("/admin/documents/JD-2?file=log", Some(&alice))
+        .await?;
+    assert!(
+        file.body
+            .contains("<a role=\"menuitem\" href=\"/admin/documents/JD-2/edit?file=log\">Edit</a>"),
+        "{}",
+        file.body
+    );
+    let old = server
+        .get("/admin/documents/JD-2?version=1", Some(&alice))
+        .await?;
+    assert!(!old.body.contains("/edit\">Edit</a>"), "{}", old.body);
+    // A plan is not an editable type by default.
+    let plan = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(!plan.body.contains("/edit\">Edit</a>"), "{}", plan.body);
+    let refused = server
+        .get("/admin/documents/JD-1/edit", Some(&alice))
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let posted = server
+        .post_form(
+            "/admin/documents/JD-1/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("1", "x\n", "", "draft", ""),
+        )
+        .await?;
+    assert_eq!(posted.status, 403, "{}", posted.body);
+    // An admin token's session edits nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let menu = server.get("/admin/documents/JD-2", Some(&token)).await?;
+    assert!(!menu.body.contains("/edit\">Edit</a>"), "{}", menu.body);
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    assert!(
+        page.body.contains("user_required") || page.body.contains("signed-in user"),
+        "{}",
+        page.body
+    );
+    let save = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &token,
+            Some(&token_csrf),
+            &edit_form("3", "x\n", "", "draft", ""),
+        )
+        .await?;
+    assert_eq!(save.status, 403, "{}", save.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:web.edit_page")?,
+        ["forbidden", "user_required"]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_edit_over_the_form_limit_is_saved() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let text = format!("# Long\n\n{}\n", "word ".repeat(20_000));
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("3", &text, "alpha, beta", "draft", ""),
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&alice))
+        .await?;
+    assert!(page.body.contains(&text), "the 100 KB text came back");
+    server.stop().await
+}
+
+// --- JD-141 STEP-08: create new document --------------------------------------
+
+/// The create page's form fields.
+fn new_form<'a>(
+    project: &'a str,
+    doc_type: &'a str,
+    title: &'a str,
+    status: &'a str,
+    content: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("project", project),
+        ("type", doc_type),
+        ("title", title),
+        ("status", status),
+        ("tags", "web, editor"),
+        ("content", content),
+    ]
+}
+
+#[tokio::test]
+async fn a_user_creates_a_brief_from_the_create_page() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    // The address is the create page's, not a document's.
+    let page = server
+        .get("/admin/documents/new?project=joedocs", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let body = &page.body;
+    assert!(body.contains("<h1>New document</h1>"), "{body}");
+    let values = |id: &str| -> Vec<String> {
+        select_options(body, id)
+            .into_iter()
+            .map(|(value, _, _)| value)
+            .collect()
+    };
+    assert_eq!(values("new-project"), ["joedocs"]);
+    assert_eq!(values("new-type"), ["notes", "briefs"]);
+    // The workflow's starting statuses for a note.
+    assert_eq!(values("new-status"), ["draft"]);
+    // A draft per project (JD-141 AMD02-D-01): the chosen project's key,
+    // and the key without a project's name for the page script.
+    assert!(
+        body.contains("data-draft-key=\"joedocs-draft:v2:alice:/admin/documents?project=joedocs\""),
+        "{body}"
+    );
+    assert!(
+        body.contains("data-draft-projects=\"joedocs-draft:v2:alice:/admin/documents?project=\""),
+        "{body}"
+    );
+    assert!(body.contains("data-draft-choice hidden"), "{body}");
+    // Restore it with the offered draft gone says so (JD-141 AMD04-D-01).
+    assert!(body.contains("role=\"status\" data-draft-gone hidden>Project <b data-draft-gone-project></b> no longer has an unsaved draft: your text is kept for it.</p>"), "{body}");
+    let csp = page.header("content-security-policy").unwrap_or("");
+    assert!(csp.contains("style-src-attr 'unsafe-inline'"), "{csp}");
+
+    let created = server
+        .post_form(
+            "/admin/documents",
+            &alice,
+            Some(&csrf),
+            &new_form(
+                "joedocs",
+                "briefs",
+                "Ship the editor",
+                "draft",
+                "# Ship the editor\r\n\r\nWhy.\r\n",
+            ),
+        )
+        .await?;
+    assert_eq!(created.status, 303, "{}", created.body);
+    assert_eq!(
+        created.header("location"),
+        Some("/admin/documents/JD-3?done=created")
+    );
+    let shown = server
+        .get("/admin/documents/JD-3?done=created", Some(&alice))
+        .await?;
+    assert!(
+        shown
+            .body
+            .contains("<p class=\"notice ok\" role=\"status\">Created JD-3.</p>"),
+        "{}",
+        shown.body
+    );
+    assert!(
+        shown.body.contains(
+            "data-draft-done=\"joedocs-draft:v2:alice:/admin/documents?project=joedocs\""
+        ),
+        "{}",
+        shown.body
+    );
+    let source = server
+        .get("/admin/documents/JD-3?view=source", Some(&alice))
+        .await?;
+    let text = &source.body;
+    assert!(text.contains("type: briefs"), "{text}");
+    assert!(text.contains("status: draft"), "{text}");
+    assert!(text.contains("- web\n- editor\n"), "{text}");
+    assert!(text.contains("created_by: alice"), "{text}");
+    assert!(text.contains("Why.\n"), "{text}");
+    assert!(!text.contains('\r'), "{text}");
+    assert_eq!(outcomes_of(&server, "admin:web.new_page")?, ["ok"]);
+    assert_eq!(outcomes_of(&server, "admin:documents.create")?, ["ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_create_page_refuses_with_the_text_kept() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    let text = "Kept text, line one.\n";
+    let mut codes = Vec::new();
+    for (fields, status, code) in [
+        // A type that is not editable.
+        (
+            new_form("joedocs", "plans", "A plan", "draft", text),
+            403,
+            "forbidden",
+        ),
+        // A project that does not exist.
+        (
+            new_form("nowhere", "notes", "A note", "draft", text),
+            404,
+            "not_found",
+        ),
+        // A title the store refuses (a taken one gets a free file name,
+        // as over MCP).
+        (
+            new_form("joedocs", "notes", "   ", "draft", text),
+            400,
+            "invalid_argument",
+        ),
+        // A status the workflow does not start a note in.
+        (
+            new_form("joedocs", "notes", "A note", "approved", text),
+            400,
+            "invalid_argument",
+        ),
+    ] {
+        let refused = server
+            .post_form("/admin/documents", &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(refused.status, status, "{fields:?}: {}", refused.body);
+        assert!(
+            refused.body.contains("Kept text, line one.\n</textarea>"),
+            "{fields:?}: {}",
+            refused.body
+        );
+        assert!(
+            refused
+                .body
+                .contains("data-draft-base=\"\" data-draft-keep"),
+            "{fields:?}: {}",
+            refused.body
+        );
+        assert!(
+            refused
+                .body
+                .contains("<p class=\"notice error\" role=\"alert\">"),
+            "{fields:?}"
+        );
+        codes.push(code);
+    }
+    assert_eq!(outcomes_of(&server, "admin:documents.create")?, codes);
+    server.stop().await
+}
+
+/// JD-147 MED-04: the create page offers the projects the user may write
+/// in, and a `?project=` it does not offer leaves "Choose a project"
+/// selected, so the browser picks none; a user who may write nowhere is
+/// not offered New document.
+#[tokio::test]
+async fn the_create_page_chooses_no_project_it_does_not_offer() -> TestResult<()> {
+    let (server, alice, _) = edit_server(false).await?;
+    for path in [
+        "/admin/documents/new?project=nope",
+        "/admin/documents/new?project=",
+        "/admin/documents/new",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let options = select_options(&page.body, "new-project");
+        let chosen: Vec<&str> = options
+            .iter()
+            .filter(|(_, _, selected)| *selected)
+            .map(|(value, _, _)| value.as_str())
+            .collect();
+        // One project: an empty or missing one is that project; an unknown
+        // one is no project.
+        let expected = if path.ends_with("nope") {
+            ""
+        } else {
+            "joedocs"
+        };
+        assert_eq!(chosen, [expected], "{path}: {options:?}");
+        // The draft is that project's, or none's (AMD02-D-01).
+        let key = format!(
+            "data-draft-key=\"joedocs-draft:v2:alice:/admin/documents?project={expected}\""
+        );
+        assert!(page.body.contains(&key), "{path}: {}", page.body);
+    }
+    server.stop().await?;
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, |_| Ok(())).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let list = server.get("/admin/documents", Some(&alice)).await?;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert!(!list.body.contains("New document"), "{}", list.body);
+    server.stop().await
+}
+
+/// JD-141 AMD01-D-04: a taken title gets a free file name, as over MCP;
+/// both documents open.
+#[tokio::test]
+async fn a_taken_title_creates_a_second_document() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let created = server
+            .post_form(
+                "/admin/documents",
+                &alice,
+                Some(&csrf),
+                &new_form("joedocs", "notes", "Same title", "draft", "Text.\n"),
+            )
+            .await?;
+        assert_eq!(created.status, 303, "{}", created.body);
+        let location = created.header("location").ok_or("no location")?;
+        ids.push(location.trim_end_matches("?done=created").to_owned());
+    }
+    assert_ne!(ids[0], ids[1]);
+    for id in &ids {
+        let page = server.get(id, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{id}: {}", page.body);
+        assert!(page.body.contains("Same title"), "{id}: {}", page.body);
+    }
+    server.stop().await
+}
+
+/// JD-141 amendment 01 D-08: every page with the editor has the Markdown
+/// help button after Full screen, More's item, and one help dialog, with
+/// every example and key.
+#[tokio::test]
+async fn every_editor_page_has_the_markdown_help() -> TestResult<()> {
+    let (server, alice, _) = edit_server(false).await?;
+    for path in [
+        "/admin/documents/new",
+        "/admin/documents/JD-2/edit",
+        "/admin/documents/JD-1/comments/new",
+        "/admin/projects/joedocs/edit?file=agents",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        let id = page
+            .body
+            .split("<textarea id=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .ok_or_else(|| format!("{path}: no text area"))?;
+        let button = format!(
+            "<button type=\"button\" data-help-button data-narrow-more aria-haspopup=\"dialog\" aria-controls=\"{id}-help\" aria-label=\"Markdown help\""
+        );
+        assert_eq!(
+            page.body.matches(&button).count(),
+            1,
+            "{path}: {}",
+            page.body
+        );
+        let after_full = page
+            .body
+            .split("data-fullscreen-button")
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .unwrap_or_default();
+        assert!(after_full.contains(&button), "{path}: {after_full}");
+        assert_eq!(
+            page.body
+                .matches("role=\"menuitem\" data-help-button>Markdown help</button>")
+                .count(),
+            1,
+            "{path}"
+        );
+        assert_eq!(
+            page.body
+                .matches(&format!("<dialog id=\"{id}-help\""))
+                .count(),
+            1,
+            "{path}: {}",
+            page.body
+        );
+        assert_eq!(
+            page.body.matches("<dialog id=").count(),
+            2,
+            "{path}: the picker and the help"
+        );
+        for example in ["## A section", "((JD-2))", "%%not shown%%", "```plantuml"] {
+            assert!(page.body.contains(example), "{path}: {example}");
+        }
+        assert!(
+            page.body.contains("<dt><kbd>Escape, then Tab</kbd></dt>"),
+            "{path}"
+        );
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn only_a_user_is_offered_new_document() -> TestResult<()> {
+    let (server, alice, _) = edit_server(false).await?;
+    let list = server.get("/admin/documents", Some(&alice)).await?;
+    assert!(
+        list.body
+            .contains("<a class=\"button\" href=\"/admin/documents/new\">New document</a>"),
+        "{}",
+        list.body
+    );
+    let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    assert!(
+        project.body.contains(
+            "<a role=\"menuitem\" href=\"/admin/documents/new?project=joedocs\">New document</a>"
+        ),
+        "{}",
+        project.body
+    );
+    // With the workflow off, every status is offered.
+    let page = server.get("/admin/documents/new", Some(&alice)).await?;
+    assert!(
+        select_options(&page.body, "new-status").len() > 1,
+        "{}",
+        page.body
+    );
+    // An admin token's session creates nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let list = server.get("/admin/documents", Some(&token)).await?;
+    assert!(!list.body.contains("New document"), "{}", list.body);
+    let project = server.get("/admin/projects/joedocs", Some(&token)).await?;
+    assert!(!project.body.contains("New document"), "{}", project.body);
+    let refused = server.get("/admin/documents/new", Some(&token)).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let posted = server
+        .post_form(
+            "/admin/documents",
+            &token,
+            Some(&token_csrf),
+            &new_form("joedocs", "notes", "A note", "draft", "x\n"),
+        )
+        .await?;
+    assert_eq!(posted.status, 403, "{}", posted.body);
+    server.stop().await
+}
+
+// --- JD-141 STEP-09: revert ---------------------------------------------------
+
+/// The revert dialog's form fields.
+fn revert_form<'a>(
+    version: &'a str,
+    revision: &'a str,
+    reason: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("version", version),
+        ("revision", revision),
+        ("reason", reason),
+    ]
+}
+
+/// Alice saves JD-2 at revision 3 with new text, tags and status, so it
+/// is at revision 4.
+async fn changed_after_revision_3(
+    server: &Server,
+    alice: &str,
+    csrf: &str,
+    summary: &str,
+) -> TestResult<()> {
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            alice,
+            Some(csrf),
+            &edit_form("3", "Changed.\n", "gamma", "review", summary),
+        )
+        .await?;
+    assert_eq!(saved.status, 303, "{}", saved.body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reverting_brings_back_an_earlier_revision_with_the_reason() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    changed_after_revision_3(&server, &alice, &csrf, "").await?;
+    let latest = server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    assert!(!latest.body.contains("revert-dialog"), "{}", latest.body);
+    let old = server
+        .get("/admin/documents/JD-2?version=3", Some(&alice))
+        .await?;
+    assert!(
+        old.body.contains(
+            "<button type=\"button\" role=\"menuitem\" commandfor=\"revert-dialog\" command=\"show-modal\">Revert to this revision…</button>"
+        ),
+        "{}",
+        old.body
+    );
+    assert!(
+        old.body
+            .contains("<input type=\"hidden\" name=\"revision\" value=\"4\">"),
+        "{}",
+        old.body
+    );
+    // Not on a file's page.
+    let file = server
+        .get("/admin/documents/JD-2?file=log&version=3", Some(&alice))
+        .await?;
+    assert!(!file.body.contains("revert-dialog"), "{}", file.body);
+    let reverted = server
+        .post_form(
+            "/admin/documents/JD-2/revert",
+            &alice,
+            Some(&csrf),
+            &revert_form("3", "4", "Undo the change"),
+        )
+        .await?;
+    assert_eq!(reverted.status, 303, "{}", reverted.body);
+    assert_eq!(
+        reverted.header("location"),
+        Some("/admin/documents/JD-2?done=reverted&from=3")
+    );
+    let page = server
+        .get("/admin/documents/JD-2?done=reverted&from=3", Some(&alice))
+        .await?;
+    assert!(
+        page.body
+            .contains("Reverted JD-2 to revision 3; it is now at revision 5."),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("First."), "{}", page.body);
+    assert!(!page.body.contains("Changed."), "{}", page.body);
+    assert!(page.body.contains("alpha"), "{}", page.body);
+    let history = server
+        .get("/admin/documents/JD-2/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Undo the change"), "{}", history.body);
+    assert_eq!(outcomes_of(&server, "admin:documents.revert")?, ["ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_revert_needs_a_reason_the_latest_revision_and_a_user() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    changed_after_revision_3(&server, &alice, &csrf, "").await?;
+    let path = "/admin/documents/JD-2/revert";
+    let no_reason = server
+        .post_form(path, &alice, Some(&csrf), &revert_form("3", "4", "  "))
+        .await?;
+    assert_eq!(no_reason.status, 400, "{}", no_reason.body);
+    assert!(no_reason.body.contains("reason"), "{}", no_reason.body);
+    let stale = server
+        .post_form(path, &alice, Some(&csrf), &revert_form("3", "3", "Undo"))
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    let latest = server
+        .post_form(path, &alice, Some(&csrf), &revert_form("4", "4", "Undo"))
+        .await?;
+    assert_eq!(latest.status, 400, "{}", latest.body);
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let old = server
+        .get("/admin/documents/JD-2?version=3", Some(&token))
+        .await?;
+    assert!(!old.body.contains("revert-dialog"), "{}", old.body);
+    let refused = server
+        .post_form(
+            path,
+            &token,
+            Some(&token_csrf),
+            &revert_form("3", "4", "Undo"),
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.revert")?,
+        [
+            "invalid_argument",
+            "conflict",
+            "invalid_argument",
+            "user_required"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_workflow_checks_a_revert_s_status() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(true).await?;
+    changed_after_revision_3(&server, &alice, &csrf, "Ready for review").await?;
+    // A note in review may not go back to draft.
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-2/revert",
+            &alice,
+            Some(&csrf),
+            &revert_form("3", "4", "Undo the change"),
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("approved"), "{}", refused.body);
+    server.stop().await
+}
+
+// --- JD-141 STEP-10: the project file editor ---------------------------------
+
+/// The project file page's form fields.
+fn project_file_form<'a>(
+    file: &'a str,
+    revision: &'a str,
+    content: &'a str,
+    summary: &'a str,
+) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("file", file),
+        ("revision", revision),
+        ("content", content),
+        ("summary", summary),
+    ]
+}
+
+/// The project page offers Edit AGENTS.md and Edit ABOUT.md to Alice, and
+/// the ABOUT.md page opens at project revision 0 with the editor.
+async fn project_file_entries(server: &Server, alice: &str) -> TestResult<()> {
+    let project = server.get("/admin/projects/joedocs", Some(alice)).await?;
+    let menu = segment(&project.body, "id=\"project-actions\" popover", "</div>");
+    for (slug, name) in [("agents", "AGENTS.md"), ("about", "ABOUT.md")] {
+        assert!(
+            menu.contains(&format!(
+                "<a role=\"menuitem\" href=\"/admin/projects/joedocs/edit?file={slug}\">Edit {name}</a>"
+            )),
+            "{menu}"
+        );
+    }
+    assert!(
+        project
+            .body
+            .contains("or edit it with Edit ABOUT.md in the Actions menu"),
+        "{}",
+        project.body
+    );
+    let page = server
+        .get("/admin/projects/joedocs/edit?file=about", Some(alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("data-project=\"joedocs\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains(
+            "data-draft-key=\"joedocs-draft:v2:alice:/admin/projects/joedocs/files?file=about\""
+        ),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("<input type=\"hidden\" name=\"revision\" value=\"0\">"),
+        "{}",
+        page.body
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_user_writes_the_project_s_about_and_agents_files() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    project_file_entries(&server, &alice).await?;
+    let path = "/admin/projects/joedocs/files";
+    let about = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form(
+                "about",
+                "0",
+                "# About\n\nSee [[Field notes]].\n",
+                "Say what it is",
+            ),
+        )
+        .await?;
+    assert_eq!(about.status, 303, "{}", about.body);
+    assert_eq!(
+        about.header("location"),
+        Some("/admin/projects/joedocs?written=ABOUT&revision=1")
+    );
+    let shown = server
+        .get(
+            "/admin/projects/joedocs?written=ABOUT&revision=1",
+            Some(&alice),
+        )
+        .await?;
+    assert!(
+        shown
+            .body
+            .contains("Wrote ABOUT.md of project joedocs: project revision 1."),
+        "{}",
+        shown.body
+    );
+    assert!(
+        shown.body.contains(
+            "data-draft-done=\"joedocs-draft:v2:alice:/admin/projects/joedocs/files?file=about\""
+        ),
+        "{}",
+        shown.body
+    );
+    // Its links resolve in the project.
+    assert!(
+        shown.body.contains("href=\"/admin/documents/JD-2\""),
+        "{}",
+        shown.body
+    );
+    let agents = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form(
+                "agents",
+                "1",
+                "# Agents\n\nUse the backlog.\n",
+                "First rules",
+            ),
+        )
+        .await?;
+    assert_eq!(agents.status, 303, "{}", agents.body);
+    let after = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    let notice = segment(&after.body, "class=\"notice warn agents-notice\"", "</div>");
+    assert!(
+        notice.contains("AGENTS.md</code> changed by alice"),
+        "{notice}"
+    );
+    let history = server
+        .get("/admin/projects/joedocs/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Say what it is"), "{}", history.body);
+    assert!(history.body.contains("First rules"), "{}", history.body);
+    assert_eq!(outcomes_of(&server, "admin:projects.file")?, ["ok", "ok"]);
+    server.stop().await
+}
+
+// --- JD-141 AMD03-D-04: each send's ID ----------------------------------------
+
+/// A send ID as the editor makes it: 32 hex digits.
+const SENT: &str = "0123456789abcdef0123456789abcdef";
+
+/// `fields` with the editor's `draft_sent` field.
+fn with_sent<'a>(mut fields: Vec<(&'a str, &'a str)>, sent: &'a str) -> Vec<(&'a str, &'a str)> {
+    fields.push(("draft_sent", sent));
+    fields
+}
+
+/// The result page at `location` names the send ID `sent` beside its
+/// draft, and the same page with another `sent` names none.
+async fn names_its_send(server: &Server, alice: &str, location: &str) -> TestResult<()> {
+    let address = location.split('#').next().unwrap_or(location);
+    let shown = server.get(address, Some(alice)).await?;
+    assert!(
+        shown.body.contains(&format!("data-draft-sent=\"{SENT}\"")),
+        "{address}: {}",
+        shown.body
+    );
+    let other = address.replace(SENT, "a%20b");
+    let shown = server.get(&other, Some(alice)).await?;
+    assert!(
+        shown.body.contains("data-draft-done=\""),
+        "{other}: {}",
+        shown.body
+    );
+    assert!(
+        !shown.body.contains("data-draft-sent"),
+        "{other}: {}",
+        shown.body
+    );
+    Ok(())
+}
+
+/// A document edit: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn edit_carries_its_send_id(server: &Server, alice: &str, csrf: &str) -> TestResult<()> {
+    let edit = |revision, text| edit_form(revision, text, "alpha", "draft", "");
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            alice,
+            Some(csrf),
+            &with_sent(edit("2", "# Field notes\n\nSent.\n"), SENT),
+        )
+        .await?;
+    let location = saved.header("location").unwrap_or("").to_owned();
+    assert_eq!(
+        location,
+        format!("/admin/documents/JD-2?done=edited&sent={SENT}")
+    );
+    names_its_send(server, alice, &location).await?;
+    let saved = server
+        .post_form(
+            "/admin/documents/JD-2/edit",
+            alice,
+            Some(csrf),
+            &with_sent(edit("4", "# Field notes\n\nAgain.\n"), &"a".repeat(65)),
+        )
+        .await?;
+    assert_eq!(
+        saved.header("location"),
+        Some("/admin/documents/JD-2?done=edited")
+    );
+    Ok(())
+}
+
+/// A new document: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn create_carries_its_send_id(server: &Server, alice: &str, csrf: &str) -> TestResult<()> {
+    let created = server
+        .post_form(
+            "/admin/documents",
+            alice,
+            Some(csrf),
+            &with_sent(
+                new_form("joedocs", "notes", "Sent note", "draft", "Text."),
+                SENT,
+            ),
+        )
+        .await?;
+    let location = created.header("location").unwrap_or("").to_owned();
+    assert!(
+        location.starts_with("/admin/documents/JD-")
+            && location.ends_with(&format!("?done=created&sent={SENT}")),
+        "{location}"
+    );
+    names_its_send(server, alice, &location).await?;
+    let created = server
+        .post_form(
+            "/admin/documents",
+            alice,
+            Some(csrf),
+            &with_sent(
+                new_form("joedocs", "notes", "Plain note", "draft", "Text."),
+                "a&done=created",
+            ),
+        )
+        .await?;
+    let location = created.header("location").unwrap_or("");
+    assert!(location.ends_with("?done=created"), "{location}");
+    Ok(())
+}
+
+/// A comment, added then edited: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn comments_carry_their_send_id(server: &Server, alice: &str, csrf: &str) -> TestResult<()> {
+    let added = server
+        .post_form(
+            "/admin/documents/JD-2/comments",
+            alice,
+            Some(csrf),
+            &[("content", "Sent."), ("reply_to", ""), ("draft_sent", SENT)],
+        )
+        .await?;
+    let location = added.header("location").unwrap_or("").to_owned();
+    assert!(
+        location.starts_with("/admin/documents/JD-2/comments?done=added&comment=")
+            && location.contains(&format!("&sent={SENT}#c")),
+        "{location}"
+    );
+    names_its_send(server, alice, &location).await?;
+    let number = location.rsplit("#c").next().unwrap_or("").to_owned();
+    let page = server
+        .get(
+            &format!("/admin/documents/JD-2/comments/{number}/edit"),
+            Some(alice),
+        )
+        .await?;
+    let shown = page.field("shown").ok_or("no shown field")?;
+    let edited = server
+        .post_form(
+            &format!("/admin/documents/JD-2/comments/{number}"),
+            alice,
+            Some(csrf),
+            &[
+                ("content", "Sent again."),
+                ("shown", &shown),
+                ("draft_sent", "é"),
+            ],
+        )
+        .await?;
+    assert_eq!(
+        edited.header("location"),
+        Some(
+            format!("/admin/documents/JD-2/comments?done=edited&comment={number}#c{number}")
+                .as_str()
+        )
+    );
+    let page = server
+        .get(
+            &format!("/admin/documents/JD-2/comments/{number}/edit"),
+            Some(alice),
+        )
+        .await?;
+    let shown = page.field("shown").ok_or("no shown field")?;
+    let edited = server
+        .post_form(
+            &format!("/admin/documents/JD-2/comments/{number}"),
+            alice,
+            Some(csrf),
+            &[
+                ("content", "Sent a third time."),
+                ("shown", &shown),
+                ("draft_sent", SENT),
+            ],
+        )
+        .await?;
+    let location = edited.header("location").unwrap_or("").to_owned();
+    assert_eq!(
+        location,
+        format!(
+            "/admin/documents/JD-2/comments?done=edited&comment={number}&sent={SENT}#c{number}"
+        )
+    );
+    names_its_send(server, alice, &location).await?;
+    Ok(())
+}
+
+/// A project file: [`every_save_carries_its_send_id_to_the_result_page`].
+async fn project_files_carry_their_send_id(
+    server: &Server,
+    alice: &str,
+    csrf: &str,
+) -> TestResult<()> {
+    let path = "/admin/projects/joedocs/files";
+    let about = server
+        .post_form(
+            path,
+            alice,
+            Some(csrf),
+            &with_sent(project_file_form("about", "0", "# About\n", ""), SENT),
+        )
+        .await?;
+    let location = about.header("location").unwrap_or("").to_owned();
+    assert_eq!(
+        location,
+        format!("/admin/projects/joedocs?written=ABOUT&revision=1&sent={SENT}")
+    );
+    names_its_send(server, alice, &location).await?;
+    let agents = server
+        .post_form(
+            path,
+            alice,
+            Some(csrf),
+            &with_sent(project_file_form("agents", "1", "# Agents\n", ""), "a b"),
+        )
+        .await?;
+    assert_eq!(
+        agents.header("location"),
+        Some("/admin/projects/joedocs?written=AGENTS&revision=2")
+    );
+    Ok(())
+}
+
+/// Every save route with an editor (a document edit, a new document, a
+/// comment added or edited, a project file) carries a valid `draft_sent`
+/// to its result page as `sent`, which names it as `data-draft-sent`, and
+/// drops an invalid one; a page that is no save's result names none.
+#[tokio::test]
+async fn every_save_carries_its_send_id_to_the_result_page() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    edit_carries_its_send_id(&server, &alice, &csrf).await?;
+    create_carries_its_send_id(&server, &alice, &csrf).await?;
+    comments_carry_their_send_id(&server, &alice, &csrf).await?;
+    project_files_carry_their_send_id(&server, &alice, &csrf).await?;
+    // A page that is no save's result names no send.
+    let plain = server
+        .get(&format!("/admin/documents/JD-2?sent={SENT}"), Some(&alice))
+        .await?;
+    assert!(!plain.body.contains("data-draft-sent"), "{}", plain.body);
+    // Every editor's form has the field, empty until the page sends it.
+    let page = server
+        .get("/admin/documents/JD-2/edit", Some(&alice))
+        .await?;
+    assert!(
+        page.body.contains(
+            "<input type=\"hidden\" name=\"draft_sent\" value=\"\" autocomplete=\"off\">"
+        ),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+/// The conflict page `body` of ABOUT.md, opened at project revision 0
+/// and refused at 1, links to the file's own changes (JD-147 MED-02) in a
+/// new tab, and offers the latest revision once seen (JD-141 AMD01-D-03).
+async fn project_conflict_links_its_file(
+    server: &Server,
+    alice: &str,
+    body: &str,
+) -> TestResult<()> {
+    let diff = "/admin/projects/joedocs/diff?file=ABOUT&#38;from=0";
+    assert!(
+        body.contains(&format!(
+            "Project joedocs changed since you opened this page at revision 0. <a href=\"{diff}\" target=\"_blank\" rel=\"noopener\">See what changed</a>"
+        )),
+        "{}",
+        body
+    );
+    assert!(
+        body.contains("data-use-revision=\"1\">Use revision 1</button>"),
+        "{}",
+        body
+    );
+    assert!(
+        body.contains("data-draft-diff=\"/admin/projects/joedocs/diff?file=ABOUT\""),
+        "{}",
+        body
+    );
+    let changes = server.get(&diff.replace("&#38;", "&"), Some(alice)).await?;
+    assert_eq!(changes.status, 200, "{}", changes.body);
+    assert!(changes.body.contains("One."), "{}", changes.body);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_project_file_save_is_refused_with_the_text_kept() -> TestResult<()> {
+    let (server, alice, csrf) = edit_server(false).await?;
+    let path = "/admin/projects/joedocs/files";
+    let first = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("about", "0", "One.\n", ""),
+        )
+        .await?;
+    assert_eq!(first.status, 303, "{}", first.body);
+    let stale = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("about", "0", "Two, from an old page.\n", ""),
+        )
+        .await?;
+    assert_eq!(stale.status, 409, "{}", stale.body);
+    assert!(
+        stale.body.contains("Two, from an old page.\n</textarea>"),
+        "{}",
+        stale.body
+    );
+    project_conflict_links_its_file(&server, &alice, &stale.body).await?;
+    let empty = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("about", "1", "", ""),
+        )
+        .await?;
+    assert_eq!(empty.status, 400, "{}", empty.body);
+    assert!(empty.body.contains("cannot be removed"), "{}", empty.body);
+    let keys = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &project_file_form("keys", "1", "x\n", ""),
+        )
+        .await?;
+    assert_eq!(keys.status, 400, "{}", keys.body);
+    // An admin token's session writes nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let menu = server.get("/admin/projects/joedocs", Some(&token)).await?;
+    assert!(!menu.body.contains("/edit?file=about"), "{}", menu.body);
+    let page = server
+        .get("/admin/projects/joedocs/edit?file=about", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    let save = server
+        .post_form(
+            path,
+            &token,
+            Some(&token_csrf),
+            &project_file_form("about", "1", "x\n", ""),
+        )
+        .await?;
+    assert_eq!(save.status, 403, "{}", save.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:projects.file")?,
+        [
+            "ok",
+            "conflict",
+            "invalid_argument",
+            "invalid_argument",
+            "user_required"
+        ]
+    );
+    let missing = server
+        .get("/admin/projects/nowhere/edit?file=about", Some(&alice))
+        .await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    server.stop().await
+}
+
+// --- Vendored browser files (JD-141 amendment 01 D-11) -----------------------
+
+/// Every file in `src/web/assets/vendor/` but the licences and the
+/// manifest is listed in `vendored.toml` with its bytes' SHA-256, and its
+/// npm package and version agree with `package.json` (an exact version)
+/// and `package-lock.json`, so a Dependabot pull request that bumps a
+/// package stays red until the vendored file is updated with it.
+#[test]
+fn vendored_browser_files_match_their_manifest_and_lockfile() -> TestResult<()> {
+    use sha2::{Digest as _, Sha256};
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let vendor = root.join("src/web/assets/vendor");
+    let manifest: toml::Table = std::fs::read_to_string(vendor.join("vendored.toml"))?.parse()?;
+    let package: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("package.json"))?)?;
+    let lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("package-lock.json"))?)?;
+    assert_eq!(package["private"], serde_json::json!(true));
+    assert!(
+        package.get("scripts").is_none(),
+        "package.json runs nothing"
+    );
+    let declared = package["dependencies"]
+        .as_object()
+        .ok_or("package.json has no dependencies")?;
+    for (name, version) in declared {
+        let version = version.as_str().ok_or("a version is a string")?;
+        assert!(
+            version.chars().all(|c| c.is_ascii_digit() || c == '.'),
+            "{name}: {version} is not an exact version"
+        );
+        assert_eq!(
+            lock["packages"][format!("node_modules/{name}")]["version"].as_str(),
+            Some(version),
+            "{name}: package-lock.json"
+        );
+    }
+    let files = manifest
+        .get("file")
+        .and_then(toml::Value::as_array)
+        .ok_or("vendored.toml has no [[file]]")?;
+    let mut listed = Vec::new();
+    for file in files {
+        let field = |key: &str| {
+            file.get(key)
+                .and_then(toml::Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("vendored.toml: a file has no {key}"))
+        };
+        let (path, name, version) = (field("path")?, field("package")?, field("version")?);
+        let bytes = std::fs::read(vendor.join(&path))?;
+        let sum = Sha256::digest(&bytes)
+            .iter()
+            .fold(String::new(), |mut hex, b| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{b:02x}");
+                hex
+            });
+        assert_eq!(sum, field("sha256")?, "{path}: its bytes changed");
+        assert_eq!(
+            declared.get(&name).and_then(serde_json::Value::as_str),
+            Some(version.as_str()),
+            "{path}: {name} in package.json"
+        );
+        assert!(vendor.join(field("licence")?).is_file(), "{path}: licence");
+        listed.push(path);
+    }
+    // highlight.js advisories are filed against `highlight.js`: it is
+    // declared at the CDN build's version.
+    assert_eq!(
+        declared.get("highlight.js"),
+        declared.get("@highlightjs/cdn-assets")
+    );
+    for entry in std::fs::read_dir(&vendor)? {
+        let name = entry?.file_name().to_string_lossy().into_owned();
+        assert!(
+            name.ends_with(".LICENSE") || name == "vendored.toml" || listed.contains(&name),
+            "{name} is not in vendored.toml"
+        );
+    }
+    Ok(())
+}
+
+// --- JD-141 amendment 01 AMD01-10: code highlighting -------------------------
+
+/// A Python block, for highlight.js.
+const PYTHON: &str = "```python\ndef greet(name):\n    return \"hi \" + name\n```\n";
+
+/// `code_fixture`: JD-1 to JD-3 of the comments fixture, plus CD-1 with a
+/// Python block and CD-2 with only code that names no language, each with
+/// a comment like it.
+fn code_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument};
+    comments_fixture(store)?;
+    store.add_project("code", "CD", None)?;
+    let agent = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    for (title, content) in [
+        ("Python sample", PYTHON),
+        (
+            "Plain sample",
+            "```\nno language\n```\n\n```mermaid\ngraph TD\n  A --> B\n```\n",
+        ),
+    ] {
+        let id = store
+            .create(
+                &agent,
+                NewDocument {
+                    project: "code".into(),
+                    doc_type: Some("notes".into()),
+                    title: title.into(),
+                    content: content.into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )?
+            .id;
+        store.add_comment(
+            &agent,
+            &NewComment {
+                document_id: &id,
+                content,
+                reply_to: None,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The pages `code_fixture`'s CD-1 (`true`) and CD-2 (`false`) show
+/// Markdown on: the document, its print page and its comments.
+const CODE_PAGES: [(&str, bool); 6] = [
+    ("/admin/documents/CD-1", true),
+    ("/admin/documents/CD-1/print", true),
+    ("/admin/documents/CD-1/comments", true),
+    ("/admin/documents/CD-2", false),
+    ("/admin/documents/CD-2/print", false),
+    ("/admin/documents/CD-2/comments", false),
+];
+
+/// JD-141 amendment 01 D-09 and D-10: a page with a block naming its
+/// language carries highlight.js's address, for `app.js` to load; a page
+/// without one, and every page with `web_code_highlighting` off, does not.
+/// The preview names it in a header the same way. The content policy is
+/// unchanged: highlight.js is one of the server's own scripts and sets no
+/// `style`.
+#[tokio::test]
+async fn a_page_with_code_offers_highlight_js_unless_turned_off() -> TestResult<()> {
+    for on in [true, false] {
+        let (server, alice_initial, _) = start_with_two_users_configured(
+            |config| config.admin.web_code_highlighting = on,
+            code_fixture,
+        )
+        .await?;
+        let cookie = server.login().await?;
+        for (path, has_code) in CODE_PAGES {
+            let page = server.get(path, Some(&cookie)).await?;
+            assert_eq!(page.status, 200, "{path}: {}", page.body);
+            assert!(
+                !has_code || page.body.contains("<code class=\"language-python\">"),
+                "{path}: {}",
+                page.body
+            );
+            let offered = page.body.contains("/highlight.min.js\">")
+                && page.body.contains("data-highlight-src=\"/admin/assets/");
+            assert_eq!(
+                offered,
+                on && has_code,
+                "{path} (setting {on}): {}",
+                page.body
+            );
+            assert!(
+                !page.body.contains("/highlight.min.js\" defer"),
+                "loaded on demand, never by the page: {path}"
+            );
+            let csp = page.header("content-security-policy").ok_or("no policy")?;
+            assert!(
+                csp == CSP || csp == format!("{CSP}; style-src-attr 'unsafe-inline'"),
+                "{path}: {csp}"
+            );
+            assert_eq!(
+                csp.contains("unsafe-inline"),
+                path.contains("CD-2"),
+                "only the pages with Mermaid (Pele) loosen it: {path}: {csp}"
+            );
+        }
+        let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+        for (content, has_code) in [(PYTHON, true), ("```\nplain\n```\n", false)] {
+            let preview = server
+                .post_form(
+                    "/admin/preview",
+                    &alice,
+                    Some(&csrf),
+                    &[("project", "code"), ("content", content)],
+                )
+                .await?;
+            assert_eq!(preview.status, 200, "{}", preview.body);
+            let src = preview.header("x-joedocs-highlight-src");
+            assert_eq!(src.is_some(), on && has_code, "{content} (setting {on})");
+            assert!(
+                src.is_none_or(
+                    |s| s.starts_with("/admin/assets/") && s.ends_with("/highlight.min.js")
+                ),
+                "{src:?}"
+            );
+        }
+        server.stop().await?;
+    }
+    Ok(())
 }

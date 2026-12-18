@@ -4,7 +4,7 @@
 #
 # Each case copies the release script into a new git repository in a
 # temporary directory, with a bare `origin` beside it, a throwaway SSH
-# signing key, and fakes of `gh`, `curl` and `cargo` first on PATH. The fake
+# signing key, and fakes of `gh`, `curl`, `cargo` and `npm` first on PATH. The fake
 # `gh` answers from the case's files and records every call. Nothing touches
 # this repository, the network, your git configuration or your signing key.
 #
@@ -85,11 +85,17 @@ cat >"$bin/curl" <<EOF
 #!/usr/bin/env bash
 echo '{"name":"joedocs","vers":"$previous","deps":[],"yanked":false}'
 EOF
-cat >"$bin/cargo" <<'EOF'
+# The advisory checks: the fake cargo and npm record their calls and pass,
+# unless the case has a file cargo.exit or npm.exit.
+for tool in cargo npm; do
+    cat >"$bin/$tool" <<EOF
 #!/usr/bin/env bash
+echo "$tool \$*" >>"\$FAKE/calls.log"
+if [ -f "\$FAKE/$tool.exit" ]; then exit "\$(cat "\$FAKE/$tool.exit")"; fi
 exit 0
 EOF
-chmod +x "$bin/gh" "$bin/curl" "$bin/cargo"
+done
+chmod +x "$bin/gh" "$bin/curl" "$bin/cargo" "$bin/npm"
 
 # Git sees only the case's own configuration.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -192,6 +198,21 @@ check "CI in progress, then success: waits, then tags" \
     '[ $status = 0 ] && grep -q "waiting for CI on origin/main" "$case_dir/out" && tagged && grep -q "the Release run succeeded" "$case_dir/out"'
 check "the pushed tag is on the commit CI checked" \
     '[ "$(git -C "$case_dir/origin.git" rev-parse "$tag^{commit}")" = "$(git -C "$case_dir/origin.git" rev-parse main)" ]'
+
+# 1b. The advisory checks: both run, and each stops the release before CI
+# is read or anything is tagged.
+check "both advisory checks run before the tag" \
+    '[ "$(calls "cargo deny check advisories")" = 1 ] && [ "$(calls "npm audit --package-lock-only")" = 1 ]'
+new_case rustsec-advisory
+answer cargo.exit 1
+run_release "$tag"
+check "a RustSec advisory stops the release without a tag" \
+    '[ $status = 1 ] && grep -q "FAILED at advisories: cargo deny check advisories fails" "$case_dir/out" && ! tagged && [ "$(calls "ci.yml")" = 0 ]'
+new_case npm-advisory
+answer npm.exit 1
+run_release "$tag"
+check "an npm advisory stops the release without a tag" \
+    '[ $status = 1 ] && grep -q "FAILED at advisories: npm audit --package-lock-only fails" "$case_dir/out" && ! tagged && [ "$(calls "ci.yml")" = 0 ]'
 
 # 2. CI in progress, then a failure of a job that ran: stops, no tag.
 new_case progress-then-failure

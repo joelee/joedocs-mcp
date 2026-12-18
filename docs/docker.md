@@ -99,7 +99,7 @@ docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
 
 - The directories must be empty the first time (or hold a JoeDocs store from earlier).
 - Instead of `--user`, you can give the directories to the image's user: `sudo chown -R 10001:10001 ~/joedocs/vault ~/joedocs/state`. Then the files on your machine belong to uid 10001.
-- Read the data freely, for example `git --git-dir ~/joedocs/state/history.git log --format='%ad %an | %s'`, but change it only through JoeDocs: a file edited by hand is refused for writes until resolved (`docker exec joedocs joedocs check` explains how).
+- Read the data freely, for example `git --git-dir ~/joedocs/state/history.git log --format='%ad %an | %s'`, but change it only through JoeDocs: a file edited by hand is refused for writes until resolved (`docker exec joedocs joedocs check` explains how). From 0.7.3 `check` also warns when the group or others may write the vault, as a directory made with `mkdir` under a `0002` umask can be: `chmod -R go-w ~/joedocs/vault` fixes it.
 - `~/joedocs/state` holds API key hashes and TOTP secrets. JoeDocs keeps it private (`0700`, the database `0600`); keep it out of synced and shared folders.
 - On Docker Desktop (macOS, Windows), bind mounts belong to your user without `--user`.
 
@@ -302,4 +302,4 @@ docker buildx imagetools inspect joeworks/joedocs:0.6.6      # the platforms and
 docker buildx imagetools inspect joeworks/joedocs:0.6.6 --format '{{json .SBOM}}' | head -c 300
 ```
 
-Docker Hub and GHCR hold the same image, with the same digest: compare the `Digest:` line of `docker buildx imagetools inspect` for both names. The binary inside is the one in the GitHub release's `joedocs-X.Y.Z-<arch>-unknown-linux-musl.tar.gz`, which has its own attestation ([deployment guide](deployment.md#1-install)).
+Docker Hub and GHCR hold the same image, with the same digest: compare the `Digest:` line of `docker buildx imagetools inspect` for both names. The binary inside is the one in the GitHub release's `joedocs-X.Y.Z-<arch>-unknown-linux-musl.tar.gz`, which has its own attestation ([deployment guide](deployment.md#1-install)). The image keeps JoeDocs' `LICENSE` and the licence notices of the third-party files built into the binary under `/usr/share/doc/joedocs/`.

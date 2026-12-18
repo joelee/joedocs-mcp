@@ -335,6 +335,48 @@ fn callouts_get_their_type_title_and_folding() {
 }
 
 #[test]
+fn a_line_break_in_a_paragraph_shows_as_one() {
+    // Q-48: a paragraph, a quote and a callout's body keep their lines.
+    let out = html("first line\nsecond line\n");
+    assert!(out.contains("first line<br />\nsecond line"), "{out}");
+    let quote = html("> one\n> two\n");
+    assert!(quote.contains("one<br />\ntwo"), "{quote}");
+    let callout = html("> [!note] Title\n> body one\n> body two\n");
+    assert!(
+        callout.contains("<div class=\"callout-title\">Title</div>"),
+        "{callout}"
+    );
+    assert!(callout.contains("body one<br />\nbody two"), "{callout}");
+    assert!(!callout.contains("Title<br"), "{callout}");
+    // Links on either side of the break still render.
+    let links = html("See [[Other plan]]\nand ((JD-1)).\n");
+    assert!(links.contains("<br />"), "{links}");
+    assert!(links.contains("href=\"/admin/documents/JD-2\""), "{links}");
+    assert!(links.contains("href=\"/admin/documents/JD-1\""), "{links}");
+}
+
+#[test]
+fn line_breaks_stay_soft_in_lists_headings_tables_and_code() {
+    let tight = html("- one\n  more\n- two\n");
+    assert!(!tight.contains("<br"), "{tight}");
+    let loose = html("- one\n  more\n\n- two\n");
+    assert!(!loose.contains("<br"), "{loose}");
+    let numbered = html("1. one\n   more\n");
+    assert!(!numbered.contains("<br"), "{numbered}");
+    let quoted_list = html("> - one\n>   more\n");
+    assert!(!quoted_list.contains("<br"), "{quoted_list}");
+    let setext = html("a heading\non two lines\n===\n");
+    assert!(!setext.contains("<br"), "{setext}");
+    let table = html("| a | b |\n|---|---|\n| 1 | 2 |\n");
+    assert!(!table.contains("<br"), "{table}");
+    let code = html("```\nx\ny\n```\n");
+    assert!(!code.contains("<br"), "{code}");
+    // A paragraph after a list breaks again.
+    let after = html("- item\n\nnext\nline\n");
+    assert!(after.contains("next<br />\nline"), "{after}");
+}
+
+#[test]
 fn tables_task_lists_strikethrough_and_footnotes() {
     let out = html(
         "| a | b |\n|---|---|\n| 1 | 2 |\n\n- [x] done\n- [ ] todo\n\n~~old~~ and a note[^1].\n\n[^1]: The note.\n",
@@ -496,6 +538,60 @@ fn code_blocks_are_escaped_with_their_language() {
     assert!(out.contains("&lt;b&gt;"), "{out}");
     let plain = html("```\nno language\n```\n");
     assert!(!plain.contains("code-lang"), "{plain}");
+}
+
+/// JD-141 amendment 01 D-09: a fenced block's language becomes its
+/// `<code>`'s class, lower-cased, when it is a plain name; otherwise no
+/// class. Only such a block asks for highlighting.
+#[test]
+fn a_fenced_blocks_language_is_its_code_class() {
+    let bash = render("```Bash\necho \"<hi>\"\n```\n", &Fixed, "");
+    assert!(
+        bash.html.contains(
+            "<pre><code class=\"language-bash\">echo &quot;&lt;hi&gt;&quot;\n</code></pre>"
+        ),
+        "{}",
+        bash.html
+    );
+    assert!(bash.needs_highlight);
+    for lang in ["c++", "c#", "objective-c", "x_y.z"] {
+        let out = html(&format!("```{lang}\nx\n```\n"));
+        assert!(
+            out.contains(&format!("<code class=\"language-{lang}\">")),
+            "{lang}: {out}"
+        );
+    }
+    for info in ["a<b", "a\"b", "é", "a&b"] {
+        let rendered = render(&format!("```{info}\nx\n```\n"), &Fixed, "");
+        assert!(
+            rendered.html.contains("<pre><code>x\n</code></pre>"),
+            "{info}: {}",
+            rendered.html
+        );
+        assert!(
+            !rendered.html.contains("language-"),
+            "{info}: {}",
+            rendered.html
+        );
+        assert!(!rendered.needs_highlight, "{info}");
+    }
+    // A space ends the language, as the label shows.
+    let spaced = html("```rust ignore\nx\n```\n");
+    assert!(
+        spaced.contains("<code class=\"language-rust\">"),
+        "{spaced}"
+    );
+    let plain = render("```\nno language\n```\n\n    indented\n", &Fixed, "");
+    assert!(!plain.html.contains("class=\"language-"), "{}", plain.html);
+    assert!(!plain.needs_highlight);
+    for diagram in [
+        "```mermaid\nflowchart LR\n  A --> B\n```\n",
+        "```plantuml\n@startuml\nA -> B\n@enduml\n```\n",
+    ] {
+        let rendered = render(diagram, &Fixed, "https://plantuml.example");
+        assert!(!rendered.html.contains("language-"), "{}", rendered.html);
+        assert!(!rendered.needs_highlight, "{diagram}");
+    }
 }
 
 #[test]
@@ -1006,4 +1102,29 @@ fn resolved_links_are_listed_for_the_link_map() {
             ("NT-14", false),
         ]
     );
+}
+
+/// JD-141 amendment 01 D-08: every example in the editor's Markdown help
+/// renders as the help says it does.
+#[test]
+fn every_markdown_help_example_renders_as_it_says() {
+    let mut wrong = Vec::new();
+    for example in crate::web::markdown_help::EXAMPLES {
+        let got = render(example.typed, &Fixed, "https://plantuml.example").html;
+        let missing: Vec<&str> = example
+            .shows
+            .iter()
+            .copied()
+            .filter(|piece| !got.contains(piece))
+            .collect();
+        let leaked = !example.hides.is_empty() && got.contains(example.hides);
+        if !missing.is_empty() || leaked {
+            wrong.push(format!(
+                "{}: missing {missing:?}{}\n{got}",
+                example.what,
+                if leaked { ", hidden text shown" } else { "" }
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n---\n"));
 }

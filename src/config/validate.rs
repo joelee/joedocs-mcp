@@ -148,6 +148,7 @@ impl Config {
             &docs.statuses,
         )?;
         active_statuses(docs)?;
+        editable_types(docs)?;
         self.validate_status_workflow()
     }
 
@@ -282,6 +283,30 @@ fn active_statuses(docs: &super::DocumentsConfig) -> Result<(), Violation> {
         Some(name) => Err(Violation::new(
             key,
             format!("\"{name}\" is not one of documents.statuses"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `documents.editable_types` (JD-141 D-02): every name must be in
+/// `documents.types`, except the default's, which a server with its own
+/// types may not list ([`super::DocumentsConfig::editable_types`] drops
+/// them). An empty list makes no type editable.
+fn editable_types(docs: &super::DocumentsConfig) -> Result<(), Violation> {
+    // Only the built-in default may name types a server does not list; a
+    // value set in a file or an override is checked even when it equals
+    // the default (JD-147 LOW-01).
+    if !docs.editable_types_set && docs.editable_types == super::DEFAULT_EDITABLE_TYPES {
+        return Ok(());
+    }
+    match docs
+        .editable_types
+        .iter()
+        .find(|name| !docs.types.contains(name))
+    {
+        Some(name) => Err(Violation::new(
+            "documents.editable_types",
+            format!("\"{name}\" is not one of documents.types"),
         )),
         None => Ok(()),
     }
@@ -649,6 +674,29 @@ mod tests {
         assert_eq!(config.validate(), Ok(()));
         config.documents.statuses = vec!["open".into(), "done".into()];
         config.documents.default_status = "open".into();
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn editable_types_must_be_document_types_unless_left_at_the_default() {
+        let unknown = violation(|c| {
+            c.documents.editable_types = vec!["notes".into(), "memos".into()];
+        });
+        assert_eq!(unknown.key, "documents.editable_types");
+        assert!(
+            unknown
+                .message
+                .contains("\"memos\" is not one of documents.types"),
+            "{unknown}"
+        );
+        // The default's names a server does not list are not an error.
+        let mut config = Config::default();
+        config.documents.types = vec!["home".into(), "plans".into()];
+        assert_eq!(config.validate(), Ok(()));
+        assert_eq!(config.warnings(), []);
+        // An empty list is allowed: nothing is editable.
+        let mut config = Config::default();
+        config.documents.editable_types = Vec::new();
         assert_eq!(config.validate(), Ok(()));
     }
 

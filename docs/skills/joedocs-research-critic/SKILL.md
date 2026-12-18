@@ -321,8 +321,7 @@ Body:
 
 ### Coverage
 
-What was read (files and revisions), what was spot-checked on the web, and
-what was not.
+What was read (files and revisions), what was spot-checked on the web, and what was not.
 ```
 
 ## The attention key

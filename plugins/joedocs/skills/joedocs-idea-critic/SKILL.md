@@ -271,8 +271,7 @@ Body:
 
 ### Coverage
 
-What was read (the idea's revision, the documents and sources it cites), what
-was checked on the web, and what was not.
+What was read (the idea's revision, the documents and sources it cites), what was checked on the web, and what was not.
 ```
 
 ## The attention key
