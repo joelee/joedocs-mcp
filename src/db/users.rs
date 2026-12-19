@@ -9,6 +9,7 @@
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
 use super::SessionKind;
+use super::roles::{GlobalRole, global_role_from};
 
 /// A stored user (never its password hash or TOTP secret).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -34,6 +35,9 @@ pub struct UserRow {
     pub disabled_at: Option<String>,
     /// When the user was removed (the row stays so the name is not reused).
     pub removed_at: Option<String>,
+    /// Their role on every project (migration 17), unless a project role
+    /// says otherwise.
+    pub role: GlobalRole,
 }
 
 /// What a sign-in or TOTP setup checks, for one user.
@@ -141,7 +145,7 @@ impl ThrottleRow {
 }
 
 const USER_SELECT: &str = "SELECT id, name, must_change_password, initial_password_until, \
-     totp_enrolled_at, created_at, updated_at, last_login_at, disabled_at, removed_at FROM users";
+     totp_enrolled_at, created_at, updated_at, last_login_at, disabled_at, removed_at, role FROM users";
 
 fn user_from_row(row: &Row<'_>) -> rusqlite::Result<UserRow> {
     Ok(UserRow {
@@ -155,11 +159,13 @@ fn user_from_row(row: &Row<'_>) -> rusqlite::Result<UserRow> {
         last_login_at: row.get(7)?,
         disabled_at: row.get(8)?,
         removed_at: row.get(9)?,
+        role: global_role_from(&row.get::<_, String>(10)?),
     })
 }
 
 /// Inserts a user with a one-time initial password, valid until
-/// `initial_until`, and no authenticator.
+/// `initial_until`, and no authenticator. Its global role is `admin`, the
+/// column's default; [`super::set_user_role`] changes it.
 ///
 /// # Errors
 ///

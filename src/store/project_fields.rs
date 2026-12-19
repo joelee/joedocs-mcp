@@ -115,7 +115,8 @@ impl Store {
     /// # Errors
     ///
     /// Returns [`Error::ProjectNotFound`]; [`Error::Invalid`] for a bad
-    /// value, a removed user or a change that changes nothing;
+    /// value, a removed user, an owner who is not an admin of the project
+    /// or a change that changes nothing;
     /// [`Error::UserNotFound`]; the key file write's errors; and storage
     /// errors.
     pub fn set_project_fields(
@@ -134,7 +135,12 @@ impl Store {
         let owner_id = match change.owner {
             FieldChange::Keep => row.owner_id.clone(),
             FieldChange::Clear => None,
-            FieldChange::Set(name) => Some(users::live_user(&self.conn, name)?.id),
+            FieldChange::Set(name) => {
+                let user = users::live_user(&self.conn, name)?;
+                // A project's owner is one of its admins (JD-148 REQ-06).
+                Self::refuse_owner_not_admin(&self.conn, &user, &row)?;
+                Some(user.id)
+            }
         };
         let revisions = self.project_revisions()?;
         let current = revisions.get(project).copied().unwrap_or(0);

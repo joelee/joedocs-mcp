@@ -14,6 +14,7 @@ mod keys;
 mod links;
 mod marks;
 mod projects;
+mod roles;
 mod search;
 mod settings;
 mod suggest;
@@ -57,6 +58,10 @@ pub use marks::{
 pub use projects::{
     ProjectRow, allocate_seq, find_project, find_project_by_id, insert_project, list_projects,
     raise_next_seq, set_project_owner, set_project_title,
+};
+pub use roles::{
+    GlobalRole, Role, clear_project_role, project_role, project_roles_of, project_roles_on,
+    projects_owned_by, set_project_role, set_user_role,
 };
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};
@@ -102,6 +107,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0014_status_changed.sql"),
     include_str!("migrations/0015_comments.sql"),
     include_str!("migrations/0016_doc_links.sql"),
+    include_str!("migrations/0017_roles.sql"),
 ];
 
 /// The schema version this build expects.
@@ -636,7 +642,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 16);
+        assert_eq!(SCHEMA_VERSION, 17);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -848,6 +854,73 @@ mod tests {
         assert_eq!(document_comments(&conn, "JD-1").unwrap(), []);
         let row = get_document(&conn, "JD-1").unwrap().unwrap();
         assert_eq!((row.status.as_str(), row.revision), ("approved", 3));
+    }
+
+    #[test]
+    fn a_version_16_database_makes_every_user_a_global_admin_with_no_project_roles_or_email() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..16] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 16).unwrap();
+        tx.execute_batch(
+            "INSERT INTO projects (id, name, key, title, created_at)
+                 VALUES (1, 'joedocs', 'JD', 'JoeDocs', 't');
+             INSERT INTO users (id, name, password_hash, created_at, updated_at)
+                 VALUES ('u1', 'alice', 'phc', 't', 't'), ('u2', 'bob', 'phc', 't', 't');
+             UPDATE users SET removed_at = 't' WHERE name = 'bob';",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!((version, SCHEMA_VERSION), (17, 17));
+        let read = |conn: &Connection| -> Vec<(String, String, Option<String>, Option<String>)> {
+            conn.prepare("SELECT name, role, email, email_validated_on FROM users ORDER BY name")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(
+            read(&conn),
+            [
+                ("alice".into(), "admin".into(), None, None),
+                ("bob".into(), "admin".into(), None, None),
+            ]
+        );
+        let roles: i64 = conn
+            .query_row("SELECT count(*) FROM project_roles", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(roles, 0);
+        // A user created after the upgrade has no email either.
+        insert_user(&conn, "u3", "carol", "phc", "t", "t").unwrap();
+        set_user_role(&conn, "u3", GlobalRole::Reader, "t").unwrap();
+        assert_eq!(
+            read(&conn)[2],
+            ("carol".into(), "reader".into(), None, None)
+        );
+        // Only the stored names are accepted.
+        assert!(
+            conn.execute("UPDATE users SET role = 'owner' WHERE id = 'u1'", [])
+                .is_err()
+        );
+        assert!(
+            conn.execute(
+                "INSERT INTO project_roles (user_id, project_id, role, set_at, set_by)
+                 VALUES ('u1', 1, 'everything', 't', 'x')",
+                [],
+            )
+            .is_err()
+        );
     }
 
     #[test]

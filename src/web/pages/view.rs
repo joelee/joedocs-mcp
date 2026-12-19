@@ -308,6 +308,7 @@ mod tests {
             last_login_at: None,
             disabled_at: None,
             removed_at: None,
+            role: crate::db::GlobalRole::Admin,
         }
     }
 

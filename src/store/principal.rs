@@ -3,7 +3,7 @@
 //! from the credential check to the audit row and to the author of any
 //! change.
 
-use crate::db::{AdminTokenRow, UserRow};
+use crate::db::{AdminTokenRow, GlobalRole, UserRow};
 
 /// The caller of an admin API route or web page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +31,16 @@ impl Admin {
         match self {
             Self::Token(token) => &token.name,
             Self::User(user) => &user.name,
+        }
+    }
+
+    /// The caller's global role (JD-148 REQ-12): an admin token is a
+    /// global admin.
+    #[must_use]
+    pub fn global_role(&self) -> GlobalRole {
+        match self {
+            Self::Token(_) => GlobalRole::Admin,
+            Self::User(user) => user.role,
         }
     }
 

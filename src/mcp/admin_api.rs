@@ -2193,6 +2193,11 @@ mod tests {
         };
         let state = Arc::clone(&alice.state);
         let mut store = state.shared.store.lock().unwrap();
+        // A writer, so disabling her is not refused as the last active
+        // global admin (JD-148 REQ-08).
+        store
+            .set_user_role("alice", crate::store::GlobalRole::Writer)
+            .unwrap();
         let begin = store.sign_in_begin("alice").unwrap();
         let Ok(SignedIn::Setup {
             ticket,

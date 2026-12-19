@@ -5863,6 +5863,11 @@ async fn disabling_or_resetting_a_user_ends_their_browser_sessions_for_good() ->
     let dir = server.dir.path().to_owned();
     let (first, _, secret) = signed_in_user(&server, &initial).await?;
     assert!(opens(&server, &first).await?);
+    // Another active global admin, so Alice is not the last one (JD-148
+    // REQ-08).
+    let made = joedocs_cli(&dir, &["user", "create", "bob"])?;
+    let bob = made.lines().last().ok_or("no one-time password")?;
+    signed_in_as(&server, "bob", bob).await?;
     joedocs_cli(&dir, &["user", "disable", "alice"])?;
     joedocs_cli(&dir, &["user", "enable", "alice"])?;
     assert!(

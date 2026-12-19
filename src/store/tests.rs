@@ -51,6 +51,9 @@ mod comments;
 #[path = "comment_integrity_tests.rs"]
 mod comment_integrity;
 
+#[path = "roles_tests.rs"]
+mod roles;
+
 /// A history that delegates to git but can be told to fail commits, or
 /// its `head`, and counts its reads.
 struct Flaky {
