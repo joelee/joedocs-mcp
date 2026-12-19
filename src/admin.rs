@@ -108,30 +108,7 @@ pub fn archive(
 ) -> Result<(), Error> {
     match command {
         ArchiveCommand::List { project, doc_type } => {
-            let archived = store.archived(project.as_deref(), doc_type.as_deref())?;
-            if archived.is_empty() {
-                writeln!(out, "No archived documents.")?;
-                return Ok(());
-            }
-            let rows: Vec<Vec<String>> = archived
-                .into_iter()
-                .map(|a| {
-                    vec![
-                        a.document.id,
-                        a.document.project,
-                        a.document.doc_type,
-                        a.document.title,
-                        a.archived_at,
-                        a.archived_by,
-                        a.reason,
-                    ]
-                })
-                .collect();
-            write_table(
-                out,
-                &["ID", "PROJECT", "TYPE", "TITLE", "ARCHIVED", "BY", "REASON"],
-                &rows,
-            )?;
+            archive_list(store, (project.as_deref(), doc_type.as_deref()), None, out)?;
         }
         ArchiveCommand::Restore { document_id } => {
             let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
@@ -147,6 +124,48 @@ pub fn archive(
         }
     }
     Ok(())
+}
+
+/// Lists the archived documents, of `project` and `doc_type` when given,
+/// and of `visible` projects only when given (JD-148 REQ-03).
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn archive_list(
+    store: &Store,
+    (project, doc_type): (Option<&str>, Option<&str>),
+    visible: Option<&std::collections::BTreeSet<String>>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let archived: Vec<_> = store
+        .archived(project, doc_type)?
+        .into_iter()
+        .filter(|a| visible.is_none_or(|v| v.contains(&a.document.project)))
+        .collect();
+    if archived.is_empty() {
+        writeln!(out, "No archived documents.")?;
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = archived
+        .into_iter()
+        .map(|a| {
+            vec![
+                a.document.id,
+                a.document.project,
+                a.document.doc_type,
+                a.document.title,
+                a.archived_at,
+                a.archived_by,
+                a.reason,
+            ]
+        })
+        .collect();
+    write_table(
+        out,
+        &["ID", "PROJECT", "TYPE", "TITLE", "ARCHIVED", "BY", "REASON"],
+        &rows,
+    )
 }
 
 /// Runs `joedocs comment`, as the administrator.
@@ -304,9 +323,12 @@ pub fn user_prepared(
             .ok_or_else(|| store::Error::Hashing("no one-time password was prepared".into()).into())
     };
     match command {
-        UserCommand::Create { name } => {
+        UserCommand::Create { name, role } => {
             let (password, hash) = fresh()?;
-            let created = store.create_user(name, &hash, random)?;
+            // `admin` unless named, so the first user and existing scripts
+            // keep working (JD-148 D-02).
+            let role = role.unwrap_or(store::GlobalRole::Admin);
+            let created = store.create_user_as(name, role, &hash, random)?;
             writeln!(out, "Created user {name}.")?;
             write_one_time(
                 out,
@@ -317,6 +339,10 @@ pub fn user_prepared(
             )?;
         }
         UserCommand::List => user_list(store, out)?,
+        UserCommand::Role { name, role } => {
+            let user = store.set_user_role(name, *role)?;
+            writeln!(out, "Set the global role of {name} to {}.", user.role)?;
+        }
         UserCommand::Disable { name } => {
             store.disable_user(name)?;
             writeln!(
@@ -419,12 +445,23 @@ fn user_list(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
                     .unwrap_or_else(|| "never".to_owned()),
                 u.devices.to_string(),
                 u.row.created_at.clone(),
+                u.row.role.to_string(),
             ]
         })
         .collect();
+    // ROLE is last, so scripts reading the earlier columns keep working
+    // (JD-148 REQ-09).
     write_table(
         out,
-        &["NAME", "STATE", "TOTP", "LAST LOGIN", "DEVICES", "CREATED"],
+        &[
+            "NAME",
+            "STATE",
+            "TOTP",
+            "LAST LOGIN",
+            "DEVICES",
+            "CREATED",
+            "ROLE",
+        ],
         &rows,
     )?;
     Ok(())
@@ -1650,21 +1687,15 @@ pub fn project(
                 project.name, project.key, project.title
             )?;
         }
-        ProjectCommand::List => {
-            let projects = store.projects()?;
-            if projects.is_empty() {
-                writeln!(
-                    out,
-                    "No projects. Add one with: joedocs project add <name> --key <KEY>"
-                )?;
-                return Ok(());
-            }
-            let rows: Vec<Vec<String>> = projects
-                .into_iter()
-                .map(|p| vec![p.name, p.key, p.documents.to_string(), p.title])
-                .collect();
-            write_table(out, &["NAME", "KEY", "DOCUMENTS", "TITLE"], &rows)?;
-        }
+        ProjectCommand::List => project_list(store, None, out)?,
+        ProjectCommand::Roles { name } => project_roles(store, name, out)?,
+        ProjectCommand::Role {
+            name,
+            user_name,
+            role,
+            ..
+        } => project_role(store, ADMIN_AUTHOR, (name, user_name, *role), out)?,
+        ProjectCommand::Keys { name, available } => project_keys(store, name, *available, out)?,
         ProjectCommand::Title { name, title } => {
             let project = store.set_project_title(name, title)?;
             writeln!(
@@ -1679,6 +1710,146 @@ pub fn project(
         }
     }
     Ok(())
+}
+
+/// Lists the projects, or those of `visible` only (the projects a user
+/// who sees some of them sees; JD-148 REQ-03).
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn project_list(
+    store: &Store,
+    visible: Option<&std::collections::BTreeSet<String>>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let projects: Vec<_> = store
+        .projects()?
+        .into_iter()
+        .filter(|p| visible.is_none_or(|v| v.contains(&p.name)))
+        .collect();
+    if projects.is_empty() && visible.is_some() {
+        // Someone who may not add one is not told how.
+        writeln!(out, "No projects.")?;
+        return Ok(());
+    }
+    if projects.is_empty() {
+        writeln!(
+            out,
+            "No projects. Add one with: joedocs project add <name> --key <KEY>"
+        )?;
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = projects
+        .into_iter()
+        .map(|p| vec![p.name, p.key, p.documents.to_string(), p.title])
+        .collect();
+    write_table(out, &["NAME", "KEY", "DOCUMENTS", "TITLE"], &rows)
+}
+
+/// `project roles NAME`: each user's role on the project, but the global
+/// admins' (JD-148 REQ-05).
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn project_roles(store: &Store, name: &str, out: &mut dyn Write) -> Result<(), Error> {
+    let listed = store.project_roles(name)?;
+    if listed.is_empty() {
+        writeln!(
+            out,
+            "No users but global admins, who are admins of every project."
+        )?;
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = listed
+        .into_iter()
+        .map(|l| {
+            vec![
+                l.user,
+                l.role.to_string(),
+                l.global.to_string(),
+                l.project_role
+                    .map_or_else(|| "-".to_owned(), |r| r.to_string()),
+            ]
+        })
+        .collect();
+    write_table(out, &["USER", "ROLE", "GLOBAL", "PROJECT ROLE"], &rows)
+}
+
+/// `project role NAME USER ROLE` (or `--clear`, `role` `None`), as `by`.
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn project_role(
+    store: &mut Store,
+    by: &str,
+    (name, user, role): (&str, &str, Option<store::Role>),
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let set = store.set_project_role(by, name, user, role)?;
+    match role {
+        Some(role) => writeln!(out, "Set the role of {user} on {name} to {role}.")?,
+        None => writeln!(
+            out,
+            "Cleared the role of {user} on {name}; their global role ({}) applies.",
+            set.global
+        )?,
+    }
+    Ok(())
+}
+
+/// `project keys NAME`: the live API keys with a grant on the project and
+/// their permission; with `available`, the names of the live keys with
+/// none there (JD-148 D-03).
+///
+/// # Errors
+///
+/// Returns store errors and [`Error::Output`].
+pub fn project_keys(
+    store: &Store,
+    name: &str,
+    available: bool,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let project = store
+        .project_name(name)?
+        .ok_or_else(|| store::Error::ProjectNotFound(name.to_owned()))?;
+    let live: Vec<KeyRow> = store
+        .keys()?
+        .into_iter()
+        .filter(|k| k.revoked_at.is_none())
+        .collect();
+    let grant = |key: &KeyRow| {
+        key.grants
+            .iter()
+            .find(|g| g.project == project)
+            .map(|g| g.permission.to_string())
+    };
+    if available {
+        let names: Vec<&str> = live
+            .iter()
+            .filter(|k| grant(k).is_none())
+            .map(|k| k.name.as_str())
+            .collect();
+        if names.is_empty() {
+            writeln!(out, "Every live API key has a grant on {project}.")?;
+        }
+        for name in names {
+            writeln!(out, "{name}")?;
+        }
+        return Ok(());
+    }
+    let rows: Vec<Vec<String>> = live
+        .iter()
+        .filter_map(|k| grant(k).map(|p| vec![k.name.clone(), p]))
+        .collect();
+    if rows.is_empty() {
+        writeln!(out, "No API key is granted {project}.")?;
+        return Ok(());
+    }
+    write_table(out, &["KEY", "PERMISSION"], &rows)
 }
 
 /// Sets and clears `name`'s fields (JD-124 REQ-10), as `project set`, and

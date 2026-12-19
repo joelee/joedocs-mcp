@@ -51,6 +51,16 @@ async fn start(users: &[&str]) -> TestResult<Server> {
 }
 
 async fn start_with(users: &[&str], token_login: bool) -> TestResult<Server> {
+    start_custom(users, token_login, |_| Ok(())).await
+}
+
+/// [`start_with`], then `prepare` on the store before it serves (the
+/// users are made by then).
+async fn start_custom(
+    users: &[&str],
+    token_login: bool,
+    prepare: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<Server> {
     let dir = TempDir::new()?;
     let paths = Paths {
         home: dir.path().join("vault"),
@@ -79,6 +89,7 @@ async fn start_with(users: &[&str], token_login: bool) -> TestResult<Server> {
         store.create_user(name, &hash, &OsRandom)?;
         initial.push(((*name).to_owned(), password.expose_secret().to_owned()));
     }
+    prepare(&mut store)?;
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let mut options = ServerOptions::from_config(&Config::default());
@@ -872,5 +883,375 @@ async fn the_audit_json_names_the_user_of_a_users_calls_only() -> TestResult<()>
         .find(|i| i["tool"] == "admin:status" && i["key_name"] == "ops")
         .ok_or("no token row")?;
     assert!(by_token.get("user").is_none(), "{by_token}");
+    server.stop().await
+}
+
+// --- JD-148 STEP-06: roles over the admin API ---------------------------------
+
+#[expect(dead_code, reason = "these tests use only the MCP client helpers")]
+mod common;
+
+/// Alice, a global admin, and Bob with `bob` as his global role and,
+/// when given, `on_joedocs` on project `joedocs`; project `hideaway`
+/// (hidden from Bob unless he is an admin) with document HW-1 and an
+/// archived HW-2, and JD-1 in `joedocs`. Both are signed in.
+async fn start_roles(
+    bob: joedocs::store::GlobalRole,
+    on_joedocs: Option<joedocs::store::Role>,
+) -> TestResult<(Server, String, String)> {
+    use joedocs::store::{Actor, NewDocument, Role};
+    let server = start_custom(&["alice", "bob"], true, move |store| {
+        store.add_project("hideaway", "HW", None)?;
+        let actor = Actor::new("agent", "test");
+        for (project, title) in [
+            ("joedocs", "Rollout"),
+            ("hideaway", "Zebra plan"),
+            ("hideaway", "Old"),
+        ] {
+            store.create(
+                &actor,
+                NewDocument {
+                    project: project.into(),
+                    doc_type: Some("notes".into()),
+                    title: title.into(),
+                    content: "Text.\n".into(),
+                    ..NewDocument::default()
+                },
+            )?;
+        }
+        store.archive(&actor, "HW-2", "done")?;
+        store.set_user_role("bob", bob)?;
+        if bob != joedocs::store::GlobalRole::Admin {
+            store.set_project_role("test", "hideaway", "bob", Some(Role::NoAccess))?;
+            if on_joedocs.is_some() {
+                store.set_project_role("test", "joedocs", "bob", on_joedocs)?;
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let (_, alice) = server.set_up("alice", PASSWORD).await?;
+    let (_, bob) = server.set_up("bob", PASSWORD).await?;
+    Ok((
+        server,
+        Server::user_headers(&alice),
+        Server::user_headers(&bob),
+    ))
+}
+
+/// The text a text route printed.
+fn output(reply: &Reply) -> &str {
+    reply.json["output"].as_str().unwrap_or_default()
+}
+
+/// Whether `reply` is the refusal for a role (JD-148 D-08).
+fn role_required(reply: &Reply) -> bool {
+    reply.status == 403
+        && reply.json["error"]["code"] == "role_required"
+        && reply.json["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("This needs "))
+}
+
+#[tokio::test]
+async fn a_readers_reads_leave_out_a_hidden_project_and_its_documents() -> TestResult<()> {
+    let (server, _, bob) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
+    let projects = server.send("GET", "/admin/v1/projects", &bob, "").await?;
+    assert_eq!(projects.status, 200, "{}", projects.body);
+    assert!(output(&projects).contains("joedocs"), "{}", projects.body);
+    assert!(!output(&projects).contains("hideaway"), "{}", projects.body);
+    let listed = server
+        .send("GET", "/admin/v1/documents?project=joedocs", &bob, "")
+        .await?;
+    assert_eq!(listed.status, 200, "{}", listed.body);
+    for path in [
+        "/admin/v1/documents?project=hideaway",
+        "/admin/v1/documents/HW-1",
+        "/admin/v1/documents/HW-1/history",
+        "/admin/v1/archive?project=hideaway",
+    ] {
+        let hidden = server.send("GET", path, &bob, "").await?;
+        assert_eq!(
+            (hidden.status, hidden.json["error"]["code"].as_str()),
+            (404, Some("not_found")),
+            "{path}: {}",
+            hidden.body
+        );
+    }
+    let found = server
+        .post("/admin/v1/search", &bob, &json!({"query": "zebra"}))
+        .await?;
+    assert_eq!(found.status, 200, "{}", found.body);
+    assert_eq!(found.json["total"], 0, "{}", found.body);
+    let archive = server.send("GET", "/admin/v1/archive", &bob, "").await?;
+    assert!(!output(&archive).contains("HW-2"), "{}", archive.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_role_without_the_capability_is_refused_role_required() -> TestResult<()> {
+    let (server, _, bob) = start_roles(joedocs::store::GlobalRole::Writer, None).await?;
+    for (method, path, body) in [
+        (
+            "POST",
+            "/admin/v1/projects",
+            json!({"name": "more", "key": "MO"}),
+        ),
+        ("GET", "/admin/v1/users", json!({})),
+        (
+            "POST",
+            "/admin/v1/users/alice/role",
+            json!({"role": "reader"}),
+        ),
+        ("GET", "/admin/v1/keys", json!({})),
+        ("POST", "/admin/v1/keys/agent/rotate", json!({})),
+        ("GET", "/admin/v1/audit", json!({})),
+        ("GET", "/admin/v1/status", json!({})),
+        (
+            "POST",
+            "/admin/v1/projects/joedocs/title",
+            json!({"title": "T"}),
+        ),
+        ("GET", "/admin/v1/projects/joedocs/roles", json!({})),
+        ("POST", "/admin/v1/documents/JD-1/convert", json!({})),
+        (
+            "POST",
+            "/admin/v1/keys/agent/grants",
+            json!({"grants": ["joedocs:read"]}),
+        ),
+    ] {
+        let reply = server.send(method, path, &bob, &body.to_string()).await?;
+        assert!(role_required(&reply), "{method} {path}: {}", reply.body);
+    }
+    let audit = server.audit()?;
+    assert!(
+        audit
+            .iter()
+            .any(|r| r.0 == "admin:projects.add" && r.1 == "role_required"),
+        "{audit:?}"
+    );
+    // A writer reads and restores in their projects.
+    let doc = server
+        .send("GET", "/admin/v1/documents/JD-1", &bob, "")
+        .await?;
+    assert_eq!(doc.status, 200, "{}", doc.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn global_and_project_roles_are_set_over_the_admin_api() -> TestResult<()> {
+    let (server, alice, _) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
+    let set = server
+        .post(
+            "/admin/v1/users/bob/role",
+            &alice,
+            &json!({"role": "writer"}),
+        )
+        .await?;
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(output(&set), "Set the global role of bob to writer.\n");
+    let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
+    let header = output(&users).lines().next().unwrap_or_default();
+    assert!(header.trim_end().ends_with("ROLE"), "{header}");
+    let created = server
+        .post(
+            "/admin/v1/users",
+            &alice,
+            &json!({"name": "carl", "role": "reader"}),
+        )
+        .await?;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
+    let carl = output(&users)
+        .lines()
+        .find(|l| l.starts_with("carl"))
+        .unwrap_or_default();
+    assert!(carl.trim_end().ends_with("reader"), "{carl}");
+    let bad = server
+        .post("/admin/v1/users/bob/role", &alice, &json!({"role": "boss"}))
+        .await?;
+    assert_eq!(
+        bad.json["error"]["code"], "invalid_argument",
+        "{}",
+        bad.body
+    );
+    // The last active global admin keeps the role.
+    let last = server
+        .post(
+            "/admin/v1/users/alice/role",
+            &alice,
+            &json!({"role": "reader"}),
+        )
+        .await?;
+    assert_eq!(
+        last.json["error"]["code"], "invalid_argument",
+        "{}",
+        last.body
+    );
+    let role = server
+        .post(
+            "/admin/v1/projects/joedocs/roles",
+            &alice,
+            &json!({"user": "bob", "role": "comment_only"}),
+        )
+        .await?;
+    assert_eq!(role.status, 200, "{}", role.body);
+    assert_eq!(
+        output(&role),
+        "Set the role of bob on joedocs to comment_only.\n"
+    );
+    let roles = server
+        .send("GET", "/admin/v1/projects/joedocs/roles", &alice, "")
+        .await?;
+    let bob_row = output(&roles)
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default();
+    assert!(bob_row.contains("comment_only"), "{}", roles.body);
+    assert!(
+        !output(&roles).contains("alice"),
+        "a global admin is not listed"
+    );
+    let cleared = server
+        .post(
+            "/admin/v1/projects/joedocs/roles",
+            &alice,
+            &json!({"user": "bob", "role": null}),
+        )
+        .await?;
+    assert_eq!(
+        output(&cleared),
+        "Cleared the role of bob on joedocs; their global role (writer) applies.\n"
+    );
+    let audit = server.audit()?;
+    for tool in [
+        "admin:users.role",
+        "admin:projects.role",
+        "admin:projects.roles",
+    ] {
+        assert!(audit.iter().any(|r| r.0 == tool && r.1 == "ok"), "{tool}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_sets_project_roles_as_a_global_admin() -> TestResult<()> {
+    let (server, _, _) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
+    // An admin token is a global admin (REQ-12).
+    let token = format!(
+        "Authorization: Bearer {}\r\nJoeDocs-Session: {}\r\n",
+        server.token, server.token_session
+    );
+    let by_token = server
+        .post(
+            "/admin/v1/projects/joedocs/roles",
+            &token,
+            &json!({"user": "bob", "role": "reader"}),
+        )
+        .await?;
+    assert_eq!(by_token.status, 200, "{}", by_token.body);
+    assert_eq!(
+        output(&by_token),
+        "Set the role of bob on joedocs to reader.\n"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_admin_grants_keys_on_their_project_only() -> TestResult<()> {
+    use joedocs::store::{GlobalRole, Role};
+    let (server, _, bob) = start_roles(GlobalRole::Reader, Some(Role::Admin)).await?;
+    let keys = server
+        .send("GET", "/admin/v1/projects/joedocs/keys", &bob, "")
+        .await?;
+    assert_eq!(keys.status, 200, "{}", keys.body);
+    assert!(
+        output(&keys)
+            .lines()
+            .any(|l| l.starts_with("agent") && l.contains("write")),
+        "{}",
+        keys.body
+    );
+    let available = server
+        .send(
+            "GET",
+            "/admin/v1/projects/joedocs/keys?available=true",
+            &bob,
+            "",
+        )
+        .await?;
+    assert_eq!(
+        output(&available),
+        "Every live API key has a grant on joedocs.\n"
+    );
+    let grant = server
+        .post(
+            "/admin/v1/keys/agent/grants",
+            &bob,
+            &json!({"grants": ["joedocs:read"]}),
+        )
+        .await?;
+    assert_eq!(grant.status, 200, "{}", grant.body);
+    // Another project: hidden from him, so missing; a key's own actions
+    // stay the global admin's.
+    let other = server
+        .post(
+            "/admin/v1/keys/agent/grants",
+            &bob,
+            &json!({"grants": ["hideaway:read"]}),
+        )
+        .await?;
+    assert_eq!(other.json["error"]["code"], "not_found", "{}", other.body);
+    for path in ["/admin/v1/keys/agent/rotate", "/admin/v1/keys/agent/revoke"] {
+        let refused = server.post(path, &bob, &json!({})).await?;
+        assert!(role_required(&refused), "{path}: {}", refused.body);
+    }
+    let ungrant = server
+        .post(
+            "/admin/v1/keys/agent/ungrant",
+            &bob,
+            &json!({"projects": ["joedocs"]}),
+        )
+        .await?;
+    assert_eq!(ungrant.status, 200, "{}", ungrant.body);
+    let keys = server
+        .send("GET", "/admin/v1/projects/joedocs/keys", &bob, "")
+        .await?;
+    assert_eq!(output(&keys), "No API key is granted joedocs.\n");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_key_made_by_a_user_later_set_to_no_access_still_writes_over_mcp() -> TestResult<()> {
+    let (server, alice, bob) = start_roles(joedocs::store::GlobalRole::Admin, None).await?;
+    let made = server
+        .post(
+            "/admin/v1/keys",
+            &bob,
+            &json!({"name": "bobs-key", "grants": ["joedocs:write"]}),
+        )
+        .await?;
+    assert_eq!(made.status, 200, "{}", made.body);
+    let token = last_line(&made);
+    let set = server
+        .post(
+            "/admin/v1/users/bob/role",
+            &alice,
+            &json!({"role": "no_access"}),
+        )
+        .await?;
+    assert_eq!(set.status, 200, "{}", set.body);
+    // Bob sees nothing now; his key is unchanged (REQ-13).
+    let projects = server.send("GET", "/admin/v1/projects", &bob, "").await?;
+    assert_eq!(output(&projects), "No projects.\n");
+    let client = common::connect(&format!("http://{}/mcp", server.addr), &token).await?;
+    let created = common::ok(
+        &client,
+        "new_document",
+        json!({"project": "joedocs", "type": "notes", "title": "Written by the key", "content": "Hi.\n"}),
+    )
+    .await?;
+    assert_eq!(created["document_id"], "JD-2", "{created}");
+    client.cancel().await?;
     server.stop().await
 }

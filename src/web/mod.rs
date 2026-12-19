@@ -1615,12 +1615,7 @@ fn handle(
 /// The refusal of a role (JD-148 D-08): `403 role_required`, naming the
 /// role needed and, when it is a project's, the project.
 pub(crate) fn role_required(capability: Capability, project: Option<&str>) -> WebError {
-    let on = project.map_or_else(String::new, |p| format!(" on project {p}"));
-    WebError::new(
-        StatusCode::FORBIDDEN,
-        "role_required",
-        format!("This needs {}{on}.", capability.needs()),
-    )
+    WebError::from_store(&store::Error::role_required(capability, project))
 }
 
 /// Checks what `route` needs of `session`'s person (JD-148 REQ-02): a

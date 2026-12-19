@@ -176,6 +176,10 @@ pub enum Error {
     /// refused as `permission_denied`.
     #[error("{0}")]
     CommentDenied(String),
+    /// The person's role does not allow it (JD-148 D-08): refused as
+    /// `403 role_required`, with the role needed.
+    #[error("{0}")]
+    RoleRequired(String),
     /// A key had this name before: names are never used again (JD-102
     /// D-01). Refused as `already_exists`.
     #[error("API key name {0} was used by a key before; names are never used again")]
@@ -375,6 +379,7 @@ impl Error {
                 | Self::UserNotFound(_)
                 | Self::AlreadyExists(_)
                 | Self::CommentDenied(_)
+                | Self::RoleRequired(_)
                 | Self::CommentNotFound(_)
                 | Self::CommentRemoved(_)
                 | Self::KeyNameRetired(_)
@@ -386,6 +391,15 @@ impl Error {
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
         )
+    }
+
+    /// The refusal for a role without `capability`, on `project` when one
+    /// decides it (JD-148 D-08): "This needs the writer role or above on
+    /// project joedocs."
+    #[must_use]
+    pub fn role_required(capability: Capability, project: Option<&str>) -> Self {
+        let on = project.map_or_else(String::new, |p| format!(" on project {p}"));
+        Self::RoleRequired(format!("This needs {}{on}.", capability.needs()))
     }
 
     pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Self {

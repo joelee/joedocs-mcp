@@ -165,3 +165,108 @@ fn removed_users_keep_their_name_taken() {
         .code(65)
         .stderr(predicate::str::contains("removed"));
 }
+
+// --- JD-148 STEP-06: roles on the command line --------------------------------
+
+#[test]
+fn users_get_a_global_role_admin_unless_named_and_it_is_listed_last() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["user", "create", "alice"]).unwrap();
+    stdout(root.path(), &["user", "create", "bob", "--role", "reader"]).unwrap();
+    let list = stdout(root.path(), &["user", "list"]).unwrap();
+    let header = list.lines().next().unwrap_or_default();
+    assert!(header.trim_end().ends_with("ROLE"), "{header}");
+    assert!(
+        list_row(root.path(), "alice")
+            .unwrap()
+            .trim_end()
+            .ends_with("admin")
+    );
+    assert!(
+        list_row(root.path(), "bob")
+            .unwrap()
+            .trim_end()
+            .ends_with("reader")
+    );
+    let out = stdout(root.path(), &["user", "role", "bob", "writer"]).unwrap();
+    assert_eq!(out, "Set the global role of bob to writer.\n");
+    assert!(
+        list_row(root.path(), "bob")
+            .unwrap()
+            .trim_end()
+            .ends_with("writer")
+    );
+    cmd(root.path())
+        .args(["user", "create", "carl", "--role", "boss"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not a global role"));
+}
+
+#[test]
+fn project_roles_are_listed_set_and_cleared() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["project", "add", "joedocs", "--key", "JD"]).unwrap();
+    stdout(root.path(), &["user", "create", "alice"]).unwrap();
+    stdout(root.path(), &["user", "create", "rita", "--role", "reader"]).unwrap();
+    let out = stdout(
+        root.path(),
+        &["project", "role", "joedocs", "rita", "writer"],
+    )
+    .unwrap();
+    assert_eq!(out, "Set the role of rita on joedocs to writer.\n");
+    let roles = stdout(root.path(), &["project", "roles", "joedocs"]).unwrap();
+    assert!(roles.starts_with("USER"), "{roles}");
+    let rita = roles
+        .lines()
+        .find(|l| l.starts_with("rita"))
+        .unwrap_or_default();
+    assert!(
+        rita.split_whitespace().collect::<Vec<_>>() == ["rita", "writer", "reader", "writer"],
+        "{roles}"
+    );
+    assert!(
+        !roles.contains("alice"),
+        "a global admin is not listed: {roles}"
+    );
+    let out = stdout(
+        root.path(),
+        &["project", "role", "joedocs", "rita", "--clear"],
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "Cleared the role of rita on joedocs; their global role (reader) applies.\n"
+    );
+    cmd(root.path())
+        .args(["project", "role", "joedocs", "alice", "reader"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("global admin"));
+    cmd(root.path())
+        .args(["project", "role", "joedocs", "rita"])
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn a_projects_keys_are_listed_and_the_others_named() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["project", "add", "joedocs", "--key", "JD"]).unwrap();
+    stdout(
+        root.path(),
+        &["key", "create", "ci", "--grant", "joedocs:write"],
+    )
+    .unwrap();
+    stdout(root.path(), &["key", "create", "spare"]).unwrap();
+    let keys = stdout(root.path(), &["project", "keys", "joedocs"]).unwrap();
+    assert_eq!(
+        keys.lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        [vec!["KEY", "PERMISSION"], vec!["ci", "write"]],
+        "{keys}"
+    );
+    let available = stdout(root.path(), &["project", "keys", "joedocs", "--available"]).unwrap();
+    assert_eq!(available, "spare\n");
+}

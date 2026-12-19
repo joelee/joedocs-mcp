@@ -155,6 +155,7 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         | E::CommentNotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
         E::Archived(_) | E::CommentRemoved(_) => (StatusCode::CONFLICT, "archived"),
         E::CommentDenied(_) => (StatusCode::FORBIDDEN, "permission_denied"),
+        E::RoleRequired(_) => (StatusCode::FORBIDDEN, "role_required"),
         E::AlreadyExists(_) | E::KeyNameRetired(_) => (StatusCode::CONFLICT, "already_exists"),
         E::Conflict { .. }
         | E::FileConflict { .. }
@@ -219,6 +220,25 @@ struct Call {
     /// The document the call acts on, for the audit log (JD-137: the
     /// comment routes).
     target_document: Option<String>,
+    /// What the route needs of the caller's role (JD-148 REQ-09).
+    need: Need,
+}
+
+/// What a route needs of the caller's role, checked once the caller is
+/// known (JD-148 REQ-09). An admin token is a global admin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Need {
+    /// Nothing more than signing in, or the handler checks (a route that
+    /// filters what it reads, or names its projects in its body).
+    Nothing,
+    /// A capability anywhere: [`store::Capability::ManageServer`].
+    Anywhere(store::Capability),
+    /// A capability on the project named, by name or key.
+    OnProject(store::Capability, String),
+    /// A capability on the project of the document named.
+    OnDocument(store::Capability, String),
+    /// A capability on the project of the comment named (`JD-3-2`).
+    OnComment(store::Capability, String),
 }
 
 impl Call {
@@ -251,6 +271,7 @@ impl Call {
             token_login: state.token_login,
             target_key: None,
             target_document: None,
+            need: Need::Nothing,
         }
     }
 }
@@ -313,13 +334,100 @@ where
     run(state, call, move |store, state, call| {
         match authenticate(store, call) {
             Ok(admin) => {
-                let result = work(store, state, &admin);
+                let result =
+                    check_need(store, &admin, &call.need).and_then(|()| work(store, state, &admin));
                 Ok((Some(admin), result))
             }
             Err(refusal) => Ok((refusal.who, Err(refusal.error))),
         }
     })
     .await
+}
+
+/// What `admin` may do: an admin token is a global admin.
+fn roles_of(store: &Store, admin: &Admin) -> Result<store::Roles, ApiError> {
+    store.roles(admin).map_err(|e| ApiError::from(&e))
+}
+
+/// Checks `need` for `admin` (JD-148 REQ-09): a hidden project, and its
+/// documents and comments, answer as missing ones do (D-04); a role without
+/// the capability is `403 role_required` (D-08). A project or document
+/// that does not exist is left to the handler, which says so.
+fn check_need(store: &Store, admin: &Admin, need: &Need) -> Result<(), ApiError> {
+    let stored = |e: store::Error| ApiError::from(&e);
+    let roles = roles_of(store, admin)?;
+    let on = |project: &str, capability: store::Capability, missing: store::Error| {
+        if !roles.sees(project) {
+            Err(stored(missing))
+        } else if roles.allows(project, capability) {
+            Ok(())
+        } else {
+            Err(stored(store::Error::role_required(
+                capability,
+                Some(project),
+            )))
+        }
+    };
+    match need {
+        Need::Nothing => Ok(()),
+        Need::Anywhere(capability) => {
+            if roles.allows_anywhere(*capability) {
+                Ok(())
+            } else {
+                Err(stored(store::Error::role_required(*capability, None)))
+            }
+        }
+        Need::OnProject(capability, name) => match store.project_name(name).map_err(stored)? {
+            Some(project) => on(
+                &project,
+                *capability,
+                store::Error::ProjectNotFound(name.clone()),
+            ),
+            None => Ok(()),
+        },
+        Need::OnDocument(capability, id) => match store.document_project(id).map_err(stored)? {
+            Some(project) => on(&project, *capability, store::Error::NotFound(id.clone())),
+            None => Ok(()),
+        },
+        Need::OnComment(capability, comment) => {
+            let Ok(parsed) = comment.trim().parse::<store::CommentId>() else {
+                return Ok(());
+            };
+            let document = parsed.document().to_string();
+            match store.document_project(&document).map_err(stored)? {
+                Some(project) => on(
+                    &project,
+                    *capability,
+                    store::Error::CommentNotFound(comment.clone()),
+                ),
+                None => Ok(()),
+            }
+        }
+    }
+}
+
+/// Checks that `admin` sees `project` and has `capability` there, for a
+/// route that names its projects in its body or query.
+fn require_on(
+    store: &Store,
+    admin: &Admin,
+    project: &str,
+    capability: store::Capability,
+) -> Result<(), ApiError> {
+    check_need(
+        store,
+        admin,
+        &Need::OnProject(capability, project.to_owned()),
+    )
+}
+
+/// The projects `admin` sees, or `None` when they see every one.
+fn visible_to(
+    store: &Store,
+    admin: &Admin,
+) -> Result<Option<std::collections::BTreeSet<String>>, ApiError> {
+    let roles = roles_of(store, admin)?;
+    Ok((!roles.sees_all()).then(|| roles.visible()))
 }
 
 /// A refused call, and who made it when the admin token is valid.
@@ -526,6 +634,12 @@ enum Route {
     ProjectsAdd,
     ProjectsTitle(String),
     ProjectsFields(String),
+    /// `GET /admin/v1/projects/{name}/roles` (JD-148 REQ-09).
+    ProjectsRoles(String),
+    /// `POST /admin/v1/projects/{name}/roles` with `{"user", "role"}`.
+    ProjectsRole(String),
+    /// `GET /admin/v1/projects/{name}/keys` (`?available=true`; D-03).
+    ProjectsKeys(String),
     FrontMatterShow,
     FrontMatterGet(Option<String>),
     FrontMatterPut(Option<String>),
@@ -587,6 +701,9 @@ impl Route {
             ["projects"] if post => Self::ProjectsAdd,
             ["projects", name, "title"] if post => Self::ProjectsTitle((*name).to_owned()),
             ["projects", name, "fields"] if post => Self::ProjectsFields(percent_decode(name)),
+            ["projects", name, "roles"] if get => Self::ProjectsRoles(percent_decode(name)),
+            ["projects", name, "roles"] if post => Self::ProjectsRole(percent_decode(name)),
+            ["projects", name, "keys"] if get => Self::ProjectsKeys(percent_decode(name)),
             ["front-matter", "keys"] if get => Self::FrontMatterShow,
             ["front-matter", "check"] if get => Self::FrontMatterCheck,
             ["front-matter", "fix"] if post => Self::FrontMatterFix,
@@ -643,6 +760,67 @@ impl Route {
         }
     }
 
+    /// What the route needs of the caller's role (JD-148 REQ-04, REQ-09).
+    fn need(&self) -> Need {
+        use store::Capability::{ManageProject, ManageServer, Read, Write};
+        match self {
+            Self::Login
+            | Self::Logout
+            | Self::AuthLogin
+            | Self::AuthSetup
+            | Self::Me
+            | Self::MePassword
+            | Self::Devices
+            | Self::DeviceRevoke(_)
+            // The user routes check in `user_api` (a global admin's).
+            | Self::Users(_)
+            // These filter what they read, or name their projects in
+            // their body or query, and check there.
+            | Self::ProjectsList
+            | Self::FrontMatterShow
+            | Self::FrontMatterCheck
+            | Self::FrontMatterFix
+            | Self::KeysGrant(_)
+            | Self::KeysUngrant(_)
+            | Self::ArchiveList
+            | Self::DocumentsList
+            | Self::Search
+            | Self::Unknown => Need::Nothing,
+            Self::Status
+            | Self::ProjectsAdd
+            | Self::FrontMatterGet(None)
+            | Self::FrontMatterPut(None)
+            | Self::KeysList
+            | Self::KeysCreate
+            | Self::KeysRotate(_)
+            | Self::KeysRevoke(_)
+            | Self::KeysReactivate(_)
+            | Self::KeysRename(_)
+            | Self::Check
+            | Self::Reindex
+            | Self::Audit
+            | Self::Backup => Need::Anywhere(ManageServer),
+            Self::ProjectsTitle(name)
+            | Self::ProjectsFields(name)
+            | Self::ProjectsRoles(name)
+            | Self::ProjectsRole(name)
+            | Self::ProjectsKeys(name)
+            | Self::FrontMatterGet(Some(name))
+            | Self::FrontMatterPut(Some(name))
+            | Self::FrontMatterRename(name) => Need::OnProject(ManageProject, name.clone()),
+            Self::History(id) | Self::Diff(id) | Self::Document(id) => {
+                Need::OnDocument(Read, id.clone())
+            }
+            Self::ArchiveRestore(id) => Need::OnDocument(Write, id.clone()),
+            Self::DocumentConvert(id) | Self::FileMove(id) | Self::FileRestore(id) => {
+                Need::OnDocument(ManageProject, id.clone())
+            }
+            Self::CommentRemove(id) | Self::CommentRestore(id) => {
+                Need::OnComment(ManageProject, id.clone())
+            }
+        }
+    }
+
     /// The document a comment route acts on, from the comment's ID.
     fn target_document(&self) -> Option<String> {
         match self {
@@ -671,6 +849,9 @@ impl Route {
             Self::ProjectsAdd => "admin:projects.add",
             Self::ProjectsTitle(_) => "admin:projects.title",
             Self::ProjectsFields(_) => "admin:projects.fields",
+            Self::ProjectsRoles(_) => "admin:projects.roles",
+            Self::ProjectsRole(_) => "admin:projects.role",
+            Self::ProjectsKeys(_) => "admin:projects.keys",
             Self::FrontMatterShow => "admin:front_matter.show",
             Self::FrontMatterGet(_) => "admin:front_matter.get",
             Self::FrontMatterPut(_) => "admin:front_matter.put",
@@ -716,6 +897,8 @@ enum UserRoute {
     Unlock(String),
     ResetPassword(String),
     ResetTotp(String),
+    /// `POST /admin/v1/users/{name}/role` (JD-148 REQ-09).
+    Role(String),
 }
 
 impl UserRoute {
@@ -727,6 +910,7 @@ impl UserRoute {
             "unlock" => Self::Unlock(name),
             "reset-password" => Self::ResetPassword(name),
             "reset-totp" => Self::ResetTotp(name),
+            "role" => Self::Role(name),
             _ => return None,
         })
     }
@@ -740,6 +924,7 @@ impl UserRoute {
             Self::Unlock(_) => "admin:users.unlock",
             Self::ResetPassword(_) => "admin:users.reset_password",
             Self::ResetTotp(_) => "admin:users.reset_totp",
+            Self::Role(_) => "admin:users.role",
         }
     }
 }
@@ -753,6 +938,7 @@ async fn dispatch(State(state): State<Arc<ApiState>>, request: axum::extract::Re
     let mut call = Call::new(&state, route.operation(), &parts.headers);
     call.target_key = route.target_key().map(str::to_owned);
     call.target_document = route.target_document();
+    call.need = route.need();
     let deprecated = call.token.is_some() && !user_api::has_device(&call);
     let mut response = route_call(state, route, call, parts.uri, body).await;
     if deprecated {
@@ -792,6 +978,9 @@ async fn route_call(
         Route::ProjectsAdd => projects_add(state, call, body).await,
         Route::ProjectsTitle(name) => projects_title(state, call, name, body).await,
         Route::ProjectsFields(name) => projects_fields(state, call, name, body).await,
+        Route::ProjectsRoles(name) => projects_roles(state, call, name).await,
+        Route::ProjectsRole(name) => projects_role(state, call, name, body).await,
+        Route::ProjectsKeys(name) => projects_keys(state, call, name, uri).await,
         Route::FrontMatterShow => front_matter_show(state, call, uri).await,
         Route::FrontMatterGet(project) => front_matter_get(state, call, project).await,
         Route::FrontMatterPut(project) => front_matter_put(state, call, project, body).await,
@@ -1115,8 +1304,9 @@ fn list_args(uri: &axum::http::Uri) -> Result<crate::cli::ListArgs, ApiError> {
 
 /// `GET /admin/v1/documents`: the `list_documents` result.
 async fn documents_list(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
-    authorized(state, call, move |store, _, _| {
+    authorized(state, call, move |store, _, admin| {
         let args = list_args(&uri)?;
+        require_on(store, admin, &args.project, store::Capability::Read)?;
         let reply = crate::browse::list(store, &args).map_err(|e| from_crate(&e))?;
         Ok(axum::Json(reply).into_response())
     })
@@ -1126,7 +1316,7 @@ async fn documents_list(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) 
 /// `POST /admin/v1/search` with a [`crate::browse::SearchSpec`]: the
 /// `search_documents` result over every project, or one.
 async fn search(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
-    authorized(state, call, move |store, _, _| {
+    authorized(state, call, move |store, _, admin| {
         let spec: crate::browse::SearchSpec =
             serde_json::from_value(body_json(&body)?).map_err(|e| {
                 ApiError::new(
@@ -1135,7 +1325,12 @@ async fn search(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
                     format!("invalid search: {e}"),
                 )
             })?;
-        let reply = crate::browse::search(store, &spec).map_err(|e| from_crate(&e))?;
+        if let Some(project) = spec.project.as_deref().filter(|p| *p != "*") {
+            require_on(store, admin, project, store::Capability::Read)?;
+        }
+        let visible = visible_to(store, admin)?;
+        let reply = crate::browse::search_among(store, &spec, visible.as_ref())
+            .map_err(|e| from_crate(&e))?;
         Ok(axum::Json(reply).into_response())
     })
     .await
@@ -1202,8 +1397,56 @@ async fn audit(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Respon
 }
 
 async fn projects_list(state: Arc<ApiState>, call: Call) -> Response {
-    authorized(state, call, |store, _, _| {
-        text(|out| crate::admin::project(store, &crate::cli::ProjectCommand::List, out))
+    authorized(state, call, |store, _, admin| {
+        let visible = visible_to(store, admin)?;
+        text(|out| crate::admin::project_list(store, visible.as_ref(), out))
+    })
+    .await
+}
+
+/// `GET /admin/v1/projects/{name}/roles`: as `joedocs project roles`.
+async fn projects_roles(state: Arc<ApiState>, call: Call, name: String) -> Response {
+    authorized(state, call, move |store, _, _| {
+        text(|out| crate::admin::project_roles(store, &name, out))
+    })
+    .await
+}
+
+/// `POST /admin/v1/projects/{name}/roles` with `{"user": "rita", "role":
+/// "writer"}`, `role` `null` to clear it: as `joedocs project role`.
+async fn projects_role(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
+    authorized(state, call, move |store, _, admin| {
+        let body = body_json(&body)?;
+        let user = field(&body, "user")?;
+        let role = match body.get("role") {
+            Some(Value::Null) => None,
+            Some(Value::String(role)) => Some(role.parse::<store::Role>().map_err(|message| {
+                ApiError::new(StatusCode::BAD_REQUEST, "invalid_argument", message)
+            })?),
+            _ => {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_argument",
+                    "`role` must be a project role, or null to clear it",
+                ));
+            }
+        };
+        text(|out| crate::admin::project_role(store, admin.name(), (&name, &user, role), out))
+    })
+    .await
+}
+
+/// `GET /admin/v1/projects/{name}/keys` (`?available=true`): as
+/// `joedocs project keys` (JD-148 D-03).
+async fn projects_keys(
+    state: Arc<ApiState>,
+    call: Call,
+    name: String,
+    uri: axum::http::Uri,
+) -> Response {
+    authorized(state, call, move |store, _, _| {
+        let available = query(&uri, "available").as_deref() == Some("true");
+        text(|out| crate::admin::project_keys(store, &name, available, out))
     })
     .await
 }
@@ -1259,6 +1502,25 @@ async fn projects_fields(state: Arc<ApiState>, call: Call, name: String, body: B
     authorized(state, call, move |store, _, admin| {
         let body = body_json(&body)?;
         let fields = field_changes(&body)?;
+        // The owner is a global admin's to change (JD-148 REQ-04); a
+        // project admin may send the owner as it is.
+        if !matches!(fields[2], Sent::Keep) && !roles_of(store, admin)?.is_global_admin() {
+            let now = store
+                .project_fields(&name)
+                .map_err(|e| ApiError::from(&e))?
+                .owner;
+            let same = match &fields[2] {
+                Sent::Set(owner) => now.as_deref() == Some(owner.as_str()),
+                Sent::Clear => now.is_none(),
+                Sent::Keep => true,
+            };
+            if !same {
+                return Err(ApiError::from(&store::Error::role_required(
+                    store::Capability::ManageServer,
+                    None,
+                )));
+            }
+        }
         let change = crate::store::ProjectFieldsChange {
             git_origin: fields[0].as_change(),
             agent_profile: fields[1].as_change(),
@@ -1314,7 +1576,7 @@ fn field_changes(body: &Value) -> Result<[Sent; 3], ApiError> {
 /// `GET /admin/v1/front-matter/keys?type=T[&project=P][&file=F]`: as
 /// `joedocs front-matter show` (JD-124).
 async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
-    authorized(state, call, move |store, _, _| {
+    authorized(state, call, move |store, _, admin| {
         let doc_type = decoded(&uri, "type").ok_or_else(|| {
             ApiError::new(
                 StatusCode::BAD_REQUEST,
@@ -1323,6 +1585,9 @@ async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Ur
             )
         })?;
         let project = decoded(&uri, "project");
+        if let Some(project) = &project {
+            require_on(store, admin, project, store::Capability::Read)?;
+        }
         let file = decoded(&uri, "file");
         text(|out| {
             crate::admin::front_matter_show(
@@ -1404,6 +1669,7 @@ async fn front_matter_rename(
 async fn front_matter_check(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
     authorized(state, call, move |store, _, admin| {
         let project = decoded(&uri, "project");
+        scoped(store, admin, project.as_deref())?;
         let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
         text(|out| {
             crate::admin::front_matter_check(store, &actor, (project.as_deref(), false), out)
@@ -1471,18 +1737,46 @@ fn fix_body(body: &[u8]) -> Result<Option<String>, ApiError> {
 async fn front_matter_fix(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
     authorized(state, call, move |store, _, admin| {
         let project = fix_body(&body)?;
+        scoped(store, admin, project.as_deref())?;
         let actor = crate::store::Actor::new(admin.name(), crate::admin::ADMIN_CLIENT);
         text(|out| crate::admin::front_matter_check(store, &actor, (project.as_deref(), true), out))
     })
     .await
 }
 
+/// The front matter check and fix: one project's admin, or a global
+/// admin for every project.
+fn scoped(store: &Store, admin: &Admin, project: Option<&str>) -> Result<(), ApiError> {
+    match project {
+        Some(project) => require_on(store, admin, project, store::Capability::ManageProject),
+        None => check_need(
+            store,
+            admin,
+            &Need::Anywhere(store::Capability::ManageServer),
+        ),
+    }
+}
+
+/// A key's grants change on a global admin's word, or a project admin's
+/// on their own projects only (JD-148 REQ-07, D-03).
+fn may_grant<'p>(
+    store: &Store,
+    admin: &Admin,
+    projects: impl IntoIterator<Item = &'p str>,
+) -> Result<(), ApiError> {
+    if roles_of(store, admin)?.is_global_admin() {
+        return Ok(());
+    }
+    projects
+        .into_iter()
+        .try_for_each(|project| require_on(store, admin, project, store::Capability::ManageProject))
+}
+
 async fn keys_grant(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
-    authorized(state, call, move |store, _, _| {
-        let command = crate::cli::KeyCommand::Grant {
-            name,
-            grants: grants(&body_json(&body)?)?,
-        };
+    authorized(state, call, move |store, _, admin| {
+        let grants = grants(&body_json(&body)?)?;
+        may_grant(store, admin, grants.iter().map(|g| g.project.as_str()))?;
+        let command = crate::cli::KeyCommand::Grant { name, grants };
         text(|out| crate::admin::key(store, &command, &OsRandom, out))
     })
     .await
@@ -1490,7 +1784,7 @@ async fn keys_grant(state: Arc<ApiState>, call: Call, name: String, body: Bytes)
 
 /// `POST /admin/v1/keys/{name}/ungrant` with `{"projects": ["a"]}`.
 async fn keys_ungrant(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
-    authorized(state, call, move |store, _, _| {
+    authorized(state, call, move |store, _, admin| {
         let body = body_json(&body)?;
         let projects: Vec<String> = body
             .get("projects")
@@ -1508,6 +1802,7 @@ async fn keys_ungrant(state: Arc<ApiState>, call: Call, name: String, body: Byte
                     "`projects` must be a list of project names",
                 )
             })?;
+        may_grant(store, admin, projects.iter().map(String::as_str))?;
         let command = crate::cli::KeyCommand::Ungrant { name, projects };
         text(|out| crate::admin::key(store, &command, &OsRandom, out))
     })
@@ -1539,12 +1834,21 @@ async fn keys_reactivate(state: Arc<ApiState>, call: Call, name: String) -> Resp
 }
 
 async fn archive_list(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
-    authorized(state, call, move |store, _, _| {
-        let command = crate::cli::ArchiveCommand::List {
-            project: decoded(&uri, "project"),
-            doc_type: decoded(&uri, "type"),
-        };
-        text(|out| crate::admin::archive(store, &command, out))
+    authorized(state, call, move |store, _, admin| {
+        let project = decoded(&uri, "project");
+        if let Some(project) = &project {
+            require_on(store, admin, project, store::Capability::Read)?;
+        }
+        let doc_type = decoded(&uri, "type");
+        let visible = visible_to(store, admin)?;
+        text(|out| {
+            crate::admin::archive_list(
+                store,
+                (project.as_deref(), doc_type.as_deref()),
+                visible.as_ref(),
+                out,
+            )
+        })
     })
     .await
 }
@@ -1710,7 +2014,11 @@ fn backup_blocking(state: &ApiState, call: &Call) -> Response {
                         .map(Admin::Token);
                     Err(refused(who, forbidden.clone()))
                 }
-                Ok(()) => authenticate(store, call),
+                Ok(()) => authenticate(store, call).and_then(|admin| {
+                    check_need(store, &admin, &call.need)
+                        .map(|()| admin.clone())
+                        .map_err(|error| refused(Some(admin), error))
+                }),
             };
             checked.map_err(|refusal| {
                 write_audit(store, refusal.who.as_ref(), call, refusal.error.code, None);

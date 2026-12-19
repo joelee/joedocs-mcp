@@ -313,6 +313,45 @@ fn the_first_sign_in_sets_up_totp_with_a_terminal_qr_code_then_only_a_code_is_ne
 }
 
 #[test]
+fn roles_are_set_and_listed_in_client_mode() {
+    let server = Server::start().unwrap();
+    let terminal = server.first_sign_in().unwrap();
+    let run = |args: &[&str]| server.run(&terminal, false, args).unwrap();
+    run(&["project", "add", "joedocs", "--key", "JD"]);
+    let created = run(&["user", "create", "bob", "--role", "reader"]);
+    assert!(created.starts_with("Created user bob."), "{created}");
+    assert_eq!(
+        run(&["user", "role", "bob", "writer"]),
+        "Set the global role of bob to writer.\n"
+    );
+    let list = run(&["user", "list"]);
+    let bob = list
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default();
+    assert!(bob.trim_end().ends_with("writer"), "{list}");
+    assert_eq!(
+        run(&["project", "role", "joedocs", "bob", "comment_only"]),
+        "Set the role of bob on joedocs to comment_only.\n"
+    );
+    let roles = run(&["project", "roles", "joedocs"]);
+    assert!(
+        roles
+            .lines()
+            .any(|l| l.starts_with("bob") && l.contains("comment_only")),
+        "{roles}"
+    );
+    assert_eq!(
+        run(&["project", "role", "joedocs", "bob", "--clear"]),
+        "Cleared the role of bob on joedocs; their global role (writer) applies.\n"
+    );
+    assert_eq!(
+        run(&["project", "keys", "joedocs"]),
+        "No API key is granted joedocs.\n"
+    );
+}
+
+#[test]
 fn renewing_without_a_terminal_needs_a_stored_device_and_a_code() {
     let server = Server::start().unwrap();
     let quiet = Terminal::quiet(Arc::clone(&server.clock));

@@ -142,6 +142,9 @@ impl Error {
             Self::Usage(_) => crate::EXIT_DATA,
             Self::Remote { code, .. } => match code.as_str() {
                 "problems" => crate::EXIT_PROBLEMS,
+                // A role that does not allow it (JD-148 D-08), as a
+                // refused sign-in is.
+                "role_required" => EXIT_NOPERM,
                 "invalid_argument" | "not_found" | "already_exists" | "conflict" | "archived" => {
                     crate::EXIT_DATA
                 }
@@ -1174,6 +1177,7 @@ mod tests {
         );
         assert_eq!(remote("not_found").exit_code(), 65);
         assert_eq!(remote("problems").exit_code(), 1);
+        assert_eq!(remote("role_required").exit_code(), 77);
         assert_eq!(remote("internal").exit_code(), 70);
         assert_eq!(Error::Usage(String::new()).exit_code(), 65);
     }

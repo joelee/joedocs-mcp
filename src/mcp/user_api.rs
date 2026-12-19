@@ -21,7 +21,7 @@ use super::{ApiError, ApiState, Call, Refused, UserRoute, authorized, refused, r
 use crate::auth::{DEVICE_PREFIX, OsRandom};
 use crate::cli::UserCommand;
 use crate::password::{self, Verified};
-use crate::store::{Admin, SignInRequest, SignedIn, Store, UserSession};
+use crate::store::{Admin, GlobalRole, SignInRequest, SignedIn, Store, UserSession};
 
 /// The default name of a device that names none.
 const DEFAULT_DEVICE: &str = "device";
@@ -418,17 +418,9 @@ pub(super) async fn users(
     route: UserRoute,
     body: Bytes,
 ) -> Response {
-    let command = match route {
-        UserRoute::List => Some(UserCommand::List),
-        UserRoute::Create => string(&body, "name").map(|name| UserCommand::Create { name }),
-        UserRoute::Disable(name) => Some(UserCommand::Disable { name }),
-        UserRoute::Enable(name) => Some(UserCommand::Enable { name }),
-        UserRoute::Unlock(name) => Some(UserCommand::Unlock { name }),
-        UserRoute::ResetPassword(name) => Some(UserCommand::ResetPassword { name }),
-        UserRoute::ResetTotp(name) => Some(UserCommand::ResetTotp { name }),
-    };
+    let command = user_command(route, &body);
     let prepared = match &command {
-        Some(command) if crate::admin::needs_password(command) => {
+        Ok(command) if crate::admin::needs_password(command) => {
             match prepare(&state, &call).await {
                 Ok(prepared) => Some(prepared),
                 Err(reply) => return *reply,
@@ -441,8 +433,18 @@ pub(super) async fn users(
             Ok((who, _)) => who,
             Err(refusal) => return Ok((refusal.who, Err(refusal.error))),
         };
-        let Some(command) = command else {
-            return Ok((Some(who), Err(argument("send {\"name\": \"alice\"}"))));
+        // Users and global roles are a global admin's (JD-148 REQ-08).
+        let roles = store.roles(&who).map_err(|e| ApiError::from(&e))?;
+        if !roles.is_global_admin() {
+            let refusal = ApiError::from(&crate::store::Error::role_required(
+                crate::store::Capability::ManageServer,
+                None,
+            ));
+            return Ok((Some(who), Err(refusal)));
+        }
+        let command = match command {
+            Ok(command) => command,
+            Err(refusal) => return Ok((Some(who), Err(refusal))),
         };
         if let Some(name) = guarded(&command) {
             let last = store
@@ -461,6 +463,32 @@ pub(super) async fn users(
         Ok((Some(who), result))
     })
     .await
+}
+
+/// The command a `/admin/v1/users` route runs, from its body: `name` (and
+/// an optional `role`, JD-148 D-02) to create, `role` to set one.
+fn user_command(route: UserRoute, body: &[u8]) -> Result<UserCommand, ApiError> {
+    let role = |text: Option<String>| -> Result<Option<GlobalRole>, ApiError> {
+        text.map(|t| t.parse::<GlobalRole>().map_err(argument))
+            .transpose()
+    };
+    Ok(match route {
+        UserRoute::List => UserCommand::List,
+        UserRoute::Create => UserCommand::Create {
+            name: string(body, "name").ok_or_else(|| argument("send {\"name\": \"alice\"}"))?,
+            role: role(string(body, "role"))?,
+        },
+        UserRoute::Role(name) => UserCommand::Role {
+            name,
+            role: role(string(body, "role"))?
+                .ok_or_else(|| argument("send {\"role\": \"writer\"}"))?,
+        },
+        UserRoute::Disable(name) => UserCommand::Disable { name },
+        UserRoute::Enable(name) => UserCommand::Enable { name },
+        UserRoute::Unlock(name) => UserCommand::Unlock { name },
+        UserRoute::ResetPassword(name) => UserCommand::ResetPassword { name },
+        UserRoute::ResetTotp(name) => UserCommand::ResetTotp { name },
+    })
 }
 
 /// The user a command would lock out, for the last-user rule.
