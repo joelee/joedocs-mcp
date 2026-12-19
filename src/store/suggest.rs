@@ -63,7 +63,8 @@ impl Store {
     /// `input`, the text in the top bar's search box. Archived documents
     /// and files are never suggested.
     ///
-    /// 1. A document ID, or the start of one: the exact document, then the
+    /// 1. A document ID, or the start of one, its dash optional (`jd1`,
+    ///    JD-148 REQ-18): the exact document, then the
     ///    others whose number starts with it. Then titles, aliases and
     ///    sub-file paths, the word being typed as a prefix.
     /// 2. Below 3 documents, and with 4 or more characters typed: close
@@ -90,7 +91,7 @@ impl Store {
         if project_ids.is_empty() || typed.chars().count() < MIN_QUERY_CHARS {
             return Ok(found);
         }
-        if let Ok(id) = typed.parse::<DocumentId>() {
+        if let Some(id) = DocumentId::from_typed(typed) {
             for document in db::documents_by_number(
                 &self.conn,
                 id.key(),

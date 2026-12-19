@@ -7253,3 +7253,59 @@ async fn firefox_roles_are_set_from_the_users_page_and_the_project_page() -> Tes
     )
     .await
 }
+
+// --- JD-148 STEP-09: a document ID typed without its dash -------------------
+
+/// Typing `jd1` (an ID without its dash) into the top bar's search box
+/// suggests that document first, and Enter opens it (JD-148 REQ-18).
+async fn an_id_without_its_dash_is_suggested_and_opened(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Dashless report", "The dashless report.\n")
+        .await?;
+    let typed = id.replace('-', "").to_ascii_lowercase();
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    let search = s.find("#global-search").await?;
+    s.type_into(&search, &typed).await?;
+    s.wait_for(
+        "the suggestions for the ID without its dash",
+        &format!(
+            "const l = document.getElementById('suggest-list'); const first = l && l.querySelector('[role=option]'); return !l.hidden && !!first && first.dataset.id === '{id}';"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Enter to open the document",
+        &format!(
+            "return location.pathname === '/admin/documents/{id}' && document.readyState === 'complete';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_id_without_its_dash_is_suggested_and_opened() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "id-shorthand",
+        an_id_without_its_dash_is_suggested_and_opened,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_id_without_its_dash_is_suggested_and_opened() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "id-shorthand",
+        an_id_without_its_dash_is_suggested_and_opened,
+    )
+    .await
+}

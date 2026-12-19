@@ -372,12 +372,14 @@ fn finished(text: &str) -> Option<&str> {
 }
 
 /// Whether `text` is a document ID or the start of one: a project key,
-/// in any case, a dash, and digits or none.
+/// in any case, a dash, and digits or none; or an ID without its dash
+/// (`jd12`, JD-148 REQ-18).
 fn is_id_start(text: &str) -> bool {
-    text.split_once('-').is_some_and(|(key, n)| {
-        crate::document::is_project_key(&key.to_ascii_uppercase())
-            && n.bytes().all(|b| b.is_ascii_digit())
-    })
+    crate::document::DocumentId::from_typed(text).is_some()
+        || text.split_once('-').is_some_and(|(key, n)| {
+            crate::document::is_project_key(&key.to_ascii_uppercase())
+                && n.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 /// `parts` joined by `OR`, in parentheses when there are several.
@@ -753,7 +755,8 @@ mod tests {
         // JD-122 DEV-03: the key of an ID being typed is not a word to
         // search the text for, in any case. (`JD-` ends in punctuation, so
         // it is a finished term, searched as written as before JD-117.)
-        for typed in ["JD-1", "JD-12", "jd-1", "NS8-4"] {
+        // Nor is an ID typed without its dash (JD-148 REQ-18).
+        for typed in ["JD-1", "JD-12", "jd-1", "NS8-4", "jd12", "jDd-4566"] {
             assert_eq!(text(typed, false), None, "{typed}");
         }
         // Finished terms before it still count; so do other dashed words.

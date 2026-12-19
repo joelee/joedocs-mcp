@@ -6349,6 +6349,83 @@ async fn a_document_id_in_the_search_opens_that_document() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn a_document_id_typed_without_its_dash_is_read_as_the_id() -> TestResult<()> {
+    let server = start_full(
+        |_| {},
+        |store| {
+            fixture(store)?;
+            store.create(
+                &joedocs::store::Actor::new("laptop-key", "claude-code"),
+                joedocs::store::NewDocument {
+                    project: "notes".into(),
+                    doc_type: Some("notes".into()),
+                    title: "Audio formats".into(),
+                    content: "We keep the mp3 files.\n".into(),
+                    ..joedocs::store::NewDocument::default()
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    // JD-148 REQ-18: `jd2` is JD-2, wherever the search box reads an ID.
+    for query in ["jd2", "Jd2", "%20jD2%20"] {
+        let reply = server
+            .get(&format!("/admin/search?q={query}"), Some(&cookie))
+            .await?;
+        assert_eq!(reply.status, 303, "{query}: {}", reply.body);
+        assert_eq!(
+            reply.header("location"),
+            Some("/admin/documents/JD-2"),
+            "{query}"
+        );
+    }
+    let live = server
+        .send("GET", "/admin/search?q=jd2", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(live.status, 200, "{}", live.body);
+    assert!(live.body.contains("class=\"id-match\""), "{}", live.body);
+    let first = live
+        .body
+        .find("href=\"/admin/documents/")
+        .ok_or("no link")?;
+    assert!(
+        live.body[first..].starts_with("href=\"/admin/documents/JD-2\""),
+        "{}",
+        live.body
+    );
+    // The suggestions offer it first, its ID marked, as for `JD-1`.
+    let reply = suggest(&server, Some(&cookie), "jd1").await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        suggest_rows(&reply.body).0.first().map(String::as_str),
+        Some("JD-1"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply
+            .body
+            .contains("<code class=\"nowrap\"><mark>JD-1</mark></code>"),
+        "{}",
+        reply.body
+    );
+    // An ID that names no document is searched as text, as before (D-10):
+    // `mp3` would be MP-3, which does not exist.
+    for query in ["jd99999", "jd02", "mp3"] {
+        let page = server
+            .get(&format!("/admin/search?q={query}"), Some(&cookie))
+            .await?;
+        assert_ne!(page.status, 303, "{query}");
+        assert!(!page.body.contains("class=\"id-match\""), "{query}");
+    }
+    let page = server.get("/admin/search?q=mp3", Some(&cookie)).await?;
+    assert!(page.body.contains("Audio formats"), "{}", page.body);
+    server.stop().await
+}
+
+#[tokio::test]
 async fn documents_are_archived_from_their_page_with_a_reason() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;
     let cookie = server.login().await?;

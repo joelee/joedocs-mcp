@@ -333,7 +333,7 @@ pub(crate) fn suggest(
         return Ok(view::changed());
     }
     let query = request.query("q").unwrap_or_default();
-    let typed_id = query.trim().parse::<DocumentId>().ok();
+    let typed_id = DocumentId::from_typed(query);
     let projects = super::view::projects(store, session)?;
     let names: Vec<String> = session
         .view
@@ -574,7 +574,7 @@ enum Named {
 /// one in a hidden project is nothing (JD-148 REQ-03), so the query is
 /// searched as text.
 fn named_document(store: &Store, view: &SessionView, query: &str) -> Named {
-    let Ok(id) = query.parse::<DocumentId>() else {
+    let Some(id) = DocumentId::from_typed(query) else {
         return Named::Nothing;
     };
     let id = id.to_string();
