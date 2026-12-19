@@ -157,7 +157,7 @@ pub(crate) fn list(
             let row = &comment.row;
             let (html, gone) = match &comment.content {
                 Some(text) => {
-                    let rendered = render_markdown(store, state, &document, text);
+                    let rendered = render_markdown(store, state, &session.view, &document, text);
                     needs_pele |= rendered.needs_pele;
                     highlight = highlight.or(super::document::highlight_src(&rendered));
                     (rendered.html, None)

@@ -6907,3 +6907,138 @@ async fn firefox_the_preview_highlights_code() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-148 STEP-03: what each person sees -----------------------------------
+
+/// Makes `alice` a global reader with `no_access` on `project`, in the
+/// database of the running server (no command sets a role until
+/// JD-148 STEP-06); the next request reads it.
+fn make_alice_a_reader_without(page: &Page, project: &str) -> TestResult<()> {
+    let conn = rusqlite::Connection::open(page.server.dir.path().join("state/joedocs.db"))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute("UPDATE users SET role = 'reader' WHERE name = 'alice'", [])?;
+    conn.execute(
+        "INSERT INTO project_roles (user_id, project_id, role, set_at, set_by)
+         SELECT u.id, p.id, 'no_access', '2026-12-19T00:00:00Z', 'test'
+         FROM users u, projects p WHERE u.name = 'alice' AND p.name = ?1",
+        [project],
+    )?;
+    Ok(())
+}
+
+/// A reader with a hidden project: the menu offers no server page, the
+/// Board shows none of its cards, and the search box suggests none of its
+/// documents, nor does the search page find them (JD-148 REQ-03, REQ-14).
+async fn a_reader_sees_neither_server_pages_nor_a_hidden_project(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    cli(
+        dir,
+        &[
+            "project", "add", "hideaway", "--key", "HW", "--title", "Hideaway",
+        ],
+    )?;
+    cli(dir, &["key", "grant", "browser", "hideaway:write"])?;
+    page.server
+        .mcp(
+            "new_document",
+            json!({ "project": "hideaway", "type": "notes", "title": "Zebra plan", "content": "Zebra stripes.\n" }),
+        )
+        .await?;
+    let visible = page
+        .server
+        .new_document("Zebra crossing", "Visible stripes.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    make_alice_a_reader_without(page, "hideaway")?;
+    let s = &page.session;
+
+    // The menu: the pages a reader may use, none of the server's.
+    page.goto("/admin/board").await?;
+    let menu = s
+        .run(
+            "return [...document.querySelectorAll('#main-nav a')].map(a => a.getAttribute('href'));",
+            &[],
+        )
+        .await?;
+    ensure(
+        menu == json!([
+            "/admin/",
+            "/admin/board",
+            "/admin/documents",
+            "/admin/projects",
+            "/admin/archive"
+        ]),
+        || format!("the reader's menu: {menu}"),
+    )?;
+    // The Board: the visible card, not the hidden one.
+    let cards = s
+        .wait_for(
+            "the Board's cards",
+            &format!(
+                "const ids = [...document.querySelectorAll('[data-id]')].map(c => c.dataset.id); return ids.includes('{visible}') ? ids : false;"
+            ),
+            WAIT,
+        )
+        .await?;
+    ensure(!cards.to_string().contains("HW-"), || {
+        format!("the Board shows a hidden card: {cards}")
+    })?;
+    let text = s.run("return document.body.innerText;", &[]).await?;
+    ensure(
+        !text.to_string().contains("Zebra plan") && !text.to_string().contains("hideaway"),
+        || "the Board names the hidden project".to_owned(),
+    )?;
+
+    // The search box suggests the visible document only.
+    let search = s.find("#global-search").await?;
+    s.type_into(&search, "Zebra").await?;
+    let shown = s
+        .wait_for(
+            "the suggestions for Zebra",
+            &format!(
+                "const l = document.getElementById('suggest-list'); return !l.hidden && !!l.querySelector('[data-id=\"{visible}\"]') && l.innerText;"
+            ),
+            WAIT,
+        )
+        .await?;
+    ensure(!shown.to_string().contains("Zebra plan"), || {
+        format!("a hidden document is suggested: {shown}")
+    })?;
+    // Enter searches; the page finds the visible document only.
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the search page",
+        "return location.pathname === '/admin/search' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    let found = s
+        .run("return document.querySelector('main').innerText;", &[])
+        .await?;
+    ensure(
+        found.to_string().contains("Zebra crossing") && !found.to_string().contains("Zebra plan"),
+        || format!("the search page: {found}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_reader_sees_neither_server_pages_nor_a_hidden_project() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "reader-hidden-project",
+        a_reader_sees_neither_server_pages_nor_a_hidden_project,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_reader_sees_neither_server_pages_nor_a_hidden_project() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "reader-hidden-project",
+        a_reader_sees_neither_server_pages_nor_a_hidden_project,
+    )
+    .await
+}

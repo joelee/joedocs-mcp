@@ -91,6 +91,15 @@ impl Section {
         }
     }
 
+    /// Whether only a global admin may use the page (JD-148 REQ-04), so
+    /// the menu offers it to them alone.
+    fn for_server_admin(self) -> bool {
+        matches!(
+            self,
+            Self::Keys | Self::Users | Self::Audit | Self::Maintenance
+        )
+    }
+
     /// The view a page remembers in the browser, when it does: the
     /// script points the menu link at it (JD-65 D-01, D-02).
     fn remembers(self) -> Option<&'static str> {
@@ -195,6 +204,10 @@ pub(crate) struct Chrome<'a> {
     /// The send ID of the save (AMD03-D-04): `app.js` removes the draft
     /// only when the draft holds it.
     pub(crate) draft_sent: Option<String>,
+    /// Whether the person is a global admin, who alone is offered the
+    /// server's pages (JD-148 REQ-04): Users, API keys, Audit, Maintenance
+    /// and the server's key file.
+    pub(crate) server_admin: bool,
 }
 
 impl<'a> Chrome<'a> {
@@ -232,8 +245,10 @@ impl<'a> Chrome<'a> {
             draft_sent: None,
             sprite: crate::web::icons::sprite(),
             section_icon: section.icon(),
+            server_admin: session.roles.is_global_admin(),
             nav: Section::ALL
                 .iter()
+                .filter(|s| !s.for_server_admin() || session.roles.is_global_admin())
                 .map(|s| NavItem {
                     href: s.href(),
                     label: s.label(),
@@ -384,7 +399,7 @@ pub(crate) fn page(
         Route::Comments(id) => comments::list(store, state, request, session, id),
         Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
         Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
-        Route::Print(id) => document::print(store, state, request, id),
+        Route::Print(id) => document::print(store, state, request, session, id),
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),
         Route::ProjectsList => projects::list(store, request, session),

@@ -54,10 +54,10 @@
     {% else %}
     <table>
       <thead><tr><th scope="col">Key</th><th scope="col">Permission</th></tr></thead>
-      <tbody>{% for (name, permission) in keys %}<tr><td><a href="/admin/keys/{{ name }}">{{ name }}</a></td><td>{{ permission }}</td></tr>{% endfor %}</tbody>
+      <tbody>{% for (name, permission) in keys %}<tr><td>{% if chrome.server_admin %}<a href="/admin/keys/{{ name }}">{{ name }}</a>{% else %}{{ name }}{% endif %}</td><td>{{ permission }}</td></tr>{% endfor %}</tbody>
     </table>
     {% endif %}
-    <p><a href="/admin/keys">Manage API keys</a></p>
+    {% if chrome.server_admin %}<p><a href="/admin/keys">Manage API keys</a></p>{% endif %}
   </article>
 </section>
 
@@ -79,7 +79,7 @@
   {% else %}
   <p class="empty">No project key file: the built-in and server lists apply. Add keys for this project with Edit front matter keys in the Actions menu.</p>
   {% endif %}
-  <p><a href="/admin/front-matter">Server key file and built-in list</a></p>
+  {% if chrome.server_admin %}<p><a href="/admin/front-matter">Server key file and built-in list</a></p>{% endif %}
 </section>
 
 <dialog id="project-title" aria-labelledby="project-title-heading"{% if open == Some(Dialog::Title) %} open{% endif %}>
@@ -171,7 +171,7 @@
   <ul class="fix-left-out">{% for why in fix.left_out %}<li><code>{{ why }}</code></li>{% endfor %}</ul>
   {% endif %}
   {% if !fix.patterns.is_empty() %}
-  <p class="hint">A key file holds a file pattern with a part starting with <code>~</code>, which JoeDocs reserves, so the key list leaves that pattern out. The fix does not change key files: remove the pattern with Edit front matter keys in this page's Actions menu (the project's <code>.joedocs.toml</code>), on the <a href="/admin/front-matter">Front matter keys</a> page (the server's), or with <code>joedocs front-matter put</code>.</p>
+  <p class="hint">A key file holds a file pattern with a part starting with <code>~</code>, which JoeDocs reserves, so the key list leaves that pattern out. The fix does not change key files: remove the pattern with Edit front matter keys in this page's Actions menu (the project's <code>.joedocs.toml</code>), on the {% if chrome.server_admin %}<a href="/admin/front-matter">Front matter keys</a>{% else %}Front matter keys{% endif %} page (the server's), or with <code>joedocs front-matter put</code>.</p>
   <ul class="fix-reserved">{% for why in fix.patterns %}<li><code>{{ why }}</code></li>{% endfor %}</ul>
   {% endif %}
   {% if !fix.left_out.is_empty() %}

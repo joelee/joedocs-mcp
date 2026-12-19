@@ -14,6 +14,7 @@ use axum::response::Response;
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
+use super::document::render_project_file;
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
 use crate::store::{
@@ -117,7 +118,7 @@ fn page(
     error: Option<String>,
     form: AddForm,
 ) -> Result<Response, WebError> {
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     let counts = store
         .summary()
         .map_err(|e| WebError::from_store(&e))?
@@ -552,8 +553,8 @@ fn project_page(
     ]
     .into_iter()
     .map(|(file, slug, text)| {
-        let rendered =
-            text.map(|text| super::document::render_project_file(store, state, name, text));
+        let render = |text| render_project_file(store, state, &session.view, name, text);
+        let rendered = text.map(render);
         needs_pele |= rendered.as_ref().is_some_and(|r| r.needs_pele);
         FilePanel {
             slug,

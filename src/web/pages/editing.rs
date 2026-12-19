@@ -172,11 +172,17 @@ pub(crate) const HIGHLIGHT_SRC_HEADER: &str = "x-joedocs-highlight-src";
 ///
 /// # Errors
 ///
-/// `403 user_required` for an admin token's session, and `403 forbidden`
-/// for a project outside the session's project set.
+/// `403 user_required` for an admin token's session, `404` for a project
+/// hidden from the person (as for no project; JD-148 REQ-03), and `403
+/// forbidden` for a project outside the session's project set.
 pub(crate) fn may_write(session: &Session, project: &str) -> Result<(), WebError> {
     if session.admin.user().is_none() {
         return Err(super::users::user_required());
+    }
+    if !session.view.sees(project) {
+        return Err(WebError::from_store(&store::Error::ProjectNotFound(
+            project.to_owned(),
+        )));
     }
     if !session.view.covers(project) {
         return Err(WebError::forbidden(
@@ -217,7 +223,7 @@ pub(crate) fn preview(
                 "Say which project the text is for (project).",
             )
         })?;
-    let known = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let known = super::view::projects(store, session)?;
     if !known.iter().any(|p| p.name == project) {
         return Err(WebError::new(
             StatusCode::NOT_FOUND,
@@ -240,9 +246,9 @@ pub(crate) fn preview(
                     format!("{id} is not in {project}."),
                 ));
             }
-            render_markdown(store, state, &document, content)
+            render_markdown(store, state, &session.view, &document, content)
         }
-        None => render_project_file(store, state, project, content),
+        None => render_project_file(store, state, &session.view, project, content),
     };
     let highlight = highlight_src(&rendered);
     let mut response = (StatusCode::OK, rendered.html).into_response();
@@ -727,7 +733,7 @@ fn new_form_page(
     form: &NewForm<'_>,
     refusal: Option<&WebError>,
 ) -> Result<Response, WebError> {
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     // The projects the user may write in (JD-147 MED-04).
     let projects: Vec<(String, String)> = session
         .view

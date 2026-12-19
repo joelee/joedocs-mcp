@@ -311,7 +311,7 @@ fn account_page(
             (status, None, None, Some(message), None, Tab::Appearance)
         }
     };
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     let (sets, mut editors) = set_lines(session, &projects);
     // A refused editor is sent open on the values sent; a refusal for a
     // set the user does not have is shown at the top of the tab.

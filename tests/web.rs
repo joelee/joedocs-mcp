@@ -19128,3 +19128,280 @@ async fn a_page_with_code_offers_highlight_js_unless_turned_off() -> TestResult<
     }
     Ok(())
 }
+
+// --- Roles: what each person sees (0.7.3, JD-148 STEP-03) ------------------
+
+/// [`fixture`], a project `hideaway` (key `HW`) with a live document,
+/// `HW-1` "Zebra plan", and an archived one, `HW-2`, and `JD-5`, which
+/// links `HW-1` as a quick link, its comment and a bare ID.
+fn hidden_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.add_project("hideaway", "HW", Some("Hideaway"))?;
+    let hidden = store.create(
+        &actor,
+        NewDocument {
+            project: "hideaway".into(),
+            doc_type: Some("plans".into()),
+            title: "Zebra plan".into(),
+            content: "The zebraword lives here.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    assert_eq!(hidden.id, "HW-1");
+    let gone = store.create(
+        &actor,
+        NewDocument {
+            project: "hideaway".into(),
+            title: "Zebra archive".into(),
+            content: "Old zebraword.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    store.archive(&actor, &gone.id, "obsolete")?;
+    let linking = store.create(
+        &actor,
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Linking note".into(),
+            content: "See ((HW-1)), ((HW-1-1)) and HW-1.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    assert_eq!(linking.id, "JD-5");
+    Ok(())
+}
+
+/// A server with [`hidden_fixture`], and `alice` (a global writer with
+/// `no_access` on `hideaway`) signed in: her cookie.
+async fn start_hidden() -> TestResult<(Server, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            hidden_fixture(store)?;
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user_as(
+                "alice",
+                joedocs::store::GlobalRole::Writer,
+                &hash,
+                &joedocs::auth::OsRandom,
+            )?;
+            store.set_project_role(
+                "test",
+                "hideaway",
+                "alice",
+                Some(joedocs::store::Role::NoAccess),
+            )?;
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let (cookie, _, _) = signed_in_as(&server, "alice", &password).await?;
+    Ok((server, cookie))
+}
+
+/// Whether `body` shows anything of the hidden project. A search page
+/// shows its own query, so the words searched for are not counted.
+fn shows_hideaway(body: &str) -> bool {
+    [
+        "hideaway",
+        "Hideaway",
+        "HW-1",
+        "HW-2",
+        "Zebra plan",
+        "Zebra archive",
+        "zebraword lives",
+    ]
+    .iter()
+    .any(|word| body.contains(word))
+}
+
+#[tokio::test]
+async fn a_hidden_project_is_left_out_of_every_list_and_search() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    // Every list, count, search and suggestion leaves it out.
+    for path in [
+        "/admin/",
+        "/admin/board",
+        "/admin/board?fragment=1&set=all",
+        "/admin/documents",
+        "/admin/documents?fragment=1&set=all",
+        "/admin/projects",
+        "/admin/archive",
+        "/admin/search?q=zebraword",
+        "/admin/search?q=Zebra",
+        "/admin/search/suggest?q=Zebra&set=all",
+        "/admin/account?tab=sets",
+        "/admin/documents/new",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(!shows_hideaway(&page.body), "{path}: {}", page.body);
+    }
+    // An exact ID is searched as text, never opened or suggested.
+    for path in [
+        "/admin/search?q=HW-1",
+        "/admin/search?q=HW-2",
+        "/admin/search/suggest?q=HW-1&set=all",
+    ] {
+        let named = server.get(path, Some(&alice)).await?;
+        assert_eq!(named.status, 200, "{path}: {}", named.body);
+        assert!(!named.body.contains("Zebra"), "{path}: {}", named.body);
+        assert!(
+            !named.body.contains("/admin/documents/HW-"),
+            "{path}: {}",
+            named.body
+        );
+        assert!(!named.body.contains("archived"), "{path}: {}", named.body);
+    }
+    // Naming it in an address is naming no project.
+    for path in [
+        "/admin/documents?project=hideaway",
+        "/admin/board?project=hideaway",
+        "/admin/archive?project=hideaway",
+        "/admin/search?q=x&project=hideaway",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        assert!(!page.body.contains("Zebra"), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_hidden_projects_pages_are_404_and_links_to_it_name_nothing() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    // Its documents' and its own pages answer 404, as a missing one does.
+    for path in [
+        "/admin/documents/HW-1",
+        "/admin/documents/hw-1",
+        "/admin/documents/HW-1/history",
+        "/admin/documents/HW-1/diff?from=1&to=1",
+        "/admin/documents/HW-1/download",
+        "/admin/documents/HW-1/print",
+        "/admin/documents/HW-1/comments",
+        "/admin/documents/HW-1/comments/new",
+        "/admin/documents/HW-1/stream",
+        "/admin/documents/HW-1/edit",
+        "/admin/documents/HW-2",
+        "/admin/board/preview/HW-1",
+        "/admin/projects/hideaway",
+        "/admin/projects/HW",
+        "/admin/projects/hideaway/history",
+        "/admin/projects/hideaway/edit?file=about",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 404, "{path}: {}", page.body);
+        assert!(!page.body.contains("Zebra"), "{path}: {}", page.body);
+    }
+    let missing = server.get("/admin/documents/HW-9", Some(&alice)).await?;
+    let hidden = server.get("/admin/documents/HW-1", Some(&alice)).await?;
+    assert_eq!(
+        hidden.body.replace("HW-1", "HW-9"),
+        missing.body,
+        "a hidden document's page is a missing one's"
+    );
+    // Links to its documents render as text, as an unknown ID does.
+    let linking = server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    assert_eq!(linking.status, 200, "{}", linking.body);
+    assert!(!linking.body.contains("Zebra"), "{}", linking.body);
+    assert!(
+        !linking.body.contains("href=\"/admin/documents/HW-1\""),
+        "{}",
+        linking.body
+    );
+    // The global admin's pages are unchanged.
+    let admin = server.login().await?;
+    let linking = server.get("/admin/documents/JD-5", Some(&admin)).await?;
+    assert!(linking.body.contains("Zebra plan"), "{}", linking.body);
+    assert_eq!(
+        server
+            .get("/admin/documents/HW-1", Some(&admin))
+            .await?
+            .status,
+        200
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn neither_the_preview_nor_a_new_document_reaches_a_hidden_project() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    // The editor's preview resolves links as the page does, and neither it
+    // nor a new document reaches the hidden project.
+    let csrf = server.csrf(&alice).await?;
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", "See ((HW-1)).")],
+        )
+        .await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    assert!(
+        preview.body.contains("No document HW-1"),
+        "{}",
+        preview.body
+    );
+    for (path, fields) in [
+        (
+            "/admin/preview",
+            vec![("project", "hideaway"), ("content", "x")],
+        ),
+        (
+            "/admin/documents",
+            new_form("hideaway", "briefs", "Sneaky", "draft", "x"),
+        ),
+    ] {
+        let refused = server.post_form(path, &alice, Some(&csrf), &fields).await?;
+        assert_eq!(refused.status, 404, "{path}: {}", refused.body);
+        assert!(!refused.body.contains("project set"), "{path}");
+    }
+    // The global admin's pages are unchanged.
+    let admin = server.login().await?;
+    for path in ["/admin/projects", "/admin/documents", "/admin/archive"] {
+        let page = server.get(path, Some(&admin)).await?;
+        assert!(page.body.contains("hideaway"), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_navigation_shows_only_the_pages_a_role_may_use() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let admin_only = [
+        "href=\"/admin/users\"",
+        "href=\"/admin/keys\"",
+        "href=\"/admin/audit\"",
+        "href=\"/admin/maintenance\"",
+        "href=\"/admin/front-matter\"",
+    ];
+    for path in ["/admin/", "/admin/projects", "/admin/projects/joedocs"] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        for link in admin_only {
+            assert!(!page.body.contains(link), "{path}: {link}");
+        }
+        for link in ["href=\"/admin/board\"", "href=\"/admin/documents\""] {
+            assert!(page.body.contains(link), "{path}: {link}");
+        }
+        assert!(!page.body.contains("Recent activity"), "{path}");
+        assert_eq!(html_problems(&page.body), Vec::<String>::new(), "{path}");
+    }
+    let admin = server.login().await?;
+    let page = server.get("/admin/", Some(&admin)).await?;
+    for link in &admin_only[..4] {
+        assert!(page.body.contains(link), "{link}");
+    }
+    assert!(page.body.contains("Recent activity"));
+    server.stop().await
+}

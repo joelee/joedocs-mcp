@@ -4,9 +4,16 @@
 //! list, so a set is applied where each page's list is made.
 //!
 //! An admin token's session has no sets and views every project, as does a
-//! user under All Projects. Under a set, the session views the set's
-//! projects that still exist, possibly none: an empty set is never read as
-//! "no filter".
+//! global admin under All Projects. Under a set, the session views the
+//! set's projects that still exist, possibly none: an empty set is never
+//! read as "no filter".
+//!
+//! A project hidden from a person (`no_access`, JD-148 REQ-03) is not one
+//! of theirs at all: All Projects means the projects they may see, their
+//! sets keep only those, and a page naming a hidden project treats it as
+//! no project.
+
+use std::collections::BTreeSet;
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -17,7 +24,7 @@ use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, render};
 use super::{Chrome, Section};
 use crate::auth::hex;
-use crate::store::{self, ALL_PROJECTS, ProjectRow, ProjectSet, ProjectSets, Store};
+use crate::store::{self, ALL_PROJECTS, ProjectRow, ProjectSet, ProjectSets, Roles, Store};
 
 /// The page token under All Projects (D-06).
 pub(crate) const ALL_TOKEN: &str = "all";
@@ -27,6 +34,9 @@ pub(crate) const ALL_TOKEN: &str = "all";
 pub(crate) struct SessionView {
     /// The user's sets and the active one; none for an admin token.
     sets: ProjectSets,
+    /// The projects the person may see, when some are hidden; `None` when
+    /// they see every project.
+    visible: Option<BTreeSet<String>>,
 }
 
 impl SessionView {
@@ -36,17 +46,57 @@ impl SessionView {
         Self::default()
     }
 
-    /// The view of the user `user_id`, read from their settings.
+    /// The view of the user `user_id`, read from their settings, within
+    /// the projects `roles` lets them see.
     ///
     /// # Errors
     ///
     /// Returns database errors (an unreadable field is All Projects).
-    pub(crate) fn of_user(store: &Store, user_id: &str) -> Result<Self, store::Error> {
-        Ok(Self::from_sets(store.project_sets(user_id)?))
+    pub(crate) fn of_user(
+        store: &Store,
+        user_id: &str,
+        roles: &Roles,
+    ) -> Result<Self, store::Error> {
+        let visible = (!roles.sees_all()).then(|| roles.visible());
+        Ok(Self::within(store.project_sets(user_id)?, visible))
     }
 
+    #[cfg(test)]
     pub(crate) fn from_sets(sets: ProjectSets) -> Self {
-        Self { sets }
+        Self::within(sets, None)
+    }
+
+    /// `sets`, each kept to the `visible` projects (all when `None`).
+    pub(crate) fn within(mut sets: ProjectSets, visible: Option<BTreeSet<String>>) -> Self {
+        if let Some(visible) = &visible {
+            for set in &mut sets.sets {
+                set.projects.retain(|p| visible.contains(p));
+            }
+        }
+        Self { sets, visible }
+    }
+
+    /// Whether the person may see `project` at all, whatever the set.
+    pub(crate) fn sees(&self, project: &str) -> bool {
+        self.visible.as_ref().is_none_or(|v| v.contains(project))
+    }
+
+    /// Whether some projects are hidden from the person.
+    pub(crate) fn hides_some(&self) -> bool {
+        self.visible.is_some()
+    }
+
+    /// The projects of `all` the person may see, whatever the set: what a
+    /// page checks an address's `project` against, so a hidden project is
+    /// no project.
+    pub(crate) fn visible(&self, all: Vec<ProjectRow>) -> Vec<ProjectRow> {
+        match &self.visible {
+            None => all,
+            Some(visible) => all
+                .into_iter()
+                .filter(|project| visible.contains(&project.name))
+                .collect(),
+        }
     }
 
     /// The user's sets, by name (empty for an admin token).
@@ -63,6 +113,7 @@ impl SessionView {
     /// `Store::projects` lists them): all of them under All Projects, else
     /// the active set's, in the same order.
     pub(crate) fn scope(&self, all: Vec<ProjectRow>) -> Vec<ProjectRow> {
+        let all = self.visible(all);
         match self.active() {
             None => all,
             Some(set) => all
@@ -72,10 +123,13 @@ impl SessionView {
         }
     }
 
-    /// Whether this session views `project`: always under All Projects.
+    /// Whether this session views `project`: always under All Projects,
+    /// unless it is hidden.
     pub(crate) fn covers(&self, project: &str) -> bool {
-        self.active()
-            .is_none_or(|set| set.projects.iter().any(|p| p == project))
+        self.sees(project)
+            && self
+                .active()
+                .is_none_or(|set| set.projects.iter().any(|p| p == project))
     }
 
     /// The page's set token, sent back with every later request (D-06):
@@ -84,6 +138,19 @@ impl SessionView {
     pub(crate) fn token(&self) -> String {
         self.active().map_or_else(|| ALL_TOKEN.to_owned(), token_of)
     }
+}
+
+/// Every project `session`'s person may see, whatever the set: what a page
+/// checks an address's `project` against (JD-148 REQ-03).
+///
+/// # Errors
+///
+/// Returns database errors.
+pub(crate) fn projects(store: &Store, session: &Session) -> Result<Vec<ProjectRow>, WebError> {
+    store
+        .projects()
+        .map(|all| session.view.visible(all))
+        .map_err(|e| WebError::from_store(&e))
 }
 
 /// The set token a signed-in user's page carries, for scripts in the
@@ -175,15 +242,15 @@ fn neutral_html(session: &Session, section: Section) -> Result<String, askama::E
 }
 
 /// Whether `asked` names a project that exists (in `all`) but is outside
-/// the session's set. A name that is no project is not: it keeps the
-/// page's own `400`.
+/// the session's set. A name that is no project, or a hidden one, is not:
+/// it keeps the page's own `400`.
 fn names_outside(view: &SessionView, all: &[ProjectRow], asked: &[String]) -> bool {
     let Some(set) = view.active() else {
         return false;
     };
-    asked
-        .iter()
-        .any(|name| all.iter().any(|p| &p.name == name) && !set.projects.contains(name))
+    asked.iter().any(|name| {
+        all.iter().any(|p| &p.name == name) && view.sees(name) && !set.projects.contains(name)
+    })
 }
 
 /// The neutral page (JD-100 REQ-10, status 200) when the address's
@@ -269,6 +336,36 @@ mod tests {
     }
 
     #[test]
+    fn a_hidden_project_is_outside_every_view_and_every_set() {
+        let visible: BTreeSet<String> = ["alpha".to_owned(), "gamma".to_owned()].into();
+        let all = SessionView::within(ProjectSets::default(), Some(visible.clone()));
+        assert!(all.hides_some());
+        assert_eq!(names(&all.scope(every())), ["alpha", "gamma"]);
+        assert_eq!(names(&all.visible(every())), ["alpha", "gamma"]);
+        assert!(all.covers("alpha") && !all.covers("beta"));
+        assert!(!all.sees("beta"));
+        // A set keeps only the projects the person sees, and its token
+        // follows.
+        let sets = ProjectSets {
+            active: Some("s000000000001".into()),
+            sets: vec![set("s000000000001", &["alpha", "beta"])],
+        };
+        let view = SessionView::within(sets, Some(visible));
+        assert_eq!(view.active().unwrap().projects, ["alpha"]);
+        assert_eq!(names(&view.scope(every())), ["alpha"]);
+        assert_eq!(names(&view.visible(every())), ["alpha", "gamma"]);
+        assert_eq!(
+            view.token(),
+            active(set("s000000000001", &["alpha"])).token()
+        );
+        // Naming it in an address is naming no project, not the neutral
+        // page's project outside the set.
+        assert!(!names_outside(&view, &every(), &["beta".to_owned()]));
+        assert!(names_outside(&view, &every(), &["gamma".to_owned()]));
+        assert!(!SessionView::all().hides_some());
+    }
+
+    #[test]
     fn an_active_set_views_its_projects_and_has_a_fingerprint_token() {
         let view = active(set("s000000000001", &["gamma", "alpha"]));
         assert_eq!(names(&view.scope(every())), ["alpha", "gamma"]);
@@ -320,6 +417,7 @@ mod tests {
             csrf: "c".into(),
             token: secrecy::SecretString::from("t".to_owned()),
             view,
+            roles: crate::store::Roles::new(crate::store::GlobalRole::Admin, [], []),
             path: path.into(),
             look: crate::web::assets::Look {
                 themes: "/admin/assets/0/themes.css".into(),

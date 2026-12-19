@@ -3,7 +3,7 @@
 //! owner rule (REQ-06).
 
 use super::super::*;
-use super::{Fixture, actor, fixture};
+use super::{Fixture, actor, fixture, new_doc};
 use crate::auth::OsRandom;
 
 /// Creates `name` with `role`, set up so they can sign in (an active user).
@@ -251,4 +251,39 @@ fn a_projects_owner_must_be_and_stay_one_of_its_admins() {
         .unwrap();
     fx.store.set_user_role("root", GlobalRole::Writer).unwrap();
     fx.store.disable_user("ann").unwrap();
+}
+
+#[test]
+fn a_documents_project_is_found_live_or_archived_and_a_project_by_name_or_key() {
+    let mut fx = fixture();
+    let live = fx.store.create(&actor(), new_doc("Live")).unwrap();
+    let gone = fx.store.create(&actor(), new_doc("Gone")).unwrap();
+    fx.store.archive(&actor(), &gone.id, "old").unwrap();
+    assert_eq!(
+        fx.store.document_project(&live.id).unwrap().as_deref(),
+        Some("joedocs")
+    );
+    assert_eq!(
+        fx.store.document_project(&gone.id).unwrap().as_deref(),
+        Some("joedocs")
+    );
+    assert_eq!(
+        fx.store
+            .document_project(&live.id.to_lowercase())
+            .unwrap()
+            .as_deref(),
+        Some("joedocs"),
+        "the ID in any case"
+    );
+    assert_eq!(fx.store.document_project("JD-999").unwrap(), None);
+    assert_eq!(fx.store.document_project("not an id").unwrap(), None);
+    assert_eq!(
+        fx.store.project_name("joedocs").unwrap().as_deref(),
+        Some("joedocs")
+    );
+    assert_eq!(
+        fx.store.project_name("JD").unwrap().as_deref(),
+        Some("joedocs")
+    );
+    assert_eq!(fx.store.project_name("nope").unwrap(), None);
 }

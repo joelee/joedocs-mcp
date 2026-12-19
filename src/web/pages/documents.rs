@@ -442,7 +442,7 @@ pub(crate) fn list(
     if fragment && view::check(request, session)? == SetCheck::Changed {
         return Ok(view::changed());
     }
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     // A project outside the set gets the neutral page (REQ-10).
     if let Some(page) = view::outside(request, session, &projects, Section::Documents) {
         return Ok(if fragment { view::changed() } else { page });

@@ -17,7 +17,7 @@ use super::super::{Session, WebError, WebRequest, redirect, render};
 use super::document::href;
 use super::documents::number;
 use super::filters::{self, Group};
-use super::view::{self, SetCheck};
+use super::view::{self, SessionView, SetCheck};
 use super::{Chrome, Section};
 use crate::browse::{self, SearchSpec};
 use crate::cli::{DEFAULT_SEARCH_LIMIT, SearchArgs};
@@ -210,7 +210,7 @@ pub(crate) fn page(
         return Ok(view::changed());
     }
     let settings = store.settings();
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     // A project outside the set gets the neutral page (REQ-10).
     if let Some(page) = view::outside(request, session, &projects, Section::Search) {
         return Ok(if fragment { view::changed() } else { page });
@@ -229,7 +229,7 @@ pub(crate) fn page(
     let empty_set = session.view.active().is_some() && projects.is_empty();
     let mut asked = Asked::from(request, &project_names, settings);
     asked.set = view::page_token(session);
-    let named = named_document(store, asked.query);
+    let named = named_document(store, &session.view, asked.query);
     if let Named::Live(document) = &named
         && !fragment
     {
@@ -334,7 +334,7 @@ pub(crate) fn suggest(
     }
     let query = request.query("q").unwrap_or_default();
     let typed_id = query.trim().parse::<DocumentId>().ok();
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     let names: Vec<String> = session
         .view
         .scope(projects)
@@ -570,12 +570,19 @@ enum Named {
     Nothing,
 }
 
-/// The document `query` is the ID of, if it is one.
-fn named_document(store: &Store, query: &str) -> Named {
+/// The document `query` is the ID of, if it is one the person may see:
+/// one in a hidden project is nothing (JD-148 REQ-03), so the query is
+/// searched as text.
+fn named_document(store: &Store, view: &SessionView, query: &str) -> Named {
     let Ok(id) = query.parse::<DocumentId>() else {
         return Named::Nothing;
     };
-    match store.get(&id.to_string(), None) {
+    let id = id.to_string();
+    match store.document_project(&id) {
+        Ok(Some(project)) if view.sees(&project) => {}
+        _ => return Named::Nothing,
+    }
+    match store.get(&id, None) {
         Ok(fetched) => Named::Live(Box::new(fetched.document)),
         Err(Error::Archived(id)) => Named::Archived(id),
         Err(_) => Named::Nothing,

@@ -610,6 +610,55 @@ impl Route {
         }
     }
 
+    /// The document a route is on, by the ID in its path.
+    fn document_id(&self) -> Option<&str> {
+        match self {
+            Self::BoardPreview(id)
+            | Self::Document(id)
+            | Self::History(id)
+            | Self::Diff(id)
+            | Self::Download(id)
+            | Self::Print(id)
+            | Self::DocumentStream(id)
+            | Self::Comments(id)
+            | Self::CommentNew(id)
+            | Self::CommentEditPage(id, _)
+            | Self::CommentAdd(id)
+            | Self::CommentEdit(id, _)
+            | Self::CommentRemove(id, _)
+            | Self::CommentRestore(id, _)
+            | Self::DocumentEditPage(id)
+            | Self::DocumentEdit(id)
+            | Self::DocumentRevert(id)
+            | Self::ArchiveRestore(id)
+            | Self::DocumentConvert(id)
+            | Self::Star(id)
+            | Self::DocumentArchive(id)
+            | Self::DocumentStatus(id)
+            | Self::FileMove(id)
+            | Self::FileRestore(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The project a route is on, by the name in its path.
+    fn project_name(&self) -> Option<&str> {
+        match self {
+            Self::Project(name)
+            | Self::ProjectHistory(name)
+            | Self::ProjectDiff(name)
+            | Self::ProjectTitle(name)
+            | Self::ProjectFields(name)
+            | Self::ProjectFileEditPage(name)
+            | Self::ProjectFileWrite(name)
+            | Self::AgentsReviewed(name)
+            | Self::ProjectFrontMatter(name)
+            | Self::ProjectKeyRename(name)
+            | Self::ProjectKeyFix(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// The API key an action on a key is done to, by the name in its path
     /// (JD-102 D-02): the audit log records it as the entry's target.
     fn target_key(&self) -> Option<&str> {
@@ -904,6 +953,9 @@ pub(crate) struct Session {
     /// The user's project sets and the projects the session views
     /// (JD-100 REQ-03); every project for an admin token.
     pub(crate) view: pages::view::SessionView,
+    /// What the person may do (JD-148 REQ-02): an admin token's session
+    /// is a global admin's.
+    pub(crate) roles: store::Roles,
     /// The request's path, without its query: where the project set
     /// switch returns to.
     pub(crate) path: String,
@@ -1398,7 +1450,8 @@ fn handle(
         Access::Session => match signed_in(store, state, request) {
             Ok(session) => (
                 Some(session.admin.clone()),
-                pages::page(store, state, route, request, &session)
+                hidden(store, &session, route)
+                    .and_then(|()| pages::page(store, state, route, request, &session))
                     .map_err(|refused| refused.looking(&session.look)),
             ),
             Err(refusal) => {
@@ -1407,6 +1460,32 @@ fn handle(
             }
         },
     }
+}
+
+/// Refuses a route on a hidden project's document or page (JD-148 REQ-03,
+/// D-04) with the reply a missing one gets: `404`, saying nothing more.
+fn hidden(store: &Store, session: &Session, route: &Route) -> Result<(), WebError> {
+    if !session.view.hides_some() {
+        return Ok(());
+    }
+    let refused = |error: store::Error| Err(WebError::from_store(&error));
+    if let Some(id) = route.document_id() {
+        let project = store
+            .document_project(id)
+            .map_err(|e| WebError::from_store(&e))?;
+        if project.is_some_and(|p| !session.view.sees(&p)) {
+            return refused(store::Error::NotFound(id.to_owned()));
+        }
+    }
+    if let Some(name) = route.project_name() {
+        let project = store
+            .project_name(name)
+            .map_err(|e| WebError::from_store(&e))?;
+        if project.is_some_and(|p| !session.view.sees(&p)) {
+            return refused(store::Error::ProjectNotFound(name.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 /// The session of a request for a signed-in page and, for a `POST`, the
@@ -1486,9 +1565,12 @@ fn open_session(
         });
     match (checked, cookie) {
         (Ok((admin, expires_at, idle_expires_at)), Some(token)) => {
+            let roles = store
+                .roles(&admin)
+                .map_err(|error| WebError::from_store(&error))?;
             let (view, look) = match &admin {
                 Admin::User(user) => (
-                    pages::view::SessionView::of_user(store, &user.id)
+                    pages::view::SessionView::of_user(store, &user.id, &roles)
                         .map_err(|error| WebError::from_store(&error))?,
                     state.look(
                         state.options.themes.slots(
@@ -1507,6 +1589,7 @@ fn open_session(
                 idle_expires_at,
                 token,
                 view,
+                roles,
                 path: request.path.clone(),
                 look,
             })

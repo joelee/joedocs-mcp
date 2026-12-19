@@ -304,6 +304,29 @@ impl Store {
             .collect())
     }
 
+    /// The project of the document `id`, live or archived, by name; `None`
+    /// for an ID that is not one or names no document. What a hidden
+    /// project's documents are checked against (JD-148 REQ-03).
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn document_project(&self, id: &str) -> Result<Option<String>, Error> {
+        let Ok(id) = id.parse::<crate::document::DocumentId>() else {
+            return Ok(None);
+        };
+        Ok(db::get_document(&self.conn, &id.to_string())?.map(|row| row.project))
+    }
+
+    /// The name of the project `name_or_key` names, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn project_name(&self, name_or_key: &str) -> Result<Option<String>, Error> {
+        Ok(db::find_project(&self.conn, name_or_key)?.map(|row| row.name))
+    }
+
     /// Refuses to disable or remove `user` when they are the last active
     /// global admin, or own a project.
     pub(super) fn refuse_losing(

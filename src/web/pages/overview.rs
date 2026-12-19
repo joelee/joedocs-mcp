@@ -36,7 +36,8 @@ struct OverviewPage<'a> {
     state: String,
     database: String,
     history: String,
-    audit: Vec<AuditRow>,
+    /// The latest audit entries; `None` leaves Recent activity out.
+    audit: Option<Vec<AuditRow>>,
     /// The documents that need attention, longest waiting first, with
     /// their reasons; at most [`PANEL_ROWS`].
     attention: Vec<(DocumentInfo, String)>,
@@ -62,6 +63,8 @@ struct OverviewPage<'a> {
     /// and the History card's last change, which may be another
     /// project's, are then left out (JD-100 REQ-12).
     set: Option<&'a str>,
+    /// The time of the last change, when the panels show every project.
+    last_change: Option<&'a str>,
     /// The listed documents' live comment counts, for 💬 (JD-138 D-11).
     comments: HashMap<String, u64>,
 }
@@ -101,6 +104,27 @@ fn listed_comments(
     super::comment_counts(store, &listed)
 }
 
+/// The latest audit entries for Recent activity: none when the panels
+/// show only some projects, since the audit names no project, nor for a
+/// person who is not a global admin (JD-148 REQ-04).
+fn recent_activity(
+    store: &Store,
+    session: &Session,
+    scoped: bool,
+) -> Result<Option<Vec<AuditRow>>, WebError> {
+    if scoped || !session.roles.is_global_admin() {
+        return Ok(None);
+    }
+    store
+        .audit_entries(&AuditRequest {
+            start: 1,
+            limit: RECENT,
+            ..AuditRequest::default()
+        })
+        .map(|page| Some(page.items))
+        .map_err(|e| WebError::from_store(&e))
+}
+
 /// `GET /admin/`.
 pub(crate) fn page(
     store: &Store,
@@ -128,24 +152,15 @@ pub(crate) fn page(
     })?;
     // Under a project set, every panel shows only its projects (JD-100
     // REQ-12); the audit names no project, so Recent activity is left out.
+    // So it is for a person some projects are hidden from (JD-148 REQ-03),
+    // and the audit log is a global admin's alone (REQ-04).
     let set = session.view.active().map(|set| set.name.as_str());
-    let scoped = set.is_some();
+    let scoped = set.is_some() || session.view.hides_some();
     report
         .store
         .projects
         .retain(|p| session.view.covers(&p.name));
-    let audit = if scoped {
-        Vec::new()
-    } else {
-        store
-            .audit_entries(&AuditRequest {
-                start: 1,
-                limit: RECENT,
-                ..AuditRequest::default()
-            })
-            .map_err(|e| WebError::from_store(&e))?
-            .items
-    };
+    let audit = recent_activity(store, session, scoped)?;
     let projects: Vec<String> = report
         .store
         .projects
@@ -205,6 +220,7 @@ pub(crate) fn page(
         starred_pad,
         viewed_pad,
         viewed,
+        last_change: report.store.last_change.as_deref().filter(|_| !scoped),
         report: &report,
         set,
     };

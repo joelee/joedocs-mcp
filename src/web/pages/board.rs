@@ -232,7 +232,7 @@ pub(crate) fn page(
     // Stars are a signed-in user's own; an admin token's session has none
     // (JD-83 Q-04).
     let user = session.admin.user().map(|u| u.id.as_str());
-    let all_projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let all_projects = super::view::projects(store, session)?;
     // A later request of a page shown under another project set, or before
     // it changed, gets the reload notice (JD-100 REQ-09).
     let fragment = request.query("fragment") == Some("1");
