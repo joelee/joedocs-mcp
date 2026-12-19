@@ -1366,3 +1366,75 @@ async fn a_role_that_is_not_a_global_role_string_creates_and_changes_nobody() ->
     assert_eq!(admin.status, 200, "{}", admin.body);
     server.stop().await
 }
+
+#[tokio::test]
+async fn grant_replies_name_only_the_callers_projects() -> TestResult<()> {
+    use joedocs::store::{GlobalRole, Role};
+    let (server, alice, bob) = start_roles(GlobalRole::Reader, Some(Role::Admin)).await?;
+    // A global admin's reply is unchanged: every grant.
+    let all = server
+        .post(
+            "/admin/v1/keys/agent/grants",
+            &alice,
+            &json!({"grants": ["hideaway:read"]}),
+        )
+        .await?;
+    assert_eq!(all.status, 200, "{}", all.body);
+    assert_eq!(
+        output(&all),
+        "API key agent grants: hideaway:read, joedocs:write\n"
+    );
+    let grant = server
+        .post(
+            "/admin/v1/keys/agent/grants",
+            &bob,
+            &json!({"grants": ["joedocs:read"]}),
+        )
+        .await?;
+    assert_eq!(grant.status, 200, "{}", grant.body);
+    assert_eq!(output(&grant), "API key agent grants: joedocs:read\n");
+    let ungrant = server
+        .post(
+            "/admin/v1/keys/agent/ungrant",
+            &bob,
+            &json!({"projects": ["joedocs"]}),
+        )
+        .await?;
+    assert_eq!(ungrant.status, 200, "{}", ungrant.body);
+    assert_eq!(output(&ungrant), "API key agent grants: none\n");
+    assert!(!ungrant.body.contains("hideaway"), "{}", ungrant.body);
+    // The hidden project's grant is still there.
+    let keys = server.send("GET", "/admin/v1/keys", &alice, "").await?;
+    assert!(
+        output(&keys)
+            .lines()
+            .any(|l| l.starts_with("agent") && l.contains("hideaway:read")),
+        "{}",
+        keys.body
+    );
+    // A project admin's empty list stays an argument error.
+    for (path, body) in [
+        ("/admin/v1/keys/agent/grants", json!({"grants": []})),
+        ("/admin/v1/keys/agent/ungrant", json!({"projects": []})),
+    ] {
+        let empty = server.post(path, &bob, &body).await?;
+        assert_eq!(empty.status, 400, "{path}: {}", empty.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_empty_grant_list_from_someone_who_administers_no_project_is_a_role_refusal()
+-> TestResult<()> {
+    let (server, _, bob) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
+    for (path, body) in [
+        ("/admin/v1/keys/agent/grants", json!({"grants": []})),
+        ("/admin/v1/keys/agent/grants", json!({})),
+        ("/admin/v1/keys/agent/ungrant", json!({"projects": []})),
+        ("/admin/v1/keys/agent/ungrant", json!({})),
+    ] {
+        let refused = server.post(path, &bob, &body).await?;
+        assert!(role_required(&refused), "{path} {body}: {}", refused.body);
+    }
+    server.stop().await
+}

@@ -1761,26 +1761,62 @@ fn scoped(store: &Store, admin: &Admin, project: Option<&str>) -> Result<(), Api
 }
 
 /// A key's grants change on a global admin's word, or a project admin's
-/// on their own projects only (JD-148 REQ-07, D-03).
+/// on their own projects only (JD-148 REQ-07, D-03). Someone who
+/// administers no project is refused for the role, whatever the list
+/// holds, even an empty one (AMD01-REQ-02). Returns the caller's roles.
 fn may_grant<'p>(
     store: &Store,
     admin: &Admin,
     projects: impl IntoIterator<Item = &'p str>,
-) -> Result<(), ApiError> {
-    if roles_of(store, admin)?.is_global_admin() {
-        return Ok(());
+) -> Result<store::Roles, ApiError> {
+    let roles = roles_of(store, admin)?;
+    if roles.is_global_admin() {
+        return Ok(roles);
     }
-    projects
-        .into_iter()
-        .try_for_each(|project| require_on(store, admin, project, store::Capability::ManageProject))
+    if !roles.allows_anywhere(store::Capability::ManageProject) {
+        return Err(ApiError::from(&store::Error::role_required(
+            store::Capability::ManageProject,
+            None,
+        )));
+    }
+    projects.into_iter().try_for_each(|project| {
+        require_on(store, admin, project, store::Capability::ManageProject)
+    })?;
+    Ok(roles)
+}
+
+/// The reply to a grant change: the key's grants, but only those on the
+/// projects the caller administers unless they are a global admin, so no
+/// other project's name or permission is shown (JD-148 AMD01-REQ-02).
+fn grant_reply(roles: &store::Roles, key: &crate::db::KeyRow) -> Result<Response, ApiError> {
+    use std::io::Write as _;
+    let shown: Vec<crate::auth::Grant> = key
+        .grants
+        .iter()
+        .filter(|g| {
+            roles.is_global_admin() || roles.allows(&g.project, store::Capability::ManageProject)
+        })
+        .cloned()
+        .collect();
+    text(|out| {
+        writeln!(
+            out,
+            "API key {} grants: {}",
+            key.name,
+            crate::admin::grant_list(&shown)
+        )?;
+        Ok(())
+    })
 }
 
 async fn keys_grant(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
     authorized(state, call, move |store, _, admin| {
         let grants = grants(&body_json(&body)?)?;
-        may_grant(store, admin, grants.iter().map(|g| g.project.as_str()))?;
-        let command = crate::cli::KeyCommand::Grant { name, grants };
-        text(|out| crate::admin::key(store, &command, &OsRandom, out))
+        let roles = may_grant(store, admin, grants.iter().map(|g| g.project.as_str()))?;
+        let key = store
+            .grant(&name, &grants)
+            .map_err(|e| ApiError::from(&e))?;
+        grant_reply(&roles, &key)
     })
     .await
 }
@@ -1789,7 +1825,7 @@ async fn keys_grant(state: Arc<ApiState>, call: Call, name: String, body: Bytes)
 async fn keys_ungrant(state: Arc<ApiState>, call: Call, name: String, body: Bytes) -> Response {
     authorized(state, call, move |store, _, admin| {
         let body = body_json(&body)?;
-        let projects: Vec<String> = body
+        let projects: Option<Vec<String>> = body
             .get("projects")
             .and_then(Value::as_array)
             .and_then(|list| {
@@ -1797,17 +1833,19 @@ async fn keys_ungrant(state: Arc<ApiState>, call: Call, name: String, body: Byte
                     .map(|p| p.as_str().map(str::to_owned))
                     .collect::<Option<Vec<_>>>()
             })
-            .filter(|list| !list.is_empty())
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::BAD_REQUEST,
-                    "invalid_argument",
-                    "`projects` must be a list of project names",
-                )
-            })?;
-        may_grant(store, admin, projects.iter().map(String::as_str))?;
-        let command = crate::cli::KeyCommand::Ungrant { name, projects };
-        text(|out| crate::admin::key(store, &command, &OsRandom, out))
+            .filter(|list| !list.is_empty());
+        let roles = may_grant(store, admin, projects.iter().flatten().map(String::as_str))?;
+        let projects = projects.ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "invalid_argument",
+                "`projects` must be a list of project names",
+            )
+        })?;
+        let key = store
+            .ungrant(&name, &projects)
+            .map_err(|e| ApiError::from(&e))?;
+        grant_reply(&roles, &key)
     })
     .await
 }
