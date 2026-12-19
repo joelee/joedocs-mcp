@@ -281,6 +281,21 @@ async fn a_new_user_sets_up_totp_at_the_first_sign_in_then_signs_in_with_a_code(
         (me.json["user"].as_str(), me.json["device"].as_str()),
         (Some("alice"), Some("laptop"))
     );
+    // Both of the session's ends (JD-148 REQ-10): a week at the latest,
+    // a day if unused.
+    let ends = |reply: &serde_json::Value| {
+        (
+            reply["expires_at"].as_str().unwrap_or_default().to_owned(),
+            reply["idle_expires_at"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    };
+    let (latest, unused) = ends(&done.json);
+    assert!(!unused.is_empty() && unused <= latest, "{}", done.body);
+    assert_eq!(ends(&me.json).0, latest, "{}", me.body);
+    assert!(ends(&me.json).1 >= unused, "{}", me.body);
     // A later sign-in needs the password and a code.
     let again = server
         .post(

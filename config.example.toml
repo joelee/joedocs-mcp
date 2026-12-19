@@ -67,9 +67,14 @@ front_matter_keys = "reject"
 # (`joedocs user create` on the server, then `joedocs auth login --user NAME`)
 # with a password and a TOTP code; admin tokens are deprecated.
 enabled = false
-# How long a session (`joedocs auth login`, the web sign-in) lasts, in hours
-# (1 to 168).
-session_hours = 8
+# The longest a session (`joedocs auth login`, the web sign-in, `joedocs
+# login`) lasts, in hours (1 to 8760), however much it is used.
+auth_session_lifetime_expiry = 168
+# How long a session lasts unused, in hours (1 to 8760, and not above
+# auth_session_lifetime_expiry). Every request made with it counts as use;
+# a page's live updates do not. A session ends at whichever comes first.
+# (session_hours, which these replace, is ignored with a warning until 1.0.)
+auth_session_idle_expiry = 24
 # Serve the admin web interface under /admin/ (sign in as a user with a
 # password and a TOTP code). Off by default; needs enabled = true.
 web_ui = false

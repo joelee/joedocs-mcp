@@ -65,7 +65,7 @@ An MCP request first passes the bearer-key middleware, which looks the token up 
 
 ## Admin request path
 
-The admin API serves the admin commands to other machines. It is off unless `admin.enabled` is set, and it is a separate router, never MCP tools, so a document API key never reaches it. A user signs in with a name, a password and a TOTP code (`auth/login`) and gets a device credential (`jdd_...`) and a session (`jdu_...`); later sessions need the device credential and a code. A deprecated admin token (`jda_...`, created only on the server) plus a code opens a session (`jds_...`). Sessions last `admin.session_hours`, and every later call sends the credential and the session. The server checks the session before it runs anything, so a client that logs in again after an expired session can retry without repeating a change.
+The admin API serves the admin commands to other machines. It is off unless `admin.enabled` is set, and it is a separate router, never MCP tools, so a document API key never reaches it. A user signs in with a name, a password and a TOTP code (`auth/login`) and gets a device credential (`jdd_...`) and a session (`jdu_...`); later sessions need the device credential and a code. A deprecated admin token (`jda_...`, created only on the server) plus a code opens a session (`jds_...`). Sessions end at their lifetime (`admin.auth_session_lifetime_expiry`) or after the idle limit without use (`admin.auth_session_idle_expiry`), whichever comes first (0.7.3); a live stream's check is not use. Every later call sends the credential and the session. The server checks the session before it runs anything, so a client that logs in again after an expired session can retry without repeating a change.
 
 ```mermaid
 sequenceDiagram

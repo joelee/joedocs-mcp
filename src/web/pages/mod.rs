@@ -168,6 +168,8 @@ pub(crate) struct SetChoice<'a> {
 pub(crate) struct Chrome<'a> {
     pub(crate) admin: &'a str,
     pub(crate) expires_at: &'a str,
+    /// When the session ends if unused from now on (JD-148 REQ-10).
+    pub(crate) idle_expires_at: &'a str,
     pub(crate) csrf: &'a str,
     pub(crate) query: &'a str,
     pub(crate) nav: Vec<NavItem>,
@@ -219,6 +221,7 @@ impl<'a> Chrome<'a> {
         Self {
             admin: session.admin.name(),
             expires_at: &session.expires_at,
+            idle_expires_at: &session.idle_expires_at,
             csrf: &session.csrf,
             query,
             set_name,

@@ -614,11 +614,12 @@ fn remote_auth(
             let text = |value: Option<String>| value.unwrap_or_else(|| "-".to_owned());
             writeln!(
                 out,
-                "Signed in to {} as {}\n  device: {}\n  session expires: {}\n  authenticator set up: {}\n  last sign-in: {}",
+                "Signed in to {} as {}\n  device: {}\n  session expires: {}\n  session ends if unused: {}\n  authenticator set up: {}\n  last sign-in: {}",
                 remote.server(),
                 me.user,
                 text(me.device),
                 me.expires_at,
+                text(me.idle_expires_at),
                 text(me.totp_enrolled_at),
                 text(me.last_login_at),
             )?;

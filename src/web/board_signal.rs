@@ -26,7 +26,7 @@ use axum::response::{IntoResponse as _, Response};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::{Route, WebError, WebRequest, WebState, open_session, session, write_audit};
+use super::{Route, Use, WebError, WebRequest, WebState, open_session, session, write_audit};
 
 /// Most streams open at once on one server (D-06): Board and document
 /// streams share them.
@@ -275,7 +275,7 @@ pub(super) async fn stream(
             };
             let (who, result) = if session::same_origin(&checking.headers, &opening.allowed_origins)
             {
-                match open_session(&store, &opening, &checking) {
+                match open_session(&store, &opening, &checking, Use::Counted) {
                     Ok(session) => {
                         // A document stream needs a live document: its revision
                         // now, for a page already behind it.
@@ -550,6 +550,8 @@ async fn deliver(tx: &Outgoing, shutdown: &CancellationToken, bytes: Bytes) -> b
 }
 
 /// Whether the request's session is still valid (not expired or revoked).
+/// The check is not the session's use (JD-148 D-07): a page left open
+/// still ends after the idle limit.
 async fn session_holds(state: &Arc<WebState>, request: &WebRequest) -> bool {
     let state = Arc::clone(state);
     let request = request.clone();
@@ -558,7 +560,7 @@ async fn session_holds(state: &Arc<WebState>, request: &WebRequest) -> bool {
             .shared
             .store()
             .lock()
-            .is_ok_and(|store| open_session(&store, &state, &request).is_ok())
+            .is_ok_and(|store| open_session(&store, &state, &request, Use::NotCounted).is_ok())
     })
     .await
     .unwrap_or(false)

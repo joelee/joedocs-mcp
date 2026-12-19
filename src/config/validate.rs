@@ -34,8 +34,9 @@ impl Config {
     /// Problems that do not stop the server: the setting falls back to
     /// something usable, and `joedocs check` and `joedocs status` report
     /// them. Only `documents.closed_statuses` and the deprecated
-    /// `documents.index_file` have any (the exceptions to "a bad value is a
-    /// start-up error", recorded in `AGENTS.md`).
+    /// `documents.index_file` and `admin.session_hours` have any (the
+    /// exceptions to "a bad value is a start-up error", recorded in
+    /// `AGENTS.md`).
     #[must_use]
     pub fn warnings(&self) -> Vec<Violation> {
         let mut warnings = self.closed_statuses_warnings();
@@ -43,6 +44,12 @@ impl Config {
             warnings.push(Violation::new(
                 "documents.index_file",
                 "is no longer used and is ignored: INDEX.md is no longer maintained (the key is removed in 1.0)",
+            ));
+        }
+        if self.admin.session_hours_set {
+            warnings.push(Violation::new(
+                "admin.session_hours",
+                "is no longer used and is ignored: sessions follow admin.auth_session_lifetime_expiry and admin.auth_session_idle_expiry (the key is removed in 1.0)",
             ));
         }
         warnings
@@ -203,10 +210,25 @@ impl Config {
                 ),
             ));
         }
-        if !(1..=168).contains(&self.admin.session_hours) {
+        if !(1..=8760).contains(&self.admin.auth_session_lifetime_expiry) {
             return Err(Violation::new(
-                "admin.session_hours",
-                "must be from 1 to 168 (a week)",
+                "admin.auth_session_lifetime_expiry",
+                "must be from 1 to 8760 hours (a year)",
+            ));
+        }
+        if !(1..=8760).contains(&self.admin.auth_session_idle_expiry) {
+            return Err(Violation::new(
+                "admin.auth_session_idle_expiry",
+                "must be from 1 to 8760 hours (a year)",
+            ));
+        }
+        if self.admin.auth_session_idle_expiry > self.admin.auth_session_lifetime_expiry {
+            return Err(Violation::new(
+                "admin.auth_session_idle_expiry",
+                format!(
+                    "must not be above admin.auth_session_lifetime_expiry ({} hours)",
+                    self.admin.auth_session_lifetime_expiry
+                ),
             ));
         }
         if !(1..=365).contains(&self.admin.device_days) {
@@ -538,15 +560,71 @@ mod tests {
         }
     }
 
+    /// JD-148 D-06: a session's lifetime and idle limit are whole hours
+    /// from 1 to 8760 (a year), and the idle limit is not above the
+    /// lifetime.
     #[test]
-    fn admin_sessions_last_one_hour_to_a_week() {
-        for hours in [0, 169] {
-            let v = violation(|c| c.admin.session_hours = hours);
-            assert_eq!(v.key, "admin.session_hours");
+    fn sessions_have_a_lifetime_and_an_idle_limit_within_it() {
+        let config = Config::default();
+        assert_eq!(
+            (
+                config.admin.auth_session_lifetime_expiry,
+                config.admin.auth_session_idle_expiry
+            ),
+            (168, 24)
+        );
+        for hours in [0, 8761] {
+            let v = violation(|c| {
+                c.admin.auth_session_lifetime_expiry = hours;
+                c.admin.auth_session_idle_expiry = 1;
+            });
+            assert_eq!(v.key, "admin.auth_session_lifetime_expiry", "{hours}");
+            let v = violation(|c| c.admin.auth_session_idle_expiry = hours);
+            assert_eq!(v.key, "admin.auth_session_idle_expiry", "{hours}");
         }
+        let v = violation(|c| {
+            c.admin.auth_session_lifetime_expiry = 8;
+            c.admin.auth_session_idle_expiry = 9;
+        });
+        assert_eq!(v.key, "admin.auth_session_idle_expiry");
+        assert!(
+            v.message.contains("admin.auth_session_lifetime_expiry"),
+            "{}",
+            v.message
+        );
         let mut config = Config::default();
-        config.admin.session_hours = 168;
+        config.admin.auth_session_lifetime_expiry = 8760;
+        config.admin.auth_session_idle_expiry = 8760;
         assert!(config.validate().is_ok());
+    }
+
+    /// JD-148 D-05: `admin.session_hours` is retired: any value is
+    /// accepted, and only a warning says it is ignored.
+    #[test]
+    fn the_retired_session_hours_is_accepted_with_a_warning() {
+        let mut config = Config::default();
+        assert!(
+            !config
+                .warnings()
+                .iter()
+                .any(|w| w.key == "admin.session_hours")
+        );
+        config.admin.session_hours = 0;
+        config.admin.session_hours_set = true;
+        assert!(config.validate().is_ok());
+        let warned = config.warnings();
+        let warning = warned
+            .iter()
+            .find(|w| w.key == "admin.session_hours")
+            .unwrap();
+        assert!(
+            warning.message.contains("ignored")
+                && warning
+                    .message
+                    .contains("admin.auth_session_lifetime_expiry"),
+            "{}",
+            warning.message
+        );
     }
 
     #[test]

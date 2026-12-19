@@ -116,6 +116,10 @@ pub struct UserSessionRow {
     pub expires_at: String,
     /// Revocation time, if ended.
     pub revoked_at: Option<String>,
+    /// When it was opened.
+    pub created_at: String,
+    /// Its last use, if any.
+    pub last_used_at: Option<String>,
 }
 
 /// The sign-in throttle's record for one submitted name.
@@ -654,7 +658,8 @@ pub fn insert_user_session(
 /// Returns an error when the query fails.
 pub fn find_user_session(conn: &Connection, id: &str) -> rusqlite::Result<Option<UserSessionRow>> {
     conn.query_row(
-        "SELECT id, user_id, device_id, kind, secret_sha256, expires_at, revoked_at
+        "SELECT id, user_id, device_id, kind, secret_sha256, expires_at, revoked_at, created_at,
+                last_used_at
          FROM user_sessions WHERE id = ?1",
         [id],
         |row| {
@@ -671,6 +676,8 @@ pub fn find_user_session(conn: &Connection, id: &str) -> rusqlite::Result<Option
                 secret_sha256: row.get(4)?,
                 expires_at: row.get(5)?,
                 revoked_at: row.get(6)?,
+                created_at: row.get(7)?,
+                last_used_at: row.get(8)?,
             })
         },
     )

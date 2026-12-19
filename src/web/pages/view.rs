@@ -316,6 +316,7 @@ mod tests {
         Session {
             admin,
             expires_at: "2026-12-05T12:00:00Z".into(),
+            idle_expires_at: "2026-12-05T10:00:00Z".into(),
             csrf: "c".into(),
             token: secrecy::SecretString::from("t".to_owned()),
             view,

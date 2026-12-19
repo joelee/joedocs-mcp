@@ -341,8 +341,12 @@ pub struct TextReply {
 pub struct MeReply {
     /// The user's name.
     pub user: String,
-    /// When the session expires.
+    /// When the session expires at the latest.
     pub expires_at: String,
+    /// When the session expires if unused (JD-148 REQ-10); a server before
+    /// 0.7.3 does not say.
+    #[serde(default)]
+    pub idle_expires_at: Option<String>,
     /// When the authenticator was set up, if it is.
     pub totp_enrolled_at: Option<String>,
     /// The last sign-in, if any.

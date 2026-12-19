@@ -228,6 +228,7 @@ pub(super) async fn me(state: Arc<ApiState>, call: Call) -> Response {
         let reply = json!({
             "user": user.name,
             "expires_at": session.expires_at,
+            "idle_expires_at": session.idle_expires_at,
             "totp_enrolled_at": user.totp_enrolled_at,
             "last_login_at": user.last_login_at,
             "device": device_name(store, &session),
@@ -552,11 +553,13 @@ fn session_reply(signed: &SignedIn) -> Response {
             user,
             session,
             expires_at,
+            idle_expires_at,
             device,
         } => {
             let mut reply = json!({
                 "session": session.expose_secret(),
                 "expires_at": expires_at,
+                "idle_expires_at": idle_expires_at,
                 "user": user.name,
                 "name": user.name,
             });

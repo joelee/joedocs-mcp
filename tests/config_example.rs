@@ -16,15 +16,17 @@ fn example_config_parses_and_matches_defaults() {
     );
 
     let mut defaults = toml::Table::try_from(Config::default()).unwrap();
-    // The one exception: `documents.index_file` is deprecated (JD-84
-    // REQ-04). It is still accepted, with a warning, so the example no
-    // longer lists it.
-    defaults
-        .get_mut("documents")
-        .and_then(toml::Value::as_table_mut)
-        .unwrap()
-        .remove("index_file")
-        .unwrap();
+    // The two exceptions: `documents.index_file` (JD-84 REQ-04) and
+    // `admin.session_hours` (JD-148 D-05) are deprecated. They are still
+    // accepted, with a warning, so the example no longer lists them.
+    for (table, key) in [("documents", "index_file"), ("admin", "session_hours")] {
+        defaults
+            .get_mut(table)
+            .and_then(toml::Value::as_table_mut)
+            .unwrap()
+            .remove(key)
+            .unwrap();
+    }
     let example: toml::Table = toml::from_str(&text).unwrap();
     assert_eq!(
         example, defaults,

@@ -366,7 +366,9 @@ async fn login_sets_a_web_session_cookie_and_never_returns_the_token() -> TestRe
     assert_eq!(cookies.len(), 1, "{cookies:?}");
     let cookie = cookies[0];
     assert!(cookie.starts_with("joedocs_session=jdw_"), "{cookie}");
-    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=28800"] {
+    // The cookie lives for the session's lifetime, a week by default
+    // (JD-148 D-06).
+    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=604800"] {
         assert!(cookie.contains(part), "{part} in {cookie}");
     }
     assert!(!cookie.contains("Secure"), "plain loopback HTTP: {cookie}");
@@ -1057,7 +1059,11 @@ async fn a_stored_theme_the_server_lacks_shows_the_default() -> TestResult<()> {
 
 #[tokio::test]
 async fn logout_ends_the_session_and_an_expired_one_returns_to_login() -> TestResult<()> {
-    let server = start_with(|c| c.admin.session_hours = 1).await?;
+    let server = start_with(|c| {
+        c.admin.auth_session_lifetime_expiry = 1;
+        c.admin.auth_session_idle_expiry = 1;
+    })
+    .await?;
     let cookie = server.login().await?;
     let csrf = server.csrf(&cookie).await?;
     let headers = format!("Cookie: {cookie}\r\nOrigin: {}\r\n", server.origin());
@@ -8723,7 +8729,9 @@ async fn the_board_stream_ends_at_session_expiry_and_server_shutdown() -> TestRe
             .wait_for(": keep-alive", std::time::Duration::from_secs(2))
             .await?
     );
-    server.clock.advance(9 * 3600);
+    // Past the idle limit, 24 hours by default: the stream's own checks
+    // are not the session's use (JD-148 D-07), so it ends.
+    server.clock.advance(25 * 3600);
     assert!(
         stream
             .wait_for("event: expired", std::time::Duration::from_secs(2))
@@ -11385,6 +11393,13 @@ async fn the_account_page_is_cards_in_three_tabs() -> TestResult<()> {
     for fact in ["Signed in as", "Authenticator", "Session ends"] {
         assert!(sets.body.contains(&format!("<dt>{fact}</dt>")), "{fact}");
     }
+    // Both of the session's ends (JD-148 REQ-10).
+    assert!(
+        sets.body.contains(" at the latest; <time datetime=\"")
+            && sets.body.contains("</time> if unused</dd>"),
+        "{}",
+        sets.body
+    );
     let tabs: Vec<(String, bool)> =
         tags(&sets.body[sets.body.find("aria-label=\"Account\"").ok_or("no tabs")?..])
             .into_iter()

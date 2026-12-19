@@ -295,6 +295,11 @@ fn the_first_sign_in_sets_up_totp_with_a_terminal_qr_code_then_only_a_code_is_ne
         status.contains("as alice") && status.contains("device: phoenix"),
         "{status}"
     );
+    // Both of the session's ends (JD-148 REQ-10).
+    assert!(
+        status.contains("\n  session expires: ") && status.contains("\n  session ends if unused: "),
+        "{status}"
+    );
     // After the session ends, a code alone renews it.
     server.clock.advance(8 * 3600);
     terminal.asked.borrow_mut().clear();

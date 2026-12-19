@@ -85,7 +85,9 @@ pub struct SignInRequest<'a> {
     /// For the command line: issue a device credential with this name, and
     /// an API session. `None` for the web interface: a web session only.
     pub device: Option<&'a str>,
-    /// How long the session lasts.
+    /// The longest the session lasts, in hours
+    /// (`admin.auth_session_lifetime_expiry`); it ends sooner when unused
+    /// for the store's idle limit.
     pub session_hours: u32,
 }
 
@@ -116,8 +118,10 @@ pub enum SignedIn {
         user: UserRow,
         /// The `jdu_...` or `jdv_...` session.
         session: SecretString,
-        /// When it expires.
+        /// When it expires at the latest.
         expires_at: String,
+        /// When it expires if unused.
+        idle_expires_at: String,
         /// The device credential issued with it, for the command line.
         device: Option<NewDevice>,
     },
@@ -141,8 +145,10 @@ pub enum SignedIn {
 pub struct UserSession {
     /// The user.
     pub user: UserRow,
-    /// When the session expires.
+    /// When the session expires at the latest.
     pub expires_at: String,
+    /// When the session expires if unused from now on.
+    pub idle_expires_at: String,
     /// The device it belongs to (API sessions only).
     pub device_id: Option<String>,
     /// The session's ID.
@@ -444,6 +450,7 @@ impl Store {
         Ok(SignedIn::Session {
             user,
             session: session.token,
+            idle_expires_at: self.idle_end(&now_text, &expires_at),
             expires_at,
             device: device.map(|(_, d)| d),
         })
@@ -607,6 +614,7 @@ impl Store {
         Ok(SignedIn::Session {
             user,
             session: session.token,
+            idle_expires_at: self.idle_end(&now_text, &expires_at),
             expires_at,
             device: None,
         })
@@ -676,7 +684,7 @@ impl Store {
         device_days: u32,
     ) -> Result<UserSession, Error> {
         let (device, _) = self.live_device(credential, device_days)?;
-        let checked = self.user_session(USER_SESSION_PREFIX, SessionKind::Api, session)?;
+        let checked = self.user_session(USER_SESSION_PREFIX, SessionKind::Api, session, true)?;
         if checked.device_id.as_deref() != Some(device.id.as_str()) {
             return Err(AdminRefusal::NoSession.into());
         }
@@ -691,14 +699,29 @@ impl Store {
     /// Returns [`AdminRefusal::NoSession`] or
     /// [`AdminRefusal::SessionExpired`], and database errors.
     pub fn user_web_session(&self, session: &SecretString) -> Result<UserSession, Error> {
-        self.user_session(USER_WEB_SESSION_PREFIX, SessionKind::Web, session)
+        self.user_session(USER_WEB_SESSION_PREFIX, SessionKind::Web, session, true)
     }
 
+    /// Checks a web session of a user as [`Store::user_web_session`] does,
+    /// without counting it as use: a live stream's check (JD-148 D-07), so
+    /// a page left open still ends after the idle limit.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::user_web_session`].
+    pub fn user_web_session_held(&self, session: &SecretString) -> Result<UserSession, Error> {
+        self.user_session(USER_WEB_SESSION_PREFIX, SessionKind::Web, session, false)
+    }
+
+    /// Checks a user session, ended at its lifetime or after the idle
+    /// limit without use (JD-148 REQ-10), and records its use when
+    /// `counts_as_use`.
     fn user_session(
         &self,
         prefix: &str,
         kind: SessionKind,
         session: &SecretString,
+        counts_as_use: bool,
     ) -> Result<UserSession, Error> {
         let none = || Error::from(AdminRefusal::NoSession);
         let (id, secret) = parse_prefixed(prefix, session).ok_or_else(none)?;
@@ -710,13 +733,23 @@ impl Store {
         let user = db::find_user_by_id(&self.conn, &row.user_id)?
             .filter(can_hold_sessions)
             .ok_or_else(none)?;
-        let now = self.now();
-        if row.expires_at <= now {
+        if self.session_ended(
+            &row.expires_at,
+            &row.created_at,
+            row.last_used_at.as_deref(),
+        ) {
             return Err(AdminRefusal::SessionExpired.into());
         }
-        db::touch_user_session(&self.conn, &row.id, &now)?;
+        let now = self.now();
+        let since = if counts_as_use {
+            db::touch_user_session(&self.conn, &row.id, &now)?;
+            now
+        } else {
+            row.last_used_at.unwrap_or(row.created_at)
+        };
         Ok(UserSession {
             user,
+            idle_expires_at: self.idle_end(&since, &row.expires_at),
             expires_at: row.expires_at,
             device_id: row.device_id,
             session_id: row.id,

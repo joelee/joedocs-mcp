@@ -467,6 +467,9 @@ pub struct Settings {
     /// The status workflow (JD-128): transitions, starting statuses and
     /// reasons, checked while it is enabled.
     pub status_workflow: crate::config::StatusWorkflowConfig,
+    /// How long a session lasts unused, in hours
+    /// (`admin.auth_session_idle_expiry`, JD-148 D-06).
+    pub session_idle_hours: u32,
 }
 
 impl Settings {
@@ -482,6 +485,7 @@ impl Settings {
             max_files: u64::from(config.documents.max_files),
             front_matter_keys: config.documents.front_matter_keys,
             status_workflow: config.status_workflow.clone(),
+            session_idle_hours: config.admin.auth_session_idle_expiry,
         }
     }
 }

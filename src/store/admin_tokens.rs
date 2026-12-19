@@ -1,7 +1,11 @@
 //! Admin tokens and the sessions they open: the credentials of the remote
 //! admin API. A token is created only here, on the server; logging in needs
 //! the token and a current TOTP code from the authenticator it was enrolled
-//! in, and opens a session that expires after `admin.session_hours`.
+//! in, and opens a session that ends at its lifetime
+//! (`admin.auth_session_lifetime_expiry`), or sooner when unused for
+//! `admin.auth_session_idle_expiry` (JD-148 REQ-10). Sessions are random
+//! secrets kept as SHA-256 hashes: symmetric, so no post-quantum change is
+//! needed.
 
 use jiff::Timestamp;
 use secrecy::SecretString;
@@ -73,8 +77,10 @@ pub struct OpenedSession {
     pub admin: AdminTokenRow,
     /// The full `jds_<id>_<secret>` session token.
     pub token: SecretString,
-    /// When it expires.
+    /// When it expires at the latest.
     pub expires_at: String,
+    /// When it expires if unused.
+    pub idle_expires_at: String,
 }
 
 /// A current web session, as checked by [`Store::web_session`].
@@ -82,8 +88,10 @@ pub struct OpenedSession {
 pub struct WebSession {
     /// The admin token that opened it.
     pub admin: AdminTokenRow,
-    /// When it expires.
+    /// When it expires at the latest.
     pub expires_at: String,
+    /// When it expires if unused from now on.
+    pub idle_expires_at: String,
 }
 
 impl Store {
@@ -273,6 +281,7 @@ impl Store {
         Ok(OpenedSession {
             admin,
             token: session.token,
+            idle_expires_at: self.idle_end(&now_text, &expires_at),
             expires_at,
         })
     }
@@ -290,10 +299,15 @@ impl Store {
         session: &SecretString,
     ) -> Result<AdminTokenRow, Error> {
         let (admin, row) = self.session_of(token, session)?;
-        if row.expires_at <= self.now() {
+        let now = self.now();
+        if self.session_ended(
+            &row.expires_at,
+            &row.created_at,
+            row.last_used_at.as_deref(),
+        ) {
             return Err(AdminRefusal::SessionExpired.into());
         }
-        db::touch_session(&self.conn, &row, &self.now())?;
+        db::touch_session(&self.conn, &row, &now)?;
         Ok(admin)
     }
 
@@ -323,15 +337,64 @@ impl Store {
     /// [`AdminRefusal::SessionExpired`]) when it is not valid, and database
     /// errors.
     pub fn web_session(&self, session: &SecretString) -> Result<WebSession, Error> {
+        self.checked_web_session(session, true)
+    }
+
+    /// Checks `session` as [`Store::web_session`] does, without counting
+    /// it as use: a live stream's check (JD-148 D-07).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::web_session`].
+    pub fn web_session_held(&self, session: &SecretString) -> Result<WebSession, Error> {
+        self.checked_web_session(session, false)
+    }
+
+    fn checked_web_session(&self, session: &SecretString, used: bool) -> Result<WebSession, Error> {
         let (admin, row) = self.web_session_row(session)?;
-        if row.expires_at <= self.now() {
+        if self.session_ended(
+            &row.expires_at,
+            &row.created_at,
+            row.last_used_at.as_deref(),
+        ) {
             return Err(AdminRefusal::SessionExpired.into());
         }
-        db::touch_session(&self.conn, &row, &self.now())?;
+        let now = self.now();
+        let since = if used {
+            db::touch_session(&self.conn, &row, &now)?;
+            now
+        } else {
+            row.last_used_at.unwrap_or(row.created_at)
+        };
         Ok(WebSession {
             admin,
+            idle_expires_at: self.idle_end(&since, &row.expires_at),
             expires_at: row.expires_at,
         })
+    }
+
+    /// When a session last used at `since` ends if unused: the idle limit
+    /// later, or its lifetime's end `expires_at` if that is sooner. An
+    /// unreadable time ends it at once.
+    pub(super) fn idle_end(&self, since: &str, expires_at: &str) -> String {
+        let idle = since
+            .parse::<Timestamp>()
+            .map(|at| later(at, i64::from(self.settings.session_idle_hours) * 3600))
+            .unwrap_or_default();
+        idle.min(expires_at.to_owned())
+    }
+
+    /// Whether a session that ends at `expires_at` at the latest, opened at
+    /// `created_at` and last used at `last_used_at`, has ended now: at its
+    /// lifetime, or after the idle limit without use (JD-148 REQ-10).
+    pub(super) fn session_ended(
+        &self,
+        expires_at: &str,
+        created_at: &str,
+        last_used_at: Option<&str>,
+    ) -> bool {
+        let since = last_used_at.unwrap_or(created_at);
+        self.idle_end(since, expires_at) <= self.now()
     }
 
     /// Ends a web session (sign out). An expired session can still be

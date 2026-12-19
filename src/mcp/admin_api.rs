@@ -29,7 +29,8 @@ pub const SESSION_HEADER: &str = "joedocs-session";
 /// Admin API settings, from `[admin]` and the run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdminOptions {
-    /// `admin.session_hours`.
+    /// The longest a session lasts, in hours:
+    /// `admin.auth_session_lifetime_expiry` (JD-148 D-06).
     pub session_hours: u32,
     /// The config file in use, for `status`.
     pub config_file: Option<PathBuf>,
@@ -879,6 +880,7 @@ async fn login(state: Arc<ApiState>, call: Call, body: Bytes) -> Response {
                 axum::Json(json!({
                     "session": opened.token.expose_secret(),
                     "expires_at": opened.expires_at,
+                    "idle_expires_at": opened.idle_expires_at,
                     "name": opened.admin.name,
                 }))
                 .into_response()

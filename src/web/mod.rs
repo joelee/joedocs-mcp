@@ -142,7 +142,9 @@ pub const CLIENT: &str = "joedocs-web";
 /// Web interface settings, from `[admin]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebOptions {
-    /// `admin.session_hours`.
+    /// The longest a session lasts, in hours:
+    /// `admin.auth_session_lifetime_expiry` (JD-148 D-06). It is also the
+    /// session cookie's `Max-Age`.
     pub session_hours: u32,
     /// How `PlantUML` diagrams are drawn: from `admin.web_plantuml_url`
     /// and `admin.use_plantuml_cli`, chosen when the server starts.
@@ -891,8 +893,10 @@ fn first<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 pub(crate) struct Session {
     /// Who signed in: an admin token, or (from 0.5.1) a user.
     pub(crate) admin: Admin,
-    /// When the session expires.
+    /// When the session expires at the latest.
     pub(crate) expires_at: String,
+    /// When the session expires if unused from now on (JD-148 REQ-10).
+    pub(crate) idle_expires_at: String,
     /// The CSRF token forms carry.
     pub(crate) csrf: String,
     /// The session token itself, to end it.
@@ -1413,8 +1417,8 @@ fn signed_in(
     state: &WebState,
     request: &WebRequest,
 ) -> Result<Session, Box<(Option<Admin>, WebError)>> {
-    let session =
-        open_session(store, state, request).map_err(|refused| Box::new((None, refused)))?;
+    let session = open_session(store, state, request, Use::Counted)
+        .map_err(|refused| Box::new((None, refused)))?;
     if request.method == Method::POST {
         let who = Some(session.admin.clone());
         // A refusal of a valid session's form shows in that session's look.
@@ -1438,12 +1442,24 @@ fn signed_in(
     Ok(session)
 }
 
+/// Whether checking a session counts as its use, for the idle limit
+/// (JD-148 D-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Use {
+    /// A request the person made: a page, a form, a preview, a suggestion.
+    Counted,
+    /// A live stream's check that the session still holds.
+    NotCounted,
+}
+
 /// The request's web session, or a refusal that sends the browser to the
-/// login page (and back here afterwards, for a page).
+/// login page (and back here afterwards, for a page). `counted` says whether
+/// the check counts as the session's use.
 fn open_session(
     store: &Store,
     state: &WebState,
     request: &WebRequest,
+    counted: Use,
 ) -> Result<Session, WebError> {
     let cookie = session::session_cookie(&request.headers);
     let checked = cookie
@@ -1453,19 +1469,23 @@ fn open_session(
             if secrecy::ExposeSecret::expose_secret(token)
                 .starts_with(crate::auth::USER_WEB_SESSION_PREFIX)
             {
-                return store
-                    .user_web_session(token)
-                    .map(|s| (Admin::User(s.user), s.expires_at));
+                let checked = match counted {
+                    Use::Counted => store.user_web_session(token),
+                    Use::NotCounted => store.user_web_session_held(token),
+                };
+                return checked.map(|s| (Admin::User(s.user), s.expires_at, s.idle_expires_at));
             }
             if !state.token_login {
                 return Err(store::Error::AdminRefused(AdminRefusal::NoSession));
             }
-            store
-                .web_session(token)
-                .map(|web| (Admin::Token(web.admin), web.expires_at))
+            let checked = match counted {
+                Use::Counted => store.web_session(token),
+                Use::NotCounted => store.web_session_held(token),
+            };
+            checked.map(|web| (Admin::Token(web.admin), web.expires_at, web.idle_expires_at))
         });
     match (checked, cookie) {
-        (Ok((admin, expires_at)), Some(token)) => {
+        (Ok((admin, expires_at, idle_expires_at)), Some(token)) => {
             let (view, look) = match &admin {
                 Admin::User(user) => (
                     pages::view::SessionView::of_user(store, &user.id)
@@ -1484,6 +1504,7 @@ fn open_session(
                 csrf: session::csrf_token(&token),
                 admin,
                 expires_at,
+                idle_expires_at,
                 token,
                 view,
                 path: request.path.clone(),
