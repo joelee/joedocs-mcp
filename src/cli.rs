@@ -928,6 +928,17 @@ pub enum UserCommand {
         /// The global role.
         role: crate::store::GlobalRole,
     },
+    /// Set a user's email address, or clear it with --clear.
+    #[command(group(clap::ArgGroup::new("value").required(true).args(["email", "clear"])))]
+    Email {
+        /// User name.
+        name: String,
+        /// Their email address.
+        email: Option<String>,
+        /// Clear their email address.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Disable a user: sign-in is refused, and their sessions and devices
     /// end at once.
     Disable {
@@ -971,6 +982,7 @@ impl UserCommand {
             Self::Create { .. } => "user create",
             Self::List => "user list",
             Self::Role { .. } => "user role",
+            Self::Email { .. } => "user email",
             Self::Disable { .. } => "user disable",
             Self::Enable { .. } => "user enable",
             Self::Unlock { .. } => "user unlock",

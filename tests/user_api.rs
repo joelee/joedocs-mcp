@@ -1052,7 +1052,11 @@ async fn global_and_project_roles_are_set_over_the_admin_api() -> TestResult<()>
     assert_eq!(output(&set), "Set the global role of bob to writer.\n");
     let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
     let header = output(&users).lines().next().unwrap_or_default();
-    assert!(header.trim_end().ends_with("ROLE"), "{header}");
+    assert_eq!(
+        header.split_whitespace().rev().nth(1),
+        Some("ROLE"),
+        "{header}"
+    );
     let created = server
         .post(
             "/admin/v1/users/carl/create",
@@ -1066,7 +1070,11 @@ async fn global_and_project_roles_are_set_over_the_admin_api() -> TestResult<()>
         .lines()
         .find(|l| l.starts_with("carl"))
         .unwrap_or_default();
-    assert!(carl.trim_end().ends_with("reader"), "{carl}");
+    assert_eq!(
+        carl.split_whitespace().rev().nth(1),
+        Some("reader"),
+        "{carl}"
+    );
     let bad = server
         .post("/admin/v1/users/bob/role", &alice, &json!({"role": "boss"}))
         .await?;
@@ -1307,7 +1315,7 @@ async fn a_role_that_is_not_a_global_role_string_creates_and_changes_nobody() ->
         .find(|l| l.starts_with("bob"))
         .unwrap_or_default()
         .to_owned();
-    assert!(bob.trim_end().ends_with("reader"), "{bob}");
+    assert_eq!(bob.split_whitespace().rev().nth(1), Some("reader"), "{bob}");
     // The old route keeps its meaning (a global admin), and refuses a role.
     let with_role = server
         .post(
@@ -1351,7 +1359,11 @@ async fn a_role_that_is_not_a_global_role_string_creates_and_changes_nobody() ->
         .find(|l| l.starts_with("carl"))
         .unwrap_or_default()
         .to_owned();
-    assert!(carl.trim_end().ends_with("reader"), "{carl}");
+    assert_eq!(
+        carl.split_whitespace().rev().nth(1),
+        Some("reader"),
+        "{carl}"
+    );
     let audit = server.audit()?;
     assert!(
         audit
@@ -1485,5 +1497,72 @@ async fn a_remote_reset_of_the_last_active_global_admin_waits_for_another() -> T
         .post("/admin/v1/users/alice/reset-totp", &alice, &json!({}))
         .await?;
     assert_eq!(reset.status, 200, "{}", reset.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_users_email_is_set_and_cleared_over_the_admin_api_by_global_admins_only()
+-> TestResult<()> {
+    let (server, alice, bob) = start_roles(joedocs::store::GlobalRole::Writer, None).await?;
+    let path = "/admin/v1/users/bob/email";
+    let set = server
+        .post(path, &alice, &json!({"email": "bob@example.com"}))
+        .await?;
+    assert_eq!(set.status, 200, "{}", set.body);
+    assert_eq!(output(&set), "Set the email of bob to bob@example.com.\n");
+    let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
+    let listed = output(&users);
+    let header = listed.lines().next().unwrap_or_default();
+    assert!(header.trim_end().ends_with("EMAIL"), "{header}");
+    let row = listed
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default();
+    assert!(row.trim_end().ends_with("bob@example.com"), "{row}");
+    let cleared = server.post(path, &alice, &json!({"email": null})).await?;
+    assert_eq!(cleared.status, 200, "{}", cleared.body);
+    assert_eq!(output(&cleared), "Cleared the email of bob.\n");
+    // Any other shape, and an invalid email, change nothing.
+    for body in [
+        json!({}),
+        json!({"email": 7}),
+        json!({"email": ["bob@example.com"]}),
+        json!({"mail": "bob@example.com"}),
+        json!("bob@example.com"),
+        json!({"email": "bob.example.com"}),
+    ] {
+        let refused = server.post(path, &alice, &body).await?;
+        assert_eq!(refused.status, 400, "{body}: {}", refused.body);
+        assert_eq!(refused.json["error"]["code"], "invalid_argument", "{body}");
+    }
+    let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
+    let row = output(&users)
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(row.trim_end().ends_with('-'), "{row}");
+    // Not a global admin: refused, and audited as the operation.
+    let refused = server
+        .post(
+            "/admin/v1/users/alice/email",
+            &bob,
+            &json!({"email": "a@example.com"}),
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    let audit = server.audit()?;
+    assert!(
+        audit
+            .iter()
+            .any(|r| r.0 == "admin:users.email" && r.1 == "ok"),
+        "{audit:?}"
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|r| r.0 == "admin:users.email" && r.1 == "role_required"),
+        "{audit:?}"
+    );
     server.stop().await
 }

@@ -901,6 +901,8 @@ enum UserRoute {
     ResetTotp(String),
     /// `POST /admin/v1/users/{name}/role` (JD-148 REQ-09).
     Role(String),
+    /// `POST /admin/v1/users/{name}/email` (JD-148 AMD01-D-07).
+    Email(String),
 }
 
 impl UserRoute {
@@ -914,6 +916,7 @@ impl UserRoute {
             "reset-password" => Self::ResetPassword(name),
             "reset-totp" => Self::ResetTotp(name),
             "role" => Self::Role(name),
+            "email" => Self::Email(name),
             _ => return None,
         })
     }
@@ -928,6 +931,7 @@ impl UserRoute {
             Self::ResetPassword(_) => "admin:users.reset_password",
             Self::ResetTotp(_) => "admin:users.reset_totp",
             Self::Role(_) => "admin:users.role",
+            Self::Email(_) => "admin:users.email",
         }
     }
 }

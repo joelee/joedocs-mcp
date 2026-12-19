@@ -501,12 +501,35 @@ fn user_command(route: UserRoute, body: &[u8]) -> Result<UserCommand, ApiError> 
             name,
             role: role()?.ok_or_else(|| argument("send {\"role\": \"writer\"}"))?,
         },
+        UserRoute::Email(name) => {
+            let email = email(body)?;
+            UserCommand::Email {
+                name,
+                clear: email.is_none(),
+                email,
+            }
+        }
         UserRoute::Disable(name) => UserCommand::Disable { name },
         UserRoute::Enable(name) => UserCommand::Enable { name },
         UserRoute::Unlock(name) => UserCommand::Unlock { name },
         UserRoute::ResetPassword(name) => UserCommand::ResetPassword { name },
         UserRoute::ResetTotp(name) => UserCommand::ResetTotp { name },
     })
+}
+
+/// The `email` of a `POST /admin/v1/users/{name}/email` body:
+/// `{"email": "a@example.com"}` sets it, `{"email": null}` clears it, and
+/// anything else is refused (JD-148 AMD01-D-07).
+fn email(body: &[u8]) -> Result<Option<String>, ApiError> {
+    let shape = || {
+        argument("send {\"email\": \"a@example.com\"} to set it, or {\"email\": null} to clear it")
+    };
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| shape())?;
+    match value.as_object().and_then(|o| o.get("email")) {
+        Some(serde_json::Value::String(email)) => Ok(Some(email.clone())),
+        Some(serde_json::Value::Null) => Ok(None),
+        _ => Err(shape()),
+    }
 }
 
 /// The user a command would lock out, for the last-user rule.

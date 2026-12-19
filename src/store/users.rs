@@ -183,6 +183,27 @@ impl Store {
         Ok(row)
     }
 
+    /// Sets (`Some`) or clears (`None`) `name`'s email (JD-148
+    /// AMD01-REQ-12). An email is trimmed, then must be at most 254
+    /// characters with exactly one `@`, something on each side of it, and
+    /// no whitespace or control character; it is stored as given, and need
+    /// not be unique. A different email, or clearing it, clears when it was
+    /// validated; the same email again changes nothing (AMD01-D-08).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::user`], and [`Error::Invalid`] naming `email`.
+    pub fn set_user_email(&mut self, name: &str, email: Option<&str>) -> Result<UserRow, Error> {
+        let email = email.map(checked_email).transpose()?;
+        let now = self.now();
+        let tx = self.conn.transaction()?;
+        let row = live_user(&tx, name)?;
+        db::set_user_email(&tx, &row.id, email, &now)?;
+        let row = live_user(&tx, name)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
     /// Enables `name` again. Sessions and devices ended by disabling stay
     /// ended: the user signs in again.
     ///
@@ -296,6 +317,41 @@ impl Store {
     /// When a one-time password set now stops working.
     fn initial_until(&self) -> String {
         later(self.clock.now(), INITIAL_PASSWORD_HOURS * 3600)
+    }
+}
+
+/// The longest email kept, in characters (RFC 5321's path limit, less its
+/// angle brackets).
+const MAX_EMAIL_CHARS: usize = 254;
+
+/// `email` trimmed, if it is an email as JD-148 AMD01-D-08 says.
+fn checked_email(email: &str) -> Result<&str, Error> {
+    let email = email.trim();
+    let refuse = |why: &str| {
+        Err(Error::invalid(
+            "email",
+            format!(
+                "\"{}\" is not an email address: {why}",
+                email.escape_debug()
+            ),
+        ))
+    };
+    if email.chars().count() > MAX_EMAIL_CHARS {
+        return Err(Error::invalid(
+            "email",
+            format!("an email address has at most {MAX_EMAIL_CHARS} characters"),
+        ));
+    }
+    if email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return refuse("it has a space or a control character");
+    }
+    match email.split_once('@') {
+        Some((local, domain))
+            if !local.is_empty() && !domain.is_empty() && !domain.contains('@') =>
+        {
+            Ok(email)
+        }
+        _ => refuse("it needs exactly one @, with something on each side"),
     }
 }
 

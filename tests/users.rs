@@ -175,26 +175,37 @@ fn users_get_a_global_role_admin_unless_named_and_it_is_listed_last() {
     stdout(root.path(), &["user", "create", "bob", "--role", "reader"]).unwrap();
     let list = stdout(root.path(), &["user", "list"]).unwrap();
     let header = list.lines().next().unwrap_or_default();
-    assert!(header.trim_end().ends_with("ROLE"), "{header}");
-    assert!(
+    // ROLE comes after the earlier columns; EMAIL follows it (AMD01-D-07).
+    assert_eq!(
+        header.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["EMAIL", "ROLE"],
+        "{header}"
+    );
+    assert_eq!(
         list_row(root.path(), "alice")
             .unwrap()
-            .trim_end()
-            .ends_with("admin")
+            .split_whitespace()
+            .rev()
+            .nth(1),
+        Some("admin")
     );
-    assert!(
+    assert_eq!(
         list_row(root.path(), "bob")
             .unwrap()
-            .trim_end()
-            .ends_with("reader")
+            .split_whitespace()
+            .rev()
+            .nth(1),
+        Some("reader")
     );
     let out = stdout(root.path(), &["user", "role", "bob", "writer"]).unwrap();
     assert_eq!(out, "Set the global role of bob to writer.\n");
-    assert!(
+    assert_eq!(
         list_row(root.path(), "bob")
             .unwrap()
-            .trim_end()
-            .ends_with("writer")
+            .split_whitespace()
+            .rev()
+            .nth(1),
+        Some("writer")
     );
     cmd(root.path())
         .args(["user", "create", "carl", "--role", "boss"])
@@ -269,4 +280,58 @@ fn a_projects_keys_are_listed_and_the_others_named() {
     );
     let available = stdout(root.path(), &["project", "keys", "joedocs", "--available"]).unwrap();
     assert_eq!(available, "spare\n");
+}
+
+// --- JD-148 amendment 01: a user's email ------------------------------------
+
+#[test]
+fn a_users_email_is_set_listed_last_and_cleared() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["user", "create", "bob", "--role", "reader"]).unwrap();
+    let header = stdout(root.path(), &["user", "list"]).unwrap();
+    let header = header.lines().next().unwrap_or_default().to_owned();
+    assert_eq!(
+        header.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["EMAIL", "ROLE"],
+        "{header}"
+    );
+    let row = list_row(root.path(), "bob").unwrap();
+    assert_eq!(
+        row.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["-", "reader"],
+        "{row}"
+    );
+    let out = stdout(root.path(), &["user", "email", "bob", " bob@example.com "]).unwrap();
+    assert_eq!(out, "Set the email of bob to bob@example.com.\n");
+    let row = list_row(root.path(), "bob").unwrap();
+    assert_eq!(
+        row.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["bob@example.com", "reader"],
+        "{row}"
+    );
+    cmd(root.path())
+        .args(["user", "email", "bob", "bob.example.com"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("email"));
+    let out = stdout(root.path(), &["user", "email", "bob", "--clear"]).unwrap();
+    assert_eq!(out, "Cleared the email of bob.\n");
+    assert!(
+        list_row(root.path(), "bob")
+            .unwrap()
+            .trim_end()
+            .ends_with('-')
+    );
+    // One of EMAIL and --clear, never both nor neither.
+    for args in [
+        &["user", "email", "bob"][..],
+        &["user", "email", "bob", "a@example.com", "--clear"][..],
+    ] {
+        cmd(root.path()).args(args).assert().code(2);
+    }
+    cmd(root.path())
+        .args(["user", "email", "nobody", "a@example.com"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nobody"));
 }

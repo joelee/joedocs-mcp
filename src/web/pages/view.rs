@@ -406,6 +406,8 @@ mod tests {
             disabled_at: None,
             removed_at: None,
             role: crate::db::GlobalRole::Admin,
+            email: None,
+            email_validated_on: None,
         }
     }
 

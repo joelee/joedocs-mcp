@@ -689,6 +689,20 @@ fn remote_user(
                 other => other,
             })
         }
+        UserCommand::Email { name, email, .. } => {
+            let body = json!({"email": email});
+            remote_text(
+                remote,
+                &Method::POST,
+                &action(name, "email"),
+                Some(&body),
+                out,
+            )
+            .map_err(|e| match e {
+                Error::Client(error) => newer_route(error, remote.server(), "user email").into(),
+                other => other,
+            })
+        }
         UserCommand::Disable { name } => {
             remote_text(remote, &Method::POST, &action(name, "disable"), None, out)
         }

@@ -329,7 +329,11 @@ fn roles_are_set_and_listed_in_client_mode() {
         .lines()
         .find(|l| l.starts_with("bob"))
         .unwrap_or_default();
-    assert!(bob.trim_end().ends_with("writer"), "{list}");
+    assert_eq!(
+        bob.split_whitespace().rev().nth(1),
+        Some("writer"),
+        "{list}"
+    );
     assert_eq!(
         run(&["project", "role", "joedocs", "bob", "comment_only"]),
         "Set the role of bob on joedocs to comment_only.\n"
@@ -949,5 +953,64 @@ fn a_user_created_with_a_role_on_an_older_server_is_not_created_at_all() {
     assert!(
         !seen.iter().any(|l| l.starts_with("POST /admin/v1/users ")),
         "the old create route makes an admin: {seen:?}"
+    );
+}
+
+#[test]
+fn a_users_email_is_set_and_cleared_in_client_mode() {
+    let server = Server::start().unwrap();
+    let terminal = server.first_sign_in().unwrap();
+    let run = |args: &[&str]| server.run(&terminal, false, args).unwrap();
+    run(&["user", "create", "bob", "--role", "reader"]);
+    assert_eq!(
+        run(&["user", "email", "bob", "bob@example.com"]),
+        "Set the email of bob to bob@example.com.\n"
+    );
+    let list = run(&["user", "list"]);
+    let bob = list
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default();
+    assert_eq!(
+        bob.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["bob@example.com", "reader"],
+        "{list}"
+    );
+    assert_eq!(
+        run(&["user", "email", "bob", "--clear"]),
+        "Cleared the email of bob.\n"
+    );
+    let refused = server
+        .run(&terminal, false, &["user", "email", "bob", "bob"])
+        .unwrap_err();
+    assert!(refused.to_string().contains("email"), "{refused}");
+}
+
+#[test]
+fn a_users_email_on_an_older_server_says_to_upgrade_it() {
+    let server = Server::start().unwrap();
+    let terminal = Terminal::quiet(Arc::clone(&server.clock));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = older_server(Arc::clone(&seen)).unwrap();
+    store_device(&server, &url).unwrap();
+    let refused = server
+        .run_at(
+            &url,
+            &terminal,
+            false,
+            &["--user", "alice", "user", "email", "bob", "--clear"],
+        )
+        .unwrap_err();
+    let message = refused.to_string();
+    assert!(
+        message.contains("has no admin API route for `joedocs user email`")
+            && message.contains("upgrade it"),
+        "{message}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("POST /admin/v1/users/bob/email ")),
+        "{seen:?}"
     );
 }

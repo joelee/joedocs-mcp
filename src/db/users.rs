@@ -38,6 +38,12 @@ pub struct UserRow {
     /// Their role on every project (migration 17), unless a project role
     /// says otherwise.
     pub role: GlobalRole,
+    /// Their email address, if one is set (migration 17, JD-148
+    /// AMD01-REQ-12).
+    pub email: Option<String>,
+    /// When their email was confirmed, if it was; no feature confirms one
+    /// yet.
+    pub email_validated_on: Option<String>,
 }
 
 /// What a sign-in or TOTP setup checks, for one user.
@@ -149,7 +155,8 @@ impl ThrottleRow {
 }
 
 const USER_SELECT: &str = "SELECT id, name, must_change_password, initial_password_until, \
-     totp_enrolled_at, created_at, updated_at, last_login_at, disabled_at, removed_at, role FROM users";
+     totp_enrolled_at, created_at, updated_at, last_login_at, disabled_at, removed_at, role, \
+     email, email_validated_on FROM users";
 
 fn user_from_row(row: &Row<'_>) -> rusqlite::Result<UserRow> {
     Ok(UserRow {
@@ -164,6 +171,8 @@ fn user_from_row(row: &Row<'_>) -> rusqlite::Result<UserRow> {
         disabled_at: row.get(8)?,
         removed_at: row.get(9)?,
         role: global_role_from(&row.get::<_, String>(10)?),
+        email: row.get(11)?,
+        email_validated_on: row.get(12)?,
     })
 }
 
@@ -411,6 +420,27 @@ pub fn set_user_disabled(
     conn.execute(
         "UPDATE users SET disabled_at = ?2, updated_at = ?3 WHERE id = ?1",
         params![id, disabled_at, at],
+    )?;
+    Ok(())
+}
+
+/// Sets (`Some`) or clears (`None`) a user's email. A different email, or
+/// none, also clears `email_validated_on`; the same email changes nothing
+/// (JD-148 AMD01-D-08).
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn set_user_email(
+    conn: &Connection,
+    id: &str,
+    email: Option<&str>,
+    at: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE users SET email = ?2, email_validated_on = NULL, updated_at = ?3
+         WHERE id = ?1 AND email IS NOT ?2",
+        params![id, email, at],
     )?;
     Ok(())
 }

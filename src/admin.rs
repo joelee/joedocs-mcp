@@ -343,6 +343,14 @@ pub fn user_prepared(
             let set = store.set_user_role(name, *role)?;
             writeln!(out, "{}", role_set_message(name, &set))?;
         }
+        UserCommand::Email { name, email, .. } => {
+            // Clap requires one of EMAIL and --clear, never both.
+            let row = store.set_user_email(name, email.as_deref())?;
+            match row.email {
+                Some(email) => writeln!(out, "Set the email of {name} to {email}.")?,
+                None => writeln!(out, "Cleared the email of {name}.")?,
+            }
+        }
         UserCommand::Disable { name } => {
             store.disable_user(name)?;
             writeln!(
@@ -446,11 +454,12 @@ fn user_list(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
                 u.devices.to_string(),
                 u.row.created_at.clone(),
                 u.row.role.to_string(),
+                u.row.email.clone().unwrap_or_else(|| "-".to_owned()),
             ]
         })
         .collect();
-    // ROLE is last, so scripts reading the earlier columns keep working
-    // (JD-148 REQ-09).
+    // New columns go last, so scripts reading the earlier ones keep
+    // working: ROLE (JD-148 REQ-09), then EMAIL (AMD01-D-07).
     write_table(
         out,
         &[
@@ -461,6 +470,7 @@ fn user_list(store: &Store, out: &mut dyn Write) -> Result<(), Error> {
             "DEVICES",
             "CREATED",
             "ROLE",
+            "EMAIL",
         ],
         &rows,
     )?;
