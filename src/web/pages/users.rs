@@ -585,12 +585,15 @@ pub(crate) fn save_project_set(
         .into_iter()
         .map(str::to_owned)
         .collect();
+    // A project hidden from the person is refused as an unknown one, the
+    // same way and at the same point (JD-148 AMD01-REQ-04).
+    let sees = |project: &str| session.view.sees(project);
     let saved = match id {
         None => store
-            .create_project_set(&user.id, &name, &projects, &OsRandom)
+            .create_seen_project_set(&user.id, &name, &projects, &sees, &OsRandom)
             .map(|_| "created"),
         Some(id) => store
-            .update_project_set(&user.id, id, &name, &projects)
+            .update_seen_project_set(&user.id, id, &name, &projects, &sees)
             .map(|()| "saved"),
     };
     match saved {

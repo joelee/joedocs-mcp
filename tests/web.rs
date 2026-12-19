@@ -19253,12 +19253,20 @@ fn hidden_fixture(store: &mut Store) -> TestResult<()> {
 /// A server with [`hidden_fixture`], and `alice` (a global writer with
 /// `no_access` on `hideaway`) signed in: her cookie.
 async fn start_hidden() -> TestResult<(Server, String)> {
+    start_hidden_with(|_| Ok(())).await
+}
+
+/// [`start_hidden`], with `more` done on the store after the fixture.
+async fn start_hidden_with(
+    more: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String)> {
     let initial = Arc::new(std::sync::Mutex::new(String::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(
         |_| {},
         move |store| {
             hidden_fixture(store)?;
+            more(store)?;
             let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
             let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
             store.create_user_as(
@@ -20199,5 +20207,183 @@ async fn automatic_refreshes_and_stream_openings_leave_the_idle_deadline_where_i
         .send("GET", "/admin/board?fragment=1", &auto, "")
         .await?;
     assert_eq!(late.status, 303, "{}", late.body);
+    server.stop().await
+}
+
+/// Sets `alice`'s project role on `project` in the test server's
+/// database, or clears it: what an admin's change would leave there.
+fn set_alice_role_in_db(server: &Server, project: &str, role: Option<&str>) -> TestResult<()> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let user: String = conn.query_row("SELECT id FROM users WHERE name = 'alice'", [], |r| {
+        r.get(0)
+    })?;
+    let project: i64 =
+        conn.query_row("SELECT id FROM projects WHERE name = ?1", [project], |r| {
+            r.get(0)
+        })?;
+    conn.execute(
+        "DELETE FROM project_roles WHERE user_id = ?1 AND project_id = ?2",
+        rusqlite::params![user, project],
+    )?;
+    if let Some(role) = role {
+        conn.execute(
+            "INSERT INTO project_roles (user_id, project_id, role, set_at, set_by) VALUES (?1, ?2, ?3, '2026-12-19T00:00:00Z', 'test')",
+            rusqlite::params![user, project, role],
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_link_map_leaves_out_a_hidden_document_both_ways() -> TestResult<()> {
+    let (server, alice) = start_hidden_with(|store| {
+        let actor = joedocs::store::Actor::new("laptop-key", "claude-code");
+        let linking = store.create(
+            &actor,
+            joedocs::store::NewDocument {
+                project: "hideaway".into(),
+                title: "Zebra links".into(),
+                content: "See JD-5.\n".into(),
+                ..joedocs::store::NewDocument::default()
+            },
+        )?;
+        assert_eq!(linking.id, "HW-3");
+        Ok(())
+    })
+    .await?;
+    let admin = server.login().await?;
+    let full = server.get("/admin/documents/JD-5", Some(&admin)).await?;
+    let map = link_map_section(&full.body);
+    for id in ["HW-1", "HW-3"] {
+        assert!(map.contains(id), "{id} in the global admin's map: {map}");
+    }
+    let page = server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let map = link_map_section(&page.body);
+    assert!(!map.contains("HW-"), "{map}");
+    assert!(!map.contains("outside your project set"), "{map}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_document_stream_ends_once_its_project_is_hidden() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let admin = server.login().await?;
+    let csrf = server.csrf(&admin).await?;
+    let same_site = "Sec-Fetch-Site: same-origin\r\n";
+    let wait = std::time::Duration::from_millis(1500);
+    // An edit after the role change: no revision, the stream ends.
+    let mut stream = server
+        .open_stream_at("/admin/documents/JD-5/stream?revision=1", &alice, same_site)
+        .await?;
+    assert_eq!(stream.status, 200, "{}", stream.head);
+    assert!(stream.wait_for("retry: 2000", wait).await?);
+    set_alice_role_in_db(&server, "joedocs", Some("no_access"))?;
+    let converted = server
+        .post_form("/admin/documents/JD-5/convert", &admin, Some(&csrf), &[])
+        .await?;
+    assert!(converted.status < 400, "{}", converted.body);
+    assert!(
+        stream.wait_for("event: gone", wait).await?,
+        "{}",
+        stream.seen
+    );
+    assert!(!stream.seen.contains("event: revision"), "{}", stream.seen);
+    assert!(stream.ends_within(wait).await?);
+    // An archive after the role change ends it the same way.
+    set_alice_role_in_db(&server, "joedocs", None)?;
+    let mut stream = server
+        .open_stream_at("/admin/documents/JD-5/stream?revision=2", &alice, same_site)
+        .await?;
+    assert_eq!(stream.status, 200, "{}", stream.head);
+    assert!(stream.wait_for("retry: 2000", wait).await?);
+    set_alice_role_in_db(&server, "joedocs", Some("no_access"))?;
+    let archived = server
+        .post_form(
+            "/admin/documents/JD-5/archive",
+            &admin,
+            Some(&csrf),
+            &[("reason", "done")],
+        )
+        .await?;
+    assert!(archived.status < 400, "{}", archived.body);
+    assert!(
+        stream.wait_for("event: gone", wait).await?,
+        "{}",
+        stream.seen
+    );
+    assert!(!stream.seen.contains("event: revision"), "{}", stream.seen);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_answers_for_a_hidden_document_as_for_a_missing_one() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let csrf = server.csrf(&alice).await?;
+    let mut replies = Vec::new();
+    for id in ["HW-1", "HW-2", "JD-999"] {
+        let reply = server
+            .post_form(
+                "/admin/preview",
+                &alice,
+                Some(&csrf),
+                &[("project", "joedocs"), ("document", id), ("content", "x")],
+            )
+            .await?;
+        replies.push((id, reply.status, reply.body.replace(id, "ID")));
+    }
+    assert_eq!(replies[0].1, 404, "{}", replies[0].2);
+    for (id, status, body) in &replies[1..] {
+        assert_eq!(*status, replies[0].1, "{id}: {body}");
+        assert_eq!(*body, replies[0].2, "{id}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_set_refuses_a_hidden_project_as_an_unknown_one() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let csrf = server.csrf(&alice).await?;
+    let made = server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Mine"), ("project", "joedocs")],
+        )
+        .await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let page = server.get("/admin/account", Some(&alice)).await?;
+    let mine = set_ids(&page.body)[0].clone();
+    let update = format!("/admin/account/sets/{mine}");
+    for path in ["/admin/account/sets", update.as_str()] {
+        for (hidden, missing) in [
+            (vec!["hideaway"], vec!["nowhere"]),
+            (vec!["joedocs", "hideaway"], vec!["joedocs", "nowhere"]),
+        ] {
+            let send = |projects: &[&'static str]| {
+                let mut fields = vec![("name", "Other")];
+                fields.extend(projects.iter().map(|p| ("project", *p)));
+                fields
+            };
+            let refused = server
+                .post_form(path, &alice, Some(&csrf), &send(&hidden))
+                .await?;
+            let unknown = server
+                .post_form(path, &alice, Some(&csrf), &send(&missing))
+                .await?;
+            assert_eq!(refused.status, unknown.status, "{path} {hidden:?}");
+            assert!(refused.status >= 400, "{path}: {}", refused.body);
+            assert_eq!(
+                refused.body.replace("hideaway", "NAME"),
+                unknown.body.replace("nowhere", "NAME"),
+                "{path} {hidden:?}"
+            );
+        }
+    }
+    // Nothing was saved.
+    let page = server.get("/admin/account", Some(&alice)).await?;
+    assert!(!page.body.contains("Other"), "{}", page.body);
+    assert_eq!(set_ids(&page.body), [mine]);
     server.stop().await
 }

@@ -426,32 +426,59 @@ async fn document_feed(
     let catch_up = (current > shown).then(|| revision_event(current));
     let last = Arc::new(std::sync::atomic::AtomicU64::new(current.max(shown)));
     let turn = |_: Signal| {
-        let (state, id, last) = (Arc::clone(&state), id.clone(), Arc::clone(&last));
+        let (state, request, id, last) = (
+            Arc::clone(&state),
+            request.clone(),
+            id.clone(),
+            Arc::clone(&last),
+        );
         async move {
+            // The person's roles are read again with the revision, under
+            // the same lock, without counting it as use: a project hidden
+            // since the stream opened ends it as a missing document would,
+            // and its revision is never sent (JD-148 AMD01-REQ-04).
             let read = tokio::task::spawn_blocking(move || {
-                state
-                    .shared
-                    .store()
-                    .lock()
-                    .map(|store| store.document_info(&id).map(|info| info.revision))
-                    .ok()
+                let store = state.shared.store().lock().ok()?;
+                let Ok(session) = open_session(&store, &state, &request, Use::NotCounted) else {
+                    return Some(Seen::Expired);
+                };
+                Some(match store.document_info(&id) {
+                    Ok(info) if session.view.sees(&info.project) => Seen::Revision(info.revision),
+                    Ok(_)
+                    | Err(crate::store::Error::NotFound(_) | crate::store::Error::Archived(_)) => {
+                        Seen::Gone
+                    }
+                    Err(_) => Seen::Unread,
+                })
             })
             .await
             .ok()
             .flatten();
             match read {
-                Some(Ok(revision)) if revision > last.load(Ordering::Acquire) => {
+                Some(Seen::Revision(revision)) if revision > last.load(Ordering::Acquire) => {
                     last.store(revision, Ordering::Release);
                     Turn::Send(revision_event(revision))
                 }
-                Some(Err(crate::store::Error::NotFound(_) | crate::store::Error::Archived(_))) => {
-                    Turn::End(Bytes::from_static(b"event: gone\ndata: -\n\n"))
+                Some(Seen::Gone) => Turn::End(Bytes::from_static(b"event: gone\ndata: -\n\n")),
+                Some(Seen::Expired) => {
+                    Turn::End(Bytes::from_static(b"event: expired\ndata: -\n\n"))
                 }
                 _ => Turn::Skip,
             }
         }
     };
     run_feed_with(rx, catch_up, tx, &shutdown, keep_alive, session, turn).await;
+}
+
+/// What a document stream's turn found: the document's revision, or why
+/// the stream ends, or nothing it could read.
+enum Seen {
+    Revision(u64),
+    /// Archived, missing, or in a project the person no longer sees.
+    Gone,
+    /// The session no longer holds.
+    Expired,
+    Unread,
 }
 
 /// One stream's event loop, apart from the server so tests can drive it:

@@ -72,8 +72,8 @@ pub use search::{
 };
 pub use settings::{
     MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,
-    create_project_set, delete_project_set, is_set_id, set_active_project_set, set_themes,
-    update_project_set, web_ui_config,
+    create_project_set, delete_project_set, is_set_id, save_seen_project_set,
+    set_active_project_set, set_themes, update_project_set, web_ui_config,
 };
 pub use suggest::{
     Entry, documents_by_number, text_matches, title_matches, title_word_held, title_words,

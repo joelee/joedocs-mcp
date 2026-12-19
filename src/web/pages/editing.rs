@@ -254,6 +254,18 @@ pub(crate) fn preview(
     let content = request.form("content").unwrap_or_default();
     let rendered = match request.form("document").filter(|d| !d.is_empty()) {
         Some(id) => {
+            // A document in a project hidden from the person, live or
+            // archived, answers as a missing one, before it is read
+            // (JD-148 AMD01-REQ-04).
+            let hidden = store
+                .document_project(id)
+                .map_err(|e| WebError::from_store(&e))?
+                .is_some_and(|p| !session.view.sees(&p));
+            if hidden {
+                return Err(WebError::from_store(&crate::store::Error::NotFound(
+                    id.to_owned(),
+                )));
+            }
             let document = store
                 .get(id, None)
                 .map_err(|e| WebError::from_store(&e))?

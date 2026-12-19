@@ -96,7 +96,7 @@ pub fn create_project_set(
     name: &str,
     projects: &[String],
 ) -> rusqlite::Result<Saved<()>> {
-    save_set(conn, user_id, id, name, projects, true)
+    save_set(conn, user_id, id, name, projects, true, &|_| true)
 }
 
 /// Renames the set `id` and replaces its projects, as
@@ -112,7 +112,26 @@ pub fn update_project_set(
     name: &str,
     projects: &[String],
 ) -> rusqlite::Result<Saved<()>> {
-    save_set(conn, user_id, id, name, projects, false)
+    save_set(conn, user_id, id, name, projects, false, &|_| true)
+}
+
+/// [`create_project_set`] (`creating`) or [`update_project_set`], where a
+/// project `sees` says the person may not see is refused as an unknown one,
+/// at the same point and with the same refusal (JD-148 AMD01-REQ-04).
+///
+/// # Errors
+///
+/// Returns database errors; a refusal is the inner `Err`.
+pub fn save_seen_project_set(
+    conn: &mut Connection,
+    user_id: &str,
+    id: &str,
+    name: &str,
+    projects: &[String],
+    creating: bool,
+    sees: &dyn Fn(&str) -> bool,
+) -> rusqlite::Result<Saved<()>> {
+    save_set(conn, user_id, id, name, projects, creating, sees)
 }
 
 /// Deletes the set `id`; when it is the active set, `active_project_set`
@@ -235,6 +254,7 @@ fn save_set(
     name: &str,
     projects: &[String],
     creating: bool,
+    visible: &dyn Fn(&str) -> bool,
 ) -> rusqlite::Result<Saved<()>> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let config = match read_object(&tx, user_id)? {
@@ -274,7 +294,7 @@ fn save_set(
             [project],
             |row| row.get(0),
         )?;
-        if !known {
+        if !known || !visible(project) {
             return Ok(Err(SetRefusal::UnknownProject(project.clone())));
         }
     }

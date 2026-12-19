@@ -114,13 +114,39 @@ impl Store {
         projects: &[String],
         random: &dyn RandomSource,
     ) -> Result<String, Error> {
+        self.create_seen_project_set(user_id, name, projects, &|_| true, random)
+    }
+
+    /// [`Store::create_project_set`], where a project `sees` says the
+    /// person may not see is refused as an unknown one, the same way
+    /// (JD-148 AMD01-REQ-04).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::create_project_set`].
+    pub fn create_seen_project_set(
+        &mut self,
+        user_id: &str,
+        name: &str,
+        projects: &[String],
+        sees: &dyn Fn(&str) -> bool,
+        random: &dyn RandomSource,
+    ) -> Result<String, Error> {
         let name = set_name(name)?;
         let projects = set_projects(projects)?;
         for _ in 0..ID_ATTEMPTS {
             let mut bytes = [0u8; 6];
             random.fill(&mut bytes)?;
             let id = format!("s{}", hex(&bytes));
-            match db::create_project_set(&mut self.conn, user_id, &id, &name, &projects)? {
+            match db::save_seen_project_set(
+                &mut self.conn,
+                user_id,
+                &id,
+                &name,
+                &projects,
+                true,
+                sees,
+            )? {
                 Ok(()) => return Ok(id),
                 Err(SetRefusal::IdTaken) => {}
                 Err(refusal) => return Err(refused(refusal, &name, user_id)),
@@ -145,9 +171,27 @@ impl Store {
         name: &str,
         projects: &[String],
     ) -> Result<(), Error> {
+        self.update_seen_project_set(user_id, id, name, projects, &|_| true)
+    }
+
+    /// [`Store::update_project_set`], where a project `sees` says the
+    /// person may not see is refused as an unknown one, the same way
+    /// (JD-148 AMD01-REQ-04).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::update_project_set`].
+    pub fn update_seen_project_set(
+        &mut self,
+        user_id: &str,
+        id: &str,
+        name: &str,
+        projects: &[String],
+        sees: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Error> {
         let name = set_name(name)?;
         let projects = set_projects(projects)?;
-        db::update_project_set(&mut self.conn, user_id, id, &name, &projects)?
+        db::save_seen_project_set(&mut self.conn, user_id, id, &name, &projects, false, sees)?
             .map_err(|refusal| refused(refusal, &name, user_id))
     }
 

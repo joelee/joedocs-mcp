@@ -37,7 +37,8 @@ pub(crate) enum Visibility {
     /// Its ID only, as a muted node: it is outside the session's active
     /// project set. Its title is never sent.
     IdOnly,
-    /// Not shown at all: archived or missing.
+    /// Not shown at all: archived, missing, or in a project the person
+    /// cannot see (JD-148 AMD01-REQ-04).
     Hidden,
 }
 
@@ -61,6 +62,8 @@ fn seen_as(
     view: &SessionView,
 ) -> Result<Visibility, store::Error> {
     match found {
+        // A hidden project's document is not there at all, not even by ID.
+        Ok(info) if !view.sees(&info.project) => Ok(Visibility::Hidden),
         Ok(info) if view.covers(&info.project) => Ok(Visibility::Full(Box::new(info))),
         Ok(_) => Ok(Visibility::IdOnly),
         Err(
@@ -942,6 +945,35 @@ mod tests {
         ] {
             assert_eq!(seen_as(Err(gone), &set).unwrap(), Visibility::Hidden);
         }
+        // A project hidden from the person: not shown, in a set or not; a
+        // visible one outside the set stays a muted ID (AMD01-REQ-04).
+        let visible = |projects: &[&str]| -> std::collections::BTreeSet<String> {
+            projects.iter().map(|p| (*p).to_owned()).collect()
+        };
+        let hiding = SessionView::within(ProjectSets::default(), Some(visible(&["joedocs"])));
+        assert_eq!(
+            seen_as(Ok(info("hideaway")), &hiding).unwrap(),
+            Visibility::Hidden
+        );
+        let hiding_in_set = SessionView::within(
+            ProjectSets {
+                active: Some("s1".into()),
+                sets: vec![ProjectSet {
+                    id: "s1".into(),
+                    name: "Work".into(),
+                    projects: vec!["joedocs".into()],
+                }],
+            },
+            Some(visible(&["joedocs", "other"])),
+        );
+        assert_eq!(
+            seen_as(Ok(info("hideaway")), &hiding_in_set).unwrap(),
+            Visibility::Hidden
+        );
+        assert_eq!(
+            seen_as(Ok(info("other")), &hiding_in_set).unwrap(),
+            Visibility::IdOnly
+        );
         assert!(
             seen_as(
                 Err(store::Error::Io {
