@@ -172,6 +172,16 @@ impl Roles {
     }
 }
 
+/// A global role just set: the user as they are now, and how many project
+/// roles making them a global admin cleared (0 otherwise).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GlobalRoleSet {
+    /// The user, with the new role.
+    pub user: UserRow,
+    /// How many project roles were deleted.
+    pub cleared: usize,
+}
+
 /// A user's role on one project, as the project's Roles section and
 /// `joedocs project roles` show it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -207,13 +217,15 @@ impl Store {
 
     /// Sets `name`'s global role. Refused when it would leave no active
     /// global admin (Q-63), or leave them below `admin` on a project they
-    /// own (Q-57).
+    /// own (Q-57). Making them a global admin deletes their project roles
+    /// in the same transaction, so none comes back unseen if they are
+    /// lowered later (JD-148 AMD01-REQ-06).
     ///
     /// # Errors
     ///
     /// Returns [`Error::UserNotFound`], [`Error::Invalid`] for a removed
     /// user and the two rules, and database errors.
-    pub fn set_user_role(&mut self, name: &str, role: GlobalRole) -> Result<UserRow, Error> {
+    pub fn set_user_role(&mut self, name: &str, role: GlobalRole) -> Result<GlobalRoleSet, Error> {
         let now = self.now();
         let tx = self.conn.transaction()?;
         let user = live_user(&tx, name)?;
@@ -226,9 +238,36 @@ impl Store {
             refuse_owner_below_admin(&user, &project, effective_role(role, project_role))?;
         }
         db::set_user_role(&tx, &user.id, role, &now)?;
+        let cleared = if role == GlobalRole::Admin {
+            db::clear_project_roles_of(&tx, &user.id)?
+        } else {
+            0
+        };
         let user = live_user(&tx, name)?;
         tx.commit()?;
-        Ok(user)
+        Ok(GlobalRoleSet { user, cleared })
+    }
+
+    /// Refuses a reset of `name`'s password or authenticator (`what`, as
+    /// "reset the password of") made through the admin API or the web
+    /// interface when they are the last active global admin, with the
+    /// message the role change uses (JD-148 AMD01-REQ-05). An unknown name
+    /// is left to the reset to refuse. On the server, `joedocs user
+    /// reset-password` and `reset-totp` do not ask: they are the recovery
+    /// path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for the last active global admin, and
+    /// database errors.
+    pub fn refuse_remote_reset(&self, name: &str, what: &str) -> Result<(), Error> {
+        let now = self.now();
+        match db::find_user_by_name(&self.conn, name)? {
+            Some(user) if user.removed_at.is_none() => {
+                refuse_last_admin(&self.conn, &user, &now, "user", what)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Sets (`Some`) or clears (`None`) `user`'s role on `project`, as

@@ -199,6 +199,16 @@ pub fn clear_project_role(
     Ok(cleared > 0)
 }
 
+/// Deletes every project role of the user with ID `user_id`. Gives how
+/// many there were.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn clear_project_roles_of(conn: &Connection, user_id: &str) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM project_roles WHERE user_id = ?1", [user_id])
+}
+
 /// A user's role on one project, if one is set.
 ///
 /// # Errors

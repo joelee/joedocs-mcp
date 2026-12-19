@@ -457,6 +457,12 @@ pub(super) async fn users(
                 return Ok((Some(who), Err(refusal)));
             }
         }
+        // Nor the last active global admin (JD-148 AMD01-REQ-05).
+        if let Some((name, what)) = reset_of(&command)
+            && let Err(refused) = store.refuse_remote_reset(name, what)
+        {
+            return Ok((Some(who), Err(ApiError::from(&refused))));
+        }
         let result = super::text(|out| {
             crate::admin::user_prepared(store, &command, prepared, &OsRandom, out)
         });
@@ -509,6 +515,16 @@ fn guarded(command: &UserCommand) -> Option<&str> {
         UserCommand::Disable { name }
         | UserCommand::ResetPassword { name }
         | UserCommand::ResetTotp { name } => Some(name),
+        _ => None,
+    }
+}
+
+/// The user a reset command resets, and what it does as the
+/// last-active-global-admin refusal says it.
+fn reset_of(command: &UserCommand) -> Option<(&str, &'static str)> {
+    match command {
+        UserCommand::ResetPassword { name } => Some((name, "reset the password of")),
+        UserCommand::ResetTotp { name } => Some((name, "reset the authenticator of")),
         _ => None,
     }
 }

@@ -60,8 +60,8 @@ pub use projects::{
     raise_next_seq, set_project_owner, set_project_title,
 };
 pub use roles::{
-    GlobalRole, Role, clear_project_role, project_role, project_roles_of, project_roles_on,
-    projects_owned_by, set_project_role, set_user_role,
+    GlobalRole, Role, clear_project_role, clear_project_roles_of, project_role, project_roles_of,
+    project_roles_on, projects_owned_by, set_project_role, set_user_role,
 };
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};

@@ -20387,3 +20387,72 @@ async fn a_project_set_refuses_a_hidden_project_as_an_unknown_one() -> TestResul
     assert_eq!(set_ids(&page.body), [mine]);
     server.stop().await
 }
+
+#[tokio::test]
+async fn the_web_resets_the_last_active_global_admin_only_once_there_is_another() -> TestResult<()>
+{
+    let (server, initial) = start_with_user(|_| {}).await?;
+    let dir = server.dir.path().to_owned();
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let made = joedocs_cli(&dir, &["user", "create", "bob", "--role", "reader"])?;
+    let bob = made.lines().last().ok_or("no one-time password")?;
+    signed_in_as(&server, "bob", bob).await?;
+    for (action, what) in [
+        ("reset-password", "reset the password of"),
+        ("reset-totp", "reset the authenticator of"),
+    ] {
+        let refused = server
+            .post_form(
+                &format!("/admin/users/alice/{action}"),
+                &cookie,
+                Some(&csrf),
+                &[],
+            )
+            .await?;
+        assert_eq!(refused.status, 400, "{action}: {}", refused.body);
+        assert!(
+            refused.body.contains(&format!(
+                "cannot {what} user alice, the last active global admin"
+            )),
+            "{action}: {}",
+            refused.body
+        );
+    }
+    // On the server, the reset is the recovery path, and still works.
+    let local = joedocs_cli(&dir, &["user", "reset-totp", "alice"])?;
+    assert!(
+        local.contains("Cleared the authenticator of alice"),
+        "{local}"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn making_a_user_a_global_admin_on_the_web_says_how_many_project_roles_it_cleared()
+-> TestResult<()> {
+    let (server, initial) = start_with_user(|_| {}).await?;
+    let dir = server.dir.path().to_owned();
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    joedocs_cli(&dir, &["project", "add", "joedocs", "--key", "JD"])?;
+    joedocs_cli(&dir, &["user", "create", "bob", "--role", "reader"])?;
+    joedocs_cli(&dir, &["project", "role", "joedocs", "bob", "writer"])?;
+    let set = server
+        .post_form(
+            "/admin/users/bob/role",
+            &cookie,
+            Some(&csrf),
+            &[("role", "admin")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let back = set.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body.contains(
+            "Set the global role of bob to admin. Cleared their 1 project role: a global admin is an admin of every project."
+        ),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}

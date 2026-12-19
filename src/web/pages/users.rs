@@ -240,6 +240,16 @@ impl UserAction {
     fn guarded(self) -> bool {
         matches!(self, Self::Disable | Self::ResetPassword | Self::ResetTotp)
     }
+
+    /// What a reset does, as the last-active-global-admin refusal says it
+    /// (JD-148 AMD01-REQ-05); `None` for the other actions.
+    fn reset_wording(self) -> Option<&'static str> {
+        match self {
+            Self::ResetPassword => Some("reset the password of"),
+            Self::ResetTotp => Some("reset the authenticator of"),
+            _ => None,
+        }
+    }
 }
 
 /// `403 user_required`: an admin token's session on a page only users use.
@@ -773,8 +783,8 @@ pub(crate) fn set_role(
         .map_err(|message| Error::invalid("role", message))
         .and_then(|role| store.set_user_role(name, role));
     match set {
-        Ok(user) => {
-            let message = format!("Set the global role of {name} to {}.", user.role);
+        Ok(set) => {
+            let message = crate::admin::role_set_message(name, &set);
             Ok(redirect(&link("/admin/users", &[("done", Some(&message))])))
         }
         Err(error) => {
@@ -957,12 +967,25 @@ fn last_user_guard(
     let last = store
         .is_last_sign_in_user(name)
         .map_err(|e| WebError::from_store(&e))?;
-    if !last {
-        return Ok(());
-    }
-    let message = format!(
-        "{name} is the last user who can sign in, so it cannot be disabled or reset here; run `joedocs user ...` on the server instead."
-    );
+    let message = if last {
+        format!(
+            "{name} is the last user who can sign in, so it cannot be disabled or reset here; run `joedocs user ...` on the server instead."
+        )
+    } else {
+        // A reset of the last active global admin would leave no one to
+        // administer the server if their setup stopped half-way.
+        let refused = action
+            .reset_wording()
+            .map(|what| store.refuse_remote_reset(name, what))
+            .transpose();
+        match refused {
+            Ok(_) => return Ok(()),
+            Err(crate::store::Error::Invalid { message, .. }) => {
+                format!("{message}; or run `joedocs user ...` on the server.")
+            }
+            Err(other) => return Err(WebError::from_store(&other)),
+        }
+    };
     let page = users_page(
         store,
         session,

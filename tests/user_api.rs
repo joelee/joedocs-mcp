@@ -1438,3 +1438,52 @@ async fn an_empty_grant_list_from_someone_who_administers_no_project_is_a_role_r
     }
     server.stop().await
 }
+
+#[tokio::test]
+async fn a_remote_reset_of_the_last_active_global_admin_waits_for_another() -> TestResult<()> {
+    // Alice is the only active global admin; Bob, an enrolled reader, can
+    // sign in, so the last-sign-in-user rule does not apply.
+    let (server, alice, _) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
+    for (action, what) in [
+        ("reset-password", "reset the password of"),
+        ("reset-totp", "reset the authenticator of"),
+    ] {
+        let refused = server
+            .post(
+                &format!("/admin/v1/users/alice/{action}"),
+                &alice,
+                &json!({}),
+            )
+            .await?;
+        assert_eq!(refused.status, 400, "{action}: {}", refused.body);
+        assert_eq!(refused.json["error"]["code"], "invalid_argument");
+        let message = refused.json["error"]["message"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            message.contains(&format!(
+                "cannot {what} user alice, the last active global admin"
+            )),
+            "{message}"
+        );
+    }
+    // Making Bob a global admin clears his project role on hideaway, and
+    // says so.
+    let promoted = server
+        .post(
+            "/admin/v1/users/bob/role",
+            &alice,
+            &json!({"role": "admin"}),
+        )
+        .await?;
+    assert_eq!(promoted.status, 200, "{}", promoted.body);
+    assert_eq!(
+        output(&promoted),
+        "Set the global role of bob to admin. Cleared their 1 project role: a global admin is an admin of every project.\n"
+    );
+    let reset = server
+        .post("/admin/v1/users/alice/reset-totp", &alice, &json!({}))
+        .await?;
+    assert_eq!(reset.status, 200, "{}", reset.body);
+    server.stop().await
+}

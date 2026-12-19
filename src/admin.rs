@@ -340,8 +340,8 @@ pub fn user_prepared(
         }
         UserCommand::List => user_list(store, out)?,
         UserCommand::Role { name, role } => {
-            let user = store.set_user_role(name, *role)?;
-            writeln!(out, "Set the global role of {name} to {}.", user.role)?;
+            let set = store.set_user_role(name, *role)?;
+            writeln!(out, "{}", role_set_message(name, &set))?;
         }
         UserCommand::Disable { name } => {
             store.disable_user(name)?;
@@ -2016,6 +2016,23 @@ fn key_row(key: &KeyRow) -> Vec<String> {
         },
         grant_list(&key.grants),
     ]
+}
+
+/// What setting a global role did, for the command line, the admin API and
+/// the web interface alike: the new role, and the project roles that
+/// making the user a global admin cleared, when there were any (JD-148
+/// AMD01-REQ-06).
+pub(crate) fn role_set_message(name: &str, set: &crate::store::GlobalRoleSet) -> String {
+    let set_to = format!("Set the global role of {name} to {}.", set.user.role);
+    match set.cleared {
+        0 => set_to,
+        1 => format!(
+            "{set_to} Cleared their 1 project role: a global admin is an admin of every project."
+        ),
+        n => format!(
+            "{set_to} Cleared their {n} project roles: a global admin is an admin of every project."
+        ),
+    }
 }
 
 pub(crate) fn grant_list(grants: &[Grant]) -> String {

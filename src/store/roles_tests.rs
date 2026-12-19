@@ -164,7 +164,9 @@ fn the_last_active_global_admin_cannot_be_lowered_disabled_or_removed() {
         .create_user("pending", "$argon2id$x", &OsRandom)
         .unwrap();
     for refused in [
-        fx.store.set_user_role("root", GlobalRole::Writer),
+        fx.store
+            .set_user_role("root", GlobalRole::Writer)
+            .map(|set| set.user),
         fx.store.disable_user("root"),
         fx.store.remove_user("root"),
     ] {
@@ -286,4 +288,59 @@ fn a_documents_project_is_found_live_or_archived_and_a_project_by_name_or_key() 
         Some("joedocs")
     );
     assert_eq!(fx.store.project_name("nope").unwrap(), None);
+}
+
+// --- JD-148 amendment 01 ----------------------------------------------------
+
+#[test]
+fn becoming_a_global_admin_clears_the_users_project_roles() {
+    let mut fx = fixture();
+    fx.store.add_project("beta", "BE", None).unwrap();
+    active(&mut fx, "root", GlobalRole::Admin);
+    active(&mut fx, "bob", GlobalRole::Reader);
+    fx.store
+        .set_project_role("root", "joedocs", "bob", Some(Role::NoAccess))
+        .unwrap();
+    fx.store
+        .set_project_role("root", "beta", "bob", Some(Role::Admin))
+        .unwrap();
+    let promoted = fx.store.set_user_role("bob", GlobalRole::Admin).unwrap();
+    assert_eq!(promoted.cleared, 2);
+    assert_eq!(promoted.user.role, GlobalRole::Admin);
+    let lowered = fx.store.set_user_role("bob", GlobalRole::Reader).unwrap();
+    assert_eq!(lowered.cleared, 0);
+    let bob = Admin::User(fx.store.user("bob").unwrap());
+    let roles = fx.store.roles(&bob).unwrap();
+    assert_eq!(roles.on("joedocs"), Role::Reader);
+    assert_eq!(roles.on("beta"), Role::Reader);
+    assert_eq!(
+        crate::db::project_roles_of(&fx.store.conn, &fx.store.user("bob").unwrap().id).unwrap(),
+        []
+    );
+    // Setting admin again on an admin clears nothing.
+    let again = fx.store.set_user_role("root", GlobalRole::Admin).unwrap();
+    assert_eq!(again.cleared, 0);
+}
+
+#[test]
+fn a_remote_reset_of_the_last_active_global_admin_is_refused() {
+    let mut fx = fixture();
+    active(&mut fx, "root", GlobalRole::Admin);
+    active(&mut fx, "bob", GlobalRole::Reader);
+    for what in ["reset the password of", "reset the authenticator of"] {
+        let text = message(fx.store.refuse_remote_reset("root", what).unwrap_err());
+        assert!(
+            text.contains(&format!(
+                "cannot {what} user root, the last active global admin"
+            )),
+            "{text}"
+        );
+        // Anyone else may be reset, and an unknown name is left to the reset.
+        fx.store.refuse_remote_reset("bob", what).unwrap();
+        fx.store.refuse_remote_reset("nobody", what).unwrap();
+    }
+    active(&mut fx, "second", GlobalRole::Admin);
+    fx.store
+        .refuse_remote_reset("root", "reset the password of")
+        .unwrap();
 }
