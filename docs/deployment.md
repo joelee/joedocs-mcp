@@ -246,7 +246,7 @@ The admin commands can also run from another machine, through the server's admin
    joedocs user create alice
    ```
 
-   It prints a one-time password on the last line, valid for 72 hours. Users are created only by an admin; every user is an admin in 0.5.1.
+   It prints a one-time password on the last line, valid for 72 hours. Users are created only by a global admin, and `user create` makes one unless `--role` names another role (see Roles, below).
 3. Sign in from the machine you manage it from. The first `joedocs auth login` asks for the server's URL, checks it, and saves it as `client.server` in `~/.config/joedocs/config.toml` (or the config file in use); you can also set it there yourself, with your user name:
 
    ```toml
@@ -271,11 +271,13 @@ The admin commands can also run from another machine, through the server's admin
 
 A name that is no user's is locked the same way, so a refusal never says whether a name exists. Its count lives only in the server's memory (at most 100,000 names; real users' counts are in the database and are never pushed out). So a restart forgets unknown names' locks, and a sustained flood of failed sign-ins with made-up names (about ten minutes of a fully busy hashing gate) can lift one early; someone watching for that could tell an unknown name from a real one. The flood shows in the audit log as many `admin:auth.login` rows with outcome `unauthorized` (or `busy`); `joedocs audit` lists them.
 
+**Roles** (0.7.3). Each user has a global role, `admin`, `writer`, `reader` or `no_access`, and may have a role on a project that overrides it there, `admin`, `writer`, `comment_only`, `reader` or `no_access`; the [reference](reference.md#roles) lists what each may do. Set them with `joedocs user role alice writer` and `joedocs project role joedocs alice admin` (`--clear` to go back to the global role), or on the Users page and a project page's Roles section; `joedocs project roles joedocs` lists them. A project's own admins set its project roles and grant API keys on it; managing users, adding projects and the other key commands stay a global admin's. A project's owner must be an admin of it, and the last active global admin keeps the role, so at least one person can always manage the server; the server's own `joedocs user` commands still work without signing in. Roles decide what people see and do in the web interface and the admin API only: API keys and their grants decide what agents do over MCP, as before.
+
 **Admin tokens (deprecated).** Before 0.5.1 the admin API took an admin token (`joedocs admin-token create NAME` on the server, `JOEDOCS_ADMIN_TOKEN` and `joedocs login` on the client). They still work and print a warning; once nobody uses them, set `[admin] token_login = false`, restart, and revoke them with `joedocs admin-token revoke NAME`.
 
 ## 6b. Admin web interface
 
-The admin API can also serve pages for a browser under `/admin/`: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
+The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
 
 1. On the server, turn both on and restart the service:
 
