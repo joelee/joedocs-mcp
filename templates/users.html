@@ -15,15 +15,14 @@
 
 <p class="hint">A user's global role is their role on every project, unless a project's admins set them another there; global admins manage users, keys and the server. API keys still have no owner: disabling a user stops their sign-in, not a key.</p>
 
-{# The Hide inactive users switch (JD-148 AMD01-D-05), from the filter
-   parts: htmx fetches the table alone and keeps `inactive=hide` in the
-   address, which app.js writes (`data-filter-address`), as it does for a
-   chip's × and Clear all. #}
+{# The Hide inactive users switch on one line (JD-148 AMD02-D-02), from
+   the filter parts: htmx fetches the table alone and keeps `inactive=hide`
+   in the address, which app.js writes (`data-filter-address`). #}
 <form class="board-filters" id="users-filters" method="get" action="/admin/users" data-filter-form data-filter-address=""
       hx-get="/admin/users" hx-trigger="change, submit" hx-target="#users-results" hx-push-url="true">
   {% call parts::inactive_switch("uf", hide_inactive) %}{% endcall %}
 </form>
-<p class="hint">Inactive users are those disabled or whose setup expired; locked users and those waiting for setup are shown.</p>
+<p class="hint">Inactive users are those disabled, whose setup expired, or removed; locked users and those waiting for setup are shown.</p>
 
 <section id="users-results" class="results" aria-label="Users" data-focus="keep" data-announce="Users updated">
 {{ results|safe }}

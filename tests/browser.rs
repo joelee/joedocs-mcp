@@ -7671,58 +7671,58 @@ async fn firefox_the_user_page_changes_a_user() -> TestResult<()> {
 /// Which users the Users table shows, by name, comma-separated.
 const USERS_SHOWN: &str = "return [...document.querySelectorAll('#users-results tr[data-user]')].map((r) => r.dataset.user).join(',');";
 
-/// Hide inactive users hides the disabled user without a reload, shows a
-/// chip and Clear all, keeps `inactive=hide` in the address and says so in
-/// the live region; the chip's × and Clear all each bring them back
-/// (JD-148 AMD01-REQ-10).
+/// The one-line filter of `form` (JD-148 AMD02-D-02): no chip, count or
+/// Clear all, and `Filter:` beside the switch, the line one row high.
+fn one_line_filter(form: &str) -> String {
+    format!(
+        "const form = document.getElementById('{form}'); const line = form.querySelector('.filter-line'); const label = line?.querySelector('.filter-line-label'); const sw = line?.querySelector('label.switch'); const mid = (e) => {{ const r = e.getBoundingClientRect(); return r.top + r.height / 2; }}; return !!line && !form.querySelector('[data-filter-chips], [data-filter-count], [data-filter-clear], [data-filter-bar], [data-filter-panel]') && label.textContent === 'Filter:' && Math.abs(mid(label) - mid(sw)) < 2 && line.getBoundingClientRect().height <= sw.getBoundingClientRect().height + 1;"
+    )
+}
+
+/// Hide inactive users hides the disabled and the removed user without a
+/// reload, keeps `inactive=hide` in the address and says so in the live
+/// region; the switch, on one line, brings them back (JD-148 AMD01-REQ-10,
+/// AMD02-REQ-01 and AMD02-REQ-02).
 async fn hide_inactive_users_filters_the_users_table(page: &Page) -> TestResult<()> {
     let dir = page.server.dir.path();
     sign_in_as_a_user(page).await?;
     cli(dir, &["user", "create", "bob"])?;
     cli(dir, &["user", "create", "carl"])?;
     cli(dir, &["user", "disable", "carl"])?;
+    cli(dir, &["user", "create", "dave"])?;
+    cli(dir, &["user", "remove", "dave"])?;
     let s = &page.session;
     page.goto("/admin/users").await?;
     s.run("window.joedocsStayed = true;", &[]).await?;
     let all = s.run(USERS_SHOWN, &[]).await?;
-    ensure(all == json!("alice,bob,carl"), || {
+    ensure(all == json!("alice,bob,carl,dave"), || {
         format!("shown at first: {all}")
+    })?;
+    let line = s.run(&one_line_filter("users-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "the filter is not one line".to_owned()
     })?;
     s.click(&s.find("label[for=uf-inactive]").await?).await?;
     let hidden = s.wait_for(
-        "carl hidden, the chip and Clear all shown, the address kept",
+        "carl and dave hidden, the address kept",
         &format!(
-            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob' && location.search === '?inactive=hide' && document.querySelector('[data-filter-chips]').textContent.includes('Hide inactive users') && !document.querySelector('[data-filter-clear]').hidden && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
+            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob' && location.search === '?inactive=hide' && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
         ),
         WAIT,
     )
     .await;
-    let state = s.run(&format!("return {{ shown: (() => {{ {USERS_SHOWN} }})(), search: location.search, chips: document.querySelector('[data-filter-chips]').textContent, clear: document.querySelector('[data-filter-clear]').hidden, said: document.getElementById('live-region')?.textContent, stayed: window.joedocsStayed === true }};"), &[]).await?;
+    let state = s.run(&format!("return {{ shown: (() => {{ {USERS_SHOWN} }})(), search: location.search, said: document.getElementById('live-region')?.textContent, stayed: window.joedocsStayed === true }};"), &[]).await?;
     hidden.map_err(|e| format!("{e}; the page: {state}"))?;
-    // The chip's × turns it off.
-    s.click(&s.find("[data-filter-chips] button").await?)
-        .await?;
-    s.wait_for(
-        "every user back after the chip's ×",
-        &format!(
-            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob,carl' && location.search === '' && !document.getElementById('uf-inactive').checked && document.getElementById('live-region')?.textContent.includes('Every user shown');"
-        ),
-        WAIT,
-    )
-    .await?;
-    // On again, then Clear all.
+    let line = s.run(&one_line_filter("users-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "on: the filter is not one line".to_owned()
+    })?;
+    // The switch turns it off.
     s.click(&s.find("label[for=uf-inactive]").await?).await?;
     s.wait_for(
-        "carl hidden again",
-        &format!("return (() => {{ {USERS_SHOWN} }})() === 'alice,bob' && location.search === '?inactive=hide';"),
-        WAIT,
-    )
-    .await?;
-    s.click(&s.find("[data-filter-clear]").await?).await?;
-    s.wait_for(
-        "every user back after Clear all",
+        "every user back after the switch",
         &format!(
-            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob,carl' && location.search === '' && document.querySelector('[data-filter-clear]').hidden && !document.getElementById('uf-inactive').checked && window.joedocsStayed === true;"
+            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob,carl,dave' && location.search === '' && !document.getElementById('uf-inactive').checked && document.getElementById('live-region')?.textContent.includes('Every user shown') && window.joedocsStayed === true;"
         ),
         WAIT,
     )
@@ -7764,16 +7764,18 @@ async fn firefox_hide_inactive_users_filters_the_users_table() -> TestResult<()>
 const ROLES_SHOWN: &str = "return [...document.querySelectorAll('#roles-results tr[data-role-user]')].map((r) => r.dataset.roleUser).join(',');";
 
 /// The Roles section is full width after `AGENTS.md`, sorts, links a
-/// global admin to each User page, and Hide inactive users filters it
-/// without a reload, with its chip, the address and the live region; its
+/// global admin to each User page, and Hide inactive users, on one line,
+/// filters it without a reload, with the address and the live region; its
 /// form still sets a role after the table is swapped (JD-148
-/// AMD01-REQ-09).
+/// AMD01-REQ-09, AMD02-REQ-02). A removed user is never listed.
 async fn the_project_roles_section_filters_sorts_and_sets(page: &Page) -> TestResult<()> {
     let dir = page.server.dir.path();
     sign_in_as_a_user(page).await?;
     cli(dir, &["user", "create", "bob", "--role", "reader"])?;
     cli(dir, &["user", "create", "carl", "--role", "reader"])?;
     cli(dir, &["user", "disable", "carl"])?;
+    cli(dir, &["user", "create", "dave", "--role", "reader"])?;
+    cli(dir, &["user", "remove", "dave"])?;
     let s = &page.session;
     page.goto("/admin/projects/demo").await?;
     s.run("window.joedocsStayed = true;", &[]).await?;
@@ -7807,19 +7809,26 @@ async fn the_project_roles_section_filters_sorts_and_sets(page: &Page) -> TestRe
         WAIT,
     )
     .await?;
+    let line = s.run(&one_line_filter("roles-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "the filter is not one line".to_owned()
+    })?;
     s.click(&s.find("label[for=rf-inactive]").await?).await?;
     s.wait_for(
-        "carl hidden, the chip and the address, without a reload",
+        "carl hidden, the address, without a reload",
         &format!(
-            "return (() => {{ {ROLES_SHOWN} }})() === 'bob' && location.search === '?inactive=hide' && document.querySelector('#roles-filters [data-filter-chips]').textContent.includes('Hide inactive users') && !document.querySelector('#roles-filters [data-filter-clear]').hidden && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
+            "return (() => {{ {ROLES_SHOWN} }})() === 'bob' && location.search === '?inactive=hide' && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
         ),
         WAIT,
     )
     .await?;
-    s.click(&s.find("#roles-filters [data-filter-chips] button").await?)
-        .await?;
+    let line = s.run(&one_line_filter("roles-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "on: the filter is not one line".to_owned()
+    })?;
+    s.click(&s.find("label[for=rf-inactive]").await?).await?;
     s.wait_for(
-        "carl back after the chip's ×",
+        "carl back after the switch",
         &format!(
             "return (() => {{ {ROLES_SHOWN} }})() === 'bob,carl' && location.search === '' && document.getElementById('live-region')?.textContent.includes('Every user shown') && window.joedocsStayed === true;"
         ),

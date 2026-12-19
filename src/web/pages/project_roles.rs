@@ -50,7 +50,8 @@ pub(crate) struct RoleRow {
 }
 
 /// The section of `project` as `session` sees it, without the inactive
-/// users (disabled, or their setup expired) when `hide`.
+/// users (disabled, or their setup expired) when `hide`. Removed users are
+/// never listed (`Store::project_roles`).
 ///
 /// # Errors
 ///

@@ -166,8 +166,8 @@ pub(crate) struct UserLine {
     /// for a removed user.
     pub(crate) buttons: Vec<(&'static str, &'static str, &'static str)>,
     pub(crate) actions: Vec<(&'static str, String, String, String)>,
-    /// Disabled, or their setup expired: what Hide inactive users hides
-    /// (JD-148 AMD01-D-04).
+    /// Disabled, their setup expired, or removed: what Hide inactive users
+    /// hides (JD-148 AMD02-D-01).
     pub(crate) inactive: bool,
 }
 
@@ -871,8 +871,8 @@ pub(super) fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
         UserState::Removed { at } => (format!("removed {at}"), false),
     };
     let disabled = matches!(listed.state, UserState::Disabled);
-    let inactive = matches!(listed.state, UserState::Disabled | UserState::SetupExpired);
     let removed = listed.row.removed_at.is_some();
+    let inactive = removed || matches!(listed.state, UserState::Disabled | UserState::SetupExpired);
     let mut buttons = Vec::new();
     if !removed {
         buttons.push(if disabled {

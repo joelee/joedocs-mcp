@@ -20937,32 +20937,41 @@ async fn the_users_table_links_each_name_and_has_no_actions_or_role_form() -> Te
     server.stop().await
 }
 
-#[tokio::test]
-async fn hide_inactive_users_hides_disabled_and_setup_expired_users_only() -> TestResult<()> {
-    let (server, people) = start_roles().await?;
-    let (gina, csrf) = &people[4];
-    // rita disabled, carl's setup expired, will locked, nina waiting.
+/// Puts the [`start_roles`] users in every state Hide inactive users
+/// tells apart (JD-148 AMD02-D-01): rita disabled, carl's setup expired,
+/// will locked, nina waiting for setup, and rory removed.
+async fn users_in_every_state(server: &Server, gina: &str, csrf: &str) -> TestResult<()> {
     let disabled = server
         .post_form("/admin/users/rita/disable", gina, Some(csrf), &[])
         .await?;
     assert_eq!(disabled.status, 303, "{}", disabled.body);
-    let created = server
-        .post_form(
-            "/admin/users",
-            gina,
-            Some(csrf),
-            &[("name", "nina"), ("role", "reader")],
-        )
-        .await?;
-    assert_eq!(created.status, 200, "{}", created.body);
+    for name in ["nina", "rory"] {
+        let created = server
+            .post_form(
+                "/admin/users",
+                gina,
+                Some(csrf),
+                &[("name", name), ("role", "reader")],
+            )
+            .await?;
+        assert_eq!(created.status, 200, "{}", created.body);
+    }
     in_db(
-        &server,
+        server,
         "UPDATE users SET must_change_password = 1, initial_password_until = '2000-01-01T00:00:00Z' WHERE name = 'carl';
          INSERT INTO sign_in_throttle (user_id, failures, locked_until, updated_at)
-         SELECT id, 5, '2999-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM users WHERE name = 'will';",
-    )?;
+         SELECT id, 5, '2999-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM users WHERE name = 'will';
+         UPDATE users SET removed_at = '2026-01-01T00:00:00Z' WHERE name = 'rory';",
+    )
+}
+
+#[tokio::test]
+async fn hide_inactive_users_hides_disabled_setup_expired_and_removed_users() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    users_in_every_state(&server, gina, csrf).await?;
     let all = server.get("/admin/users", Some(gina)).await?;
-    for user in ["rita", "carl", "will", "nina", "gina"] {
+    for user in ["rita", "carl", "will", "nina", "rory", "gina"] {
         assert!(
             !user_row(&all.body, user).is_empty(),
             "{user}: {}",
@@ -20981,7 +20990,7 @@ async fn hide_inactive_users_hides_disabled_and_setup_expired_users_only() -> Te
     let hidden = server.get("/admin/users?inactive=hide", Some(gina)).await?;
     assert_eq!(hidden.status, 200, "{}", hidden.body);
     assert_eq!(html_problems(&hidden.body), Vec::<String>::new());
-    for user in ["rita", "carl"] {
+    for user in ["rita", "carl", "rory"] {
         assert!(user_row(&hidden.body, user).is_empty(), "{user} shown");
     }
     for user in ["will", "nina", "pam", "gina"] {
@@ -21008,6 +21017,89 @@ async fn hide_inactive_users_hides_disabled_and_setup_expired_users_only() -> Te
         part.body
     );
     assert!(user_row(&part.body, "rita").is_empty(), "{}", part.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn hide_inactive_users_in_the_roles_section_hides_disabled_setup_expired_and_removed_users()
+-> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, csrf) = &people[4];
+    users_in_every_state(&server, gina, csrf).await?;
+    let listed = |body: &str, user: &str| {
+        segment(body, "<section class=\"project-roles\"", "</section>")
+            .contains(&format!("data-role-user=\"{user}\""))
+    };
+    let all = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert_eq!(all.status, 200, "{}", all.body);
+    for user in ["rita", "carl", "will", "nina", "pam"] {
+        assert!(listed(&all.body, user), "{user}: {}", all.body);
+    }
+    // A removed user is never listed: no role on any project applies.
+    assert!(!listed(&all.body, "rory"), "{}", all.body);
+    let hidden = server
+        .get("/admin/projects/joedocs?inactive=hide", Some(pam))
+        .await?;
+    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    assert_eq!(html_problems(&hidden.body), Vec::<String>::new());
+    for user in ["rita", "carl", "rory"] {
+        assert!(!listed(&hidden.body, user), "{user} shown");
+    }
+    for user in ["will", "nina", "pam"] {
+        assert!(listed(&hidden.body, user), "{user} hidden");
+    }
+    server.stop().await
+}
+
+/// The Users page and a project's Roles section show their one switch on
+/// one line, `Filter:` and the switch, with no filter bar, panel, chip,
+/// count or Clear all (JD-148 AMD02-D-02).
+#[tokio::test]
+async fn a_single_switch_filter_is_one_line_without_chips_or_clear_all() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, _) = &people[4];
+    for (who, path, form, prefix) in [
+        (gina, "/admin/users", "users-filters", "uf"),
+        (pam, "/admin/projects/joedocs", "roles-filters", "rf"),
+    ] {
+        for query in ["", "?inactive=hide"] {
+            let page = server.get(&format!("{path}{query}"), Some(who)).await?;
+            assert_eq!(page.status, 200, "{}", page.body);
+            assert_eq!(html_problems(&page.body), Vec::<String>::new());
+            let filters = segment(
+                &page.body,
+                &format!("<form class=\"board-filters\" id=\"{form}\""),
+                "</form>",
+            );
+            for gone in [
+                "data-filter-chips",
+                "data-filter-clear",
+                "data-filter-count",
+                "data-filter-bar",
+                "data-filter-panel",
+                "filters-apply",
+                ">Show<",
+                "Clear all",
+            ] {
+                assert!(!filters.contains(gone), "{path}{query} {gone}: {filters}");
+            }
+            assert_eq!(filters.matches("Filter:").count(), 1, "{filters}");
+            let line = segment(filters, "<div class=\"filter-line\"", "</div>");
+            assert!(
+                line.contains(&format!("id=\"{prefix}-filter-label\">Filter:</span>"))
+                    && line.contains(&format!("aria-labelledby=\"{prefix}-filter-label\""))
+                    && line.contains(&format!(
+                        "name=\"inactive\" value=\"hide\" id=\"{prefix}-inactive\"{}>",
+                        if query.is_empty() { "" } else { " checked" }
+                    ))
+                    && line.contains("Hide inactive users"),
+                "{path}{query}: {filters}"
+            );
+            assert!(filters.contains("data-filter-form"), "{filters}");
+        }
+    }
     server.stop().await
 }
 

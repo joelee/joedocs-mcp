@@ -33,22 +33,13 @@
   {% for choice in choices %}<label class="pill{% if coloured %} st-{{ choice.value }}{% endif %}" for="{{ prefix }}-{{ key }}-{{ choice.value }}"><input type="checkbox" name="{{ key }}" value="{{ choice.value }}"{% if choice.checked %} checked{% endif %} id="{{ prefix }}-{{ key }}-{{ choice.value }}">{{ choice.label }}</label>{% endfor %}
 </div>
 {% endmacro %}
-{# The bar and panel of a form whose one filter is Hide inactive users
-   (JD-148 AMD01-D-05): disabled users and those whose setup expired. A
-   chip and Clear all show while it is on. #}
+{# The one line of a form whose one filter is Hide inactive users (JD-148
+   AMD02-D-02): `Filter:` and the switch, with no bar, panel, chip, count
+   or Clear all. Inactive users are those disabled, whose setup expired, or
+   removed (AMD02-D-01). #}
 {% macro inactive_switch(prefix, on) %}
-<div class="fbar" data-filter-bar>
-  <span class="fbar-title" id="{{ prefix }}-bar-label">Filters</span> <span class="fbar-count" data-filter-count{% if !on %} hidden{% endif %}>{% if on %}1{% else %}0{% endif %}</span>
-  <div class="fbar-chips" role="group" aria-labelledby="{{ prefix }}-bar-label" data-filter-chips></div>
-  <button type="button" class="link" data-filter-clear data-filter-clear-from="1"{% if !on %} hidden{% endif %}>Clear all</button>
+<div class="filter-line" role="group" aria-labelledby="{{ prefix }}-filter-label">
+  <span class="filter-line-label" id="{{ prefix }}-filter-label">Filter:</span>
+  <label class="switch" for="{{ prefix }}-inactive"><input type="checkbox" role="switch" name="inactive" value="hide" id="{{ prefix }}-inactive"{% if on %} checked{% endif %}> Hide inactive users</label>
 </div>
-<div class="fpanel" id="{{ prefix }}-panel" data-filter-panel>
-  <div class="frow" role="group" aria-labelledby="{{ prefix }}-show-label">
-    <span class="flabel" id="{{ prefix }}-show-label">Show</span>
-    <div class="fbody">
-      <label class="switch" for="{{ prefix }}-inactive"><input type="checkbox" role="switch" name="inactive" value="hide" id="{{ prefix }}-inactive"{% if on %} checked{% endif %}> Hide inactive users</label>
-    </div>
-  </div>
-</div>
-<div class="filters-apply"><button type="submit">Show</button></div>
 {% endmacro %}

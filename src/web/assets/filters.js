@@ -22,8 +22,7 @@
 //   `[data-pills-default]` and `[data-pills-every]` (in a
 //   `[data-pills-tools]`), each hidden while it would change nothing;
 // - `[data-filter-chips]`, `[data-filter-count]`, `[data-filter-clear]`:
-//   the active filters, their number, and Clear all (shown from two, or
-//   from `data-filter-clear-from`);
+//   the active filters, their number, and Clear all (shown from two);
 // - `input[role="switch"]`: a switch, shown as a chip when on;
 // - a text field with `data-filter-chip="<facet>"`: a chip of its text
 //   while it holds some (Search's front matter filters); with
@@ -611,10 +610,8 @@
         badge.hidden = count === 0;
       }
       if (clear) {
-        // From two chips: with one, its own × does the same (JD-70 option
-        // E). A form whose one filter is a switch shows it from one, with
-        // `data-filter-clear-from="1"` (JD-148 AMD01-D-05).
-        clear.hidden = count < Number(clear.dataset.filterClearFrom || 2);
+        // From two chips: with one, its own × does the same (JD-70 option E).
+        clear.hidden = count < 2;
       }
     }
 
