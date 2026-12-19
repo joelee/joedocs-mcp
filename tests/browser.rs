@@ -7162,3 +7162,94 @@ async fn firefox_each_role_is_offered_only_its_document_actions() -> TestResult<
     )
     .await
 }
+
+// --- JD-148 STEP-05: setting roles -------------------------------------------
+
+/// The role form in `row` shows its select and Set button, the select's
+/// text in a colour apart from its background, in both themes.
+async fn role_form_shows(page: &Page, path: &str, row: &str) -> TestResult<()> {
+    let s = &page.session;
+    for theme in ["light", "dark"] {
+        s.run(
+            &format!("localStorage.setItem('joedocs-theme', '{theme}');"),
+            &[],
+        )
+        .await?;
+        page.goto(path).await?;
+        let seen = s
+            .run(
+                "const f = document.querySelector(arguments[0] + ' .role-form'); const sel = f.querySelector('select'); const b = f.querySelector('button[type=submit]'); const c = getComputedStyle(sel); return { theme: document.documentElement.dataset.theme, shown: sel.getClientRects().length > 0 && b.getClientRects().length > 0, apart: c.color !== c.backgroundColor, label: !!document.querySelector(`label[for=\"${sel.id}\"]`) };",
+                &[json!(row)],
+            )
+            .await?;
+        ensure(
+            seen["theme"] == theme
+                && seen["shown"] == true
+                && seen["apart"] == true
+                && seen["label"] == true,
+            || format!("{theme}, {path}: the role form in {row} shows {seen}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// A global admin sets a user's global role on the Users page, then their
+/// role on a project from its Roles section; both forms show in both
+/// themes, and neither page scrolls sideways at 390 px (JD-148 REQ-05,
+/// REQ-08, REQ-14).
+async fn roles_are_set_from_the_users_page_and_the_project_page(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    cli(page.server.dir.path(), &["user", "create", "bob"])?;
+    let s = &page.session;
+    role_form_shows(page, "/admin/users", "tr[data-user=bob]").await?;
+    s.run("document.getElementById('role-bob').value = 'writer';", &[])
+        .await?;
+    s.click(&s.find("tr[data-user=bob] .role-form button").await?)
+        .await?;
+    s.wait_across_pages(
+        "the Users page with bob a writer",
+        "return location.pathname === '/admin/users' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the global role of bob to writer.' && document.getElementById('role-bob')?.value === 'writer';",
+        WAIT,
+    )
+    .await?;
+    role_form_shows(page, "/admin/projects/demo", "tr[data-role-user=bob]").await?;
+    s.run(
+        "document.getElementById('pr-bob').value = 'comment_only';",
+        &[],
+    )
+    .await?;
+    s.click(&s.find("tr[data-role-user=bob] .role-form button").await?)
+        .await?;
+    s.wait_across_pages(
+        "the project page with bob's project role",
+        "const cells = [...(document.querySelector('tr[data-role-user=bob]')?.cells ?? [])].map((c) => c.textContent.trim()); return location.pathname === '/admin/projects/demo' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the role of bob on demo to comment_only.' && cells[1] === 'comment_only' && cells[2] === 'project role';",
+        WAIT,
+    )
+    .await?;
+    s.window_size(390, 900).await?;
+    fits_narrow(page, "/admin/users").await?;
+    fits_narrow(page, "/admin/projects/demo").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_roles_are_set_from_the_users_page_and_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "roles-set",
+        roles_are_set_from_the_users_page_and_the_project_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_roles_are_set_from_the_users_page_and_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "roles-set",
+        roles_are_set_from_the_users_page_and_the_project_page,
+    )
+    .await
+}

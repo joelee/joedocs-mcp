@@ -11,7 +11,7 @@
 {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
 {% if let Some(message) = error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
 
-<p class="hint">In 0.5.1 every user is an admin. API keys still have no owner: disabling a user stops their sign-in, not a key.</p>
+<p class="hint">A user's global role is their role on every project, unless a project's admins set them another there; global admins manage users, keys and the server. API keys still have no owner: disabling a user stops their sign-in, not a key.</p>
 
 {% if users.is_empty() %}
 <p class="empty">No users yet.</p>
@@ -19,12 +19,19 @@
 <div class="table-wrap">
   <table data-sortable>
     <thead>
-      <tr><th scope="col" data-sort>Name</th><th scope="col" data-sort>State</th><th scope="col" data-sort>Authenticator</th><th scope="col" data-sort>Last sign-in (UTC)</th><th scope="col" data-sort class="num">Devices</th><th scope="col" data-sort>Created (UTC)</th><th scope="col">Actions</th></tr>
+      <tr><th scope="col" data-sort>Name</th><th scope="col" data-sort>Role</th><th scope="col" data-sort>State</th><th scope="col" data-sort>Authenticator</th><th scope="col" data-sort>Last sign-in (UTC)</th><th scope="col" data-sort class="num">Devices</th><th scope="col" data-sort>Created (UTC)</th><th scope="col">Actions</th></tr>
     </thead>
     <tbody>
       {% for user in users %}
       <tr data-user="{{ user.name }}">
         <td data-sort-value="{{ user.name }}"><strong>{{ user.name }}</strong>{% if user.you %} <span class="hint">(you)</span>{% endif %}</td>
+        <td data-sort-value="{{ user.role }}">{% if user.roles.is_empty() %}{{ user.role }}{% else %}
+          <form method="post" action="/admin/users/{{ user.name }}/role" class="role-form">
+            <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+            <label for="role-{{ user.name }}" class="visually-hidden">Global role of {{ user.name }}</label>
+            <select id="role-{{ user.name }}" name="role">{% for (role, selected) in user.roles %}<option value="{{ role }}"{% if *selected %} selected{% endif %}>{{ role }}</option>{% endfor %}</select>
+            <button type="submit" class="secondary" aria-label="Set the global role of {{ user.name }}">Set</button>
+          </form>{% endif %}</td>
         <td>{{ user.state }}</td>
         <td class="nowrap" data-sort-value="{% if let Some(at) = user.enrolled %}{{ at }}{% endif %}">{% if let Some(at) = user.enrolled %}{{ at }}{% else %}<span class="hint">not set up</span>{% endif %}</td>
         <td class="nowrap" data-sort-value="{% if let Some(at) = user.last_login %}{{ at }}{% endif %}">{% if let Some(at) = user.last_login %}{{ at }}{% else %}<span class="hint">never</span>{% endif %}</td>
@@ -69,6 +76,9 @@
     <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
     <label for="u-name">Name <span class="hint">lower-case letters, digits and -</span></label>
     <input id="u-name" name="name" value="{{ name }}" required autocomplete="off" autocapitalize="none" spellcheck="false">
+    <label for="u-role">Global role</label>
+    <select id="u-role" name="role">{% for (role, selected) in create_roles %}<option value="{{ role }}"{% if *selected %} selected{% endif %}>{{ role }}</option>{% endfor %}</select>
+    <p class="hint">Their role on every project, unless a project's admins set another there. A global admin manages users, keys and the server.</p>
     <p class="hint">A one-time password is shown once, on the next page; it works for 72 hours.</p>
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="create-user" command="close">Cancel</button>

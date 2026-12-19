@@ -24,7 +24,9 @@ use super::{Chrome, Section, link};
 use crate::auth::OsRandom;
 use crate::db::UserRow;
 use crate::password;
-use crate::store::{ALL_PROJECTS, Admin, AdminRefusal, Error, ProjectRow, Store, UserState};
+use crate::store::{
+    ALL_PROJECTS, Admin, AdminRefusal, Error, GlobalRole, ProjectRow, Store, UserState,
+};
 use crate::web::themes::palette::Mode;
 
 /// One device on the Account page.
@@ -155,6 +157,11 @@ pub(crate) struct UserLine {
     pub(crate) devices: usize,
     pub(crate) created: String,
     pub(crate) you: bool,
+    /// Their global role (JD-148 REQ-08).
+    pub(crate) role: &'static str,
+    /// The role form's choices, `(role, selected)`; none for a removed
+    /// user, whose role only shows.
+    pub(crate) roles: Vec<(&'static str, bool)>,
     /// The Manage menu's buttons, as `(action, class, label)`; none for a
     /// removed user.
     pub(crate) buttons: Vec<(&'static str, &'static str, &'static str)>,
@@ -172,6 +179,9 @@ struct UsersPage<'a> {
     error: Option<String>,
     name: String,
     open: bool,
+    /// The create form's role choices, `(role, selected)`: `reader`
+    /// first chosen (D-02), or the role sent with a refused form.
+    create_roles: Vec<(&'static str, bool)>,
 }
 
 #[derive(Template)]
@@ -732,7 +742,52 @@ pub(crate) fn users(
 ) -> Result<Response, WebError> {
     user_of(session)?;
     let notice = request.query("done").map(str::to_owned);
-    users_page(store, session, StatusCode::OK, notice, None, "")
+    users_page(
+        store,
+        session,
+        StatusCode::OK,
+        notice,
+        None,
+        ("", GlobalRole::Reader),
+    )
+}
+
+/// `POST /admin/users/{name}/role` with `role`: sets the user's global
+/// role (JD-148 REQ-08), refused when it would leave no active global
+/// admin, or an owner below admin on their project.
+pub(crate) fn set_role(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    user_of(session)?;
+    let set = request
+        .form("role")
+        .unwrap_or("")
+        .trim()
+        .parse::<GlobalRole>()
+        .map_err(|message| Error::invalid("role", message))
+        .and_then(|role| store.set_user_role(name, role));
+    match set {
+        Ok(user) => {
+            let message = format!("Set the global role of {name} to {}.", user.role);
+            Ok(redirect(&link("/admin/users", &[("done", Some(&message))])))
+        }
+        Err(error) => {
+            let refusal = WebError::from_store(&error);
+            let message = refusal.message.clone();
+            let page = users_page(
+                store,
+                session,
+                refusal.status,
+                None,
+                Some(message),
+                ("", GlobalRole::Reader),
+            )?;
+            Err(refusal.with_page(page))
+        }
+    }
 }
 
 fn users_page(
@@ -741,7 +796,7 @@ fn users_page(
     status: StatusCode,
     notice: Option<String>,
     error: Option<String>,
-    name: &str,
+    (name, role): (&str, GlobalRole),
 ) -> Result<Response, WebError> {
     let me = session.admin.name().to_owned();
     let users = store
@@ -762,6 +817,10 @@ fn users_page(
             error,
             name: name.to_owned(),
             open,
+            create_roles: GlobalRole::ALL
+                .into_iter()
+                .map(|r| (r.as_str(), r == role))
+                .collect(),
         },
     ))
 }
@@ -830,8 +889,18 @@ fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
         "Their authenticator is cleared and a new one-time password is shown once; they set up a new authenticator at the next sign-in, and their sessions and devices end.",
         format!("Reset the authenticator of {name}"),
     );
+    let role = listed.row.role;
     UserLine {
         you: name == me,
+        role: role.as_str(),
+        roles: if removed {
+            Vec::new()
+        } else {
+            GlobalRole::ALL
+                .into_iter()
+                .map(|r| (r.as_str(), r == role))
+                .collect()
+        },
         name,
         state,
         enrolled: listed.row.totp_enrolled_at,
@@ -897,7 +966,7 @@ fn last_user_guard(
         StatusCode::BAD_REQUEST,
         None,
         Some(message.clone()),
-        "",
+        ("", GlobalRole::Reader),
     )?;
     Err(WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message).with_page(page))
 }
@@ -905,6 +974,13 @@ fn last_user_guard(
 /// `POST /admin/users`: creates a user with a one-time password.
 pub(crate) async fn create(state: Arc<WebState>, request: WebRequest) -> Response {
     let name = request.form("name").unwrap_or("").trim().to_owned();
+    // The web asks for the role, `reader` chosen at first (D-02); the
+    // command line's default stays `admin`.
+    let role = match request.form("role").map(str::trim) {
+        None | Some("") => Ok(GlobalRole::Reader),
+        Some(text) => text.parse::<GlobalRole>(),
+    };
+    let role_sent = role.clone().ok();
     phased(
         state,
         request,
@@ -914,7 +990,11 @@ pub(crate) async fn create(state: Arc<WebState>, request: WebRequest) -> Respons
         move |store, session, _, prepared| {
             server_admin(session)?;
             let (password, hash) = prepared.map_err(|e| WebError::from_store(&e))?;
-            match store.create_user(&name, &hash, &OsRandom) {
+            let created = role
+                .map_err(|message| Error::invalid("role", message))
+                .and_then(|role| store.create_user_as(&name, role, &hash, &OsRandom));
+            let role = role_sent.unwrap_or(GlobalRole::Reader);
+            match created {
                 Ok(created) => Ok(reveal(
                     session,
                     &name,
@@ -926,8 +1006,14 @@ pub(crate) async fn create(state: Arc<WebState>, request: WebRequest) -> Respons
                 Err(error) => {
                     let refusal = WebError::from_store(&error);
                     let message = refusal.message.clone();
-                    let page =
-                        users_page(store, session, refusal.status, None, Some(message), &name)?;
+                    let page = users_page(
+                        store,
+                        session,
+                        refusal.status,
+                        None,
+                        Some(message),
+                        (&name, role),
+                    )?;
                     Err(refusal.with_page(page))
                 }
             }

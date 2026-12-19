@@ -16,6 +16,7 @@ pub(crate) mod login;
 pub(crate) mod maintenance;
 mod overview;
 mod project_keys;
+mod project_roles;
 mod projects;
 mod search;
 pub(crate) mod setup;
@@ -449,6 +450,8 @@ pub(crate) fn page(
         Route::DeviceRevoke(name) => users::revoke_device(store, session, name),
         Route::UsersList => users::users(store, request, session),
         Route::UserAction(name, action) => users::act(store, session, name, *action),
+        Route::UserRole(name) => users::set_role(store, request, session, name),
+        Route::ProjectRole(name) => project_roles::set(store, request, session, name),
         Route::Check => maintenance::check(store, state, session),
         Route::Reindex => maintenance::reindex(store, session),
         _ => Err(WebError::new(

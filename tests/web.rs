@@ -19828,3 +19828,244 @@ async fn a_project_admin_grants_keys_on_their_project_only() -> TestResult<()> {
     assert!(refused_for_role(&refused), "{}", refused.body);
     server.stop().await
 }
+
+// --- JD-148 STEP-05: setting roles ------------------------------------------
+
+#[tokio::test]
+async fn a_global_admin_sets_a_global_role_but_never_loses_the_last_admin() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let page = server.get("/admin/users", Some(gina)).await?;
+    assert!(
+        page.body.contains("id=\"role-will\"")
+            && page.body.contains("<th scope=\"col\" data-sort>Role</th>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("id=\"u-role\""),
+        "the create form asks for the role"
+    );
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let set = server
+        .post_form(
+            "/admin/users/will/role",
+            gina,
+            Some(csrf),
+            &[("role", "reader")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let to = set.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&to, Some(gina)).await?;
+    assert!(
+        page.body.contains("Set the global role of will to reader."),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:users.role", "ok")
+    );
+    // Will is a reader now: the new document page needs a writer.
+    let (will, _) = &people[2];
+    assert!(refused_for_role(
+        &server.get("/admin/documents/new", Some(will)).await?
+    ));
+    // The last active global admin keeps the role.
+    let refused = server
+        .post_form(
+            "/admin/users/gina/role",
+            gina,
+            Some(csrf),
+            &[("role", "writer")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("last"), "{}", refused.body);
+    // Only a global admin sets one.
+    let (pam, pam_csrf) = &people[3];
+    let refused = server
+        .post_form(
+            "/admin/users/rita/role",
+            pam,
+            Some(pam_csrf),
+            &[("role", "writer")],
+        )
+        .await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_user_created_on_the_web_gets_the_role_chosen() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let created = server
+        .post_form(
+            "/admin/users",
+            gina,
+            Some(csrf),
+            &[("name", "nina"), ("role", "writer")],
+        )
+        .await?;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let page = server.get("/admin/users", Some(gina)).await?;
+    let row = page
+        .body
+        .split("data-user=\"nina\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .ok_or("no row for nina")?;
+    assert!(row.contains("<option value=\"writer\" selected>"), "{row}");
+    // With no role sent, the web makes a reader (D-02).
+    let created = server
+        .post_form("/admin/users", gina, Some(csrf), &[("name", "rory")])
+        .await?;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let page = server.get("/admin/users", Some(gina)).await?;
+    let row = page
+        .body
+        .split("data-user=\"rory\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .ok_or("no row for rory")?;
+    assert!(row.contains("<option value=\"reader\" selected>"), "{row}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_admin_sets_and_clears_project_roles() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, csrf) = &people[3];
+    let page = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert!(page.body.contains("id=\"roles-heading\""), "{}", page.body);
+    assert!(
+        page.body.contains("data-role-user=\"rita\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("data-role-user=\"gina\""),
+        "a global admin is not listed"
+    );
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let set = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(csrf),
+            &[("user", "rita"), ("role", "writer")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let to = set.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&to, Some(pam)).await?;
+    assert!(
+        page.body
+            .contains("Set the role of rita on joedocs to writer."),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:projects.role", "ok")
+    );
+    let (rita, _) = &people[0];
+    assert_eq!(
+        server
+            .get("/admin/documents/JD-2/edit", Some(rita))
+            .await?
+            .status,
+        200
+    );
+    // Cleared: back to the global role.
+    let cleared = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(csrf),
+            &[("user", "rita"), ("role", "")],
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let to = cleared.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&to, Some(pam)).await?;
+    assert!(
+        page.body
+            .contains("Cleared the role of rita on joedocs: their global role applies."),
+        "{}",
+        page.body
+    );
+    assert!(refused_for_role(
+        &server.get("/admin/documents/JD-2/edit", Some(rita)).await?
+    ));
+    // A global admin has no project role; a writer cannot set one.
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(csrf),
+            &[("user", "gina"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let (will, will_csrf) = &people[2];
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            will,
+            Some(will_csrf),
+            &[("user", "rita"), ("role", "writer")],
+        )
+        .await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    assert!(
+        !server
+            .get("/admin/projects/joedocs", Some(will))
+            .await?
+            .body
+            .contains("roles-heading")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_projects_owner_stays_one_of_its_admins() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    // Rita is a reader on joedocs: she cannot own it.
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/fields",
+            gina,
+            Some(csrf),
+            &[("owner", "rita")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("admin"), "{}", refused.body);
+    // Pam, its admin, can; then her role there cannot drop below admin.
+    let owned = server
+        .post_form(
+            "/admin/projects/joedocs/fields",
+            gina,
+            Some(csrf),
+            &[("owner", "pam")],
+        )
+        .await?;
+    assert_eq!(owned.status, 303, "{}", owned.body);
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            gina,
+            Some(csrf),
+            &[("user", "pam"), ("role", "writer")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("owner"), "{}", refused.body);
+    server.stop().await
+}

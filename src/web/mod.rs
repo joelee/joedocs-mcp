@@ -324,6 +324,9 @@ pub(crate) enum Route {
     UsersList,
     UsersCreate,
     UserAction(String, pages::users::UserAction),
+    /// `POST /admin/users/{name}/role`: sets a user's global role
+    /// (JD-148 REQ-08).
+    UserRole(String),
     Home,
     Board,
     BoardStream,
@@ -401,6 +404,9 @@ pub(crate) enum Route {
     /// `POST /admin/projects/{name}/keys/remove`: removes a key's grant on
     /// the project.
     ProjectKeyUngrant(String),
+    /// `POST /admin/projects/{name}/roles`: sets or clears a user's role on
+    /// the project, from its Roles section (JD-148 REQ-05).
+    ProjectRole(String),
     /// `GET /admin/front-matter`: the server key file and the built-in
     /// list (JD-124 D-09).
     FrontMatter,
@@ -494,6 +500,9 @@ impl Route {
             }
             ("/admin/users", _) if get => Self::UsersList,
             ("/admin/users", _) if post => Self::UsersCreate,
+            (_, ["users", name, "role"]) if post && !name.is_empty() => {
+                Self::UserRole(percent_decode(name))
+            }
             (_, ["users", name, action]) if post && !name.is_empty() => {
                 match pages::users::UserAction::of(action) {
                     Some(action) => Self::UserAction(percent_decode(name), action),
@@ -614,6 +623,7 @@ impl Route {
             (["front-matter", "fix"], _, true) => Self::ProjectKeyFix(name),
             (["keys"], _, true) => Self::ProjectKeyGrant(name),
             (["keys", "remove"], _, true) => Self::ProjectKeyUngrant(name),
+            (["roles"], _, true) => Self::ProjectRole(name),
             _ => Self::Unknown,
         }
     }
@@ -668,6 +678,7 @@ impl Route {
             Self::UsersList
             | Self::UsersCreate
             | Self::UserAction(..)
+            | Self::UserRole(_)
             | Self::ProjectsAdd
             | Self::FrontMatter
             | Self::FrontMatterWrite
@@ -721,7 +732,8 @@ impl Route {
             | Self::ProjectKeyRename(_)
             | Self::ProjectKeyFix(_)
             | Self::ProjectKeyGrant(_)
-            | Self::ProjectKeyUngrant(_) => Need::OnProject(ManageProject),
+            | Self::ProjectKeyUngrant(_)
+            | Self::ProjectRole(_) => Need::OnProject(ManageProject),
             Self::DocumentNew => Need::Anywhere(Write),
             Self::DocumentCreate => Need::OnFormProject(Write),
             // The comment page's preview is the least of the editors'.
@@ -775,7 +787,8 @@ impl Route {
             | Self::ProjectKeyRename(name)
             | Self::ProjectKeyFix(name)
             | Self::ProjectKeyGrant(name)
-            | Self::ProjectKeyUngrant(name) => Some(name),
+            | Self::ProjectKeyUngrant(name)
+            | Self::ProjectRole(name) => Some(name),
             _ => None,
         }
     }
@@ -823,6 +836,8 @@ impl Route {
             Self::DeviceRevoke(_) => "admin:devices.revoke",
             Self::UsersList => "admin:users.list",
             Self::UsersCreate => "admin:users.create",
+            Self::UserRole(_) => "admin:users.role",
+            Self::ProjectRole(_) => "admin:projects.role",
             Self::UserAction(_, action) => action.operation(),
             Self::Home => "admin:status",
             Self::Board => "admin:documents.board",

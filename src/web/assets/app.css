@@ -520,6 +520,7 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .project-file, .key-audit { margin-top: var(--space-6); }
 .key-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .key-grant { margin-top: var(--space-4); }
+.role-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
 .key-audit .table-wrap { margin-bottom: var(--space-3); }
 .board-notices:empty { display: none; }
 .board-notices .agents-notice:last-child { margin-bottom: var(--space-4); }

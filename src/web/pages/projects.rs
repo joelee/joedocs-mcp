@@ -251,6 +251,8 @@ struct ProjectPage<'a> {
     starred: Option<u64>,
     /// The API keys section, to the project's admins (JD-148 D-03).
     keys: Option<super::project_keys::KeysSection>,
+    /// The Roles section, to the project's admins (JD-148 REQ-05).
+    roles: Option<super::project_roles::RolesSection>,
     notice: Option<NoticeView>,
     panels: Vec<FilePanel>,
     needs_pele: bool,
@@ -457,6 +459,8 @@ pub(crate) fn project(
         fixed_message(fixed, request.query("more"), request.query("left"))
     } else if let Some(text) = super::project_keys::message(request, &files.project.name) {
         Some(text)
+    } else if let Some(text) = super::project_roles::message(request, &files.project.name) {
+        Some(text)
     } else {
         request
             .query("reviewed")
@@ -530,6 +534,9 @@ fn project_page(
     let keys = manage
         .then(|| super::project_keys::section(store, name))
         .transpose()?;
+    let roles = manage
+        .then(|| super::project_roles::section(store, name))
+        .transpose()?;
     let notice = store
         .agents_notice(name)
         .map_err(stored)?
@@ -583,6 +590,7 @@ fn project_page(
         attention_href,
         starred,
         keys,
+        roles,
         notice,
         panels,
         needs_pele,
