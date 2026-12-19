@@ -1,4 +1,5 @@
 {% extends "layout.html" %}
+{% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head page-head-actions">
   <div>
@@ -13,61 +14,32 @@
 
 <p class="hint">A user's global role is their role on every project, unless a project's admins set them another there; global admins manage users, keys and the server. API keys still have no owner: disabling a user stops their sign-in, not a key.</p>
 
-{% if users.is_empty() %}
-<p class="empty">No users yet.</p>
-{% else %}
-<div class="table-wrap">
-  <table data-sortable>
-    <thead>
-      <tr><th scope="col" data-sort>Name</th><th scope="col" data-sort>Role</th><th scope="col" data-sort>State</th><th scope="col" data-sort>Authenticator</th><th scope="col" data-sort>Last sign-in (UTC)</th><th scope="col" data-sort class="num">Devices</th><th scope="col" data-sort>Created (UTC)</th><th scope="col">Actions</th></tr>
-    </thead>
-    <tbody>
-      {% for user in users %}
-      <tr data-user="{{ user.name }}">
-        <td data-sort-value="{{ user.name }}"><strong>{{ user.name }}</strong>{% if user.you %} <span class="hint">(you)</span>{% endif %}</td>
-        <td data-sort-value="{{ user.role }}">{% if user.roles.is_empty() %}{{ user.role }}{% else %}
-          <form method="post" action="/admin/users/{{ user.name }}/role" class="role-form">
-            <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-            <label for="role-{{ user.name }}" class="visually-hidden">Global role of {{ user.name }}</label>
-            <select id="role-{{ user.name }}" name="role">{% for (role, selected) in user.roles %}<option value="{{ role }}"{% if *selected %} selected{% endif %}>{{ role }}</option>{% endfor %}</select>
-            <button type="submit" class="secondary" aria-label="Set the global role of {{ user.name }}">Set</button>
-          </form>{% endif %}</td>
-        <td>{{ user.state }}</td>
-        <td class="nowrap" data-sort-value="{% if let Some(at) = user.enrolled %}{{ at }}{% endif %}">{% if let Some(at) = user.enrolled %}{{ at }}{% else %}<span class="hint">not set up</span>{% endif %}</td>
-        <td class="nowrap" data-sort-value="{% if let Some(at) = user.last_login %}{{ at }}{% endif %}">{% if let Some(at) = user.last_login %}{{ at }}{% else %}<span class="hint">never</span>{% endif %}</td>
-        <td class="num">{{ user.devices }}</td>
-        <td class="nowrap" data-sort-value="{{ user.created }}">{{ user.created }}</td>
-        <td>
-          {% if user.buttons.is_empty() %}<span class="hint">none</span>{% else %}
-          <details class="key-actions">
-            <summary>Manage</summary>
-            <p class="key-danger">
-              {% for (action, class, label) in user.buttons %}
-              <button type="button" class="{{ class }}" commandfor="{{ action }}-{{ user.name }}" command="show-modal">{{ label }}</button>
-              {% endfor %}
-            </p>
-          </details>
-          {% for (action, heading, body, label) in user.actions %}
-          <dialog id="{{ action }}-{{ user.name }}" aria-labelledby="{{ action }}-{{ user.name }}-heading">
-            <form method="post" action="/admin/users/{{ user.name }}/{{ action }}" class="stack" data-busy="Working…">
-              <h2 id="{{ action }}-{{ user.name }}-heading">{{ heading }}</h2>
-              <p>{{ body }}</p>
-              <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-              <div class="dialog-actions">
-                <button type="button" class="secondary" commandfor="{{ action }}-{{ user.name }}" command="close">Cancel</button>
-                <button type="submit" autofocus>{{ label }}</button>
-              </div>
-            </form>
-          </dialog>
-          {% endfor %}
-          {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</div>
-{% endif %}
+{# The Hide inactive users switch (JD-148 AMD01-D-05), from the filter
+   parts: htmx fetches the table alone and keeps `inactive=hide` in the
+   address, which app.js writes (`data-filter-address`), as it does for a
+   chip's × and Clear all. #}
+<form class="board-filters" id="users-filters" method="get" action="/admin/users" data-filter-form data-filter-address=""
+      hx-get="/admin/users" hx-trigger="change, submit" hx-target="#users-results" hx-push-url="true">
+  <div class="fbar" data-filter-bar>
+    <span class="fbar-title" id="uf-bar-label">Filters</span> <span class="fbar-count" data-filter-count{% if !hide_inactive %} hidden{% endif %}>{% if hide_inactive %}1{% else %}0{% endif %}</span>
+    <div class="fbar-chips" role="group" aria-labelledby="uf-bar-label" data-filter-chips></div>
+    <button type="button" class="link" data-filter-clear data-filter-clear-from="1"{% if !hide_inactive %} hidden{% endif %}>Clear all</button>
+  </div>
+  <div class="fpanel" id="uf-panel" data-filter-panel>
+    <div class="frow" role="group" aria-labelledby="uf-show-label">
+      <span class="flabel" id="uf-show-label">Show</span>
+      <div class="fbody">
+        <label class="switch" for="uf-inactive"><input type="checkbox" role="switch" name="inactive" value="hide" id="uf-inactive"{% if hide_inactive %} checked{% endif %}> Hide inactive users</label>
+      </div>
+    </div>
+  </div>
+  <div class="filters-apply"><button type="submit">Show</button></div>
+</form>
+<p class="hint">Inactive users are those disabled or whose setup expired; locked users and those waiting for setup are shown.</p>
+
+<section id="users-results" class="results" aria-label="Users" data-focus="keep" data-announce="Users updated">
+{{ results|safe }}
+</section>
 <p class="hint">Removing a user runs on the server only: <code>joedocs user remove NAME</code>.</p>
 
 <dialog id="create-user" aria-labelledby="create-user-heading"{% if open %} open{% endif %}>

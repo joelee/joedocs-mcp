@@ -20042,8 +20042,7 @@ async fn a_global_admin_sets_a_global_role_but_never_loses_the_last_admin() -> T
     let (gina, csrf) = &people[4];
     let page = server.get("/admin/users", Some(gina)).await?;
     assert!(
-        page.body.contains("id=\"role-will\"")
-            && page.body.contains("<th scope=\"col\" data-sort>Role</th>"),
+        page.body.contains("<th scope=\"col\" data-sort>Role</th>"),
         "{}",
         page.body
     );
@@ -20051,6 +20050,10 @@ async fn a_global_admin_sets_a_global_role_but_never_loses_the_last_admin() -> T
         page.body.contains("id=\"u-role\""),
         "the create form asks for the role"
     );
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    // The role form is on the User page (JD-148 AMD01-D-06).
+    let page = server.get("/admin/users/will", Some(gina)).await?;
+    assert!(page.body.contains("id=\"role-will\""), "{}", page.body);
     assert_eq!(html_problems(&page.body), Vec::<String>::new());
     let set = server
         .post_form(
@@ -20123,7 +20126,10 @@ async fn a_user_created_on_the_web_gets_the_role_chosen() -> TestResult<()> {
         .nth(1)
         .and_then(|rest| rest.split("</tr>").next())
         .ok_or("no row for nina")?;
-    assert!(row.contains("<option value=\"writer\" selected>"), "{row}");
+    assert!(
+        row.contains("<td data-sort-value=\"writer\">writer</td>"),
+        "{row}"
+    );
     // With no role sent, the web makes a reader (D-02).
     let created = server
         .post_form("/admin/users", gina, Some(csrf), &[("name", "rory")])
@@ -20136,7 +20142,10 @@ async fn a_user_created_on_the_web_gets_the_role_chosen() -> TestResult<()> {
         .nth(1)
         .and_then(|rest| rest.split("</tr>").next())
         .ok_or("no row for rory")?;
-    assert!(row.contains("<option value=\"reader\" selected>"), "{row}");
+    assert!(
+        row.contains("<td data-sort-value=\"reader\">reader</td>"),
+        "{row}"
+    );
     server.stop().await
 }
 
@@ -20603,5 +20612,401 @@ async fn the_key_file_hint_names_edit_front_matter_keys_only_to_those_who_have_i
             ROLE_PEOPLE[who].0
         );
     }
+    server.stop().await
+}
+
+// --- JD-148 AMD01-08: the User page and the Users page filter ---------------
+
+/// Runs `sql` on the test server's database.
+fn in_db(server: &Server, sql: &str) -> TestResult<()> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    conn.execute_batch(sql)?;
+    Ok(())
+}
+
+/// The table row of `user` on the Users page `body`, or "" when it has none.
+fn user_row<'a>(body: &'a str, user: &str) -> &'a str {
+    body.split(&format!("<tr data-user=\"{user}\""))
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .unwrap_or("")
+}
+
+#[tokio::test]
+async fn the_user_page_shows_a_user_their_projects_and_their_forms() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, _) = &people[4];
+    let page = server.get("/admin/users/pam", Some(gina)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    for part in [
+        "<h1>",
+        ">pam<",
+        "id=\"role-pam\"",
+        "action=\"/admin/users/pam/role\"",
+        "action=\"/admin/users/pam/email\"",
+        "id=\"user-email\"",
+        "action=\"/admin/users/pam/disable\"",
+        "action=\"/admin/users/pam/reset-password\"",
+        "action=\"/admin/users/pam/reset-totp\"",
+        "<dt>Email validated</dt><dd>-</dd>",
+        "<dt>State</dt><dd>active</dd>",
+        "<dt>Devices</dt><dd>0</dd>",
+        "Last sign-in (UTC)",
+        "Created (UTC)",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    // Every project, with pam's role there and where it comes from.
+    let joedocs = segment(&page.body, "<tr data-project=\"joedocs\">", "</tr>");
+    assert!(
+        joedocs.contains("<td>admin</td><td>project role</td>")
+            && joedocs.contains("action=\"/admin/users/pam/project-role\""),
+        "{joedocs}"
+    );
+    let notes = segment(&page.body, "<tr data-project=\"notes\">", "</tr>");
+    assert!(
+        notes.contains("<td>reader</td><td>global role (reader)</td>"),
+        "{notes}"
+    );
+    // A global admin is admin of every project, with no project form.
+    let page = server.get("/admin/users/gina", Some(gina)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("A global admin is an admin of every project.")
+            && !page.body.contains("/admin/users/gina/project-role"),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:users.list", "ok")
+    );
+    // An unknown name.
+    let missing = server.get("/admin/users/nobody", Some(gina)).await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    // Someone who is not a global admin.
+    let (pam, _) = &people[3];
+    let refused = server.get("/admin/users/will", Some(pam)).await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_session_cannot_open_or_post_to_the_user_page() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/users/alice", Some(&cookie)).await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    assert!(page.body.contains("signed-in user"), "{}", page.body);
+    for (path, fields) in [
+        ("/admin/users/alice/email", vec![("email", "a@example.com")]),
+        (
+            "/admin/users/alice/project-role",
+            vec![("project", "joedocs"), ("role", "reader")],
+        ),
+    ] {
+        let refused = server
+            .post_form(path, &cookie, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(refused.status, 403, "{path}: {}", refused.body);
+    }
+    let outcomes: Vec<_> = server
+        .audit()?
+        .into_iter()
+        .filter(|(t, _, _)| {
+            [
+                "admin:users.list",
+                "admin:users.email",
+                "admin:projects.role",
+            ]
+            .contains(&t.as_str())
+        })
+        .map(|(t, _, o)| format!("{t} {o}"))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            "admin:users.list user_required",
+            "admin:users.email user_required",
+            "admin:projects.role user_required"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_user_page_sets_and_clears_the_email() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let back = |reply: &Reply| reply.header("location").map(str::to_owned);
+    let set = server
+        .post_form(
+            "/admin/users/will/email",
+            gina,
+            Some(csrf),
+            &[("email", " will@example.com ")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let to = back(&set).ok_or("no location")?;
+    assert!(to.starts_with("/admin/users/will?"), "{to}");
+    let page = server.get(&to, Some(gina)).await?;
+    assert!(
+        page.body
+            .contains("Set the email of will to will@example.com.")
+            && page.body.contains("value=\"will@example.com\""),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:users.email", "ok")
+    );
+    let bad = server
+        .post_form(
+            "/admin/users/will/email",
+            gina,
+            Some(csrf),
+            &[("email", "will.example.com")],
+        )
+        .await?;
+    assert_eq!(bad.status, 400, "{}", bad.body);
+    assert!(
+        bad.body.contains("is not an email address") && bad.body.contains("id=\"user-email\""),
+        "{}",
+        bad.body
+    );
+    let cleared = server
+        .post_form(
+            "/admin/users/will/email",
+            gina,
+            Some(csrf),
+            &[("clear", "1")],
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let page = server
+        .get(&back(&cleared).ok_or("no location")?, Some(gina))
+        .await?;
+    assert!(
+        page.body.contains("Cleared the email of will."),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_user_page_sets_and_clears_a_project_role() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let back = |reply: &Reply| reply.header("location").map(str::to_owned);
+    let set = server
+        .post_form(
+            "/admin/users/will/project-role",
+            gina,
+            Some(csrf),
+            &[("project", "joedocs"), ("role", "comment_only")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let page = server
+        .get(&back(&set).ok_or("no location")?, Some(gina))
+        .await?;
+    assert!(
+        page.body
+            .contains("Set the role of will on joedocs to comment_only."),
+        "{}",
+        page.body
+    );
+    let row = segment(&page.body, "<tr data-project=\"joedocs\">", "</tr>");
+    assert!(
+        row.contains("<td>comment_only</td><td>project role</td>"),
+        "{row}"
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:projects.role", "ok")
+    );
+    let cleared = server
+        .post_form(
+            "/admin/users/will/project-role",
+            gina,
+            Some(csrf),
+            &[("project", "joedocs"), ("role", "")],
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let page = server
+        .get(&back(&cleared).ok_or("no location")?, Some(gina))
+        .await?;
+    assert!(
+        page.body
+            .contains("Cleared the role of will on joedocs: their global role applies."),
+        "{}",
+        page.body
+    );
+    // A global admin has no project role to set.
+    let refused = server
+        .post_form(
+            "/admin/users/gina/project-role",
+            gina,
+            Some(csrf),
+            &[("project", "joedocs"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_users_actions_and_role_form_return_to_the_user_page() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    for (path, fields, user) in [
+        ("/admin/users/will/role", vec![("role", "reader")], "will"),
+        ("/admin/users/rita/disable", vec![], "rita"),
+        ("/admin/users/rita/enable", vec![], "rita"),
+    ] {
+        let done = server.post_form(path, gina, Some(csrf), &fields).await?;
+        assert_eq!(done.status, 303, "{path}: {}", done.body);
+        let to = done.header("location").ok_or("no location")?.to_owned();
+        assert!(
+            to.starts_with(&format!("/admin/users/{user}?done=")),
+            "{to}"
+        );
+        let page = server.get(&to, Some(gina)).await?;
+        assert!(page.body.contains("class=\"notice ok\""), "{}", page.body);
+    }
+    // A refusal shows the User page with the reason.
+    let refused = server
+        .post_form(
+            "/admin/users/gina/role",
+            gina,
+            Some(csrf),
+            &[("role", "writer")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused.body.contains("last") && refused.body.contains("id=\"role-gina\""),
+        "{}",
+        refused.body
+    );
+    // The reset's page leads back to the User page.
+    let reset = server
+        .post_form("/admin/users/carl/reset-password", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(reset.status, 200, "{}", reset.body);
+    assert!(
+        reset.body.contains("href=\"/admin/users/carl\""),
+        "{}",
+        reset.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_users_table_links_each_name_and_has_no_actions_or_role_form() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, _) = &people[4];
+    let page = server.get("/admin/users", Some(gina)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let row = user_row(&page.body, "will");
+    assert!(
+        row.contains("<a href=\"/admin/users/will\">will</a>"),
+        "{row}"
+    );
+    assert!(row.contains(">writer<"), "{row}");
+    for gone in [
+        "id=\"role-will\"",
+        "/admin/users/will/disable",
+        ">Actions<",
+        "Manage</summary>",
+    ] {
+        assert!(!page.body.contains(gone), "{gone}: {}", page.body);
+    }
+    assert!(page.body.contains("Create user"), "{}", page.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn hide_inactive_users_hides_disabled_and_setup_expired_users_only() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    // rita disabled, carl's setup expired, will locked, nina waiting.
+    let disabled = server
+        .post_form("/admin/users/rita/disable", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(disabled.status, 303, "{}", disabled.body);
+    let created = server
+        .post_form(
+            "/admin/users",
+            gina,
+            Some(csrf),
+            &[("name", "nina"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(created.status, 200, "{}", created.body);
+    in_db(
+        &server,
+        "UPDATE users SET must_change_password = 1, initial_password_until = '2000-01-01T00:00:00Z' WHERE name = 'carl';
+         INSERT INTO sign_in_throttle (user_id, failures, locked_until, updated_at)
+         SELECT id, 5, '2999-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM users WHERE name = 'will';",
+    )?;
+    let all = server.get("/admin/users", Some(gina)).await?;
+    for user in ["rita", "carl", "will", "nina", "gina"] {
+        assert!(
+            !user_row(&all.body, user).is_empty(),
+            "{user}: {}",
+            all.body
+        );
+    }
+    assert!(
+        all.body.contains("name=\"inactive\" value=\"hide\"")
+            && all.body.contains("Hide inactive users")
+            && !all
+                .body
+                .contains("name=\"inactive\" value=\"hide\" id=\"uf-inactive\" checked"),
+        "{}",
+        all.body
+    );
+    let hidden = server.get("/admin/users?inactive=hide", Some(gina)).await?;
+    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    assert_eq!(html_problems(&hidden.body), Vec::<String>::new());
+    for user in ["rita", "carl"] {
+        assert!(user_row(&hidden.body, user).is_empty(), "{user} shown");
+    }
+    for user in ["will", "nina", "pam", "gina"] {
+        assert!(!user_row(&hidden.body, user).is_empty(), "{user} hidden");
+    }
+    assert!(
+        hidden.body.contains("id=\"uf-inactive\" checked"),
+        "{}",
+        hidden.body
+    );
+    // htmx asks for the table alone.
+    let part = server
+        .send(
+            "GET",
+            "/admin/users?inactive=hide",
+            &format!("Cookie: {gina}\r\nHX-Request: true\r\nHX-Request-Type: partial\r\n"),
+            "",
+        )
+        .await?;
+    assert_eq!(part.status, 200, "{}", part.body);
+    assert!(
+        !part.body.contains("<html") && !user_row(&part.body, "will").is_empty(),
+        "{}",
+        part.body
+    );
+    assert!(user_row(&part.body, "rita").is_empty(), "{}", part.body);
     server.stop().await
 }

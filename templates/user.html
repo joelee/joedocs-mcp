@@ -1,0 +1,99 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="page-head">
+  <p class="crumbs"><a href="/admin/users">Users</a> / {{ user.name }}</p>
+  <h1>{{ user.name }}{% if user.you %} <span class="hint">(you)</span>{% endif %}</h1>
+</div>
+
+{% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
+{% if let Some(message) = error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
+
+<section class="cards" aria-label="User">
+  <article class="card" aria-labelledby="user-details-heading">
+    <h2 id="user-details-heading">Details</h2>
+    <dl class="facts">
+      <dt>Name</dt><dd>{{ user.name }}</dd>
+      <dt>Global role</dt><dd>{{ user.role }}</dd>
+      <dt>Email</dt><dd>{% if let Some(address) = email %}{{ address }}{% else %}-{% endif %}</dd>
+      <dt>Email validated</dt><dd>{% if let Some(at) = email_validated %}<time datetime="{{ at }}">{{ at }}</time>{% else %}-{% endif %}</dd>
+      <dt>State</dt><dd>{{ user.state }}</dd>
+      <dt>Authenticator</dt><dd>{% if let Some(at) = user.enrolled %}<time datetime="{{ at }}">{{ at }}</time>{% else %}<span class="hint">not set up</span>{% endif %}</dd>
+      <dt>Last sign-in (UTC)</dt><dd>{% if let Some(at) = user.last_login %}<time datetime="{{ at }}">{{ at }}</time>{% else %}<span class="hint">never</span>{% endif %}</dd>
+      <dt>Devices</dt><dd>{{ user.devices }}</dd>
+      <dt>Created (UTC)</dt><dd><time datetime="{{ user.created }}">{{ user.created }}</time></dd>
+    </dl>
+  </article>
+  {% if !removed %}
+  <article class="card" aria-labelledby="user-role-heading">
+    <h2 id="user-role-heading">Global role</h2>
+    <form method="post" action="/admin/users/{{ user.name }}/role" class="role-form">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <label for="role-{{ user.name }}" class="visually-hidden">Global role of {{ user.name }}</label>
+      <select id="role-{{ user.name }}" name="role">{% for (role, selected) in user.roles %}<option value="{{ role }}"{% if *selected %} selected{% endif %}>{{ role }}</option>{% endfor %}</select>
+      <button type="submit" class="secondary" aria-label="Set the global role of {{ user.name }}">Set</button>
+    </form>
+    <p class="hint">Their role on every project, unless a project role is set. A global admin manages users, keys and the server; making someone one clears their project roles.</p>
+  </article>
+  <article class="card" aria-labelledby="user-email-heading">
+    <h2 id="user-email-heading">Email</h2>
+    <form method="post" action="/admin/users/{{ user.name }}/email" class="role-form">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <label for="user-email" class="visually-hidden">Email of {{ user.name }}</label>
+      <input id="user-email" name="email" type="email" value="{{ email_value }}" required autocomplete="off" autocapitalize="none" spellcheck="false">
+      <button type="submit" class="secondary">Set email</button>
+    </form>
+    {% if email.is_some() %}<form method="post" action="/admin/users/{{ user.name }}/email" class="inline">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <input type="hidden" name="clear" value="1">
+      <button type="submit" class="link">Clear email</button>
+    </form>{% endif %}
+    <p class="hint">Not checked by sending mail yet; a new address shows as not validated.</p>
+  </article>
+  <article class="card" aria-labelledby="user-actions-heading">
+    <h2 id="user-actions-heading">Actions</h2>
+    <p class="key-danger">
+      {% for (action, class, label) in user.buttons %}
+      <button type="button" class="{{ class }}" commandfor="{{ action }}-{{ user.name }}" command="show-modal">{{ label }}</button>
+      {% endfor %}
+    </p>
+    <p class="hint">Removing a user runs on the server only: <code>joedocs user remove {{ user.name }}</code>.</p>
+  </article>
+  {% endif %}
+</section>
+
+<section aria-labelledby="user-projects-heading">
+  <h2 id="user-projects-heading">Projects</h2>
+  {% if global_admin %}<p class="hint">A global admin is an admin of every project.</p>{% else %}<p class="hint">Their role on each project: their global role, unless a project role is set there.</p>{% endif %}
+  {% if projects.is_empty() %}
+  <p class="empty">No projects yet.</p>
+  {% else %}
+  <div class="table-wrap">
+    <table data-sortable>
+      <thead><tr><th scope="col" data-sort>Project</th><th scope="col" data-sort>Role</th><th scope="col" data-sort>From</th>{% if !global_admin && !removed %}<th scope="col">Change</th>{% endif %}</tr></thead>
+      <tbody>{% for project in projects %}<tr data-project="{{ project.name }}"><td data-sort-value="{{ project.name }}"><a href="/admin/projects/{{ project.name }}">{{ project.name }}</a></td><td>{{ project.role }}</td><td>{{ project.from }}</td>{% if !global_admin && !removed %}<td>{% if !project.options.is_empty() %}
+        <form method="post" action="/admin/users/{{ user.name }}/project-role" class="role-form">
+          <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+          <input type="hidden" name="project" value="{{ project.name }}">
+          <label for="upr-{{ project.name }}" class="visually-hidden">Role of {{ user.name }} on {{ project.name }}</label>
+          <select id="upr-{{ project.name }}" name="role">{% for (value, label, selected) in project.options %}<option value="{{ value }}"{% if *selected %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+          <button type="submit" class="secondary" aria-label="Set the role of {{ user.name }} on {{ project.name }}">Set</button>
+        </form>{% endif %}</td>{% endif %}</tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+
+{% for (action, heading, body, label) in user.actions %}
+<dialog id="{{ action }}-{{ user.name }}" aria-labelledby="{{ action }}-{{ user.name }}-heading">
+  <form method="post" action="/admin/users/{{ user.name }}/{{ action }}" class="stack" data-busy="Working…">
+    <h2 id="{{ action }}-{{ user.name }}-heading">{{ heading }}</h2>
+    <p>{{ body }}</p>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <div class="dialog-actions">
+      <button type="button" class="secondary" commandfor="{{ action }}-{{ user.name }}" command="close">Cancel</button>
+      <button type="submit" autofocus>{{ label }}</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
+{% endblock %}

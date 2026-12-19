@@ -7193,22 +7193,23 @@ async fn role_form_shows(page: &Page, path: &str, row: &str) -> TestResult<()> {
     Ok(())
 }
 
-/// A global admin sets a user's global role on the Users page, then their
-/// role on a project from its Roles section; both forms show in both
-/// themes, and neither page scrolls sideways at 390 px (JD-148 REQ-05,
-/// REQ-08, REQ-14).
+/// A global admin sets a user's global role on their User page, then
+/// their role on a project from its Roles section; both forms show in both
+/// themes, and no page scrolls sideways at 390 px (JD-148 REQ-05, REQ-08,
+/// REQ-14; the role form moved to the User page in AMD01-D-06).
 async fn roles_are_set_from_the_users_page_and_the_project_page(page: &Page) -> TestResult<()> {
     sign_in_as_a_user(page).await?;
     cli(page.server.dir.path(), &["user", "create", "bob"])?;
     let s = &page.session;
-    role_form_shows(page, "/admin/users", "tr[data-user=bob]").await?;
+    let role_card = "article[aria-labelledby=user-role-heading]";
+    role_form_shows(page, "/admin/users/bob", role_card).await?;
     s.run("document.getElementById('role-bob').value = 'writer';", &[])
         .await?;
-    s.click(&s.find("tr[data-user=bob] .role-form button").await?)
+    s.click(&s.find(&format!("{role_card} .role-form button")).await?)
         .await?;
     s.wait_across_pages(
-        "the Users page with bob a writer",
-        "return location.pathname === '/admin/users' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the global role of bob to writer.' && document.getElementById('role-bob')?.value === 'writer';",
+        "the User page with bob a writer",
+        "return location.pathname === '/admin/users/bob' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the global role of bob to writer.' && document.getElementById('role-bob')?.value === 'writer';",
         WAIT,
     )
     .await?;
@@ -7228,6 +7229,7 @@ async fn roles_are_set_from_the_users_page_and_the_project_page(page: &Page) -> 
     .await?;
     s.window_size(390, 900).await?;
     fits_narrow(page, "/admin/users").await?;
+    fits_narrow(page, "/admin/users/bob").await?;
     fits_narrow(page, "/admin/projects/demo").await?;
     Ok(())
 }
@@ -7530,6 +7532,228 @@ async fn firefox_an_unattended_board_leaves_the_last_use_alone() -> TestResult<(
         Browser::Firefox,
         "unattended-board",
         an_unattended_board_leaves_the_last_use_alone,
+    )
+    .await
+}
+
+// --- JD-148 AMD01-08: the User page and Hide inactive users -----------------
+
+/// Waits for the User page of `user` showing `notice`, after a form.
+async fn user_page_says(page: &Page, user: &str, notice: &str) -> TestResult<()> {
+    page.session
+        .wait_across_pages(
+            &format!("the User page of {user} saying {notice}"),
+            &format!(
+                "return location.pathname === '/admin/users/{user}' && document.readyState === 'complete' && document.querySelector('.notice.ok')?.textContent.trim() === {};",
+                json!(notice)
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Presses `button` (a selector), then, when it opens a confirm dialog,
+/// its submit button.
+async fn press_and_confirm(page: &Page, button: &str, dialog: Option<&str>) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find(button).await?).await?;
+    if let Some(dialog) = dialog {
+        s.wait_for(
+            &format!("the dialog {dialog} open"),
+            &format!("return document.getElementById('{dialog}')?.open === true;"),
+            WAIT,
+        )
+        .await?;
+        s.click(&s.find(&format!("#{dialog} button[type=submit]")).await?)
+            .await?;
+    }
+    Ok(())
+}
+
+/// A global admin opens a user from the Users page, then sets their global
+/// role, sets and clears a project role and the email, and disables then
+/// enables them, each form returning to the User page (JD-148
+/// AMD01-REQ-11).
+async fn the_user_page_changes_a_user(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    cli(
+        page.server.dir.path(),
+        &["user", "create", "bob", "--role", "reader"],
+    )?;
+    let s = &page.session;
+    page.goto("/admin/users").await?;
+    s.click(
+        &s.find("tr[data-user=bob] a[href='/admin/users/bob']")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "bob's User page",
+        "return location.pathname === '/admin/users/bob' && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === 'bob';",
+        WAIT,
+    )
+    .await?;
+    s.run("document.getElementById('role-bob').value = 'writer';", &[])
+        .await?;
+    press_and_confirm(
+        page,
+        "article[aria-labelledby=user-role-heading] button[type=submit]",
+        None,
+    )
+    .await?;
+    user_page_says(page, "bob", "Set the global role of bob to writer.").await?;
+    s.run(
+        "document.getElementById('upr-demo').value = 'comment_only';",
+        &[],
+    )
+    .await?;
+    press_and_confirm(page, "tr[data-project=demo] button[type=submit]", None).await?;
+    user_page_says(page, "bob", "Set the role of bob on demo to comment_only.").await?;
+    let cells = s
+        .run(
+            "return [...document.querySelector('tr[data-project=demo]').cells].slice(1, 3).map((c) => c.textContent.trim()).join('|');",
+            &[],
+        )
+        .await?;
+    ensure(cells == json!("comment_only|project role"), || {
+        format!("demo: {cells}")
+    })?;
+    s.run("document.getElementById('upr-demo').value = '';", &[])
+        .await?;
+    press_and_confirm(page, "tr[data-project=demo] button[type=submit]", None).await?;
+    user_page_says(
+        page,
+        "bob",
+        "Cleared the role of bob on demo: their global role applies.",
+    )
+    .await?;
+    let email = s.find("#user-email").await?;
+    s.type_into(&email, "bob@example.com").await?;
+    press_and_confirm(
+        page,
+        "article[aria-labelledby=user-email-heading] .role-form button[type=submit]",
+        None,
+    )
+    .await?;
+    user_page_says(page, "bob", "Set the email of bob to bob@example.com.").await?;
+    press_and_confirm(
+        page,
+        "article[aria-labelledby=user-email-heading] form.inline button[type=submit]",
+        None,
+    )
+    .await?;
+    user_page_says(page, "bob", "Cleared the email of bob.").await?;
+    press_and_confirm(page, "button[commandfor=disable-bob]", Some("disable-bob")).await?;
+    user_page_says(
+        page,
+        "bob",
+        "Disabled user bob: sign-in is refused, and their sessions and devices have ended.",
+    )
+    .await?;
+    press_and_confirm(page, "button[commandfor=enable-bob]", Some("enable-bob")).await?;
+    user_page_says(page, "bob", "Enabled user bob; they sign in again.").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_user_page_changes_a_user() -> TestResult<()> {
+    in_browser(Browser::Chrome, "user-page", the_user_page_changes_a_user).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_user_page_changes_a_user() -> TestResult<()> {
+    in_browser(Browser::Firefox, "user-page", the_user_page_changes_a_user).await
+}
+
+/// Which users the Users table shows, by name, comma-separated.
+const USERS_SHOWN: &str = "return [...document.querySelectorAll('#users-results tr[data-user]')].map((r) => r.dataset.user).join(',');";
+
+/// Hide inactive users hides the disabled user without a reload, shows a
+/// chip and Clear all, keeps `inactive=hide` in the address and says so in
+/// the live region; the chip's × and Clear all each bring them back
+/// (JD-148 AMD01-REQ-10).
+async fn hide_inactive_users_filters_the_users_table(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    sign_in_as_a_user(page).await?;
+    cli(dir, &["user", "create", "bob"])?;
+    cli(dir, &["user", "create", "carl"])?;
+    cli(dir, &["user", "disable", "carl"])?;
+    let s = &page.session;
+    page.goto("/admin/users").await?;
+    s.run("window.joedocsStayed = true;", &[]).await?;
+    let all = s.run(USERS_SHOWN, &[]).await?;
+    ensure(all == json!("alice,bob,carl"), || {
+        format!("shown at first: {all}")
+    })?;
+    s.click(&s.find("label[for=uf-inactive]").await?).await?;
+    let hidden = s.wait_for(
+        "carl hidden, the chip and Clear all shown, the address kept",
+        &format!(
+            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob' && location.search === '?inactive=hide' && document.querySelector('[data-filter-chips]').textContent.includes('Hide inactive users') && !document.querySelector('[data-filter-clear]').hidden && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await;
+    let state = s.run(&format!("return {{ shown: (() => {{ {USERS_SHOWN} }})(), search: location.search, chips: document.querySelector('[data-filter-chips]').textContent, clear: document.querySelector('[data-filter-clear]').hidden, said: document.getElementById('live-region')?.textContent, stayed: window.joedocsStayed === true }};"), &[]).await?;
+    hidden.map_err(|e| format!("{e}; the page: {state}"))?;
+    // The chip's × turns it off.
+    s.click(&s.find("[data-filter-chips] button").await?)
+        .await?;
+    s.wait_for(
+        "every user back after the chip's ×",
+        &format!(
+            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob,carl' && location.search === '' && !document.getElementById('uf-inactive').checked && document.getElementById('live-region')?.textContent.includes('Every user shown');"
+        ),
+        WAIT,
+    )
+    .await?;
+    // On again, then Clear all.
+    s.click(&s.find("label[for=uf-inactive]").await?).await?;
+    s.wait_for(
+        "carl hidden again",
+        &format!("return (() => {{ {USERS_SHOWN} }})() === 'alice,bob' && location.search === '?inactive=hide';"),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("[data-filter-clear]").await?).await?;
+    s.wait_for(
+        "every user back after Clear all",
+        &format!(
+            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob,carl' && location.search === '' && document.querySelector('[data-filter-clear]').hidden && !document.getElementById('uf-inactive').checked && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await?;
+    // The address alone turns it on.
+    page.goto("/admin/users?inactive=hide").await?;
+    let shown = s.run(USERS_SHOWN, &[]).await?;
+    ensure(shown == json!("alice,bob"), || {
+        format!("shown from the address: {shown}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_hide_inactive_users_filters_the_users_table() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "hide-inactive-users",
+        hide_inactive_users_filters_the_users_table,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_hide_inactive_users_filters_the_users_table() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "hide-inactive-users",
+        hide_inactive_users_filters_the_users_table,
     )
     .await
 }

@@ -20,6 +20,7 @@ mod project_roles;
 mod projects;
 mod search;
 pub(crate) mod setup;
+mod user;
 pub(crate) mod users;
 pub(crate) mod view;
 
@@ -451,6 +452,9 @@ pub(crate) fn page(
         Route::UsersList => users::users(store, request, session),
         Route::UserAction(name, action) => users::act(store, session, name, *action),
         Route::UserRole(name) => users::set_role(store, request, session, name),
+        Route::User(name) => user::page(store, request, session, name),
+        Route::UserEmail(name) => user::set_email(store, request, session, name),
+        Route::UserProjectRole(name) => user::set_project_role(store, request, session, name),
         Route::ProjectRole(name) => project_roles::set(store, request, session, name),
         Route::Check => maintenance::check(store, state, session),
         Route::Reindex => maintenance::reindex(store, session),

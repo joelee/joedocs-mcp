@@ -36,6 +36,10 @@
 //! | `POST /admin/account/sets/{id}/delete` | `admin:me.sets.delete`, only when refused |
 //! | `GET /admin/users` | `admin:users.list` |
 //! | `POST /admin/users` | `admin:users.create` |
+//! | `GET /admin/users/{name}` | `admin:users.list` |
+//! | `POST /admin/users/{name}/role` | `admin:users.role` |
+//! | `POST /admin/users/{name}/email` | `admin:users.email` |
+//! | `POST /admin/users/{name}/project-role` | `admin:projects.role` |
 //! | `POST /admin/users/{name}/disable` | `admin:users.disable` |
 //! | `POST /admin/users/{name}/enable` | `admin:users.enable` |
 //! | `POST /admin/users/{name}/unlock` | `admin:users.unlock` |
@@ -327,6 +331,13 @@ pub(crate) enum Route {
     /// `POST /admin/users/{name}/role`: sets a user's global role
     /// (JD-148 REQ-08).
     UserRole(String),
+    /// `GET /admin/users/{name}`: the User page (JD-148 AMD01-D-06).
+    User(String),
+    /// `POST /admin/users/{name}/email`: sets or clears a user's email.
+    UserEmail(String),
+    /// `POST /admin/users/{name}/project-role`: sets or clears a user's
+    /// role on one project, from their User page.
+    UserProjectRole(String),
     Home,
     Board,
     BoardStream,
@@ -500,14 +511,8 @@ impl Route {
             }
             ("/admin/users", _) if get => Self::UsersList,
             ("/admin/users", _) if post => Self::UsersCreate,
-            (_, ["users", name, "role"]) if post && !name.is_empty() => {
-                Self::UserRole(percent_decode(name))
-            }
-            (_, ["users", name, action]) if post && !name.is_empty() => {
-                match pages::users::UserAction::of(action) {
-                    Some(action) => Self::UserAction(percent_decode(name), action),
-                    None => Self::Unknown,
-                }
+            (_, ["users", name, rest @ ..]) if !name.is_empty() => {
+                Self::user(get, post, name, rest)
             }
             ("/admin/", _) if get => Self::Home,
             ("/admin/board", _) if get => Self::Board,
@@ -604,6 +609,24 @@ impl Route {
         }
     }
 
+    /// A user's page and its forms: `GET /admin/users/{name}` (JD-148
+    /// AMD01-D-06), and `POST` to `/role`, `/email`, `/project-role` or an
+    /// action.
+    fn user(get: bool, post: bool, name: &str, rest: &[&str]) -> Self {
+        let name = percent_decode(name);
+        match (rest, get, post) {
+            ([], true, _) => Self::User(name),
+            (["role"], _, true) => Self::UserRole(name),
+            (["email"], _, true) => Self::UserEmail(name),
+            (["project-role"], _, true) => Self::UserProjectRole(name),
+            ([action], _, true) => match pages::users::UserAction::of(action) {
+                Some(action) => Self::UserAction(name, action),
+                None => Self::Unknown,
+            },
+            _ => Self::Unknown,
+        }
+    }
+
     /// A project's page and its sub-pages (JD-89):
     /// `/admin/projects/{name}[/history|/diff|/title|/agents-reviewed]`,
     /// and its key file and key rename (JD-124).
@@ -679,6 +702,9 @@ impl Route {
             | Self::UsersCreate
             | Self::UserAction(..)
             | Self::UserRole(_)
+            | Self::User(_)
+            | Self::UserEmail(_)
+            | Self::UserProjectRole(_)
             | Self::ProjectsAdd
             | Self::FrontMatter
             | Self::FrontMatterWrite
@@ -834,10 +860,11 @@ impl Route {
             Self::SetUpdate(_) => "admin:me.sets.update",
             Self::SetDelete(_) => "admin:me.sets.delete",
             Self::DeviceRevoke(_) => "admin:devices.revoke",
-            Self::UsersList => "admin:users.list",
+            Self::UsersList | Self::User(_) => "admin:users.list",
             Self::UsersCreate => "admin:users.create",
             Self::UserRole(_) => "admin:users.role",
-            Self::ProjectRole(_) => "admin:projects.role",
+            Self::UserEmail(_) => "admin:users.email",
+            Self::ProjectRole(_) | Self::UserProjectRole(_) => "admin:projects.role",
             Self::UserAction(_, action) => action.operation(),
             Self::Home => "admin:status",
             Self::Board => "admin:documents.board",

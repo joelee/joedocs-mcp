@@ -162,10 +162,21 @@ pub(crate) struct UserLine {
     /// The role form's choices, `(role, selected)`; none for a removed
     /// user, whose role only shows.
     pub(crate) roles: Vec<(&'static str, bool)>,
-    /// The Manage menu's buttons, as `(action, class, label)`; none for a
-    /// removed user.
+    /// The User page's action buttons, as `(action, class, label)`; none
+    /// for a removed user.
     pub(crate) buttons: Vec<(&'static str, &'static str, &'static str)>,
     pub(crate) actions: Vec<(&'static str, String, String, String)>,
+    /// Disabled, or their setup expired: what Hide inactive users hides
+    /// (JD-148 AMD01-D-04).
+    pub(crate) inactive: bool,
+}
+
+/// The Users table, also sent alone to htmx when the switch changes.
+#[derive(Template)]
+#[template(path = "users_results.html")]
+struct UsersResults {
+    users: Vec<UserLine>,
+    hide_inactive: bool,
 }
 
 #[derive(Template)]
@@ -174,7 +185,9 @@ struct UsersPage<'a> {
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
-    users: Vec<UserLine>,
+    results: UsersResults,
+    /// Whether Hide inactive users is on (`inactive=hide`).
+    hide_inactive: bool,
     notice: Option<String>,
     error: Option<String>,
     name: String,
@@ -262,7 +275,7 @@ pub(crate) fn user_required() -> WebError {
 }
 
 /// The signed-in user of `session`, or `403 user_required`.
-fn user_of(session: &Session) -> Result<&UserRow, WebError> {
+pub(super) fn user_of(session: &Session) -> Result<&UserRow, WebError> {
     session.admin.user().ok_or_else(user_required)
 }
 
@@ -747,13 +760,21 @@ pub(crate) fn revoke_device(
 }
 
 /// `GET /admin/users`, with the outcome of the last action when the URL
-/// names it.
+/// names it, and `inactive=hide` to hide inactive users (JD-148
+/// AMD01-D-05); htmx gets the table alone.
 pub(crate) fn users(
     store: &Store,
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
     user_of(session)?;
+    let hide = request.query("inactive") == Some("hide");
+    if request.wants_fragment() {
+        return Ok(render(
+            StatusCode::OK,
+            &users_results(store, session, hide)?,
+        ));
+    }
     let notice = request.query("done").map(str::to_owned);
     users_page(
         store,
@@ -762,7 +783,24 @@ pub(crate) fn users(
         notice,
         None,
         ("", GlobalRole::Reader),
+        hide,
     )
+}
+
+/// The Users table, without the inactive users when `hide`.
+fn users_results(store: &Store, session: &Session, hide: bool) -> Result<UsersResults, WebError> {
+    let me = session.admin.name().to_owned();
+    let users = store
+        .users()
+        .map_err(|e| WebError::from_store(&e))?
+        .into_iter()
+        .map(|listed| line(listed, &me))
+        .filter(|user| !(hide && user.inactive))
+        .collect();
+    Ok(UsersResults {
+        users,
+        hide_inactive: hide,
+    })
 }
 
 /// `POST /admin/users/{name}/role` with `role`: sets the user's global
@@ -783,23 +821,11 @@ pub(crate) fn set_role(
         .map_err(|message| Error::invalid("role", message))
         .and_then(|role| store.set_user_role(name, role));
     match set {
-        Ok(set) => {
-            let message = crate::admin::role_set_message(name, &set);
-            Ok(redirect(&link("/admin/users", &[("done", Some(&message))])))
-        }
-        Err(error) => {
-            let refusal = WebError::from_store(&error);
-            let message = refusal.message.clone();
-            let page = users_page(
-                store,
-                session,
-                refusal.status,
-                None,
-                Some(message),
-                ("", GlobalRole::Reader),
-            )?;
-            Err(refusal.with_page(page))
-        }
+        Ok(set) => Ok(super::user::back_with(
+            name,
+            &crate::admin::role_set_message(name, &set),
+        )),
+        Err(error) => super::user::refused(store, session, name, &error, None),
     }
 }
 
@@ -810,14 +836,9 @@ fn users_page(
     notice: Option<String>,
     error: Option<String>,
     (name, role): (&str, GlobalRole),
+    hide_inactive: bool,
 ) -> Result<Response, WebError> {
-    let me = session.admin.name().to_owned();
-    let users = store
-        .users()
-        .map_err(|e| WebError::from_store(&e))?
-        .into_iter()
-        .map(|listed| line(listed, &me))
-        .collect();
+    let results = users_results(store, session, hide_inactive)?;
     let open = error.is_some() && !name.is_empty();
     Ok(render(
         status,
@@ -825,7 +846,8 @@ fn users_page(
             title: "Users",
             assets: assets::urls(&session.look),
             chrome: Chrome::new(session, Section::Users, ""),
-            users,
+            results,
+            hide_inactive,
             notice,
             error,
             name: name.to_owned(),
@@ -838,7 +860,7 @@ fn users_page(
     ))
 }
 
-fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
+pub(super) fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
     let name = listed.row.name.clone();
     let (state, locked) = match &listed.state {
         UserState::SetupPending { until } => (format!("waiting for setup until {until}"), false),
@@ -849,6 +871,7 @@ fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
         UserState::Removed { at } => (format!("removed {at}"), false),
     };
     let disabled = matches!(listed.state, UserState::Disabled);
+    let inactive = matches!(listed.state, UserState::Disabled | UserState::SetupExpired);
     let removed = listed.row.removed_at.is_some();
     let mut buttons = Vec::new();
     if !removed {
@@ -922,6 +945,7 @@ fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
         created: listed.row.created_at,
         actions: if removed { Vec::new() } else { actions },
         buttons,
+        inactive,
     }
 }
 
@@ -949,9 +973,10 @@ pub(crate) fn act(
             return Err(WebError::new(StatusCode::NOT_FOUND, "not_found", "no such page"));
         }
     };
-    let message =
-        done.map_err(|e| super::refused_with_link(&e, "/admin/users", "Back to Users"))?;
-    Ok(redirect(&link("/admin/users", &[("done", Some(&message))])))
+    match done {
+        Ok(message) => Ok(super::user::back_with(name, &message)),
+        Err(error) => super::user::refused(store, session, name, &error, None),
+    }
 }
 
 /// Refuses `action` on the last user who can sign in.
@@ -986,13 +1011,14 @@ fn last_user_guard(
             Err(other) => return Err(WebError::from_store(&other)),
         }
     };
-    let page = users_page(
+    let page = super::user::render_page(
         store,
         session,
+        name,
         StatusCode::BAD_REQUEST,
         None,
         Some(message.clone()),
-        ("", GlobalRole::Reader),
+        None,
     )?;
     Err(WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message).with_page(page))
 }
@@ -1039,6 +1065,7 @@ pub(crate) async fn create(state: Arc<WebState>, request: WebRequest) -> Respons
                         None,
                         Some(message),
                         (&name, role),
+                        false,
                     )?;
                     Err(refusal.with_page(page))
                 }
@@ -1082,7 +1109,9 @@ pub(crate) async fn reset(
                     "choose their own password",
                 )
             };
-            let reset = reset.map_err(|e| super::refused_with_link(&e, "/admin/users", "Back to Users"))?;
+            let back = super::user::address(&name);
+            let reset = reset
+                .map_err(|e| super::refused_with_link(&e, &back, &format!("Back to {name}")))?;
             Ok(reveal(session, &name, &reset.until, &password, message, next))
         },
     )

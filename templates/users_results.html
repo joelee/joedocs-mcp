@@ -1,0 +1,25 @@
+<p hidden data-announcement>{% if hide_inactive %}Inactive users hidden{% else %}Every user shown{% endif %}</p>
+{% if users.is_empty() %}
+<p class="empty">{% if hide_inactive %}No active users.{% else %}No users yet.{% endif %}</p>
+{% else %}
+<div class="table-wrap">
+  <table data-sortable>
+    <thead>
+      <tr><th scope="col" data-sort>Name</th><th scope="col" data-sort>Role</th><th scope="col" data-sort>State</th><th scope="col" data-sort>Authenticator</th><th scope="col" data-sort>Last sign-in (UTC)</th><th scope="col" data-sort class="num">Devices</th><th scope="col" data-sort>Created (UTC)</th></tr>
+    </thead>
+    <tbody>
+      {% for user in users %}
+      <tr data-user="{{ user.name }}">
+        <td data-sort-value="{{ user.name }}"><a href="/admin/users/{{ user.name }}">{{ user.name }}</a>{% if user.you %} <span class="hint">(you)</span>{% endif %}</td>
+        <td data-sort-value="{{ user.role }}">{{ user.role }}</td>
+        <td>{{ user.state }}</td>
+        <td class="nowrap" data-sort-value="{% if let Some(at) = user.enrolled %}{{ at }}{% endif %}">{% if let Some(at) = user.enrolled %}{{ at }}{% else %}<span class="hint">not set up</span>{% endif %}</td>
+        <td class="nowrap" data-sort-value="{% if let Some(at) = user.last_login %}{{ at }}{% endif %}">{% if let Some(at) = user.last_login %}{{ at }}{% else %}<span class="hint">never</span>{% endif %}</td>
+        <td class="num">{{ user.devices }}</td>
+        <td class="nowrap" data-sort-value="{{ user.created }}">{{ user.created }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
