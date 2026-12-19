@@ -6910,20 +6910,32 @@ async fn firefox_the_preview_highlights_code() -> TestResult<()> {
 
 // --- JD-148 STEP-03: what each person sees -----------------------------------
 
-/// Makes `alice` a global reader with `no_access` on `project`, in the
-/// database of the running server (no command sets a role until
-/// JD-148 STEP-06); the next request reads it.
-fn make_alice_a_reader_without(page: &Page, project: &str) -> TestResult<()> {
+/// Gives `alice` the global role `global` and, when `on` names one, the
+/// role `on.1` on project `on.0`, in the database of the running server
+/// (no command sets a role until JD-148 STEP-06); the next request reads
+/// them.
+fn set_alice_roles(page: &Page, global: &str, on: Option<(&str, &str)>) -> TestResult<()> {
     let conn = rusqlite::Connection::open(page.server.dir.path().join("state/joedocs.db"))?;
     conn.busy_timeout(Duration::from_secs(5))?;
-    conn.execute("UPDATE users SET role = 'reader' WHERE name = 'alice'", [])?;
+    conn.execute("UPDATE users SET role = ?1 WHERE name = 'alice'", [global])?;
     conn.execute(
-        "INSERT INTO project_roles (user_id, project_id, role, set_at, set_by)
-         SELECT u.id, p.id, 'no_access', '2026-12-19T00:00:00Z', 'test'
-         FROM users u, projects p WHERE u.name = 'alice' AND p.name = ?1",
-        [project],
+        "DELETE FROM project_roles WHERE user_id = (SELECT id FROM users WHERE name = 'alice')",
+        [],
     )?;
+    if let Some((project, role)) = on {
+        conn.execute(
+            "INSERT INTO project_roles (user_id, project_id, role, set_at, set_by)
+             SELECT u.id, p.id, ?2, '2026-12-19T00:00:00Z', 'test'
+             FROM users u, projects p WHERE u.name = 'alice' AND p.name = ?1",
+            [project, role],
+        )?;
+    }
     Ok(())
+}
+
+/// Makes `alice` a global reader with `no_access` on `project`.
+fn make_alice_a_reader_without(page: &Page, project: &str) -> TestResult<()> {
+    set_alice_roles(page, "reader", Some((project, "no_access")))
 }
 
 /// A reader with a hidden project: the menu offers no server page, the
@@ -7039,6 +7051,114 @@ async fn firefox_a_reader_sees_neither_server_pages_nor_a_hidden_project() -> Te
         Browser::Firefox,
         "reader-hidden-project",
         a_reader_sees_neither_server_pages_nor_a_hidden_project,
+    )
+    .await
+}
+
+// --- JD-148 STEP-04: what each person may do ---------------------------------
+
+/// The items of the document page's Actions menu, opened by its button.
+async fn document_actions(page: &Page, id: &str) -> TestResult<Vec<String>> {
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.wait_for(
+        "the Actions menu to open",
+        "return document.getElementById('doc-actions').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    let items = s
+        .run(
+            "return [...document.querySelectorAll('#doc-actions [role=menuitem]')].map(e => e.textContent.trim());",
+            &[],
+        )
+        .await?;
+    s.press(ESCAPE).await?;
+    Ok(serde_json::from_value(items)?)
+}
+
+/// A reader's document page offers no write control; a `comment_only`
+/// user's offers commenting only, and posts a comment; a writer's offers
+/// Edit and Archive, not the project admin's Convert, and opens the edit
+/// page (JD-148 REQ-04, REQ-14).
+async fn each_role_is_offered_only_its_document_actions(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Role check", "# Role check\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let writes = [
+        "Edit",
+        "Revert to this revision…",
+        "Change status",
+        "Archive document",
+    ];
+    let manages = ["Convert to multi-file", "Move this file"];
+
+    set_alice_roles(page, "reader", None)?;
+    let items = document_actions(page, &id).await?;
+    ensure(
+        items
+            .iter()
+            .all(|i| !writes.contains(&i.as_str()) && !manages.contains(&i.as_str()))
+            && !items.iter().any(|i| i.starts_with("Add new comment")),
+        || format!("a reader is offered {items:?}"),
+    )?;
+
+    set_alice_roles(page, "reader", Some(("demo", "comment_only")))?;
+    let items = document_actions(page, &id).await?;
+    ensure(
+        items.iter().any(|i| i.starts_with("Add new comment"))
+            && items.iter().all(|i| !writes.contains(&i.as_str())),
+        || format!("a comment_only user is offered {items:?}"),
+    )?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    post_by_keyboard(page, "A comment from a commenter", &format!("{id}-1"), 1).await?;
+
+    set_alice_roles(page, "writer", None)?;
+    let items = document_actions(page, &id).await?;
+    ensure(
+        items.contains(&"Edit".to_owned())
+            && items.contains(&"Archive document".to_owned())
+            && items.iter().all(|i| !manages.contains(&i.as_str())),
+        || format!("a writer is offered {items:?}"),
+    )?;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions a[role=menuitem][href$=\"/edit\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the edit page",
+        "return location.pathname.endsWith('/edit') && !!document.querySelector('textarea');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_each_role_is_offered_only_its_document_actions() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "role-document-actions",
+        each_role_is_offered_only_its_document_actions,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_each_role_is_offered_only_its_document_actions() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "role-document-actions",
+        each_role_is_offered_only_its_document_actions,
     )
     .await
 }

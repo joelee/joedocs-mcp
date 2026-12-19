@@ -3,5 +3,5 @@
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="revision" value="{{ revision }}">
     <button type="submit">Mark reviewed</button>
-  </form>{% else if notice.here %}<p class="hint">A signed-in user marks it reviewed; an admin token's session cannot.</p>{% else %}<p><a href="/admin/projects/{{ notice.project }}">Mark it reviewed on the project's page</a></p>{% endif %}
+  </form>{% else if notice.here && notice.by_token %}<p class="hint">A signed-in user marks it reviewed; an admin token's session cannot.</p>{% else if notice.here %}<p class="hint">The project's admins mark it reviewed.</p>{% else %}<p><a href="/admin/projects/{{ notice.project }}">Mark it reviewed on the project's page</a></p>{% endif %}
 </div>

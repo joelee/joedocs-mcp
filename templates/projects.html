@@ -5,14 +5,14 @@
     <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Projects</h1>
     <p class="lede">Each project is a folder of the vault with its own document key.{% if chrome.server_admin %} <a href="/admin/front-matter">Front matter keys</a>{% endif %}</p>
   </div>
-  <button type="button" commandfor="add-project" command="show-modal">Add project</button>
+  {% if chrome.server_admin %}<button type="button" commandfor="add-project" command="show-modal">Add project</button>{% endif %}
 </div>
 
 {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
 {% if let Some(message) = error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
 
 {% if projects.is_empty() %}
-<p class="empty">No projects yet. Add one to start; API keys are then granted on it.</p>
+<p class="empty">No projects yet.{% if chrome.server_admin %} Add one to start; API keys are then granted on it.{% endif %}</p>
 {% else %}
 <div class="table-wrap">
   <table data-sortable>
@@ -34,6 +34,7 @@
 </div>
 {% endif %}
 
+{% if chrome.server_admin %}
 <dialog id="add-project" aria-labelledby="add-project-heading"{% if open %} open{% endif %}>
   <form method="post" action="/admin/projects" class="stack">
     <h2 id="add-project-heading">Add project</h2>
@@ -50,4 +51,5 @@
     </div>
   </form>
 </dialog>
+{% endif %}
 {% endblock %}

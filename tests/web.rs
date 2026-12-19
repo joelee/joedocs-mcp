@@ -19405,3 +19405,426 @@ async fn the_navigation_shows_only_the_pages_a_role_may_use() -> TestResult<()> 
     assert!(page.body.contains("Recent activity"));
     server.stop().await
 }
+
+// --- Roles: what each person may do (0.7.3, JD-148 STEP-04) ----------------
+
+/// The people of [`start_roles`], least first, with the level each has on
+/// `joedocs`: 1 reader, 2 `comment_only`, 3 writer, 4 project admin, 5
+/// global admin.
+const ROLE_PEOPLE: [(&str, u8); 5] = [
+    ("rita", 1),
+    ("carl", 2),
+    ("will", 3),
+    ("pam", 4),
+    ("gina", 5),
+];
+
+/// A server with [`fixture`], a comment on `JD-3`, an API key `ci` and the
+/// people of [`ROLE_PEOPLE`], each signed in: `(server, [(cookie, csrf)])`.
+async fn start_roles() -> TestResult<(Server, Vec<(String, String)>)> {
+    use joedocs::store::{GlobalRole, Role};
+    let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            fixture(store)?;
+            store.create_key("ci", &[], &joedocs::auth::OsRandom)?;
+            store.add_comment(
+                &joedocs::store::Actor::new("laptop-key", "claude-code").with_key("key-1"),
+                &joedocs::store::NewComment {
+                    document_id: "JD-3",
+                    content: "A first comment.",
+                    reply_to: None,
+                },
+            )?;
+            let roles = [
+                ("rita", GlobalRole::Reader, None),
+                ("carl", GlobalRole::Reader, Some(Role::CommentOnly)),
+                ("will", GlobalRole::Writer, None),
+                ("pam", GlobalRole::Reader, Some(Role::Admin)),
+                ("gina", GlobalRole::Admin, None),
+            ];
+            for (name, global, on_joedocs) in roles {
+                let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+                let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+                store.create_user_as(name, global, &hash, &joedocs::auth::OsRandom)?;
+                if on_joedocs.is_some() {
+                    store.set_project_role("test", "joedocs", name, on_joedocs)?;
+                }
+                if let Ok(mut slot) = keep.lock() {
+                    slot.push(password.expose_secret().to_owned());
+                }
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let passwords = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let mut people = Vec::new();
+    for ((name, _), password) in ROLE_PEOPLE.iter().zip(&passwords) {
+        let (cookie, csrf, _) = signed_in_as(&server, name, password).await?;
+        people.push((cookie, csrf));
+    }
+    Ok((server, people))
+}
+
+/// Whether `reply` is the refusal for a role (JD-148 D-08).
+fn refused_for_role(reply: &Reply) -> bool {
+    reply.status == 403 && reply.body.contains("This needs ")
+}
+
+/// An action of the web interface: the level its role needs (the index
+/// in `ROLE_PEOPLE` order: 1 reader, 2 `comment_only`, 3 writer, 4 the
+/// project's admin, 5 a global admin), its method, path and form fields.
+type RoleAction = (
+    u8,
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+);
+
+/// Every action the role test tries.
+const ROLE_ACTIONS: &[RoleAction] = &[
+    (1, "GET", "/admin/documents/JD-1", &[]),
+    (1, "GET", "/admin/documents/JD-1/history", &[]),
+    (1, "GET", "/admin/documents/JD-3/comments", &[]),
+    (1, "GET", "/admin/projects/joedocs", &[]),
+    (1, "POST", "/admin/documents/JD-1/star", &[("starred", "1")]),
+    (2, "GET", "/admin/documents/JD-3/comments/new", &[]),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/comments",
+        &[("content", "Hi.")],
+    ),
+    (3, "GET", "/admin/documents/new", &[]),
+    (3, "GET", "/admin/documents/JD-2/edit", &[]),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-2/status",
+        &[("status", "done")],
+    ),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-1/revert",
+        &[("version", "1")],
+    ),
+    (3, "POST", "/admin/archive/JD-4/restore", &[]),
+    (
+        3,
+        "POST",
+        "/admin/documents",
+        &[
+            ("project", "joedocs"),
+            ("type", "briefs"),
+            ("title", "Made"),
+            ("status", "draft"),
+            ("tags", "web, editor"),
+            ("content", "x"),
+        ],
+    ),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-2/archive",
+        &[("reason", "done")],
+    ),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/comments/1/remove",
+        &[("reason", "x")],
+    ),
+    (4, "POST", "/admin/documents/JD-3/comments/1/restore", &[]),
+    (4, "POST", "/admin/documents/JD-1/convert", &[]),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/move-file",
+        &[("file", "items/one")],
+    ),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/restore-file",
+        &[("file", "items/one")],
+    ),
+    (4, "GET", "/admin/projects/joedocs/edit?file=about", &[]),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/files",
+        &[("file", "about")],
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/title",
+        &[("title", "JoeDocs")],
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/fields",
+        &[("git_origin", "")],
+    ),
+    (4, "POST", "/admin/projects/joedocs/agents-reviewed", &[]),
+    (4, "POST", "/admin/projects/joedocs/front-matter", &[]),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/front-matter/rename",
+        &[],
+    ),
+    (4, "POST", "/admin/projects/joedocs/front-matter/fix", &[]),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/keys",
+        &[("key", "ci"), ("permission", "read")],
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/keys/remove",
+        &[("key", "ci")],
+    ),
+    (
+        5,
+        "POST",
+        "/admin/keys/ci/ungrant",
+        &[("project", "joedocs")],
+    ),
+    (5, "GET", "/admin/users", &[]),
+    (5, "POST", "/admin/users", &[("name", "zed")]),
+    (5, "POST", "/admin/users/nobody/disable", &[]),
+    (5, "POST", "/admin/users/nobody/reset-password", &[]),
+    (5, "GET", "/admin/keys", &[]),
+    (5, "GET", "/admin/keys/ci", &[]),
+    (5, "POST", "/admin/keys", &[("name", "made")]),
+    (
+        5,
+        "POST",
+        "/admin/keys/ci/grant",
+        &[("project", "notes"), ("permission", "read")],
+    ),
+    (5, "POST", "/admin/keys/ci/rename", &[("name", "ci2")]),
+    (5, "GET", "/admin/audit", &[]),
+    (5, "GET", "/admin/maintenance", &[]),
+    (5, "POST", "/admin/maintenance/check", &[]),
+    (5, "POST", "/admin/maintenance/backup", &[]),
+    (5, "GET", "/admin/front-matter", &[]),
+    (5, "POST", "/admin/front-matter", &[]),
+    (
+        5,
+        "POST",
+        "/admin/projects",
+        &[("name", "added"), ("key", "AD")],
+    ),
+    (
+        5,
+        "POST",
+        "/admin/projects/joedocs/fields",
+        &[("owner", "gina")],
+    ),
+];
+
+#[tokio::test]
+async fn each_action_is_allowed_to_the_roles_that_have_it_and_refused_to_the_rest() -> TestResult<()>
+{
+    let (server, people) = start_roles().await?;
+    for ((name, level), (cookie, csrf)) in ROLE_PEOPLE.iter().zip(&people) {
+        for (needed, method, path, fields) in ROLE_ACTIONS {
+            let reply = if *method == "GET" {
+                server.get(path, Some(cookie)).await?
+            } else {
+                server.post_form(path, cookie, Some(csrf), fields).await?
+            };
+            let allowed = level >= needed;
+            assert_eq!(
+                !refused_for_role(&reply),
+                allowed,
+                "{name} {method} {path}: {} {}",
+                reply.status,
+                reply.body
+            );
+            if !allowed {
+                let (_, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+                assert_eq!(outcome, "role_required", "{name} {method} {path}");
+            }
+        }
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn each_role_sees_only_the_controls_it_may_use() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let page = |who: usize, path: &'static str| {
+        let cookie = people[who].0.clone();
+        let server = &server;
+        async move {
+            let reply = server.get(path, Some(&cookie)).await?;
+            assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+            TestResult::Ok(reply.body)
+        }
+    };
+    let (rita, carl, will, pam, gina) = (0, 1, 2, 3, 4);
+    // A reader: no write control anywhere.
+    for (path, controls) in [
+        (
+            "/admin/documents/JD-2",
+            &[
+                "Edit</a>",
+                "Change status",
+                "Archive document",
+                "Convert to multi-file",
+            ][..],
+        ),
+        (
+            "/admin/documents/JD-1?version=1",
+            &["Revert to this revision"][..],
+        ),
+        ("/admin/documents/JD-3", &["Add new comment"][..]),
+        (
+            "/admin/documents/JD-3/comments",
+            &["Add new comment", ">Reply<", ">Remove<"][..],
+        ),
+        (
+            "/admin/documents/JD-3/history?file=items%2Fone",
+            &[">Restore<"][..],
+        ),
+        ("/admin/archive", &[">Restore<"][..]),
+        ("/admin/documents", &["New document"][..]),
+        (
+            "/admin/projects/joedocs",
+            &[
+                "Edit AGENTS.md",
+                "Change title",
+                "keys-heading",
+                "New document",
+            ][..],
+        ),
+    ] {
+        let body = page(rita, path).await?;
+        for control in controls {
+            assert!(!body.contains(control), "reader, {path}: {control}");
+        }
+    }
+    // comment_only: the comment controls only.
+    let body = page(carl, "/admin/documents/JD-3").await?;
+    assert!(body.contains("Add new comment"));
+    for control in ["Change status", "Archive document"] {
+        assert!(!body.contains(control), "comment_only: {control}");
+    }
+    let body = page(carl, "/admin/documents/JD-3/comments").await?;
+    assert!(
+        body.contains(">Reply<") && !body.contains(">Remove<"),
+        "{body}"
+    );
+    // A writer: the document controls, no project controls.
+    let body = page(will, "/admin/documents/JD-2").await?;
+    for control in ["Edit</a>", "Archive document"] {
+        assert!(body.contains(control), "writer: {control}");
+    }
+    assert!(!body.contains("Convert to multi-file"), "writer: convert");
+    assert!(page(will, "/admin/archive").await?.contains(">Restore<"));
+    let body = page(will, "/admin/projects/joedocs").await?;
+    assert!(body.contains("New document"), "writer: new document");
+    for control in ["Edit AGENTS.md", "Change title", "keys-heading", "pf-owner"] {
+        assert!(!body.contains(control), "writer, project page: {control}");
+    }
+    // The project's admin: its controls and Keys section, not the owner or
+    // the server's.
+    let body = page(pam, "/admin/projects/joedocs").await?;
+    for control in ["Edit AGENTS.md", "Change title", "keys-heading", "pk-key"] {
+        assert!(body.contains(control), "project admin: {control}");
+    }
+    assert!(!body.contains("id=\"pf-owner\""), "project admin: owner");
+    assert!(body.contains("A global admin changes it"));
+    assert!(!page(pam, "/admin/projects").await?.contains("Add project"));
+    let body = page(pam, "/admin/documents/JD-3/comments").await?;
+    assert!(body.contains(">Remove<"), "{body}");
+    assert_eq!(html_problems(&body), Vec::<String>::new());
+    // A global admin: everything, the owner included.
+    let body = page(gina, "/admin/projects/joedocs").await?;
+    assert!(body.contains("id=\"pf-owner\"") && body.contains("Manage API keys"));
+    assert!(page(gina, "/admin/projects").await?.contains("Add project"));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_admin_grants_keys_on_their_project_only() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, csrf) = &people[3];
+    let granted = server
+        .post_form(
+            "/admin/projects/joedocs/keys",
+            pam,
+            Some(csrf),
+            &[("key", "ci"), ("permission", "write")],
+        )
+        .await?;
+    assert_eq!(granted.status, 303, "{}", granted.body);
+    let to = granted.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(to, "/admin/projects/joedocs?granted_key=ci");
+    let page = server.get(&to, Some(pam)).await?;
+    assert!(page.body.contains("Granted API key ci on project joedocs."));
+    assert!(
+        page.body
+            .contains("data-grant=\"ci\"><td>ci</td><td>write</td>"),
+        "{}",
+        page.body
+    );
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:keys.grant", "ok")
+    );
+    // Another project, or a key's own page: refused.
+    for (path, fields) in [
+        (
+            "/admin/projects/notes/keys",
+            vec![("key", "ci"), ("permission", "read")],
+        ),
+        ("/admin/projects/notes/keys/remove", vec![("key", "ci")]),
+        (
+            "/admin/keys/ci/grant",
+            vec![("project", "joedocs"), ("permission", "read")],
+        ),
+    ] {
+        let refused = server.post_form(path, pam, Some(csrf), &fields).await?;
+        assert!(refused_for_role(&refused), "{path}: {}", refused.body);
+    }
+    assert_eq!(server.get("/admin/keys/ci", Some(pam)).await?.status, 403);
+    // Removing the grant.
+    let removed = server
+        .post_form(
+            "/admin/projects/joedocs/keys/remove",
+            pam,
+            Some(csrf),
+            &[("key", "ci")],
+        )
+        .await?;
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    let page = server
+        .get("/admin/projects/joedocs?ungranted_key=ci", Some(pam))
+        .await?;
+    assert!(page.body.contains("No API key is granted this project."));
+    // A writer has no Keys section to post from.
+    let (will, will_csrf) = &people[2];
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/keys",
+            will,
+            Some(will_csrf),
+            &[("key", "ci"), ("permission", "read")],
+        )
+        .await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    server.stop().await
+}

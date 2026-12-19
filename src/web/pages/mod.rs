@@ -15,6 +15,7 @@ mod keys;
 pub(crate) mod login;
 pub(crate) mod maintenance;
 mod overview;
+mod project_keys;
 mod projects;
 mod search;
 pub(crate) mod setup;
@@ -415,6 +416,8 @@ pub(crate) fn page(
         }
         Route::ProjectKeyRename(name) => projects::rename_key(store, state, request, session, name),
         Route::ProjectKeyFix(name) => projects::fix_keys(store, state, request, session, name),
+        Route::ProjectKeyGrant(name) => project_keys::grant(store, request, name),
+        Route::ProjectKeyUngrant(name) => project_keys::ungrant(store, request, name),
         Route::FrontMatter => front_matter::page(store, request, session),
         Route::FrontMatterWrite => front_matter::write(store, request, session),
         Route::KeysList => keys::list(store, request, session),

@@ -280,13 +280,14 @@ pub(super) async fn stream(
                         // A document stream needs a live document the person
                         // may see (JD-148 REQ-03): its revision now, for a
                         // page already behind it.
-                        let current = super::hidden(&store, &session, &route).and_then(|()| {
-                            document
-                                .as_deref()
-                                .map(|id| store.document_info(id).map(|info| info.revision))
-                                .transpose()
-                                .map_err(|e| WebError::from_store(&e))
-                        });
+                        let current = super::checked_route(&store, &session, &route, &checking)
+                            .and_then(|()| {
+                                document
+                                    .as_deref()
+                                    .map(|id| store.document_info(id).map(|info| info.revision))
+                                    .transpose()
+                                    .map_err(|e| WebError::from_store(&e))
+                            });
                         let place = current.and_then(|current| {
                             let place = opening.board_signal.try_open().ok_or_else(|| {
                                 WebError::new(

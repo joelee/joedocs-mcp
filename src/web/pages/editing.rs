@@ -12,7 +12,7 @@ use super::document::{
 };
 use super::{Chrome, Section, actor, link};
 use crate::document::front_matter;
-use crate::store::{self, DocumentInfo, ProjectFile, ProjectWrite, Store};
+use crate::store::{self, Capability, DocumentInfo, ProjectFile, ProjectWrite, Store};
 
 /// One Markdown editor on a page (`templates/markdown_editor.html`,
 /// `editor.js`; JD-141 REQ-06): its text area, and what its preview and
@@ -166,16 +166,31 @@ pub(crate) const NEEDS_PELE_HEADER: &str = "x-joedocs-needs-pele";
 pub(crate) const HIGHLIGHT_SRC_HEADER: &str = "x-joedocs-highlight-src";
 
 /// Whether `session` may write in `project` from the web interface
-/// (JD-141 D-06): a signed-in user, on a project the session views. Every
-/// write by a user, and every control that offers one, asks here, so the
-/// roles can narrow it in one place.
+/// (JD-141 D-06): [`may`] with [`Capability::Write`].
+///
+/// # Errors
+///
+/// As [`may`].
+pub(crate) fn may_write(session: &Session, project: &str) -> Result<(), WebError> {
+    may(session, project, Capability::Write)
+}
+
+/// Whether `session` may change what `capability` names in `project`
+/// from the web interface: a signed-in user, on a project the session
+/// views, with a role that has it (JD-148 REQ-02). Every write by a user,
+/// and every control that offers one, asks here.
 ///
 /// # Errors
 ///
 /// `403 user_required` for an admin token's session, `404` for a project
-/// hidden from the person (as for no project; JD-148 REQ-03), and `403
-/// forbidden` for a project outside the session's project set.
-pub(crate) fn may_write(session: &Session, project: &str) -> Result<(), WebError> {
+/// hidden from the person (as for no project; JD-148 REQ-03), `403
+/// forbidden` for a project outside the session's project set, and `403
+/// role_required` for a role without it (D-08).
+pub(crate) fn may(
+    session: &Session,
+    project: &str,
+    capability: Capability,
+) -> Result<(), WebError> {
     if session.admin.user().is_none() {
         return Err(super::users::user_required());
     }
@@ -188,6 +203,9 @@ pub(crate) fn may_write(session: &Session, project: &str) -> Result<(), WebError
         return Err(WebError::forbidden(
             "This project is outside your project set: switch to a set that has it, or to All Projects.",
         ));
+    }
+    if !session.roles.allows(project, capability) {
+        return Err(super::super::role_required(capability, Some(project)));
     }
     Ok(())
 }
@@ -231,7 +249,8 @@ pub(crate) fn preview(
             format!("No project is named {project}."),
         ));
     }
-    may_write(session, project)?;
+    // The comment page's preview is the least of the editors' (JD-148).
+    may(session, project, Capability::Comment)?;
     let content = request.form("content").unwrap_or_default();
     let rendered = match request.form("document").filter(|d| !d.is_empty()) {
         Some(id) => {
@@ -1084,7 +1103,7 @@ pub(crate) fn project_file_page(
     let files = store
         .project_files(name, None)
         .map_err(|e| WebError::from_store(&e))?;
-    may_write(session, &files.project.name)?;
+    may(session, &files.project.name, Capability::ManageProject)?;
     let content = match file {
         ProjectFile::Agents => files.agents.as_deref(),
         _ => files.about.as_deref(),
@@ -1115,7 +1134,7 @@ pub(crate) fn project_file(
         .map_err(|e| WebError::from_store(&e))?
         .project
         .name;
-    may_write(session, &project)?;
+    may(session, &project, Capability::ManageProject)?;
     let text = request.form("revision").unwrap_or("").trim();
     let revision = text.parse::<u64>().map_err(|_| {
         WebError::new(

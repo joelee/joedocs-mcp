@@ -19,7 +19,7 @@
 <div class="table-wrap">
   <table class="history">
     <thead>
-      <tr><th scope="col" class="num">Revision</th><th scope="col">When (UTC)</th><th scope="col">Action</th><th scope="col">By</th><th scope="col">Summary</th><th scope="col">Changes</th>{% if file.is_some() %}<th scope="col">Restore</th>{% endif %}</tr>
+      <tr><th scope="col" class="num">Revision</th><th scope="col">When (UTC)</th><th scope="col">Action</th><th scope="col">By</th><th scope="col">Summary</th><th scope="col">Changes</th>{% if file.is_some() && restores %}<th scope="col">Restore</th>{% endif %}</tr>
     </thead>
     <tbody>
       {% for row in rows %}
@@ -30,7 +30,7 @@
         <td>{{ row.author }} <span class="hint">{{ row.client }}</span></td>
         <td>{{ row.summary }}</td>
         <td>{% if let Some(diff) = row.diff %}<a href="{{ diff }}">Diff</a>{% else %}<span class="hint">first</span>{% endif %}</td>
-        {% if let Some(name) = file %}<td>{% if row.revision != document.revision %}
+        {% if restores %}{% if let Some(name) = file %}<td>{% if row.revision != document.revision %}
           <button type="button" class="link" commandfor="restore-{{ row.revision }}" command="show-modal">Restore</button>
           <dialog id="restore-{{ row.revision }}" aria-labelledby="restore-{{ row.revision }}-heading">
             <form method="post" action="/admin/documents/{{ document.id }}/restore-file" class="stack">
@@ -44,7 +44,7 @@
                 <button type="submit" autofocus>Restore revision {{ row.revision }}</button>
               </div>
             </form>
-          </dialog>{% else %}<span class="hint">latest</span>{% endif %}</td>{% endif %}
+          </dialog>{% else %}<span class="hint">latest</span>{% endif %}</td>{% endif %}{% endif %}
       </tr>
       {% endfor %}
     </tbody>

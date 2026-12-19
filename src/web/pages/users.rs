@@ -909,9 +909,10 @@ pub(crate) async fn create(state: Arc<WebState>, request: WebRequest) -> Respons
         state,
         request,
         "admin:users.create",
-        |_, _, _| Ok(()),
+        |_, session, _| server_admin(session),
         |()| crate::admin::prepare_password(&OsRandom),
         move |store, session, _, prepared| {
+            server_admin(session)?;
             let (password, hash) = prepared.map_err(|e| WebError::from_store(&e))?;
             match store.create_user(&name, &hash, &OsRandom) {
                 Ok(created) => Ok(reveal(
@@ -947,9 +948,13 @@ pub(crate) async fn reset(
         state,
         request,
         action.operation(),
-        move |store, session, _| last_user_guard(store, session, &checked, action),
+        move |store, session, _| {
+            server_admin(session)?;
+            last_user_guard(store, session, &checked, action)
+        },
         |()| crate::admin::prepare_password(&OsRandom),
         move |store, session, _, prepared| {
+            server_admin(session)?;
             last_user_guard(store, session, &name, action)?;
             let (password, hash) = prepared.map_err(|e| WebError::from_store(&e))?;
             let (reset, message, next) = if action == UserAction::ResetTotp {
@@ -1173,6 +1178,19 @@ where
 
 /// A refused request and who made it, when known.
 type Refusal = Box<(Option<Admin>, WebError)>;
+
+/// Refuses a person who is not a global admin (JD-148 REQ-08): the forms
+/// that hash a password run outside the dispatcher's check.
+fn server_admin(session: &Session) -> Result<(), WebError> {
+    if session.roles.is_global_admin() {
+        Ok(())
+    } else {
+        Err(super::super::role_required(
+            crate::store::Capability::ManageServer,
+            None,
+        ))
+    }
+}
 
 /// `check`'s result and the signed-in user who asked, or the refusal and
 /// who made the request.

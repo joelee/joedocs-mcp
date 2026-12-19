@@ -134,7 +134,7 @@ use axum::routing::any;
 use secrecy::SecretString;
 
 use crate::mcp::{BODY_LIMIT, ServerOptions, Shared, classify, host_allowed};
-use crate::store::{self, Admin, AdminRefusal, Store};
+use crate::store::{self, Admin, AdminRefusal, Capability, Store};
 
 /// The client name on the web interface's audit rows.
 pub const CLIENT: &str = "joedocs-web";
@@ -395,6 +395,12 @@ pub(crate) enum Route {
     /// `POST /admin/projects/{name}/front-matter/fix`: renames the keys
     /// the list refuses to `x_<key>` (JD-128 REQ-08).
     ProjectKeyFix(String),
+    /// `POST /admin/projects/{name}/keys`: grants an API key on the
+    /// project, from its Keys section (JD-148 D-03).
+    ProjectKeyGrant(String),
+    /// `POST /admin/projects/{name}/keys/remove`: removes a key's grant on
+    /// the project.
+    ProjectKeyUngrant(String),
     /// `GET /admin/front-matter`: the server key file and the built-in
     /// list (JD-124 D-09).
     FrontMatter,
@@ -427,6 +433,25 @@ pub(crate) enum Route {
     Reindex,
     Backup,
     Unknown,
+}
+
+/// What a route needs of the person (JD-148 REQ-02, REQ-04, D-01): the
+/// dispatcher checks it before the page runs. Every route names one, so a
+/// new route does not compile without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// No more than its access: the public, sign-in and setup routes.
+    Nothing,
+    /// A capability not tied to one project: anywhere for a project's
+    /// capability, or the global role's.
+    Anywhere(Capability),
+    /// A capability on the project of the document in its path.
+    OnDocument(Capability),
+    /// A capability on the project in its path.
+    OnProject(Capability),
+    /// A capability on the project its form names (`project`); a form
+    /// naming none, or no project, is left to the page.
+    OnFormProject(Capability),
 }
 
 /// Who may use a route.
@@ -587,6 +612,8 @@ impl Route {
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
             (["front-matter", "fix"], _, true) => Self::ProjectKeyFix(name),
+            (["keys"], _, true) => Self::ProjectKeyGrant(name),
+            (["keys", "remove"], _, true) => Self::ProjectKeyUngrant(name),
             _ => Self::Unknown,
         }
     }
@@ -607,6 +634,98 @@ impl Route {
                 number(n).map_or(Self::Unknown, |n| Self::CommentRestore(id, n))
             }
             _ => Self::Unknown,
+        }
+    }
+
+    /// What the route needs of the person (D-01).
+    fn need(&self) -> Need {
+        use Capability::{Account, Comment, ManageProject, ManageServer, Read, Write};
+        match self {
+            Self::LoginPage
+            | Self::Login
+            | Self::SignIn
+            | Self::SetupPage
+            | Self::Setup
+            | Self::Unknown => Need::Nothing,
+            Self::Logout
+            | Self::Account
+            | Self::AccountPassword
+            | Self::ProjectSetSwitch
+            | Self::AccountTheme
+            | Self::SetCreate
+            | Self::SetUpdate(_)
+            | Self::SetDelete(_)
+            | Self::DeviceRevoke(_)
+            | Self::Home
+            | Self::Board
+            | Self::BoardStream
+            | Self::DocumentsList
+            | Self::Search
+            | Self::SearchSuggest
+            | Self::ProjectsList
+            | Self::ArchiveList
+            | Self::Diagram(_) => Need::Anywhere(Account),
+            Self::UsersList
+            | Self::UsersCreate
+            | Self::UserAction(..)
+            | Self::ProjectsAdd
+            | Self::FrontMatter
+            | Self::FrontMatterWrite
+            | Self::KeysList
+            | Self::KeysCreate
+            | Self::KeysGrant(_)
+            | Self::KeysUngrant(_)
+            | Self::KeysRotate(_)
+            | Self::KeysRevoke(_)
+            | Self::KeysReactivate(_)
+            | Self::Key(_)
+            | Self::KeysRename(_)
+            | Self::Audit
+            | Self::Maintenance
+            | Self::Check
+            | Self::Reindex
+            | Self::Backup => Need::Anywhere(ManageServer),
+            Self::BoardPreview(_)
+            | Self::Document(_)
+            | Self::History(_)
+            | Self::Diff(_)
+            | Self::Download(_)
+            | Self::Print(_)
+            | Self::DocumentStream(_)
+            | Self::Comments(_)
+            | Self::Star(_) => Need::OnDocument(Read),
+            Self::CommentNew(_)
+            | Self::CommentEditPage(..)
+            | Self::CommentAdd(_)
+            | Self::CommentEdit(..) => Need::OnDocument(Comment),
+            Self::DocumentEditPage(_)
+            | Self::DocumentEdit(_)
+            | Self::DocumentRevert(_)
+            | Self::DocumentStatus(_)
+            | Self::DocumentArchive(_)
+            | Self::ArchiveRestore(_) => Need::OnDocument(Write),
+            Self::CommentRemove(..)
+            | Self::CommentRestore(..)
+            | Self::DocumentConvert(_)
+            | Self::FileMove(_)
+            | Self::FileRestore(_) => Need::OnDocument(ManageProject),
+            Self::Project(_) | Self::ProjectHistory(_) | Self::ProjectDiff(_) => {
+                Need::OnProject(Read)
+            }
+            Self::ProjectTitle(_)
+            | Self::ProjectFields(_)
+            | Self::ProjectFileEditPage(_)
+            | Self::ProjectFileWrite(_)
+            | Self::AgentsReviewed(_)
+            | Self::ProjectFrontMatter(_)
+            | Self::ProjectKeyRename(_)
+            | Self::ProjectKeyFix(_)
+            | Self::ProjectKeyGrant(_)
+            | Self::ProjectKeyUngrant(_) => Need::OnProject(ManageProject),
+            Self::DocumentNew => Need::Anywhere(Write),
+            Self::DocumentCreate => Need::OnFormProject(Write),
+            // The comment page's preview is the least of the editors'.
+            Self::Preview => Need::OnFormProject(Comment),
         }
     }
 
@@ -654,7 +773,9 @@ impl Route {
             | Self::AgentsReviewed(name)
             | Self::ProjectFrontMatter(name)
             | Self::ProjectKeyRename(name)
-            | Self::ProjectKeyFix(name) => Some(name),
+            | Self::ProjectKeyFix(name)
+            | Self::ProjectKeyGrant(name)
+            | Self::ProjectKeyUngrant(name) => Some(name),
             _ => None,
         }
     }
@@ -669,6 +790,15 @@ impl Route {
             | Self::KeysRevoke(name)
             | Self::KeysReactivate(name)
             | Self::KeysRename(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The API key a project's Keys section acts on, by the name in its
+    /// form (JD-148 D-03), for the audit log as [`Route::target_key`].
+    fn form_key<'r>(&self, request: &'r WebRequest) -> Option<&'r str> {
+        match self {
+            Self::ProjectKeyGrant(_) | Self::ProjectKeyUngrant(_) => request.form("key"),
             _ => None,
         }
     }
@@ -736,8 +866,8 @@ impl Route {
             Self::FrontMatterWrite => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
-            Self::KeysGrant(_) => "admin:keys.grant",
-            Self::KeysUngrant(_) => "admin:keys.ungrant",
+            Self::KeysGrant(_) | Self::ProjectKeyGrant(_) => "admin:keys.grant",
+            Self::KeysUngrant(_) | Self::ProjectKeyUngrant(_) => "admin:keys.ungrant",
             Self::KeysRotate(_) => "admin:keys.rotate",
             Self::KeysRevoke(_) => "admin:keys.revoke",
             Self::KeysReactivate(_) => "admin:keys.reactivate",
@@ -1230,6 +1360,7 @@ async fn run(
         // renamed.
         let target = route
             .target_key()
+            .or_else(|| route.form_key(&request))
             .and_then(|name| store.key_id(name).ok().flatten());
         let (who, result) = match checked {
             Err(refused) => (None, Err(refused)),
@@ -1402,7 +1533,11 @@ async fn backup(state: Arc<WebState>, request: WebRequest) -> Response {
             &state.shared,
             |store| {
                 signed_in(store, &state, &request)
-                    .map(|session| session.admin)
+                    .and_then(|session| {
+                        checked_route(store, &session, &Route::Backup, &request)
+                            .map(|()| session.admin.clone())
+                            .map_err(|refused| Box::new((Some(session.admin), refused)))
+                    })
                     .map_err(|refusal| {
                         let (who, refused) = *refusal;
                         write_audit(store, who.as_ref(), operation, refused.code);
@@ -1450,7 +1585,7 @@ fn handle(
         Access::Session => match signed_in(store, state, request) {
             Ok(session) => (
                 Some(session.admin.clone()),
-                hidden(store, &session, route)
+                checked_route(store, &session, route, request)
                     .and_then(|()| pages::page(store, state, route, request, &session))
                     .map_err(|refused| refused.looking(&session.look)),
             ),
@@ -1459,6 +1594,62 @@ fn handle(
                 (who, Err(refused))
             }
         },
+    }
+}
+
+/// The refusal of a role (JD-148 D-08): `403 role_required`, naming the
+/// role needed and, when it is a project's, the project.
+pub(crate) fn role_required(capability: Capability, project: Option<&str>) -> WebError {
+    let on = project.map_or_else(String::new, |p| format!(" on project {p}"));
+    WebError::new(
+        StatusCode::FORBIDDEN,
+        "role_required",
+        format!("This needs {}{on}.", capability.needs()),
+    )
+}
+
+/// Checks what `route` needs of `session`'s person (JD-148 REQ-02): a
+/// hidden project's pages answer as missing ones do, then the route's
+/// capability is checked, before the page runs.
+pub(crate) fn checked_route(
+    store: &Store,
+    session: &Session,
+    route: &Route,
+    request: &WebRequest,
+) -> Result<(), WebError> {
+    hidden(store, session, route)?;
+    let stored = |e: store::Error| WebError::from_store(&e);
+    let (project, capability) = match route.need() {
+        Need::Nothing => return Ok(()),
+        Need::Anywhere(capability) => {
+            return if session.roles.allows_anywhere(capability) {
+                Ok(())
+            } else {
+                Err(role_required(capability, None))
+            };
+        }
+        Need::OnDocument(capability) => {
+            let id = route.document_id().unwrap_or_default();
+            (store.document_project(id).map_err(stored)?, capability)
+        }
+        Need::OnProject(capability) => {
+            let name = route.project_name().unwrap_or_default();
+            (store.project_name(name).map_err(stored)?, capability)
+        }
+        Need::OnFormProject(capability) => {
+            let named = request.form("project").map(str::trim).unwrap_or_default();
+            let project = store.project_name(named).map_err(stored)?;
+            if project.as_deref().is_some_and(|p| !session.view.sees(p)) {
+                return Err(stored(store::Error::ProjectNotFound(named.to_owned())));
+            }
+            (project, capability)
+        }
+    };
+    match project {
+        Some(project) if !session.roles.allows(&project, capability) => {
+            Err(role_required(capability, Some(&project)))
+        }
+        _ => Ok(()),
     }
 }
 

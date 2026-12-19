@@ -18,7 +18,7 @@
         <td class="nowrap">{{ item.archived_at }}</td>
         <td>{{ item.archived_by }}</td>
         <td>{{ item.reason }}</td>
-        <td>
+        <td>{% if self.restores(item.document.project) %}
           <button type="button" class="secondary" commandfor="restore-{{ item.document.id }}" command="show-modal">Restore</button>
           <dialog id="restore-{{ item.document.id }}" aria-labelledby="restore-{{ item.document.id }}-heading">
             <form method="post" action="/admin/archive/{{ item.document.id }}/restore" class="stack">
@@ -30,7 +30,7 @@
                 <button type="submit" autofocus>Restore {{ item.document.id }}</button>
               </div>
             </form>
-          </dialog>
+          </dialog>{% endif %}
         </td>
       </tr>
       {% endfor %}

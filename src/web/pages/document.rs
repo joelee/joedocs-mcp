@@ -16,7 +16,7 @@ use super::view::SessionView;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
 use crate::document::is_project_key;
-use crate::store::{self, Fetched, FileInfo, Store};
+use crate::store::{self, Capability, Fetched, FileInfo, Store};
 use crate::web::key_names::{Author, KeyNames};
 
 /// Most revisions the picker links; the History tab has the rest.
@@ -222,6 +222,9 @@ impl Menu {
         (pinned, file): (Option<u64>, Option<&str>),
     ) -> Self {
         let main_latest = pinned.is_none() && file.is_none();
+        // What the person's role allows here (JD-148 REQ-04).
+        let may = |capability| session.roles.allows(&document.project, capability);
+        let user = session.admin.user().is_some();
         Self {
             revert: pinned
                 .filter(|version| {
@@ -235,15 +238,16 @@ impl Menu {
                 }),
             edit: (pinned.is_none() && super::editing::may_edit(state, session, document).is_ok())
                 .then(|| super::editing::edit_href(&document.id, file)),
-            comment: (document.multifile && session.admin.user().is_some())
+            comment: (document.multifile && user && may(Capability::Comment))
                 .then(|| format!("/admin/documents/{}/comments/new", document.id)),
-            archive: main_latest,
-            statuses: if main_latest && session.admin.user().is_some() {
+            archive: main_latest && may(Capability::Write),
+            statuses: if main_latest && user && may(Capability::Write) {
                 store.status_choices(&document.doc_type, &document.status)
             } else {
                 Vec::new()
             },
             offer: match (pinned, document.multifile, file) {
+                _ if !may(Capability::ManageProject) => Offer::Nothing,
                 (None, false, None) => Offer::Convert,
                 (None, true, Some(_)) => Offer::Move,
                 _ => Offer::Nothing,
