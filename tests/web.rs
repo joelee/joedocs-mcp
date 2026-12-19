@@ -19507,43 +19507,47 @@ const ROLE_PEOPLE: [(&str, u8); 5] = [
 /// A server with [`fixture`], a comment on `JD-3`, an API key `ci` and the
 /// people of [`ROLE_PEOPLE`], each signed in: `(server, [(cookie, csrf)])`.
 async fn start_roles() -> TestResult<(Server, Vec<(String, String)>)> {
+    start_roles_configured(|_| {}).await
+}
+
+/// [`start_roles`] with `configure` applied to the server's configuration.
+async fn start_roles_configured(
+    configure: impl FnOnce(&mut Config),
+) -> TestResult<(Server, Vec<(String, String)>)> {
     use joedocs::store::{GlobalRole, Role};
     let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let keep = Arc::clone(&initial);
-    let server = start_full(
-        |_| {},
-        move |store| {
-            fixture(store)?;
-            store.create_key("ci", &[], &joedocs::auth::OsRandom)?;
-            store.add_comment(
-                &joedocs::store::Actor::new("laptop-key", "claude-code").with_key("key-1"),
-                &joedocs::store::NewComment {
-                    document_id: "JD-3",
-                    content: "A first comment.",
-                    reply_to: None,
-                },
-            )?;
-            let roles = [
-                ("rita", GlobalRole::Reader, None),
-                ("carl", GlobalRole::Reader, Some(Role::CommentOnly)),
-                ("will", GlobalRole::Writer, None),
-                ("pam", GlobalRole::Reader, Some(Role::Admin)),
-                ("gina", GlobalRole::Admin, None),
-            ];
-            for (name, global, on_joedocs) in roles {
-                let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
-                let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
-                store.create_user_as(name, global, &hash, &joedocs::auth::OsRandom)?;
-                if on_joedocs.is_some() {
-                    store.set_project_role("test", "joedocs", name, on_joedocs)?;
-                }
-                if let Ok(mut slot) = keep.lock() {
-                    slot.push(password.expose_secret().to_owned());
-                }
+    let server = start_full(configure, move |store| {
+        fixture(store)?;
+        store.create_key("ci", &[], &joedocs::auth::OsRandom)?;
+        store.add_comment(
+            &joedocs::store::Actor::new("laptop-key", "claude-code").with_key("key-1"),
+            &joedocs::store::NewComment {
+                document_id: "JD-3",
+                content: "A first comment.",
+                reply_to: None,
+            },
+        )?;
+        let roles = [
+            ("rita", GlobalRole::Reader, None),
+            ("carl", GlobalRole::Reader, Some(Role::CommentOnly)),
+            ("will", GlobalRole::Writer, None),
+            ("pam", GlobalRole::Reader, Some(Role::Admin)),
+            ("gina", GlobalRole::Admin, None),
+        ];
+        for (name, global, on_joedocs) in roles {
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user_as(name, global, &hash, &joedocs::auth::OsRandom)?;
+            if on_joedocs.is_some() {
+                store.set_project_role("test", "joedocs", name, on_joedocs)?;
             }
-            Ok(())
-        },
-    )
+            if let Ok(mut slot) = keep.lock() {
+                slot.push(password.expose_secret().to_owned());
+            }
+        }
+        Ok(())
+    })
     .await?;
     let passwords = initial.lock().map(|p| p.clone()).unwrap_or_default();
     let mut people = Vec::new();
@@ -19561,43 +19565,64 @@ fn refused_for_role(reply: &Reply) -> bool {
 
 /// An action of the web interface: the level its role needs (the index
 /// in `ROLE_PEOPLE` order: 1 reader, 2 `comment_only`, 3 writer, 4 the
-/// project's admin, 5 a global admin), its method, path and form fields.
+/// project's admin, 5 a global admin), its method, path and form fields,
+/// and the status it answers when allowed. The actions run in this order,
+/// each person's on a server of their own, so the fields are valid for the
+/// state the earlier actions leave (JD-148 AMD01-REQ-07).
 type RoleAction = (
     u8,
     &'static str,
     &'static str,
     &'static [(&'static str, &'static str)],
+    u16,
 );
+
+/// A field value the role test replaces with the digest the project's key
+/// fix preview shows at that moment, as a person's confirmation sends it.
+const FIX_DIGEST: &str = "<the preview's digest>";
 
 /// Every action the role test tries.
 const ROLE_ACTIONS: &[RoleAction] = &[
-    (1, "GET", "/admin/documents/JD-1", &[]),
-    (1, "GET", "/admin/documents/JD-1/history", &[]),
-    (1, "GET", "/admin/documents/JD-3/comments", &[]),
-    (1, "GET", "/admin/projects/joedocs", &[]),
-    (1, "POST", "/admin/documents/JD-1/star", &[("starred", "1")]),
-    (2, "GET", "/admin/documents/JD-3/comments/new", &[]),
+    (1, "GET", "/admin/documents/JD-1", &[], 200),
+    (1, "GET", "/admin/documents/JD-1/history", &[], 200),
+    (1, "GET", "/admin/documents/JD-3/comments", &[], 200),
+    (1, "GET", "/admin/projects/joedocs", &[], 200),
+    (
+        1,
+        "POST",
+        "/admin/documents/JD-1/star",
+        &[("starred", "1")],
+        303,
+    ),
+    (2, "GET", "/admin/documents/JD-3/comments/new", &[], 200),
     (
         2,
         "POST",
         "/admin/documents/JD-3/comments",
         &[("content", "Hi.")],
+        303,
     ),
-    (3, "GET", "/admin/documents/new", &[]),
-    (3, "GET", "/admin/documents/JD-2/edit", &[]),
+    (3, "GET", "/admin/documents/new", &[], 200),
+    (3, "GET", "/admin/documents/JD-2/edit", &[], 200),
     (
         3,
         "POST",
         "/admin/documents/JD-2/status",
-        &[("status", "done")],
+        &[
+            ("status", "done"),
+            ("reason", "Shipped."),
+            ("revision", "1"),
+        ],
+        303,
     ),
     (
         3,
         "POST",
         "/admin/documents/JD-1/revert",
-        &[("version", "1")],
+        &[("version", "1"), ("revision", "2"), ("reason", "Back.")],
+        303,
     ),
-    (3, "POST", "/admin/archive/JD-4/restore", &[]),
+    (3, "POST", "/admin/archive/JD-4/restore", &[], 303),
     (
         3,
         "POST",
@@ -19610,139 +19635,234 @@ const ROLE_ACTIONS: &[RoleAction] = &[
             ("tags", "web, editor"),
             ("content", "x"),
         ],
+        303,
     ),
     (
         3,
         "POST",
         "/admin/documents/JD-2/archive",
         &[("reason", "done")],
+        303,
     ),
     (
         4,
         "POST",
         "/admin/documents/JD-3/comments/1/remove",
         &[("reason", "x")],
+        303,
     ),
-    (4, "POST", "/admin/documents/JD-3/comments/1/restore", &[]),
-    (4, "POST", "/admin/documents/JD-1/convert", &[]),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/comments/1/restore",
+        &[],
+        303,
+    ),
+    (4, "POST", "/admin/documents/JD-1/convert", &[], 303),
     (
         4,
         "POST",
         "/admin/documents/JD-3/move-file",
-        &[("file", "items/one")],
+        &[("file", "items/one"), ("to", "JD-1"), ("as", "")],
+        303,
     ),
     (
         4,
         "POST",
         "/admin/documents/JD-3/restore-file",
-        &[("file", "items/one")],
+        &[("file", "items/one"), ("version", "2")],
+        303,
     ),
-    (4, "GET", "/admin/projects/joedocs/edit?file=about", &[]),
+    (
+        4,
+        "GET",
+        "/admin/projects/joedocs/edit?file=about",
+        &[],
+        200,
+    ),
     (
         4,
         "POST",
         "/admin/projects/joedocs/files",
-        &[("file", "about")],
+        &[
+            ("file", "about"),
+            ("revision", "0"),
+            ("content", "About.\n"),
+        ],
+        303,
     ),
     (
         4,
         "POST",
         "/admin/projects/joedocs/title",
         &[("title", "JoeDocs")],
+        303,
     ),
     (
         4,
         "POST",
         "/admin/projects/joedocs/fields",
-        &[("git_origin", "")],
+        &[("git_origin", "https://example.com/joedocs.git")],
+        303,
     ),
-    (4, "POST", "/admin/projects/joedocs/agents-reviewed", &[]),
-    (4, "POST", "/admin/projects/joedocs/front-matter", &[]),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/agents-reviewed",
+        &[("revision", "1")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/front-matter",
+        &[("content", "version = 1\n"), ("expected_revision", "2")],
+        303,
+    ),
     (
         4,
         "POST",
         "/admin/projects/joedocs/front-matter/rename",
-        &[],
+        &[("old", "steps_count"), ("new", "x_steps")],
+        303,
     ),
-    (4, "POST", "/admin/projects/joedocs/front-matter/fix", &[]),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/front-matter/fix",
+        &[("digest", FIX_DIGEST)],
+        303,
+    ),
     (
         4,
         "POST",
         "/admin/projects/joedocs/keys",
         &[("key", "ci"), ("permission", "read")],
+        303,
     ),
     (
         4,
         "POST",
         "/admin/projects/joedocs/keys/remove",
         &[("key", "ci")],
+        303,
     ),
-    (
-        5,
-        "POST",
-        "/admin/keys/ci/ungrant",
-        &[("project", "joedocs")],
-    ),
-    (5, "GET", "/admin/users", &[]),
-    (5, "POST", "/admin/users", &[("name", "zed")]),
-    (5, "POST", "/admin/users/nobody/disable", &[]),
-    (5, "POST", "/admin/users/nobody/reset-password", &[]),
-    (5, "GET", "/admin/keys", &[]),
-    (5, "GET", "/admin/keys/ci", &[]),
-    (5, "POST", "/admin/keys", &[("name", "made")]),
     (
         5,
         "POST",
         "/admin/keys/ci/grant",
         &[("project", "notes"), ("permission", "read")],
+        303,
     ),
-    (5, "POST", "/admin/keys/ci/rename", &[("name", "ci2")]),
-    (5, "GET", "/admin/audit", &[]),
-    (5, "GET", "/admin/maintenance", &[]),
-    (5, "POST", "/admin/maintenance/check", &[]),
-    (5, "POST", "/admin/maintenance/backup", &[]),
-    (5, "GET", "/admin/front-matter", &[]),
-    (5, "POST", "/admin/front-matter", &[]),
+    (
+        5,
+        "POST",
+        "/admin/keys/ci/ungrant",
+        &[("project", "notes")],
+        303,
+    ),
+    (5, "GET", "/admin/users", &[], 200),
+    (5, "POST", "/admin/users", &[("name", "zed")], 200),
+    (5, "POST", "/admin/users/rita/disable", &[], 303),
+    (5, "POST", "/admin/users/carl/reset-password", &[], 200),
+    (5, "GET", "/admin/keys", &[], 200),
+    (5, "GET", "/admin/keys/ci", &[], 200),
+    (5, "POST", "/admin/keys", &[("name", "made")], 200),
+    (5, "POST", "/admin/keys/ci/rename", &[("name", "ci2")], 303),
+    (5, "GET", "/admin/audit", &[], 200),
+    (5, "GET", "/admin/maintenance", &[], 200),
+    (5, "POST", "/admin/maintenance/check", &[], 200),
+    (5, "POST", "/admin/maintenance/backup", &[], 200),
+    (5, "GET", "/admin/front-matter", &[], 200),
+    (
+        5,
+        "POST",
+        "/admin/front-matter",
+        &[("content", "version = 1\n"), ("expected_revision", "0")],
+        303,
+    ),
     (
         5,
         "POST",
         "/admin/projects",
         &[("name", "added"), ("key", "AD")],
+        303,
     ),
     (
         5,
         "POST",
         "/admin/projects/joedocs/fields",
         &[("owner", "gina")],
+        303,
     ),
 ];
+
+/// `fields` with [`FIX_DIGEST`] replaced by the digest the key fix preview
+/// shows `cookie` now (none for someone who may not see it).
+async fn role_action_fields(
+    server: &Server,
+    cookie: &str,
+    fields: &[(&'static str, &'static str)],
+) -> TestResult<Vec<(&'static str, String)>> {
+    let mut sent = Vec::new();
+    for (key, value) in fields {
+        let value = if *value == FIX_DIGEST {
+            let preview = server
+                .get("/admin/projects/joedocs?fix=keys", Some(cookie))
+                .await?;
+            preview.field("digest").unwrap_or_default()
+        } else {
+            (*value).to_owned()
+        };
+        sent.push((*key, value));
+    }
+    Ok(sent)
+}
 
 #[tokio::test]
 async fn each_action_is_allowed_to_the_roles_that_have_it_and_refused_to_the_rest() -> TestResult<()>
 {
-    let (server, people) = start_roles().await?;
-    for ((name, level), (cookie, csrf)) in ROLE_PEOPLE.iter().zip(&people) {
-        for (needed, method, path, fields) in ROLE_ACTIONS {
+    // Each person on a server of their own, so an allowed action finds the
+    // state its fields were written for, and must answer exactly its
+    // status: a 404, another 403 or a 500 fails (JD-148 AMD01-REQ-07).
+    // The status workflow is on, so Change status has something to do (and
+    // a note may start as approved, as the fixture's second one does).
+    for (index, (name, level)) in ROLE_PEOPLE.iter().enumerate() {
+        let (server, people) = start_roles_configured(|c| {
+            c.status_workflow.enabled = true;
+            c.status_workflow.initial = vec!["draft".to_owned(), "approved".to_owned()];
+        })
+        .await?;
+        let (cookie, csrf) = &people[index];
+        for (needed, method, path, fields, status) in ROLE_ACTIONS {
             let reply = if *method == "GET" {
                 server.get(path, Some(cookie)).await?
             } else {
-                server.post_form(path, cookie, Some(csrf), fields).await?
+                let fields = role_action_fields(&server, cookie, fields).await?;
+                let fields: Vec<(&str, &str)> =
+                    fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                server.post_form(path, cookie, Some(csrf), &fields).await?
             };
-            let allowed = level >= needed;
-            assert_eq!(
-                !refused_for_role(&reply),
-                allowed,
-                "{name} {method} {path}: {} {}",
-                reply.status,
-                reply.body
-            );
-            if !allowed {
+            if level >= needed {
+                assert_eq!(
+                    reply.status, *status,
+                    "{name} {method} {path}: {}",
+                    reply.body
+                );
+            } else {
+                assert!(
+                    refused_for_role(&reply),
+                    "{name} {method} {path}: {} {}",
+                    reply.status,
+                    reply.body
+                );
                 let (_, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
                 assert_eq!(outcome, "role_required", "{name} {method} {path}");
             }
         }
+        server.stop().await?;
     }
-    server.stop().await
+    Ok(())
 }
 
 #[tokio::test]
@@ -20454,5 +20574,34 @@ async fn making_a_user_a_global_admin_on_the_web_says_how_many_project_roles_it_
         "{}",
         page.body
     );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_key_file_hint_names_edit_front_matter_keys_only_to_those_who_have_it() -> TestResult<()>
+{
+    let (server, people) = start_roles().await?;
+    for (who, offered) in [(0, false), (2, false), (3, true), (4, true)] {
+        let page = server
+            .get("/admin/projects/joedocs", Some(&people[who].0))
+            .await?;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let section = segment(
+            &page.body,
+            "<section class=\"project-file\" aria-labelledby=\"keys-file-heading\">",
+            "</section>",
+        );
+        assert!(
+            section.contains("No project key file: the built-in and server lists apply."),
+            "{}: {section}",
+            ROLE_PEOPLE[who].0
+        );
+        assert_eq!(
+            section.contains("Edit front matter keys"),
+            offered,
+            "{}: {section}",
+            ROLE_PEOPLE[who].0
+        );
+    }
     server.stop().await
 }

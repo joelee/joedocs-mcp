@@ -122,7 +122,7 @@
   {% if let Some(text) = files.keys %}
   <article class="doc-body"><pre class="source"><code>{{ text }}</code></pre></article>
   {% else %}
-  <p class="empty">No project key file: the built-in and server lists apply. Add keys for this project with Edit front matter keys in the Actions menu.</p>
+  <p class="empty">No project key file: the built-in and server lists apply.{% if chrome.server_admin || manage %} Add keys for this project with Edit front matter keys in the Actions menu.{% endif %}</p>
   {% endif %}
   {% if chrome.server_admin %}<p><a href="/admin/front-matter">Server key file and built-in list</a></p>{% endif %}
 </section>

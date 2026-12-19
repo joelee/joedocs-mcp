@@ -7309,3 +7309,227 @@ async fn firefox_an_id_without_its_dash_is_suggested_and_opened() -> TestResult<
     )
     .await
 }
+
+// --- JD-148 AMD01-06: the tests the reviews found missing -------------------
+
+/// The text of the project page's API key row for `key`, cells joined by
+/// `|`, or `null` when there is none.
+fn grant_row(key: &str) -> String {
+    format!(
+        "const row = document.querySelector('tr[data-grant=\"{key}\"]'); return row ? [...row.cells].slice(0, 2).map((c) => c.textContent.trim()).join('|') : null;"
+    )
+}
+
+/// Grants `key` with `permission` through the project page's API keys
+/// section, as a person does: choose both, then press Grant.
+async fn grant_on_the_page(page: &Page, key: &str, permission: &str) -> TestResult<()> {
+    page.session
+        .run(
+            "document.getElementById('pk-key').value = arguments[0]; document.getElementById('pk-permission').value = arguments[1];",
+            &[json!(key), json!(permission)],
+        )
+        .await?;
+    let grant = page
+        .session
+        .find("form.key-grant button[type=submit]")
+        .await?;
+    page.session.click(&grant).await?;
+    Ok(())
+}
+
+/// JD-148 REQ-14 and AMD01-REQ-07: the project's API keys section grants a
+/// key, changes its permission and removes the grant.
+async fn the_project_keys_section_grants_changes_and_removes(page: &Page) -> TestResult<()> {
+    cli(page.server.dir.path(), &["key", "create", "ci"])?;
+    page.goto("/admin/projects/demo").await?;
+    let before = page.session.run(&grant_row("ci"), &[]).await?;
+    ensure(before == Value::Null, || {
+        format!("a new key has a grant: {before}")
+    })?;
+    grant_on_the_page(page, "ci", "read").await?;
+    let shown = |want: &str| {
+        format!(
+            "return (() => {{ {} }})() === {};",
+            grant_row("ci"),
+            json!(want)
+        )
+    };
+    page.session
+        .wait_for("the read grant in the table", &shown("ci|read"), WAIT)
+        .await?;
+    grant_on_the_page(page, "ci", "write").await?;
+    page.session
+        .wait_for("the grant changed to write", &shown("ci|write"), WAIT)
+        .await?;
+    let listed = cli(page.server.dir.path(), &["key", "list"])?;
+    ensure(listed.contains("demo:write"), || listed.clone())?;
+    let remove = page
+        .session
+        .find("tr[data-grant=\"ci\"] button[type=submit]")
+        .await?;
+    page.session.click(&remove).await?;
+    let gone = format!(
+        "return document.readyState === 'complete' && (() => {{ {} }})() === null && document.querySelector('tr[data-grant=\"browser\"]') !== null;",
+        grant_row("ci")
+    );
+    page.session
+        .wait_for("the grant removed, the other kept", &gone, WAIT)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_project_keys_section_grants_changes_and_removes() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "project-keys-section",
+        the_project_keys_section_grants_changes_and_removes,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_project_keys_section_grants_changes_and_removes() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "project-keys-section",
+        the_project_keys_section_grants_changes_and_removes,
+    )
+    .await
+}
+
+/// The running server's database.
+fn server_db(page: &Page) -> TestResult<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open(page.server.dir.path().join("state/joedocs.db"))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// The last use of the browser's web session (its only one), as the
+/// database holds it.
+fn web_session_last_use(page: &Page) -> TestResult<Option<String>> {
+    Ok(server_db(page)?.query_row(
+        "SELECT last_used_at FROM admin_sessions WHERE kind = 'web' AND revoked_at IS NULL",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Sets the last use of the browser's web session to `at`, an SQLite time
+/// modifier on now (such as `-25 hours`), as the idle HTTP tests age a
+/// session with their clock; returns the time written.
+fn age_web_session(page: &Page, at: &str) -> TestResult<String> {
+    let conn = server_db(page)?;
+    let changed = conn.execute(
+        "UPDATE admin_sessions SET last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1) WHERE kind = 'web' AND revoked_at IS NULL",
+        [at],
+    )?;
+    ensure(changed == 1, || format!("{changed} web sessions aged"))?;
+    web_session_last_use(page)?.ok_or_else(|| "no last use after aging".into())
+}
+
+/// JD-148 REQ-14 and AMD01-REQ-07: a session unused for longer than the
+/// idle limit (24 hours by default) has ended: the next page goes to
+/// sign-in.
+async fn an_idle_session_ends_at_the_next_page(page: &Page) -> TestResult<()> {
+    page.goto("/admin/documents").await?;
+    age_web_session(page, "-25 hours")?;
+    page.session.goto(&page.server.url("/admin/board")).await?;
+    page.session
+        .wait_for(
+            "the sign-in page after the idle limit",
+            "return document.readyState === 'complete' && location.pathname === '/admin/login' && document.getElementById('token') !== null;",
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_idle_session_ends_at_the_next_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "idle-session",
+        an_idle_session_ends_at_the_next_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_idle_session_ends_at_the_next_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "idle-session",
+        an_idle_session_ends_at_the_next_page,
+    )
+    .await
+}
+
+/// JD-148 AMD01-REQ-03 and AMD01-REQ-07: an unattended Board refetches its
+/// grid on a live change, and that refetch (with its stream) is not the
+/// session's use: its last use stays where it was.
+async fn an_unattended_board_leaves_the_last_use_alone(page: &Page) -> TestResult<()> {
+    page.goto("/admin/board").await?;
+    let aged = age_web_session(page, "-1 hours")?;
+    let id = page
+        .server
+        .new_document("Arrived live", "A note.\n")
+        .await?;
+    page.session
+        .wait_for(
+            "the new card after the live refetch",
+            &format!("return document.getElementById('card-{id}') !== null;"),
+            WAIT,
+        )
+        .await?;
+    // A second change, so the stream and a refetch run again.
+    page.server
+        .update_document(&id, 1, "A changed note.\n")
+        .await?;
+    page.session
+        .wait_for(
+            "the card's new revision after the second refetch",
+            &format!(
+                "const card = document.getElementById('card-{id}'); return card !== null && card.dataset.rev === '2';"
+            ),
+            WAIT,
+        )
+        .await?;
+    let now = web_session_last_use(page)?;
+    ensure(now.as_deref() == Some(aged.as_str()), || {
+        format!("the session's last use moved from {aged} to {now:?}")
+    })?;
+    // A person's own request still moves it: the check above can fail.
+    page.goto("/admin/board").await?;
+    let used = web_session_last_use(page)?;
+    ensure(used.is_some_and(|at| at > aged), || {
+        "a page the person opened left the session's last use where it was".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_unattended_board_leaves_the_last_use_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "unattended-board",
+        an_unattended_board_leaves_the_last_use_alone,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_unattended_board_leaves_the_last_use_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "unattended-board",
+        an_unattended_board_leaves_the_last_use_alone,
+    )
+    .await
+}
