@@ -1697,7 +1697,7 @@ fn signed_in(
     state: &WebState,
     request: &WebRequest,
 ) -> Result<Session, Box<(Option<Admin>, WebError)>> {
-    let session = open_session(store, state, request, Use::Counted)
+    let session = open_session(store, state, request, Use::of(request))
         .map_err(|refused| Box::new((None, refused)))?;
     if request.method == Method::POST {
         let who = Some(session.admin.clone());
@@ -1728,8 +1728,32 @@ fn signed_in(
 pub(crate) enum Use {
     /// A request the person made: a page, a form, a preview, a suggestion.
     Counted,
-    /// A live stream's check that the session still holds.
+    /// A request no one made: a live stream's opening and its checks that
+    /// the session still holds, and a page script's automatic refresh.
     NotCounted,
+}
+
+/// The header a page script sends on a request it makes without the
+/// person acting (JD-148 AMD01-REQ-03), with the value `auto`.
+pub(crate) const REFRESH_HEADER: &str = "x-joedocs-refresh";
+
+impl Use {
+    /// How a page request counts: not at all when a script marks it as
+    /// automatic (the Board's refetch after a live change, a document
+    /// page's reload). The header can only make a request not count, so it
+    /// needs no protection.
+    fn of(request: &WebRequest) -> Self {
+        let automatic = request
+            .headers
+            .get(REFRESH_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("auto"));
+        if automatic {
+            Self::NotCounted
+        } else {
+            Self::Counted
+        }
+    }
 }
 
 /// The request's web session, or a refusal that sends the browser to the

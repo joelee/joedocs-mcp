@@ -20146,3 +20146,58 @@ async fn a_projects_owner_stays_one_of_its_admins() -> TestResult<()> {
     assert!(refused.body.contains("owner"), "{}", refused.body);
     server.stop().await
 }
+
+// --- JD-148 amendment 01 ----------------------------------------------------
+
+#[tokio::test]
+async fn automatic_refreshes_and_stream_openings_leave_the_idle_deadline_where_it_was()
+-> TestResult<()> {
+    let server = start_full(|_| {}, stream_fixture).await?;
+    let same_site = "Sec-Fetch-Site: same-origin\r\n";
+    // Used at T; the idle limit is 24 hours by default.
+    let cookie = server.login().await?;
+    let auto = format!("Cookie: {cookie}\r\nX-JoeDocs-Refresh: auto\r\n");
+    for _ in 0..2 {
+        // T+10h, then T+20h.
+        server.clock.advance(10 * 3600);
+        let refetch = server
+            .send("GET", "/admin/board?fragment=1", &auto, "")
+            .await?;
+        assert_eq!(refetch.status, 200, "{}", refetch.body);
+        let reload = server
+            .send("GET", "/admin/documents/AL-7", &auto, "")
+            .await?;
+        assert_eq!(reload.status, 200, "{}", reload.body);
+        let board = server.open_stream("", &cookie, same_site).await?;
+        assert_eq!(board.status, 200, "{}", board.head);
+        let document = server
+            .open_stream_at(
+                "/admin/documents/AL-7/stream?revision=1",
+                &cookie,
+                same_site,
+            )
+            .await?;
+        assert_eq!(document.status, 200, "{}", document.head);
+        drop((board, document));
+    }
+    // T+24h+1m: none of them was the session's use.
+    server.clock.advance(4 * 3600 + 60);
+    let ended = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(ended.status, 303, "{}", ended.body);
+    // A person's own refetch, without the header, moves the deadline.
+    let cookie = server.login().await?;
+    server.clock.advance(20 * 3600);
+    let manual = server.get("/admin/board?fragment=1", Some(&cookie)).await?;
+    assert_eq!(manual.status, 200, "{}", manual.body);
+    server.clock.advance(4 * 3600 + 60);
+    let kept = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(kept.status, 200, "{}", kept.body);
+    // An automatic request is still refused once the idle limit passes.
+    server.clock.advance(25 * 3600);
+    let auto = format!("Cookie: {cookie}\r\nX-JoeDocs-Refresh: auto\r\n");
+    let late = server
+        .send("GET", "/admin/board?fragment=1", &auto, "")
+        .await?;
+    assert_eq!(late.status, 303, "{}", late.body);
+    server.stop().await
+}

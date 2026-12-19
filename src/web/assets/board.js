@@ -243,8 +243,9 @@
       if (document.hidden) {
         return;
       }
+      // A retry is the script's, not the person's (AMD01-REQ-03).
       if (againInstant) {
-        refresh(true);
+        refresh(true, true);
       } else if (paused) {
         waiting = true;
       } else {
@@ -257,12 +258,17 @@
   // without animation even while paused. An automatic refresh that arrives
   // while paused is held: Resume fetches the latest grid.
   //
+  // `auto`: no one asked for this fetch (a live change, a reconnect, a
+  // retry), so it is sent with `X-JoeDocs-Refresh: auto` and does not keep
+  // the session from its idle limit (JD-148 AMD01-REQ-03). By default a
+  // filter change is the person's and any other refresh is not.
+  //
   // One fetch at a time. A refresh asked for while one is in flight waits
   // for it: a filter change as `againInstant`, run next as a filter change
   // (paused or not, reading the address as it is then, so several changes
   // need one fetch); an automatic one as `again`, through `refreshSoon`. A
   // failed filter fetch keeps `againInstant` for its retry.
-  function refresh(instant) {
+  function refresh(instant, auto = !instant) {
     if (busy) {
       if (instant) {
         againInstant = true;
@@ -282,7 +288,8 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     let fetched = false;
-    fetch(fragmentUrl(), { credentials: "same-origin", signal: controller.signal })
+    const headers = auto ? { "X-JoeDocs-Refresh": "auto" } : {};
+    fetch(fragmentUrl(), { credentials: "same-origin", signal: controller.signal, headers })
       .then((res) => {
         if (loginPage(res)) {
           signedOut();
@@ -745,7 +752,8 @@
         live("live", "Live");
         if (waiting) {
           waiting = false;
-          refresh(false);
+          // Resume: the person's own action.
+          refresh(false, false);
         }
       }
       return;
@@ -876,7 +884,7 @@
   // failed) runs as one; otherwise the latest grid, as any change would.
   const catchUp = () => {
     if (againInstant) {
-      refresh(true);
+      refresh(true, true);
     } else {
       refreshSoon();
     }

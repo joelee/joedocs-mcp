@@ -275,7 +275,9 @@ pub(super) async fn stream(
             };
             let (who, result) = if session::same_origin(&checking.headers, &opening.allowed_origins)
             {
-                match open_session(&store, &opening, &checking, Use::Counted) {
+                // Opening a stream, or opening it again after a drop, is
+                // not the person's use (JD-148 AMD01-REQ-03).
+                match open_session(&store, &opening, &checking, Use::NotCounted) {
                     Ok(session) => {
                         // A document stream needs a live document the person
                         // may see (JD-148 REQ-03): its revision now, for a

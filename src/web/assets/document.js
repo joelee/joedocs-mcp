@@ -142,7 +142,13 @@
     busy = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    return fetch(location.href, { credentials: "same-origin", signal: controller.signal })
+    // Always the script's own reload, never the reader's: it does not keep
+    // the session from its idle limit (JD-148 AMD01-REQ-03).
+    return fetch(location.href, {
+      credentials: "same-origin",
+      signal: controller.signal,
+      headers: { "X-JoeDocs-Refresh": "auto" },
+    })
       .then((res) => {
         if (loginPage(res)) {
           stop("Signed out: reload to sign in.");
