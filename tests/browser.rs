@@ -7757,3 +7757,110 @@ async fn firefox_hide_inactive_users_filters_the_users_table() -> TestResult<()>
     )
     .await
 }
+
+// --- JD-148 AMD01-09: the project's Roles section ---------------------------
+
+/// Which users the project's Roles table shows, comma-separated.
+const ROLES_SHOWN: &str = "return [...document.querySelectorAll('#roles-results tr[data-role-user]')].map((r) => r.dataset.roleUser).join(',');";
+
+/// The Roles section is full width after `AGENTS.md`, sorts, links a
+/// global admin to each User page, and Hide inactive users filters it
+/// without a reload, with its chip, the address and the live region; its
+/// form still sets a role after the table is swapped (JD-148
+/// AMD01-REQ-09).
+async fn the_project_roles_section_filters_sorts_and_sets(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    sign_in_as_a_user(page).await?;
+    cli(dir, &["user", "create", "bob", "--role", "reader"])?;
+    cli(dir, &["user", "create", "carl", "--role", "reader"])?;
+    cli(dir, &["user", "disable", "carl"])?;
+    let s = &page.session;
+    page.goto("/admin/projects/demo").await?;
+    s.run("window.joedocsStayed = true;", &[]).await?;
+    let layout = s
+        .run(
+            "const at = (id) => { const e = document.getElementById(id); return e ? e.getBoundingClientRect().top + scrollY : -1; }; const section = document.querySelector('section.project-roles'); return { order: at('agents-heading') < at('roles-heading') && at('roles-heading') < at('keys-file-heading'), wide: Math.abs(section.getBoundingClientRect().width - document.querySelector('section.project-file').getBoundingClientRect().width) < 2, heads: [...section.querySelectorAll('thead th')].map((th) => th.textContent.replace(/[↕↑↓]/g, '').trim()).join('|'), link: section.querySelector('tr[data-role-user=bob] a')?.getAttribute('href') };",
+            &[],
+        )
+        .await?;
+    ensure(
+        layout
+            == json!({
+                "order": true,
+                "wide": true,
+                "heads": "User|Role|From|State|Authenticator|Last sign-in (UTC)|Change",
+                "link": "/admin/users/bob",
+            }),
+        || format!("layout: {layout}"),
+    )?;
+    let shown = s.run(ROLES_SHOWN, &[]).await?;
+    ensure(shown == json!("bob,carl"), || format!("shown: {shown}"))?;
+    // Sorted by State: disabled before waiting for setup.
+    s.click(
+        &s.find("section.project-roles thead th:nth-child(4) .sort-button")
+            .await?,
+    )
+    .await?;
+    s.wait_for(
+        "the table sorted by state",
+        &format!("return (() => {{ {ROLES_SHOWN} }})() === 'carl,bob';"),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("label[for=rf-inactive]").await?).await?;
+    s.wait_for(
+        "carl hidden, the chip and the address, without a reload",
+        &format!(
+            "return (() => {{ {ROLES_SHOWN} }})() === 'bob' && location.search === '?inactive=hide' && document.querySelector('#roles-filters [data-filter-chips]').textContent.includes('Hide inactive users') && !document.querySelector('#roles-filters [data-filter-clear]').hidden && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("#roles-filters [data-filter-chips] button").await?)
+        .await?;
+    s.wait_for(
+        "carl back after the chip's ×",
+        &format!(
+            "return (() => {{ {ROLES_SHOWN} }})() === 'bob,carl' && location.search === '' && document.getElementById('live-region')?.textContent.includes('Every user shown') && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await?;
+    // The swapped table's form still sets a role.
+    s.run(
+        "document.getElementById('pr-bob').value = 'comment_only';",
+        &[],
+    )
+    .await?;
+    s.click(&s.find("tr[data-role-user=bob] .role-form button").await?)
+        .await?;
+    s.wait_across_pages(
+        "bob comment_only on demo",
+        "return location.pathname === '/admin/projects/demo' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the role of bob on demo to comment_only.' && document.querySelector('tr[data-role-user=bob]')?.cells[1].textContent.trim() === 'comment_only';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_project_roles_section_filters_sorts_and_sets() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "project-roles",
+        the_project_roles_section_filters_sorts_and_sets,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_project_roles_section_filters_sorts_and_sets() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "project-roles",
+        the_project_roles_section_filters_sorts_and_sets,
+    )
+    .await
+}

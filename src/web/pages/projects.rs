@@ -410,10 +410,15 @@ struct Outcome {
     /// AMD01-D-02), and the send ID the address names (AMD03-D-04).
     draft_done: Option<String>,
     draft_sent: Option<String>,
+    /// Hide inactive users in the Roles section (`inactive=hide`, JD-148
+    /// AMD01-REQ-09).
+    hide_inactive: bool,
 }
 
 /// `GET /admin/projects/{name}`, with the outcome of the last action when
-/// the URL names it (`titled` or `reviewed`).
+/// the URL names it (`titled` or `reviewed`); htmx asking for a part gets
+/// the Roles section's table alone, which only the project's admins who
+/// are signed-in users see.
 pub(crate) fn project(
     store: &Store,
     state: &WebState,
@@ -424,6 +429,19 @@ pub(crate) fn project(
     let files = store
         .project_files(name, None)
         .map_err(|e| WebError::from_store(&e))?;
+    let hide_inactive = request.query("inactive") == Some("hide");
+    if request.wants_fragment() {
+        let name = &files.project.name;
+        if !session.roles.allows(name, Capability::ManageProject) {
+            return Err(super::super::role_required(
+                Capability::ManageProject,
+                Some(name),
+            ));
+        }
+        super::users::user_of(session)?;
+        let section = super::project_roles::section(store, session, name, hide_inactive)?;
+        return Ok(render(StatusCode::OK, &section.results));
+    }
     let message = if request.query("titled").is_some() {
         Some(format!(
             "Changed the title of project {} to: {}",
@@ -493,6 +511,7 @@ pub(crate) fn project(
         fix,
         draft_done,
         draft_sent: request.query("sent").map(str::to_owned),
+        hide_inactive,
         ..Outcome::default()
     };
     project_page(store, state, session, StatusCode::OK, &files, outcome)
@@ -534,8 +553,10 @@ fn project_page(
     let keys = manage
         .then(|| super::project_keys::section(store, name))
         .transpose()?;
-    let roles = manage
-        .then(|| super::project_roles::section(store, name))
+    // Roles are set by people: an admin token's session gets no section
+    // (JD-148 AMD01-D-02).
+    let roles = (manage && session.admin.user().is_some())
+        .then(|| super::project_roles::section(store, session, name, outcome.hide_inactive))
         .transpose()?;
     let notice = store
         .agents_notice(name)

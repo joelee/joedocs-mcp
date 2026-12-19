@@ -21010,3 +21010,160 @@ async fn hide_inactive_users_hides_disabled_and_setup_expired_users_only() -> Te
     assert!(user_row(&part.body, "rita").is_empty(), "{}", part.body);
     server.stop().await
 }
+
+// --- JD-148 AMD01-09: the project's Roles section ---------------------------
+
+#[tokio::test]
+async fn the_roles_section_sits_after_agents_md_with_the_users_columns() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, pam_csrf) = &people[3];
+    let (gina, csrf) = &people[4];
+    let disabled = server
+        .post_form("/admin/users/rita/disable", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(disabled.status, 303, "{}", disabled.body);
+    let page = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let at = |part: &str| page.body.find(part).ok_or(format!("no {part}"));
+    let (agents, roles, keys) = (
+        at("id=\"agents-heading\"")?,
+        at("id=\"roles-heading\"")?,
+        at("id=\"keys-file-heading\"")?,
+    );
+    assert!(agents < roles && roles < keys, "{agents} {roles} {keys}");
+    let cards = segment(&page.body, "<section class=\"cards\"", "</section>");
+    assert!(!cards.contains("roles-heading"), "still a card: {cards}");
+    let section = segment(&page.body, "<section class=\"project-roles\"", "</section>");
+    let headers: Vec<&str> = section
+        .split("<th scope=\"col\"")
+        .skip(1)
+        .filter_map(|cell| cell.split('>').nth(1))
+        .map(|text| text.trim_end_matches("</th"))
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "User",
+            "Role",
+            "From",
+            "State",
+            "Authenticator",
+            "Last sign-in (UTC)",
+            "Change"
+        ],
+        "{section}"
+    );
+    assert!(section.contains("<table data-sortable>"), "{section}");
+    // The disabled user is listed with their state; a project admin gets
+    // no link to the User page.
+    let rita = segment(section, "<tr data-role-user=\"rita\">", "</tr>");
+    assert!(
+        rita.contains("<td>disabled</td>") && !rita.contains("href=\"/admin/users/rita\""),
+        "{rita}"
+    );
+    let will = segment(section, "<tr data-role-user=\"will\">", "</tr>");
+    assert!(will.contains("<td>active</td>"), "{will}");
+    // Hide inactive users.
+    assert!(section.contains("Hide inactive users"), "{section}");
+    let hidden = server
+        .get("/admin/projects/joedocs?inactive=hide", Some(pam))
+        .await?;
+    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    let section = segment(
+        &hidden.body,
+        "<section class=\"project-roles\"",
+        "</section>",
+    );
+    assert!(
+        !section.contains("data-role-user=\"rita\"")
+            && section.contains("data-role-user=\"will\"")
+            && section.contains("id=\"rf-inactive\" checked"),
+        "{section}"
+    );
+    // A global admin's names link to the User page.
+    let page = server.get("/admin/projects/joedocs", Some(gina)).await?;
+    let section = segment(&page.body, "<section class=\"project-roles\"", "</section>");
+    assert!(
+        section.contains("<a href=\"/admin/users/rita\">rita</a>"),
+        "{section}"
+    );
+    // The form still sets a role.
+    let set = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(pam_csrf),
+            &[("user", "will"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn htmx_gets_the_roles_table_alone_and_only_a_project_admin() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, csrf) = &people[4];
+    let disabled = server
+        .post_form("/admin/users/rita/disable", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(disabled.status, 303, "{}", disabled.body);
+    // htmx asks for the table alone.
+    let part = server
+        .send(
+            "GET",
+            "/admin/projects/joedocs?inactive=hide",
+            &format!("Cookie: {pam}\r\nHX-Request: true\r\nHX-Request-Type: partial\r\n"),
+            "",
+        )
+        .await?;
+    assert_eq!(part.status, 200, "{}", part.body);
+    assert!(
+        !part.body.contains("<html")
+            && part.body.contains("data-role-user=\"will\"")
+            && !part.body.contains("data-role-user=\"rita\""),
+        "{}",
+        part.body
+    );
+    // A reader asking for the table alone is refused.
+    let (carl, _) = &people[1];
+    let refused = server
+        .send(
+            "GET",
+            "/admin/projects/joedocs",
+            &format!("Cookie: {carl}\r\nHX-Request: true\r\nHX-Request-Type: partial\r\n"),
+            "",
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_session_has_no_roles_section_and_cannot_set_one() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("roles-heading"), "{}", page.body);
+    assert!(page.body.contains("keys-heading"), "{}", page.body);
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            &cookie,
+            Some(&csrf),
+            &[("user", "alice"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("signed-in user"), "{}", refused.body);
+    let (tool, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:projects.role", "user_required")
+    );
+    server.stop().await
+}

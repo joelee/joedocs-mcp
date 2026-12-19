@@ -1,0 +1,27 @@
+<p hidden data-announcement>{% if hide_inactive %}Inactive users hidden{% else %}Every user shown{% endif %}</p>
+{% if rows.is_empty() %}
+<p class="empty">{% if hide_inactive %}No active user but the global admins.{% else %}No user but the global admins.{% endif %}</p>
+{% else %}
+<div class="table-wrap">
+<table data-sortable>
+  <thead><tr><th scope="col" data-sort>User</th><th scope="col" data-sort>Role</th><th scope="col" data-sort>From</th><th scope="col" data-sort>State</th><th scope="col" data-sort>Authenticator</th><th scope="col" data-sort>Last sign-in (UTC)</th><th scope="col">Change</th></tr></thead>
+  <tbody>{% for row in rows %}<tr data-role-user="{{ row.user }}">
+    <td data-sort-value="{{ row.user }}">{% if links %}<a href="/admin/users/{{ row.user }}">{{ row.user }}</a>{% else %}{{ row.user }}{% endif %}</td>
+    <td>{{ row.role }}</td>
+    <td>{{ row.from }}</td>
+    <td>{{ row.state }}</td>
+    <td class="nowrap" data-sort-value="{% if let Some(at) = row.enrolled %}{{ at }}{% endif %}">{% if let Some(at) = row.enrolled %}{{ at }}{% else %}<span class="hint">not set up</span>{% endif %}</td>
+    <td class="nowrap" data-sort-value="{% if let Some(at) = row.last_login %}{{ at }}{% endif %}">{% if let Some(at) = row.last_login %}{{ at }}{% else %}<span class="hint">never</span>{% endif %}</td>
+    <td>
+      <form method="post" action="/admin/projects/{{ project }}/roles" class="role-form">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="user" value="{{ row.user }}">
+        <label for="pr-{{ row.user }}" class="visually-hidden">Role of {{ row.user }} on {{ project }}</label>
+        <select id="pr-{{ row.user }}" name="role">{% for (value, label, selected) in row.options %}<option value="{{ value }}"{% if *selected %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <button type="submit" class="secondary" aria-label="Set the role of {{ row.user }}">Set</button>
+      </form>
+    </td>
+  </tr>{% endfor %}</tbody>
+</table>
+</div>
+{% endif %}

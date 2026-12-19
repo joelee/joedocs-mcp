@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
-{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
+{% import "filter_parts.html" as parts %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% if roles.is_some() %}<script src="{{ assets.filters|safe }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div class="doc-crumbline">
@@ -80,30 +81,6 @@
     {% if chrome.server_admin %}<p><a href="/admin/keys">Manage API keys</a></p>{% endif %}
   </article>
   {% endif %}
-  {% if let Some(roles) = roles %}
-  <article class="card roles-card" aria-labelledby="roles-heading">
-    <h2 id="roles-heading">Roles</h2>
-    <p class="hint">A user's role here is their global role, unless a project role is set. Global admins are admins of every project, so are not listed.</p>
-    {% if roles.rows.is_empty() %}
-    <p class="empty">No user but the global admins.</p>
-    {% else %}
-    <div class="table-wrap">
-    <table>
-      <thead><tr><th scope="col">User</th><th scope="col">Role</th><th scope="col">From</th><th scope="col">Change</th></tr></thead>
-      <tbody>{% for row in roles.rows %}<tr data-role-user="{{ row.user }}"><td>{{ row.user }}</td><td>{{ row.role }}</td><td>{{ row.from }}</td><td>
-        <form method="post" action="/admin/projects/{{ files.project.name }}/roles" class="role-form">
-          <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-          <input type="hidden" name="user" value="{{ row.user }}">
-          <label for="pr-{{ row.user }}" class="visually-hidden">Role of {{ row.user }} on {{ files.project.name }}</label>
-          <select id="pr-{{ row.user }}" name="role">{% for (value, label, selected) in row.options %}<option value="{{ value }}"{% if *selected %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
-          <button type="submit" class="secondary" aria-label="Set the role of {{ row.user }}">Set</button>
-        </form>
-      </td></tr>{% endfor %}</tbody>
-    </table>
-    </div>
-    {% endif %}
-  </article>
-  {% endif %}
 </section>
 
 {% for panel in panels %}
@@ -116,6 +93,24 @@
   {% endif %}
 </section>
 {% endfor %}
+
+{# A project's Roles section (JD-148 AMD01-REQ-09): full width, after the
+   AGENTS.md panel, for its admins who are signed-in users. Hide inactive
+   users uses the filter parts, as on the Users page; htmx swaps the table
+   alone and keeps `inactive=hide` in the address. #}
+{% if let Some(roles) = roles %}
+<section class="project-roles" aria-labelledby="roles-heading">
+  <h2 id="roles-heading">Roles</h2>
+  <p class="hint">A user's role here is their global role, unless a project role is set. Global admins are admins of every project, so are not listed.</p>
+  <form class="board-filters" id="roles-filters" method="get" action="/admin/projects/{{ files.project.name }}" data-filter-form data-filter-address=""
+        hx-get="/admin/projects/{{ files.project.name }}" hx-trigger="change, submit" hx-target="#roles-results" hx-push-url="true">
+    {% call parts::inactive_switch("rf", roles.hide_inactive) %}{% endcall %}
+  </form>
+  <div id="roles-results" class="results" aria-label="Roles" data-focus="keep" data-announce="Roles updated">
+  {{ roles.results|safe }}
+  </div>
+</section>
+{% endif %}
 
 <section class="project-file" aria-labelledby="keys-file-heading">
   <h2 id="keys-file-heading">Front matter keys <code>.joedocs.toml</code></h2>

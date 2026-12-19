@@ -1,21 +1,45 @@
 //! A project's Roles section (JD-148 REQ-05): its admins see the role of
 //! every user who is not a global admin (Q-56), where it comes from, and
-//! set a project role or clear it, back to the user's global role.
+//! set a project role or clear it, back to the user's global role. Since
+//! amendment 01 it is a full-width section with the Users page's state,
+//! authenticator and last sign-in, and Hide inactive users, for signed-in
+//! users only (AMD01-REQ-09, AMD01-D-02).
 
+use askama::Template;
 use axum::response::Response;
 
 use super::super::{Session, WebError, WebRequest, redirect};
 use super::{link, refused_with_link};
 use crate::store::{self, Role, Store};
 
-/// The section, for a project's admins.
+/// The section, for a project's admins who are signed-in users.
 pub(crate) struct RolesSection {
+    /// Whether Hide inactive users is on (`inactive=hide`).
+    pub(crate) hide_inactive: bool,
+    /// The table, also sent alone to htmx when the switch changes.
+    pub(crate) results: RolesResults,
+}
+
+/// The section's table.
+#[derive(Template)]
+#[template(path = "project_roles_results.html")]
+pub(crate) struct RolesResults {
+    pub(crate) project: String,
+    pub(crate) csrf: String,
+    /// A global admin is viewing: each name links to the User page.
+    pub(crate) links: bool,
+    pub(crate) hide_inactive: bool,
     pub(crate) rows: Vec<RoleRow>,
 }
 
 /// One user in the section.
 pub(crate) struct RoleRow {
     pub(crate) user: String,
+    /// Their state, authenticator and last sign-in, as the Users page
+    /// says them.
+    pub(crate) state: String,
+    pub(crate) enrolled: Option<String>,
+    pub(crate) last_login: Option<String>,
     /// Their effective role on the project.
     pub(crate) role: &'static str,
     /// Where it comes from: their global role, or a project role.
@@ -25,17 +49,37 @@ pub(crate) struct RoleRow {
     pub(crate) options: Vec<(&'static str, String, bool)>,
 }
 
-/// The section of `project`.
+/// The section of `project` as `session` sees it, without the inactive
+/// users (disabled, or their setup expired) when `hide`.
 ///
 /// # Errors
 ///
 /// Returns database errors.
-pub(crate) fn section(store: &Store, project: &str) -> Result<RolesSection, WebError> {
-    let rows = store
-        .project_roles(project)
-        .map_err(|e| WebError::from_store(&e))?
+pub(crate) fn section(
+    store: &Store,
+    session: &Session,
+    project: &str,
+    hide: bool,
+) -> Result<RolesSection, WebError> {
+    let stored = |e: store::Error| WebError::from_store(&e);
+    let mut lines: std::collections::BTreeMap<String, super::users::UserLine> = store
+        .users()
+        .map_err(stored)?
         .into_iter()
         .map(|listed| {
+            let line = super::users::line(listed, "");
+            (line.name.clone(), line)
+        })
+        .collect();
+    let rows = store
+        .project_roles(project)
+        .map_err(stored)?
+        .into_iter()
+        .filter_map(|listed| {
+            let line = lines.remove(&listed.user)?;
+            (!(hide && line.inactive)).then_some((listed, line))
+        })
+        .map(|(listed, line)| {
             let global = listed.global.as_str();
             let mut options = vec![(
                 "",
@@ -50,6 +94,9 @@ pub(crate) fn section(store: &Store, project: &str) -> Result<RolesSection, WebE
                 )
             }));
             RoleRow {
+                state: line.state,
+                enrolled: line.enrolled,
+                last_login: line.last_login,
                 from: match listed.project_role {
                     Some(_) => "project role".to_owned(),
                     None => format!("global role ({global})"),
@@ -60,7 +107,16 @@ pub(crate) fn section(store: &Store, project: &str) -> Result<RolesSection, WebE
             }
         })
         .collect();
-    Ok(RolesSection { rows })
+    Ok(RolesSection {
+        hide_inactive: hide,
+        results: RolesResults {
+            project: project.to_owned(),
+            csrf: session.csrf.clone(),
+            links: session.roles.is_global_admin(),
+            hide_inactive: hide,
+            rows,
+        },
+    })
 }
 
 /// What the page says after a role is set or cleared.
@@ -80,6 +136,8 @@ pub(crate) fn set(
     session: &Session,
     project: &str,
 ) -> Result<Response, WebError> {
+    // Roles are set by people, never an admin token (JD-148 AMD01-D-02).
+    super::users::user_of(session)?;
     let user = request.form("user").unwrap_or("").trim();
     let text = request.form("role").unwrap_or("").trim();
     let back = (

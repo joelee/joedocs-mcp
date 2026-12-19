@@ -1,4 +1,5 @@
 {% extends "layout.html" %}
+{% import "filter_parts.html" as parts %}
 {% block scripts %}<script src="{{ assets.filters|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head page-head-actions">
@@ -20,20 +21,7 @@
    chip's × and Clear all. #}
 <form class="board-filters" id="users-filters" method="get" action="/admin/users" data-filter-form data-filter-address=""
       hx-get="/admin/users" hx-trigger="change, submit" hx-target="#users-results" hx-push-url="true">
-  <div class="fbar" data-filter-bar>
-    <span class="fbar-title" id="uf-bar-label">Filters</span> <span class="fbar-count" data-filter-count{% if !hide_inactive %} hidden{% endif %}>{% if hide_inactive %}1{% else %}0{% endif %}</span>
-    <div class="fbar-chips" role="group" aria-labelledby="uf-bar-label" data-filter-chips></div>
-    <button type="button" class="link" data-filter-clear data-filter-clear-from="1"{% if !hide_inactive %} hidden{% endif %}>Clear all</button>
-  </div>
-  <div class="fpanel" id="uf-panel" data-filter-panel>
-    <div class="frow" role="group" aria-labelledby="uf-show-label">
-      <span class="flabel" id="uf-show-label">Show</span>
-      <div class="fbody">
-        <label class="switch" for="uf-inactive"><input type="checkbox" role="switch" name="inactive" value="hide" id="uf-inactive"{% if hide_inactive %} checked{% endif %}> Hide inactive users</label>
-      </div>
-    </div>
-  </div>
-  <div class="filters-apply"><button type="submit">Show</button></div>
+  {% call parts::inactive_switch("uf", hide_inactive) %}{% endcall %}
 </form>
 <p class="hint">Inactive users are those disabled or whose setup expired; locked users and those waiting for setup are shown.</p>
 
