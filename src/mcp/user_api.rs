@@ -465,23 +465,35 @@ pub(super) async fn users(
     .await
 }
 
-/// The command a `/admin/v1/users` route runs, from its body: `name` (and
-/// an optional `role`, JD-148 D-02) to create, `role` to set one.
+/// The command a `/admin/v1/users` route runs, from its body: `name` to
+/// create a global admin (JD-148 D-02), `role` to create a user with that
+/// role on `users/{name}/create` or to set one on `users/{name}/role`.
+/// A `role` that is present but not a global role's name is refused before
+/// any password is prepared (JD-148 AMD01-REQ-01), and `POST /admin/v1/users`
+/// takes none, so no script relies on a key an older server ignores
+/// (AMD01-D-01).
 fn user_command(route: UserRoute, body: &[u8]) -> Result<UserCommand, ApiError> {
-    let role = |text: Option<String>| -> Result<Option<GlobalRole>, ApiError> {
-        text.map(|t| t.parse::<GlobalRole>().map_err(argument))
-            .transpose()
-    };
+    let role = || global_role(body);
     Ok(match route {
         UserRoute::List => UserCommand::List,
-        UserRoute::Create => UserCommand::Create {
-            name: string(body, "name").ok_or_else(|| argument("send {\"name\": \"alice\"}"))?,
-            role: role(string(body, "role"))?,
+        UserRoute::Create => {
+            if role_sent(body) {
+                return Err(argument(
+                    "POST /admin/v1/users creates a global admin and takes no role; send {\"role\": \"reader\"} to POST /admin/v1/users/{name}/create instead",
+                ));
+            }
+            UserCommand::Create {
+                name: string(body, "name").ok_or_else(|| argument("send {\"name\": \"alice\"}"))?,
+                role: None,
+            }
+        }
+        UserRoute::CreateNamed(name) => UserCommand::Create {
+            name,
+            role: Some(role()?.ok_or_else(|| argument("send {\"role\": \"reader\"}"))?),
         },
         UserRoute::Role(name) => UserCommand::Role {
             name,
-            role: role(string(body, "role"))?
-                .ok_or_else(|| argument("send {\"role\": \"writer\"}"))?,
+            role: role()?.ok_or_else(|| argument("send {\"role\": \"writer\"}"))?,
         },
         UserRoute::Disable(name) => UserCommand::Disable { name },
         UserRoute::Enable(name) => UserCommand::Enable { name },
@@ -632,6 +644,25 @@ fn busy() -> ApiError {
     );
     error.retry_after = Some(1);
     error
+}
+
+/// Whether a JSON body has a `role` key, whatever its value.
+fn role_sent(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|v| v.get("role").is_some())
+}
+
+/// The `role` of a JSON body: `None` when the key is absent, the global
+/// role it names, or a refusal for anything else (null, a number, a
+/// boolean, a list, an object or unknown text).
+fn global_role(body: &[u8]) -> Result<Option<GlobalRole>, ApiError> {
+    let value = serde_json::from_slice::<Value>(body).ok();
+    match value.as_ref().and_then(|v| v.get("role")) {
+        None => Ok(None),
+        Some(Value::String(text)) => text.parse::<GlobalRole>().map(Some).map_err(argument),
+        Some(_) => Err(argument(
+            "role must be a global role's name: admin, writer, reader or no_access",
+        )),
+    }
 }
 
 /// The text field `name` of a JSON body, if present.

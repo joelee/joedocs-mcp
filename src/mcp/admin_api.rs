@@ -892,6 +892,8 @@ impl Route {
 enum UserRoute {
     List,
     Create,
+    /// `POST /admin/v1/users/{name}/create` with `role` (JD-148 AMD01-D-01).
+    CreateNamed(String),
     Disable(String),
     Enable(String),
     Unlock(String),
@@ -905,6 +907,7 @@ impl UserRoute {
     fn action(action: &str, name: &str) -> Option<Self> {
         let name = percent_decode(name);
         Some(match action {
+            "create" => Self::CreateNamed(name),
             "disable" => Self::Disable(name),
             "enable" => Self::Enable(name),
             "unlock" => Self::Unlock(name),
@@ -918,7 +921,7 @@ impl UserRoute {
     fn operation(&self) -> &'static str {
         match self {
             Self::List => "admin:users.list",
-            Self::Create => "admin:users.create",
+            Self::Create | Self::CreateNamed(_) => "admin:users.create",
             Self::Disable(_) => "admin:users.disable",
             Self::Enable(_) => "admin:users.enable",
             Self::Unlock(_) => "admin:users.unlock",

@@ -1055,9 +1055,9 @@ async fn global_and_project_roles_are_set_over_the_admin_api() -> TestResult<()>
     assert!(header.trim_end().ends_with("ROLE"), "{header}");
     let created = server
         .post(
-            "/admin/v1/users",
+            "/admin/v1/users/carl/create",
             &alice,
-            &json!({"name": "carl", "role": "reader"}),
+            &json!({"role": "reader"}),
         )
         .await?;
     assert_eq!(created.status, 200, "{}", created.body);
@@ -1253,5 +1253,116 @@ async fn a_key_made_by_a_user_later_set_to_no_access_still_writes_over_mcp() -> 
     .await?;
     assert_eq!(created["document_id"], "JD-2", "{created}");
     client.cancel().await?;
+    server.stop().await
+}
+
+// --- JD-148 amendment 01 ----------------------------------------------------
+
+/// The names `GET /admin/v1/users` lists.
+async fn user_names(server: &Server, headers: &str) -> TestResult<Vec<String>> {
+    let users = server.send("GET", "/admin/v1/users", headers, "").await?;
+    Ok(output(&users)
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
+        .collect())
+}
+
+#[tokio::test]
+async fn a_role_that_is_not_a_global_role_string_creates_and_changes_nobody() -> TestResult<()> {
+    let (server, alice, _) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
+    let malformed = [
+        json!({"role": null}),
+        json!({"role": true}),
+        json!({"role": 1}),
+        json!({"role": ["reader"]}),
+        json!({"role": {"name": "reader"}}),
+        json!({"role": "boss"}),
+        json!({}),
+    ];
+    for body in &malformed {
+        let refused = server
+            .post("/admin/v1/users/carl/create", &alice, body)
+            .await?;
+        assert_eq!(refused.status, 400, "{body}: {}", refused.body);
+        assert_eq!(refused.json["error"]["code"], "invalid_argument", "{body}");
+        assert!(
+            !user_names(&server, &alice)
+                .await?
+                .contains(&"carl".to_owned()),
+            "{body} created carl"
+        );
+        let unchanged = server
+            .post("/admin/v1/users/bob/role", &alice, body)
+            .await?;
+        assert_eq!(unchanged.status, 400, "{body}: {}", unchanged.body);
+        assert_eq!(
+            unchanged.json["error"]["code"], "invalid_argument",
+            "{body}"
+        );
+    }
+    let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
+    let bob = output(&users)
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(bob.trim_end().ends_with("reader"), "{bob}");
+    // The old route keeps its meaning (a global admin), and refuses a role.
+    let with_role = server
+        .post(
+            "/admin/v1/users",
+            &alice,
+            &json!({"name": "dora", "role": "reader"}),
+        )
+        .await?;
+    assert_eq!(with_role.status, 400, "{}", with_role.body);
+    assert_eq!(with_role.json["error"]["code"], "invalid_argument");
+    assert!(
+        with_role.json["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("/admin/v1/users/{name}/create"),
+        "{}",
+        with_role.body
+    );
+    assert!(
+        !user_names(&server, &alice)
+            .await?
+            .contains(&"dora".to_owned())
+    );
+    // A valid role on the new route creates the user with it.
+    let created = server
+        .post(
+            "/admin/v1/users/carl/create",
+            &alice,
+            &json!({"role": "reader"}),
+        )
+        .await?;
+    assert_eq!(created.status, 200, "{}", created.body);
+    assert!(
+        output(&created).starts_with("Created user carl."),
+        "{}",
+        created.body
+    );
+    let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
+    let carl = output(&users)
+        .lines()
+        .find(|l| l.starts_with("carl"))
+        .unwrap_or_default()
+        .to_owned();
+    assert!(carl.trim_end().ends_with("reader"), "{carl}");
+    let audit = server.audit()?;
+    assert!(
+        audit
+            .iter()
+            .any(|r| r.0 == "admin:users.create" && r.1 == "ok"),
+        "{audit:?}"
+    );
+    // Without a role, the old route still makes a global admin (D-02).
+    let admin = server
+        .post("/admin/v1/users", &alice, &json!({"name": "erin"}))
+        .await?;
+    assert_eq!(admin.status, 200, "{}", admin.body);
     server.stop().await
 }

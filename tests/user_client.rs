@@ -864,3 +864,90 @@ fn the_first_sign_in_asks_for_the_new_password_before_showing_the_secret_and_the
         "the order is explained: {events:#?}"
     );
 }
+
+// --- JD-148 amendment 01 ----------------------------------------------------
+
+/// A server that answers every request as a 0.7.2 server answers a route it
+/// does not have, recording each request line.
+fn older_server(seen: Arc<std::sync::Mutex<Vec<String>>>) -> TestResult<String> {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut read = Vec::new();
+            let mut buf = [0_u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                read.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&read);
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if read.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let line = String::from_utf8_lossy(&read)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            if let Ok(mut seen) = seen.lock() {
+                seen.push(line);
+            }
+            let body = r#"{"error":{"code":"not_found","message":"no such admin API route"}}"#;
+            let reply = format!(
+                "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    Ok(url)
+}
+
+#[test]
+fn a_user_created_with_a_role_on_an_older_server_is_not_created_at_all() {
+    let server = Server::start().unwrap();
+    let terminal = Terminal::quiet(Arc::clone(&server.clock));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = older_server(Arc::clone(&seen)).unwrap();
+    store_device(&server, &url).unwrap();
+    let refused = server
+        .run_at(
+            &url,
+            &terminal,
+            false,
+            &[
+                "--user", "alice", "user", "create", "bob", "--role", "reader",
+            ],
+        )
+        .unwrap_err();
+    let message = refused.to_string();
+    assert!(
+        message.contains("has no admin API route for `joedocs user create`")
+            && message.contains("upgrade it"),
+        "{message}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("POST /admin/v1/users/bob/create ")),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|l| l.starts_with("POST /admin/v1/users ")),
+        "the old create route makes an admin: {seen:?}"
+    );
+}

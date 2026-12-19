@@ -652,11 +652,27 @@ fn remote_user(
     let action = |name: &str, action: &str| format!("users/{}/{action}", percent_encode(name));
     match command {
         UserCommand::List => remote_text(remote, &Method::GET, "users", None, out),
-        UserCommand::Create { name, role } => {
-            let mut body = json!({"name": name});
-            if let Some(role) = role {
-                body["role"] = json!(role.as_str());
-            }
+        // A role goes only to the route older servers do not have, so one
+        // that ignores it never creates a global admin (JD-148 AMD01-D-01).
+        UserCommand::Create {
+            name,
+            role: Some(role),
+        } => {
+            let body = json!({"role": role.as_str()});
+            remote_text(
+                remote,
+                &Method::POST,
+                &action(name, "create"),
+                Some(&body),
+                out,
+            )
+            .map_err(|e| match e {
+                Error::Client(error) => newer_route(error, remote.server(), "user create").into(),
+                other => other,
+            })
+        }
+        UserCommand::Create { name, role: None } => {
+            let body = json!({"name": name});
             remote_text(remote, &Method::POST, "users", Some(&body), out)
         }
         UserCommand::Role { name, role } => {
