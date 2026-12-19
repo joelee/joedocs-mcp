@@ -133,7 +133,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.2 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.3 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -149,7 +149,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.2
+  joeworks/joedocs:0.7.3
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -239,9 +239,8 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, thirteen have shipped, from 0.6.0 to 0.7.2. The latest three brought comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2), a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1), and official front matter keys, every document multi-file and project fields for agents (0.7.0). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, fourteen have shipped, from 0.6.0 to 0.7.3. The latest three brought editing in the web interface, with a Markdown editor, a `briefs` type, reverting to an earlier revision, roles for people (global and per project: admin, writer, comment only, reader and no access) and sessions that end when unused (0.7.3), comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2), and a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.7.3, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project, building on project owners. Writers own their MCP keys, within the projects they are granted. With ways to stop hand edits of the vault, so every change is in the history.
 - **0.7.4, skills over MCP:** a `get_skill` tool, so agents load the JoeDocs skills from the server, which keeps them in step with its release, rather than every agent updating its copies after each release.
 - **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
