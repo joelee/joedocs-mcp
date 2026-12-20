@@ -8,7 +8,7 @@
 {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
 {% if let Some(message) = error %}<p class="notice error" role="alert">{{ message }}</p>{% endif %}
 
-<section class="cards" aria-label="User">
+<section class="cards user-cards" aria-label="User">
   <article class="card" aria-labelledby="user-details-heading">
     <h2 id="user-details-heading">Details</h2>
     <dl class="facts">
@@ -44,7 +44,7 @@
     <form method="post" action="/admin/users/{{ user.name }}/email" class="role-form">
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
       <label for="user-email" class="visually-hidden">Email of {{ user.name }}</label>
-      <input id="user-email" name="email" type="email" value="{{ email_value }}" required autocomplete="off" autocapitalize="none" spellcheck="false">
+      <input id="user-email" name="email" type="text" inputmode="email" value="{{ email_value }}" required autocomplete="off" autocapitalize="none" spellcheck="false">
       <button type="submit" class="secondary">Set email</button>
     </form>
     {% if email.is_some() %}<form method="post" action="/admin/users/{{ user.name }}/email" class="inline">

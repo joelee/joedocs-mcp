@@ -524,6 +524,13 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .key-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .key-grant { margin-top: var(--space-4); }
 .role-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+/* The User page's cards hold their columns at any width (JD-148
+   AMD02-REQ-04): the Actions buttons wrap, and a field shrinks to its card
+   rather than widening it. Scoped to the User page; other cards keep
+   theirs. */
+.user-cards > .card { min-width: 0; }
+.user-cards .key-danger { flex-wrap: wrap; }
+.user-cards .role-form > input, .user-cards .role-form > select { flex: 1 1 8rem; min-width: 0; }
 .key-audit .table-wrap { margin-bottom: var(--space-3); }
 .board-notices:empty { display: none; }
 .board-notices .agents-notice:last-child { margin-bottom: var(--space-4); }

@@ -7668,6 +7668,149 @@ async fn firefox_the_user_page_changes_a_user() -> TestResult<()> {
     in_browser(Browser::Firefox, "user-page", the_user_page_changes_a_user).await
 }
 
+// --- JD-148 AMD02-03: the User page's cards and the email field -----------
+
+/// What overflows on the User page: each card whose content reaches past
+/// its own box (its `scrollWidth`, or any shown element inside it beyond
+/// its edges), and each card of the first row whose top is not the first
+/// card's. Empty when every card holds its column.
+const USER_CARDS_OVERFLOW: &str = "const cards = [...document.querySelectorAll('section.cards > .card')]; const bad = []; const name = (card) => card.querySelector('h2')?.textContent.trim(); for (const card of cards) { const box = card.getBoundingClientRect(); if (card.scrollWidth > card.clientWidth) { bad.push(`${name(card)} scrolls (${card.scrollWidth} > ${card.clientWidth})`); } for (const el of card.querySelectorAll('*')) { if (el.closest('.visually-hidden')) { continue; } const r = el.getBoundingClientRect(); if (r.width > 0 && (r.right > box.right + 0.5 || r.left < box.left - 0.5)) { bad.push(`${name(card)}: ${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''} at ${Math.round(r.left)}-${Math.round(r.right)}, card ${Math.round(box.left)}-${Math.round(box.right)}`); break; } } } const first = cards[0]?.getBoundingClientRect(); for (const card of cards) { const r = card.getBoundingClientRect(); if (first && r.top < first.bottom && Math.abs(r.top - first.top) > 0.5) { bad.push(`${name(card)} starts at ${r.top}, not ${first.top}`); } } return bad;";
+
+/// The User page's cards hold their columns at the default (fixed) width
+/// and at full width in a 1280 px and a 1600 px window, and in a 390 px one (500 px in
+/// headless Firefox): no card overflows, the Actions buttons wrap inside
+/// their card, the email field fits its card, and the first row's cards
+/// share their top (JD-148 AMD02-REQ-04). Each view's screenshot is kept
+/// in `target/browser-screenshots/` for the builder log.
+async fn the_user_page_cards_fit_at_every_width(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    sign_in_as_a_user(page).await?;
+    cli(dir, &["user", "create", "bob"])?;
+    cli(
+        dir,
+        &[
+            "user",
+            "email",
+            "bob",
+            "bob.with-a-longer-address@example.com",
+        ],
+    )?;
+    let s = &page.session;
+    let browser = if s
+        .run("return navigator.userAgent.includes('Firefox');", &[])
+        .await?
+        == json!(true)
+    {
+        Browser::Firefox
+    } else {
+        Browser::Chrome
+    };
+    // At 1280 px the page is narrower than the fixed width's limit, so
+    // 1600 px shows the fixed and full widths apart too.
+    for (width, full, view) in [
+        (1280, false, "1280-default"),
+        (1280, true, "1280-full"),
+        (1600, false, "1600-default"),
+        (1600, true, "1600-full"),
+        (390, false, "390"),
+    ] {
+        s.window_size(width, 900).await?;
+        page.goto("/admin/users/bob").await?;
+        s.run(
+            "if (arguments[0]) { localStorage.setItem('joedocs-width', 'full'); } else { localStorage.removeItem('joedocs-width'); }",
+            &[json!(full)],
+        )
+        .await?;
+        page.goto("/admin/users/bob").await?;
+        let state = s
+            .run(
+                "return { full: document.documentElement.dataset.width === 'full', buttons: document.querySelectorAll('article[aria-labelledby=user-actions-heading] .key-danger button').length };",
+                &[],
+            )
+            .await?;
+        ensure(
+            state == json!({"full": full && width > 390, "buttons": 3}),
+            || format!("{view}: {state}"),
+        )?;
+        let path = screenshot_path(&format!("amd02-03-user-page-{view}"), browser);
+        s.screenshot(&path).await?;
+        let bad = s.run(USER_CARDS_OVERFLOW, &[]).await?;
+        ensure(bad == json!([]), || format!("{view}: {bad}"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_user_page_cards_fit_at_every_width() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "user-page-cards",
+        the_user_page_cards_fit_at_every_width,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_user_page_cards_fit_at_every_width() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "user-page-cards",
+        the_user_page_cards_fit_at_every_width,
+    )
+    .await
+}
+
+/// The email field leaves the check to the server (JD-148 AMD02-D-05): it
+/// saves `josé@example.com`, which the server accepts, and the server's
+/// own message refuses `a@@example.com` (AMD02-REQ-06).
+async fn the_user_page_email_field_leaves_the_check_to_the_server(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    cli(page.server.dir.path(), &["user", "create", "bob"])?;
+    let s = &page.session;
+    page.goto("/admin/users/bob").await?;
+    let submit = "article[aria-labelledby=user-email-heading] .role-form button[type=submit]";
+    let email = s.find("#user-email").await?;
+    s.type_into(&email, "josé@example.com").await?;
+    s.click(&s.find(submit).await?).await?;
+    user_page_says(page, "bob", "Set the email of bob to josé@example.com.").await?;
+    s.run("document.getElementById('user-email').value = '';", &[])
+        .await?;
+    let email = s.find("#user-email").await?;
+    s.type_into(&email, "a@@example.com").await?;
+    s.click(&s.find(submit).await?).await?;
+    s.wait_across_pages(
+        "the server's refusal of a@@example.com",
+        "return location.pathname.startsWith('/admin/users/bob') && document.readyState === 'complete' && (document.querySelector('.notice.error')?.textContent ?? '').includes('\"a@@example.com\" is not an email address');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_user_page_email_field_leaves_the_check_to_the_server() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "user-page-email",
+        the_user_page_email_field_leaves_the_check_to_the_server,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_user_page_email_field_leaves_the_check_to_the_server() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "user-page-email",
+        the_user_page_email_field_leaves_the_check_to_the_server,
+    )
+    .await
+}
+
 /// Which users the Users table shows, by name, comma-separated.
 const USERS_SHOWN: &str = "return [...document.querySelectorAll('#users-results tr[data-user]')].map((r) => r.dataset.user).join(',');";
 
