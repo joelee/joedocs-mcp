@@ -7536,6 +7536,167 @@ async fn firefox_an_unattended_board_leaves_the_last_use_alone() -> TestResult<(
     .await
 }
 
+// --- JD-148 AMD02-04: no page reloads itself --------------------------------
+
+/// JD-148 AMD02-REQ-05: an open document whose first Mermaid diagram
+/// arrives live does not reload itself (a reload could not say it was
+/// automatic, so it moved the session's last use): it stops, shows a notice
+/// with a Reload button and says so, and the last use stays; the person's
+/// click on Reload reloads it, which counts as use.
+async fn a_first_diagram_asks_for_a_reload_instead_of_reloading(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Diagrams later", "No diagram yet.\n")
+        .await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.run("window.joedocsStayed = true;", &[]).await?;
+    let aged = age_web_session(page, "-1 hours")?;
+    page.server
+        .update_document(
+            &id,
+            1,
+            "A diagram now.\n\n```mermaid\nflowchart LR\n  a --> b\n```\n",
+        )
+        .await?;
+    let text = "A diagram was added: reload to show it.";
+    let shown = s
+        .wait_for(
+            "the reload notice, without a reload",
+            &format!(
+                "const n = document.querySelector('[data-doc-page] [data-reload-notice]'); return window.joedocsStayed === true && n !== null && n.querySelector('p')?.textContent === {0} && n.querySelector('button[data-reload]')?.textContent === 'Reload' && document.getElementById('live-region')?.textContent === {0};",
+                json!(text)
+            ),
+            WAIT,
+        )
+        .await;
+    let state = s
+        .run(
+            "return { stayed: window.joedocsStayed === true, notice: document.querySelector('[data-reload-notice]')?.textContent, said: document.getElementById('live-region')?.textContent };",
+            &[],
+        )
+        .await?;
+    shown.map_err(|e| format!("{e}; the page: {state}"))?;
+    let now = web_session_last_use(page)?;
+    ensure(now.as_deref() == Some(aged.as_str()), || {
+        format!("the session's last use moved from {aged} to {now:?}")
+    })?;
+    s.click(&s.find("[data-reload-notice] button[data-reload]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the page reloaded by the person, with its diagram",
+        "return window.joedocsStayed !== true && document.readyState === 'complete' && document.querySelector('.diagram.mermaid') !== null && document.querySelector('[data-reload-notice]') === null;",
+        WAIT,
+    )
+    .await?;
+    let used = web_session_last_use(page)?;
+    ensure(used.is_some_and(|at| at > aged), || {
+        "the person's Reload left the session's last use where it was".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_first_diagram_asks_for_a_reload_instead_of_reloading() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "first-diagram-reload",
+        a_first_diagram_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_first_diagram_asks_for_a_reload_instead_of_reloading() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "first-diagram-reload",
+        a_first_diagram_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+/// JD-148 AMD02-REQ-05: a Board whose refetch is refused with `400` (its
+/// address names a value the configuration no longer has; here the
+/// address is changed under the page) does not reload itself: it stops,
+/// shows a notice with a Reload button and says so, and the session's last
+/// use stays; the person's Reload reloads it.
+async fn a_refused_board_refetch_asks_for_a_reload_instead_of_reloading(
+    page: &Page,
+) -> TestResult<()> {
+    page.goto("/admin/board").await?;
+    let s = &page.session;
+    s.run(
+        "window.joedocsStayed = true; history.replaceState(history.state, '', '/admin/board?type=nonsense');",
+        &[],
+    )
+    .await?;
+    let aged = age_web_session(page, "-1 hours")?;
+    page.server
+        .new_document("Arrived live", "A note.\n")
+        .await?;
+    let text = "The Board's filters no longer match the configuration: reload.";
+    let shown = s
+        .wait_for(
+            "the Board's reload notice, without a reload",
+            &format!(
+                "const n = document.querySelector('[data-reload-notice]'); return window.joedocsStayed === true && n !== null && n.querySelector('p')?.textContent === {0} && n.querySelector('button[data-reload]')?.textContent === 'Reload' && document.getElementById('live-region')?.textContent === {0};",
+                json!(text)
+            ),
+            WAIT,
+        )
+        .await;
+    let state = s
+        .run(
+            "return { stayed: window.joedocsStayed === true, notice: document.querySelector('[data-reload-notice]')?.textContent, said: document.getElementById('live-region')?.textContent, live: document.querySelector('[data-board-live]')?.textContent };",
+            &[],
+        )
+        .await?;
+    shown.map_err(|e| format!("{e}; the page: {state}"))?;
+    let now = web_session_last_use(page)?;
+    ensure(now.as_deref() == Some(aged.as_str()), || {
+        format!("the session's last use moved from {aged} to {now:?}")
+    })?;
+    s.click(&s.find("[data-reload-notice] button[data-reload]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the page reloaded by the person",
+        "return window.joedocsStayed !== true && document.readyState === 'complete' && location.search === '?type=nonsense';",
+        WAIT,
+    )
+    .await?;
+    let used = web_session_last_use(page)?;
+    ensure(used.is_some_and(|at| at > aged), || {
+        "the person's Reload left the session's last use where it was".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_refused_board_refetch_asks_for_a_reload_instead_of_reloading() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "board-refetch-reload",
+        a_refused_board_refetch_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_refused_board_refetch_asks_for_a_reload_instead_of_reloading() -> TestResult<()>
+{
+    in_browser(
+        Browser::Firefox,
+        "board-refetch-reload",
+        a_refused_board_refetch_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
 // --- JD-148 AMD01-08: the User page and Hide inactive users -----------------
 
 /// Waits for the User page of `user` showing `notice`, after a form.

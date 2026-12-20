@@ -110,6 +110,24 @@
   };
   const loginPage = (res) => res.redirected && new URL(res.url).pathname === "/admin/login";
 
+  // Stops for good and shows a reload notice above the grid, its Reload
+  // button taking focus when focus was lost (JD-148 AMD02-D-04).
+  const reloadFor = (text) => {
+    ended = true;
+    close();
+    clearTimeout(retryTimer);
+    clearTimeout(timer);
+    const notice = window.JoeDocs?.reloadNotice(text);
+    if (notice && !board.querySelector("[data-reload-notice]")) {
+      (grid() || board.firstElementChild)?.before(notice);
+      if (!document.activeElement || document.activeElement === document.body) {
+        notice.querySelector("[data-reload]")?.focus({ preventScroll: true });
+      }
+    }
+    live("offline", "Stopped: reload");
+    say(text);
+  };
+
   // The project set changed since the page was shown: the reply is the
   // reload notice, which takes the grid's place. The Board stops: no more
   // refreshes, the stream closed. `app.js` announces nothing here (no
@@ -296,12 +314,12 @@
           return null;
         }
         // The address names something the Board no longer knows (a type
-        // or status removed from the configuration): reload once, so the
-        // page shows the refusal and its reset link, rather than retrying.
+        // or status removed from the configuration): stop, rather than
+        // retrying, and ask for a reload, which shows the refusal and its
+        // reset link. The person reloads: a reload by itself would count
+        // as their use of the session (JD-148 AMD02-D-04).
         if (res.status === 400) {
-          ended = true;
-          close();
-          location.reload();
+          reloadFor("The Board's filters no longer match the configuration: reload.");
           return null;
         }
         if (!res.ok) {
