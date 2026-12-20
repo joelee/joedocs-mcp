@@ -42,7 +42,9 @@
   const FETCH_TIMEOUT_MS = 10000;
   let retryDelay = 0;
   let retryTimer = null;
-  // Signed out: nothing more is fetched until the page is reloaded.
+  // Stopped for good (signed out, the project set changed, or a reload
+  // notice): no stream is opened and nothing is fetched until the person
+  // reloads the page (JD-148 AMD03-D-01).
   let ended = false;
   // Counters shown with `?debug=1` (developer use).
   const stats = {
@@ -185,7 +187,7 @@
   };
 
   function open() {
-    if (source || !board.isConnected || document.hidden) {
+    if (ended || source || !board.isConnected || document.hidden) {
       return;
     }
     source = new EventSource(streamUrl());
@@ -218,6 +220,9 @@
   }
 
   const refreshSoon = () => {
+    if (ended) {
+      return;
+    }
     if (paused) {
       waiting = true;
       live("paused", "Paused, changes waiting");
@@ -287,6 +292,11 @@
   // need one fetch); an automatic one as `again`, through `refreshSoon`. A
   // failed filter fetch keeps `againInstant` for its retry.
   function refresh(instant, auto = !instant) {
+    // Stopped: a refresh queued before the stop, or asked for since, does
+    // nothing (JD-148 AMD03-D-01).
+    if (ended) {
+      return;
+    }
     if (busy) {
       if (instant) {
         againInstant = true;
@@ -900,7 +910,11 @@
 
   // The page is shown again: a filter change still waiting (its fetch
   // failed) runs as one; otherwise the latest grid, as any change would.
+  // A stopped Board stays stopped until the person reloads it.
   const catchUp = () => {
+    if (ended) {
+      return;
+    }
     if (againInstant) {
       refresh(true, true);
     } else {
@@ -911,14 +925,14 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       close();
-    } else {
+    } else if (!ended) {
       open();
       catchUp();
     }
   });
   addEventListener("pagehide", close);
   addEventListener("pageshow", (event) => {
-    if (event.persisted) {
+    if (event.persisted && !ended) {
       opens = 0;
       open();
       catchUp();

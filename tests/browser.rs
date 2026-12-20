@@ -7618,11 +7618,17 @@ async fn firefox_a_first_diagram_asks_for_a_reload_instead_of_reloading() -> Tes
     .await
 }
 
+/// Counts the Board's requests from now on: `window.joedocsStreams`, the
+/// event streams opened, and `window.joedocsGrids`, the fetches of the
+/// grid or the stream's address (JD-148 AMD03-REQ-01).
+const BOARD_REQUEST_LOG: &str = "window.joedocsStreams = 0; window.joedocsGrids = 0; const Real = window.EventSource; window.EventSource = class extends Real { constructor(...args) { window.joedocsStreams += 1; super(...args); } }; const real = window.fetch; window.fetch = (...args) => { if (String(args[0]).includes('/admin/board')) window.joedocsGrids += 1; return real(...args); };";
+
 /// JD-148 AMD02-REQ-05: a Board whose refetch is refused with `400` (its
 /// address names a value the configuration no longer has; here the
 /// address is changed under the page) does not reload itself: it stops,
 /// shows a notice with a Reload button and says so, and the session's last
-/// use stays; the person's Reload reloads it.
+/// use stays; the person's Reload reloads it. AMD03-REQ-01: until then it
+/// stays stopped, even when the tab is shown again or restored.
 async fn a_refused_board_refetch_asks_for_a_reload_instead_of_reloading(
     page: &Page,
 ) -> TestResult<()> {
@@ -7659,6 +7665,33 @@ async fn a_refused_board_refetch_asks_for_a_reload_instead_of_reloading(
     ensure(now.as_deref() == Some(aged.as_str()), || {
         format!("the session's last use moved from {aged} to {now:?}")
     })?;
+    // JD-148 AMD03-REQ-01: the stop is final. Hiding and showing the tab,
+    // a return with Back or Forward (a persisted `pageshow`) and another
+    // change open no stream and fetch no grid, counted by the test's own
+    // log, and the notice and "Stopped: reload" stay.
+    s.run(BOARD_REQUEST_LOG, &[]).await?;
+    s.run(
+        "const hide = (hidden) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); document.dispatchEvent(new Event('visibilitychange')); }; hide(true); hide(false); dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));",
+        &[],
+    )
+    .await?;
+    page.server
+        .new_document("Arrived after the stop", "Another note.\n")
+        .await?;
+    // Longer than `admin.board_refresh_ms` (1 s), so a refresh queued by
+    // showing the tab would have been sent.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let after = s
+        .run(
+            "return { streams: window.joedocsStreams, grids: window.joedocsGrids, live: document.querySelector('[data-board-live]')?.textContent, notice: document.querySelectorAll('[data-reload-notice] button[data-reload]').length, stayed: window.joedocsStayed === true };",
+            &[],
+        )
+        .await?;
+    ensure(
+        after
+            == json!({ "streams": 0, "grids": 0, "live": "Stopped: reload", "notice": 1, "stayed": true }),
+        || format!("the stopped Board did not stay stopped: {after}"),
+    )?;
     s.click(&s.find("[data-reload-notice] button[data-reload]").await?)
         .await?;
     s.wait_across_pages(
