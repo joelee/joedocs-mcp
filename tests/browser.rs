@@ -7874,8 +7874,10 @@ const USER_CARDS_OVERFLOW: &str = "const cards = [...document.querySelectorAll('
 /// and at full width in a 1280 px and a 1600 px window, and in a 390 px one (500 px in
 /// headless Firefox): no card overflows, the Actions buttons wrap inside
 /// their card, the email field fits its card, and the first row's cards
-/// share their top (JD-148 AMD02-REQ-04). Each view's screenshot is kept
-/// in `target/browser-screenshots/` for the builder log.
+/// share their top (JD-148 AMD02-REQ-04). Before the narrow view's cards
+/// are checked, its measured window width is: at most 390 px in Chrome and
+/// 500 px in Firefox (AMD03-D-03). Each view's screenshot is kept in
+/// `target/browser-screenshots/` for the builder log.
 async fn the_user_page_cards_fit_at_every_width(page: &Page) -> TestResult<()> {
     let dir = page.server.dir.path();
     sign_in_as_a_user(page).await?;
@@ -7926,6 +7928,26 @@ async fn the_user_page_cards_fit_at_every_width(page: &Page) -> TestResult<()> {
             state == json!({"full": full && width > 390, "buttons": 3}),
             || format!("{view}: {state}"),
         )?;
+        if width == 390 {
+            // Headless Firefox keeps its window at least 500 px wide, so
+            // there the narrowest window it gives is checked (JD-148
+            // AMD03-D-03), as the other narrow-window tests do.
+            let narrowest = if browser == Browser::Firefox {
+                500
+            } else {
+                390
+            };
+            let sizes = s
+                .run(
+                    "const e = document.documentElement; return { vw: window.innerWidth, client: e.clientWidth };",
+                    &[],
+                )
+                .await?;
+            ensure(
+                sizes["vw"].as_u64().is_some_and(|vw| vw <= narrowest),
+                || format!("{view}: the window is not {narrowest} px or narrower: {sizes}"),
+            )?;
+        }
         let path = screenshot_path(&format!("amd02-03-user-page-{view}"), browser);
         s.screenshot(&path).await?;
         let bad = s.run(USER_CARDS_OVERFLOW, &[]).await?;
