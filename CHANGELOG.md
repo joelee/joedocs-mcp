@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.7.3] - 2026-12-19
+## [0.7.3] - 2026-12-20
 
 Editing and roles: signed-in users edit, create and revert documents in the browser with a Markdown editor, and write in a new `briefs` type; roles for people, global and per project (admin, writer, comment only, reader and no access), decide what each person sees and may do in the web interface and the admin API, while MCP keys and their grants are unchanged; sessions also end when unused; code blocks are highlighted; and a document ID can be typed without its dash. Migration 17, so going back to 0.7.2 needs the backup taken before the upgrade. Every existing user becomes a global admin. See [upgrading](docs/upgrading.md#072-to-073).
 
