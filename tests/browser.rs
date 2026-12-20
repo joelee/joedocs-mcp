@@ -6907,3 +6907,1414 @@ async fn firefox_the_preview_highlights_code() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-148 STEP-03: what each person sees -----------------------------------
+
+/// Gives `alice` the global role `global` and, when `on` names one, the
+/// role `on.1` on project `on.0`, in the database of the running server
+/// (no command sets a role until JD-148 STEP-06); the next request reads
+/// them.
+fn set_alice_roles(page: &Page, global: &str, on: Option<(&str, &str)>) -> TestResult<()> {
+    let conn = rusqlite::Connection::open(page.server.dir.path().join("state/joedocs.db"))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute("UPDATE users SET role = ?1 WHERE name = 'alice'", [global])?;
+    conn.execute(
+        "DELETE FROM project_roles WHERE user_id = (SELECT id FROM users WHERE name = 'alice')",
+        [],
+    )?;
+    if let Some((project, role)) = on {
+        conn.execute(
+            "INSERT INTO project_roles (user_id, project_id, role, set_at, set_by)
+             SELECT u.id, p.id, ?2, '2026-12-19T00:00:00Z', 'test'
+             FROM users u, projects p WHERE u.name = 'alice' AND p.name = ?1",
+            [project, role],
+        )?;
+    }
+    Ok(())
+}
+
+/// Makes `alice` a global reader with `no_access` on `project`.
+fn make_alice_a_reader_without(page: &Page, project: &str) -> TestResult<()> {
+    set_alice_roles(page, "reader", Some((project, "no_access")))
+}
+
+/// A reader with a hidden project: the menu offers no server page, the
+/// Board shows none of its cards, and the search box suggests none of its
+/// documents, nor does the search page find them (JD-148 REQ-03, REQ-14).
+async fn a_reader_sees_neither_server_pages_nor_a_hidden_project(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    cli(
+        dir,
+        &[
+            "project", "add", "hideaway", "--key", "HW", "--title", "Hideaway",
+        ],
+    )?;
+    cli(dir, &["key", "grant", "browser", "hideaway:write"])?;
+    page.server
+        .mcp(
+            "new_document",
+            json!({ "project": "hideaway", "type": "notes", "title": "Zebra plan", "content": "Zebra stripes.\n" }),
+        )
+        .await?;
+    let visible = page
+        .server
+        .new_document("Zebra crossing", "Visible stripes.\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    make_alice_a_reader_without(page, "hideaway")?;
+    let s = &page.session;
+
+    // The menu: the pages a reader may use, none of the server's.
+    page.goto("/admin/board").await?;
+    let menu = s
+        .run(
+            "return [...document.querySelectorAll('#main-nav a')].map(a => a.getAttribute('href'));",
+            &[],
+        )
+        .await?;
+    ensure(
+        menu == json!([
+            "/admin/",
+            "/admin/board",
+            "/admin/documents",
+            "/admin/projects",
+            "/admin/archive"
+        ]),
+        || format!("the reader's menu: {menu}"),
+    )?;
+    // The Board: the visible card, not the hidden one.
+    let cards = s
+        .wait_for(
+            "the Board's cards",
+            &format!(
+                "const ids = [...document.querySelectorAll('[data-id]')].map(c => c.dataset.id); return ids.includes('{visible}') ? ids : false;"
+            ),
+            WAIT,
+        )
+        .await?;
+    ensure(!cards.to_string().contains("HW-"), || {
+        format!("the Board shows a hidden card: {cards}")
+    })?;
+    let text = s.run("return document.body.innerText;", &[]).await?;
+    ensure(
+        !text.to_string().contains("Zebra plan") && !text.to_string().contains("hideaway"),
+        || "the Board names the hidden project".to_owned(),
+    )?;
+
+    // The search box suggests the visible document only.
+    let search = s.find("#global-search").await?;
+    s.type_into(&search, "Zebra").await?;
+    let shown = s
+        .wait_for(
+            "the suggestions for Zebra",
+            &format!(
+                "const l = document.getElementById('suggest-list'); return !l.hidden && !!l.querySelector('[data-id=\"{visible}\"]') && l.innerText;"
+            ),
+            WAIT,
+        )
+        .await?;
+    ensure(!shown.to_string().contains("Zebra plan"), || {
+        format!("a hidden document is suggested: {shown}")
+    })?;
+    // Enter searches; the page finds the visible document only.
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the search page",
+        "return location.pathname === '/admin/search' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    let found = s
+        .run("return document.querySelector('main').innerText;", &[])
+        .await?;
+    ensure(
+        found.to_string().contains("Zebra crossing") && !found.to_string().contains("Zebra plan"),
+        || format!("the search page: {found}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_reader_sees_neither_server_pages_nor_a_hidden_project() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "reader-hidden-project",
+        a_reader_sees_neither_server_pages_nor_a_hidden_project,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_reader_sees_neither_server_pages_nor_a_hidden_project() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "reader-hidden-project",
+        a_reader_sees_neither_server_pages_nor_a_hidden_project,
+    )
+    .await
+}
+
+// --- JD-148 STEP-04: what each person may do ---------------------------------
+
+/// The items of the document page's Actions menu, opened by its button.
+async fn document_actions(page: &Page, id: &str) -> TestResult<Vec<String>> {
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.wait_for(
+        "the Actions menu to open",
+        "return document.getElementById('doc-actions').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    let items = s
+        .run(
+            "return [...document.querySelectorAll('#doc-actions [role=menuitem]')].map(e => e.textContent.trim());",
+            &[],
+        )
+        .await?;
+    s.press(ESCAPE).await?;
+    Ok(serde_json::from_value(items)?)
+}
+
+/// A reader's document page offers no write control; a `comment_only`
+/// user's offers commenting only, and posts a comment; a writer's offers
+/// Edit and Archive, not the project admin's Convert, and opens the edit
+/// page (JD-148 REQ-04, REQ-14).
+async fn each_role_is_offered_only_its_document_actions(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Role check", "# Role check\n")
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let writes = [
+        "Edit",
+        "Revert to this revision…",
+        "Change status",
+        "Archive document",
+    ];
+    let manages = ["Convert to multi-file", "Move this file"];
+
+    set_alice_roles(page, "reader", None)?;
+    let items = document_actions(page, &id).await?;
+    ensure(
+        items
+            .iter()
+            .all(|i| !writes.contains(&i.as_str()) && !manages.contains(&i.as_str()))
+            && !items.iter().any(|i| i.starts_with("Add new comment")),
+        || format!("a reader is offered {items:?}"),
+    )?;
+
+    set_alice_roles(page, "reader", Some(("demo", "comment_only")))?;
+    let items = document_actions(page, &id).await?;
+    ensure(
+        items.iter().any(|i| i.starts_with("Add new comment"))
+            && items.iter().all(|i| !writes.contains(&i.as_str())),
+        || format!("a comment_only user is offered {items:?}"),
+    )?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/comments/new"))
+        .await?;
+    post_by_keyboard(page, "A comment from a commenter", &format!("{id}-1"), 1).await?;
+
+    set_alice_roles(page, "writer", None)?;
+    let items = document_actions(page, &id).await?;
+    ensure(
+        items.contains(&"Edit".to_owned())
+            && items.contains(&"Archive document".to_owned())
+            && items.iter().all(|i| !manages.contains(&i.as_str())),
+        || format!("a writer is offered {items:?}"),
+    )?;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions a[role=menuitem][href$=\"/edit\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the edit page",
+        "return location.pathname.endsWith('/edit') && !!document.querySelector('textarea');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_each_role_is_offered_only_its_document_actions() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "role-document-actions",
+        each_role_is_offered_only_its_document_actions,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_each_role_is_offered_only_its_document_actions() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "role-document-actions",
+        each_role_is_offered_only_its_document_actions,
+    )
+    .await
+}
+
+// --- JD-148 STEP-05: setting roles -------------------------------------------
+
+/// The role form in `row` shows its select and Set button, the select's
+/// text in a colour apart from its background, in both themes.
+async fn role_form_shows(page: &Page, path: &str, row: &str) -> TestResult<()> {
+    let s = &page.session;
+    for theme in ["light", "dark"] {
+        s.run(
+            &format!("localStorage.setItem('joedocs-theme', '{theme}');"),
+            &[],
+        )
+        .await?;
+        page.goto(path).await?;
+        let seen = s
+            .run(
+                "const f = document.querySelector(arguments[0] + ' .role-form'); const sel = f.querySelector('select'); const b = f.querySelector('button[type=submit]'); const c = getComputedStyle(sel); return { theme: document.documentElement.dataset.theme, shown: sel.getClientRects().length > 0 && b.getClientRects().length > 0, apart: c.color !== c.backgroundColor, label: !!document.querySelector(`label[for=\"${sel.id}\"]`) };",
+                &[json!(row)],
+            )
+            .await?;
+        ensure(
+            seen["theme"] == theme
+                && seen["shown"] == true
+                && seen["apart"] == true
+                && seen["label"] == true,
+            || format!("{theme}, {path}: the role form in {row} shows {seen}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// A global admin sets a user's global role on their User page, then
+/// their role on a project from its Roles section; both forms show in both
+/// themes, and no page scrolls sideways at 390 px (JD-148 REQ-05, REQ-08,
+/// REQ-14; the role form moved to the User page in AMD01-D-06).
+async fn roles_are_set_from_the_users_page_and_the_project_page(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    cli(page.server.dir.path(), &["user", "create", "bob"])?;
+    let s = &page.session;
+    let role_card = "article[aria-labelledby=user-role-heading]";
+    role_form_shows(page, "/admin/users/bob", role_card).await?;
+    s.run("document.getElementById('role-bob').value = 'writer';", &[])
+        .await?;
+    s.click(&s.find(&format!("{role_card} .role-form button")).await?)
+        .await?;
+    s.wait_across_pages(
+        "the User page with bob a writer",
+        "return location.pathname === '/admin/users/bob' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the global role of bob to writer.' && document.getElementById('role-bob')?.value === 'writer';",
+        WAIT,
+    )
+    .await?;
+    role_form_shows(page, "/admin/projects/demo", "tr[data-role-user=bob]").await?;
+    s.run(
+        "document.getElementById('pr-bob').value = 'comment_only';",
+        &[],
+    )
+    .await?;
+    s.click(&s.find("tr[data-role-user=bob] .role-form button").await?)
+        .await?;
+    s.wait_across_pages(
+        "the project page with bob's project role",
+        "const cells = [...(document.querySelector('tr[data-role-user=bob]')?.cells ?? [])].map((c) => c.textContent.trim()); return location.pathname === '/admin/projects/demo' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the role of bob on demo to comment_only.' && cells[1] === 'comment_only' && cells[2] === 'project role';",
+        WAIT,
+    )
+    .await?;
+    s.window_size(390, 900).await?;
+    fits_narrow(page, "/admin/users").await?;
+    fits_narrow(page, "/admin/users/bob").await?;
+    fits_narrow(page, "/admin/projects/demo").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_roles_are_set_from_the_users_page_and_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "roles-set",
+        roles_are_set_from_the_users_page_and_the_project_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_roles_are_set_from_the_users_page_and_the_project_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "roles-set",
+        roles_are_set_from_the_users_page_and_the_project_page,
+    )
+    .await
+}
+
+// --- JD-148 STEP-09: a document ID typed without its dash -------------------
+
+/// Typing `jd1` (an ID without its dash) into the top bar's search box
+/// suggests that document first, and Enter opens it (JD-148 REQ-18).
+async fn an_id_without_its_dash_is_suggested_and_opened(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Dashless report", "The dashless report.\n")
+        .await?;
+    let typed = id.replace('-', "").to_ascii_lowercase();
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    let search = s.find("#global-search").await?;
+    s.type_into(&search, &typed).await?;
+    s.wait_for(
+        "the suggestions for the ID without its dash",
+        &format!(
+            "const l = document.getElementById('suggest-list'); const first = l && l.querySelector('[role=option]'); return !l.hidden && !!first && first.dataset.id === '{id}';"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Enter to open the document",
+        &format!(
+            "return location.pathname === '/admin/documents/{id}' && document.readyState === 'complete';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_id_without_its_dash_is_suggested_and_opened() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "id-shorthand",
+        an_id_without_its_dash_is_suggested_and_opened,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_id_without_its_dash_is_suggested_and_opened() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "id-shorthand",
+        an_id_without_its_dash_is_suggested_and_opened,
+    )
+    .await
+}
+
+// --- JD-148 AMD01-06: the tests the reviews found missing -------------------
+
+/// The text of the project page's API key row for `key`, cells joined by
+/// `|`, or `null` when there is none.
+fn grant_row(key: &str) -> String {
+    format!(
+        "const row = document.querySelector('tr[data-grant=\"{key}\"]'); return row ? [...row.cells].slice(0, 2).map((c) => c.textContent.trim()).join('|') : null;"
+    )
+}
+
+/// Grants `key` with `permission` through the project page's API keys
+/// section, as a person does: choose both, then press Grant.
+async fn grant_on_the_page(page: &Page, key: &str, permission: &str) -> TestResult<()> {
+    page.session
+        .run(
+            "document.getElementById('pk-key').value = arguments[0]; document.getElementById('pk-permission').value = arguments[1];",
+            &[json!(key), json!(permission)],
+        )
+        .await?;
+    let grant = page
+        .session
+        .find("form.key-grant button[type=submit]")
+        .await?;
+    page.session.click(&grant).await?;
+    Ok(())
+}
+
+/// JD-148 REQ-14 and AMD01-REQ-07: the project's API keys section grants a
+/// key, changes its permission and removes the grant.
+async fn the_project_keys_section_grants_changes_and_removes(page: &Page) -> TestResult<()> {
+    cli(page.server.dir.path(), &["key", "create", "ci"])?;
+    page.goto("/admin/projects/demo").await?;
+    let before = page.session.run(&grant_row("ci"), &[]).await?;
+    ensure(before == Value::Null, || {
+        format!("a new key has a grant: {before}")
+    })?;
+    grant_on_the_page(page, "ci", "read").await?;
+    let shown = |want: &str| {
+        format!(
+            "return (() => {{ {} }})() === {};",
+            grant_row("ci"),
+            json!(want)
+        )
+    };
+    page.session
+        .wait_for("the read grant in the table", &shown("ci|read"), WAIT)
+        .await?;
+    grant_on_the_page(page, "ci", "write").await?;
+    page.session
+        .wait_for("the grant changed to write", &shown("ci|write"), WAIT)
+        .await?;
+    let listed = cli(page.server.dir.path(), &["key", "list"])?;
+    ensure(listed.contains("demo:write"), || listed.clone())?;
+    let remove = page
+        .session
+        .find("tr[data-grant=\"ci\"] button[type=submit]")
+        .await?;
+    page.session.click(&remove).await?;
+    let gone = format!(
+        "return document.readyState === 'complete' && (() => {{ {} }})() === null && document.querySelector('tr[data-grant=\"browser\"]') !== null;",
+        grant_row("ci")
+    );
+    page.session
+        .wait_for("the grant removed, the other kept", &gone, WAIT)
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_project_keys_section_grants_changes_and_removes() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "project-keys-section",
+        the_project_keys_section_grants_changes_and_removes,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_project_keys_section_grants_changes_and_removes() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "project-keys-section",
+        the_project_keys_section_grants_changes_and_removes,
+    )
+    .await
+}
+
+/// The running server's database.
+fn server_db(page: &Page) -> TestResult<rusqlite::Connection> {
+    let conn = rusqlite::Connection::open(page.server.dir.path().join("state/joedocs.db"))?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// The last use of the browser's web session (its only one), as the
+/// database holds it.
+fn web_session_last_use(page: &Page) -> TestResult<Option<String>> {
+    Ok(server_db(page)?.query_row(
+        "SELECT last_used_at FROM admin_sessions WHERE kind = 'web' AND revoked_at IS NULL",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+/// Sets the last use of the browser's web session to `at`, an SQLite time
+/// modifier on now (such as `-25 hours`), as the idle HTTP tests age a
+/// session with their clock; returns the time written.
+fn age_web_session(page: &Page, at: &str) -> TestResult<String> {
+    let conn = server_db(page)?;
+    let changed = conn.execute(
+        "UPDATE admin_sessions SET last_used_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?1) WHERE kind = 'web' AND revoked_at IS NULL",
+        [at],
+    )?;
+    ensure(changed == 1, || format!("{changed} web sessions aged"))?;
+    web_session_last_use(page)?.ok_or_else(|| "no last use after aging".into())
+}
+
+/// JD-148 REQ-14 and AMD01-REQ-07: a session unused for longer than the
+/// idle limit (24 hours by default) has ended: the next page goes to
+/// sign-in.
+async fn an_idle_session_ends_at_the_next_page(page: &Page) -> TestResult<()> {
+    page.goto("/admin/documents").await?;
+    age_web_session(page, "-25 hours")?;
+    page.session.goto(&page.server.url("/admin/board")).await?;
+    page.session
+        .wait_for(
+            "the sign-in page after the idle limit",
+            "return document.readyState === 'complete' && location.pathname === '/admin/login' && document.getElementById('token') !== null;",
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_idle_session_ends_at_the_next_page() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "idle-session",
+        an_idle_session_ends_at_the_next_page,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_idle_session_ends_at_the_next_page() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "idle-session",
+        an_idle_session_ends_at_the_next_page,
+    )
+    .await
+}
+
+/// JD-148 AMD01-REQ-03 and AMD01-REQ-07: an unattended Board refetches its
+/// grid on a live change, and that refetch (with its stream) is not the
+/// session's use: its last use stays where it was.
+async fn an_unattended_board_leaves_the_last_use_alone(page: &Page) -> TestResult<()> {
+    page.goto("/admin/board").await?;
+    let aged = age_web_session(page, "-1 hours")?;
+    let id = page
+        .server
+        .new_document("Arrived live", "A note.\n")
+        .await?;
+    page.session
+        .wait_for(
+            "the new card after the live refetch",
+            &format!("return document.getElementById('card-{id}') !== null;"),
+            WAIT,
+        )
+        .await?;
+    // A second change, so the stream and a refetch run again.
+    page.server
+        .update_document(&id, 1, "A changed note.\n")
+        .await?;
+    page.session
+        .wait_for(
+            "the card's new revision after the second refetch",
+            &format!(
+                "const card = document.getElementById('card-{id}'); return card !== null && card.dataset.rev === '2';"
+            ),
+            WAIT,
+        )
+        .await?;
+    let now = web_session_last_use(page)?;
+    ensure(now.as_deref() == Some(aged.as_str()), || {
+        format!("the session's last use moved from {aged} to {now:?}")
+    })?;
+    // A person's own request still moves it: the check above can fail.
+    page.goto("/admin/board").await?;
+    let used = web_session_last_use(page)?;
+    ensure(used.is_some_and(|at| at > aged), || {
+        "a page the person opened left the session's last use where it was".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_unattended_board_leaves_the_last_use_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "unattended-board",
+        an_unattended_board_leaves_the_last_use_alone,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_unattended_board_leaves_the_last_use_alone() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "unattended-board",
+        an_unattended_board_leaves_the_last_use_alone,
+    )
+    .await
+}
+
+// --- JD-148 AMD02-04: no page reloads itself --------------------------------
+
+/// JD-148 AMD02-REQ-05: an open document whose first Mermaid diagram
+/// arrives live does not reload itself (a reload could not say it was
+/// automatic, so it moved the session's last use): it stops, shows a notice
+/// with a Reload button and says so, and the last use stays; the person's
+/// click on Reload reloads it, which counts as use.
+async fn a_first_diagram_asks_for_a_reload_instead_of_reloading(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Diagrams later", "No diagram yet.\n")
+        .await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.run("window.joedocsStayed = true;", &[]).await?;
+    let aged = age_web_session(page, "-1 hours")?;
+    page.server
+        .update_document(
+            &id,
+            1,
+            "A diagram now.\n\n```mermaid\nflowchart LR\n  a --> b\n```\n",
+        )
+        .await?;
+    let text = "A diagram was added: reload to show it.";
+    let shown = s
+        .wait_for(
+            "the reload notice, without a reload",
+            &format!(
+                "const n = document.querySelector('[data-doc-page] [data-reload-notice]'); return window.joedocsStayed === true && n !== null && n.querySelector('p')?.textContent === {0} && n.querySelector('button[data-reload]')?.textContent === 'Reload' && document.getElementById('live-region')?.textContent === {0};",
+                json!(text)
+            ),
+            WAIT,
+        )
+        .await;
+    let state = s
+        .run(
+            "return { stayed: window.joedocsStayed === true, notice: document.querySelector('[data-reload-notice]')?.textContent, said: document.getElementById('live-region')?.textContent };",
+            &[],
+        )
+        .await?;
+    shown.map_err(|e| format!("{e}; the page: {state}"))?;
+    let now = web_session_last_use(page)?;
+    ensure(now.as_deref() == Some(aged.as_str()), || {
+        format!("the session's last use moved from {aged} to {now:?}")
+    })?;
+    s.click(&s.find("[data-reload-notice] button[data-reload]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the page reloaded by the person, with its diagram",
+        "return window.joedocsStayed !== true && document.readyState === 'complete' && document.querySelector('.diagram.mermaid') !== null && document.querySelector('[data-reload-notice]') === null;",
+        WAIT,
+    )
+    .await?;
+    let used = web_session_last_use(page)?;
+    ensure(used.is_some_and(|at| at > aged), || {
+        "the person's Reload left the session's last use where it was".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_first_diagram_asks_for_a_reload_instead_of_reloading() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "first-diagram-reload",
+        a_first_diagram_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_first_diagram_asks_for_a_reload_instead_of_reloading() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "first-diagram-reload",
+        a_first_diagram_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+/// Counts the Board's requests from now on: `window.joedocsStreams`, the
+/// event streams opened, and `window.joedocsGrids`, the fetches of the
+/// grid or the stream's address (JD-148 AMD03-REQ-01).
+const BOARD_REQUEST_LOG: &str = "window.joedocsStreams = 0; window.joedocsGrids = 0; const Real = window.EventSource; window.EventSource = class extends Real { constructor(...args) { window.joedocsStreams += 1; super(...args); } }; const real = window.fetch; window.fetch = (...args) => { if (String(args[0]).includes('/admin/board')) window.joedocsGrids += 1; return real(...args); };";
+
+/// JD-148 AMD04-REQ-01: on a stopped Board the Pause button is disabled,
+/// and a click that still reaches it (`element.click()`, which a disabled
+/// button's handler receives in a script) changes nothing: the live
+/// indicator keeps the stop's `words` after Pause and after Resume, the
+/// button keeps its text and `aria-pressed`, and no stream or grid is
+/// fetched (counted by `BOARD_REQUEST_LOG`, installed after the stop).
+async fn pause_does_nothing_on_a_stopped_board(s: &Session, words: &str) -> TestResult<()> {
+    s.run(BOARD_REQUEST_LOG, &[]).await?;
+    let clicked = s
+        .run(
+            "const b = document.querySelector('[data-board-pause]'); const label = () => document.querySelector('[data-board-live]')?.textContent; const button = () => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed') }); const before = button(); const disabled = b.disabled; b.click(); const afterPause = label(); b.click(); const afterResume = label(); return { disabled, before, afterPause, afterResume, after: button(), streams: window.joedocsStreams, grids: window.joedocsGrids };",
+            &[],
+        )
+        .await?;
+    // Longer than `admin.board_refresh_ms` (1 s), so a refresh the clicks
+    // queued would have been sent.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let later = s
+        .run(
+            "return { live: document.querySelector('[data-board-live]')?.textContent, streams: window.joedocsStreams, grids: window.joedocsGrids };",
+            &[],
+        )
+        .await?;
+    let button = json!({ "text": "Pause", "pressed": "false" });
+    ensure(
+        clicked
+            == json!({ "disabled": true, "before": button, "afterPause": words, "afterResume": words, "after": button, "streams": 0, "grids": 0 })
+            && later == json!({ "live": words, "streams": 0, "grids": 0 }),
+        || format!("Pause changed the stopped Board: {clicked}; then {later}"),
+    )
+}
+
+/// JD-148 AMD02-REQ-05: a Board whose refetch is refused with `400` (its
+/// address names a value the configuration no longer has; here the
+/// address is changed under the page) does not reload itself: it stops,
+/// shows a notice with a Reload button and says so, and the session's last
+/// use stays; the person's Reload reloads it. AMD03-REQ-01: until then it
+/// stays stopped, even when the tab is shown again or restored, and
+/// AMD04-REQ-01: Pause and Resume leave it so.
+async fn a_refused_board_refetch_asks_for_a_reload_instead_of_reloading(
+    page: &Page,
+) -> TestResult<()> {
+    page.goto("/admin/board").await?;
+    let s = &page.session;
+    s.run(
+        "window.joedocsStayed = true; history.replaceState(history.state, '', '/admin/board?type=nonsense');",
+        &[],
+    )
+    .await?;
+    let aged = age_web_session(page, "-1 hours")?;
+    page.server
+        .new_document("Arrived live", "A note.\n")
+        .await?;
+    let text = "The Board's filters no longer match the configuration: reload.";
+    let shown = s
+        .wait_for(
+            "the Board's reload notice, without a reload",
+            &format!(
+                "const n = document.querySelector('[data-reload-notice]'); return window.joedocsStayed === true && n !== null && n.querySelector('p')?.textContent === {0} && n.querySelector('button[data-reload]')?.textContent === 'Reload' && document.getElementById('live-region')?.textContent === {0};",
+                json!(text)
+            ),
+            WAIT,
+        )
+        .await;
+    let state = s
+        .run(
+            "return { stayed: window.joedocsStayed === true, notice: document.querySelector('[data-reload-notice]')?.textContent, said: document.getElementById('live-region')?.textContent, live: document.querySelector('[data-board-live]')?.textContent };",
+            &[],
+        )
+        .await?;
+    shown.map_err(|e| format!("{e}; the page: {state}"))?;
+    let now = web_session_last_use(page)?;
+    ensure(now.as_deref() == Some(aged.as_str()), || {
+        format!("the session's last use moved from {aged} to {now:?}")
+    })?;
+    // JD-148 AMD03-REQ-01: the stop is final. Hiding and showing the tab,
+    // a return with Back or Forward (a persisted `pageshow`) and another
+    // change open no stream and fetch no grid, counted by the test's own
+    // log, and the notice and "Stopped: reload" stay.
+    s.run(BOARD_REQUEST_LOG, &[]).await?;
+    s.run(
+        "const hide = (hidden) => { Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden }); document.dispatchEvent(new Event('visibilitychange')); }; hide(true); hide(false); dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));",
+        &[],
+    )
+    .await?;
+    page.server
+        .new_document("Arrived after the stop", "Another note.\n")
+        .await?;
+    // Longer than `admin.board_refresh_ms` (1 s), so a refresh queued by
+    // showing the tab would have been sent.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let after = s
+        .run(
+            "return { streams: window.joedocsStreams, grids: window.joedocsGrids, live: document.querySelector('[data-board-live]')?.textContent, notice: document.querySelectorAll('[data-reload-notice] button[data-reload]').length, stayed: window.joedocsStayed === true };",
+            &[],
+        )
+        .await?;
+    ensure(
+        after
+            == json!({ "streams": 0, "grids": 0, "live": "Stopped: reload", "notice": 1, "stayed": true }),
+        || format!("the stopped Board did not stay stopped: {after}"),
+    )?;
+    // JD-148 AMD04-REQ-01: Pause and Resume leave it stopped too.
+    pause_does_nothing_on_a_stopped_board(s, "Stopped: reload").await?;
+    s.click(&s.find("[data-reload-notice] button[data-reload]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the page reloaded by the person",
+        "return window.joedocsStayed !== true && document.readyState === 'complete' && location.search === '?type=nonsense';",
+        WAIT,
+    )
+    .await?;
+    let used = web_session_last_use(page)?;
+    ensure(used.is_some_and(|at| at > aged), || {
+        "the person's Reload left the session's last use where it was".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_refused_board_refetch_asks_for_a_reload_instead_of_reloading() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "board-refetch-reload",
+        a_refused_board_refetch_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_refused_board_refetch_asks_for_a_reload_instead_of_reloading() -> TestResult<()>
+{
+    in_browser(
+        Browser::Firefox,
+        "board-refetch-reload",
+        a_refused_board_refetch_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+/// JD-148 AMD04-REQ-01: a Board whose session has ended (unused past the
+/// idle limit, so its next refetch goes to the sign-in page) stops with
+/// "Signed out: reload to sign in", and Pause and Resume leave it so.
+async fn a_signed_out_board_stays_stopped_through_pause(page: &Page) -> TestResult<()> {
+    page.goto("/admin/board").await?;
+    let s = &page.session;
+    s.wait_for(
+        "the Board's stream open",
+        "return document.querySelector('[data-board-live]')?.textContent === 'Live';",
+        WAIT,
+    )
+    .await?;
+    age_web_session(page, "-25 hours")?;
+    page.server
+        .new_document("Arrived after the idle limit", "A note.\n")
+        .await?;
+    let words = "Signed out: reload to sign in";
+    s.wait_for(
+        "the Board signed out",
+        &format!(
+            "return document.querySelector('[data-board-live]')?.textContent === {};",
+            json!(words)
+        ),
+        WAIT,
+    )
+    .await?;
+    pause_does_nothing_on_a_stopped_board(s, words).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_signed_out_board_stays_stopped_through_pause() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "board-signed-out-pause",
+        a_signed_out_board_stays_stopped_through_pause,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_signed_out_board_stays_stopped_through_pause() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "board-signed-out-pause",
+        a_signed_out_board_stays_stopped_through_pause,
+    )
+    .await
+}
+
+// --- JD-148 AMD01-08: the User page and Hide inactive users -----------------
+
+/// Waits for the User page of `user` showing `notice`, after a form.
+async fn user_page_says(page: &Page, user: &str, notice: &str) -> TestResult<()> {
+    page.session
+        .wait_across_pages(
+            &format!("the User page of {user} saying {notice}"),
+            &format!(
+                "return location.pathname === '/admin/users/{user}' && document.readyState === 'complete' && document.querySelector('.notice.ok')?.textContent.trim() === {};",
+                json!(notice)
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Presses `button` (a selector), then, when it opens a confirm dialog,
+/// its submit button.
+async fn press_and_confirm(page: &Page, button: &str, dialog: Option<&str>) -> TestResult<()> {
+    let s = &page.session;
+    s.click(&s.find(button).await?).await?;
+    if let Some(dialog) = dialog {
+        s.wait_for(
+            &format!("the dialog {dialog} open"),
+            &format!("return document.getElementById('{dialog}')?.open === true;"),
+            WAIT,
+        )
+        .await?;
+        s.click(&s.find(&format!("#{dialog} button[type=submit]")).await?)
+            .await?;
+    }
+    Ok(())
+}
+
+/// A global admin opens a user from the Users page, then sets their global
+/// role, sets and clears a project role and the email, and disables then
+/// enables them, each form returning to the User page (JD-148
+/// AMD01-REQ-11).
+async fn the_user_page_changes_a_user(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    cli(
+        page.server.dir.path(),
+        &["user", "create", "bob", "--role", "reader"],
+    )?;
+    let s = &page.session;
+    page.goto("/admin/users").await?;
+    s.click(
+        &s.find("tr[data-user=bob] a[href='/admin/users/bob']")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "bob's User page",
+        "return location.pathname === '/admin/users/bob' && document.readyState === 'complete' && document.querySelector('h1')?.textContent.trim() === 'bob';",
+        WAIT,
+    )
+    .await?;
+    s.run("document.getElementById('role-bob').value = 'writer';", &[])
+        .await?;
+    press_and_confirm(
+        page,
+        "article[aria-labelledby=user-role-heading] button[type=submit]",
+        None,
+    )
+    .await?;
+    user_page_says(page, "bob", "Set the global role of bob to writer.").await?;
+    s.run(
+        "document.getElementById('upr-demo').value = 'comment_only';",
+        &[],
+    )
+    .await?;
+    press_and_confirm(page, "tr[data-project=demo] button[type=submit]", None).await?;
+    user_page_says(page, "bob", "Set the role of bob on demo to comment_only.").await?;
+    let cells = s
+        .run(
+            "return [...document.querySelector('tr[data-project=demo]').cells].slice(1, 3).map((c) => c.textContent.trim()).join('|');",
+            &[],
+        )
+        .await?;
+    ensure(cells == json!("comment_only|project role"), || {
+        format!("demo: {cells}")
+    })?;
+    s.run("document.getElementById('upr-demo').value = '';", &[])
+        .await?;
+    press_and_confirm(page, "tr[data-project=demo] button[type=submit]", None).await?;
+    user_page_says(
+        page,
+        "bob",
+        "Cleared the role of bob on demo: their global role applies.",
+    )
+    .await?;
+    let email = s.find("#user-email").await?;
+    s.type_into(&email, "bob@example.com").await?;
+    press_and_confirm(
+        page,
+        "article[aria-labelledby=user-email-heading] .role-form button[type=submit]",
+        None,
+    )
+    .await?;
+    user_page_says(page, "bob", "Set the email of bob to bob@example.com.").await?;
+    press_and_confirm(
+        page,
+        "article[aria-labelledby=user-email-heading] form.inline button[type=submit]",
+        None,
+    )
+    .await?;
+    user_page_says(page, "bob", "Cleared the email of bob.").await?;
+    press_and_confirm(page, "button[commandfor=disable-bob]", Some("disable-bob")).await?;
+    user_page_says(
+        page,
+        "bob",
+        "Disabled user bob: sign-in is refused, and their sessions and devices have ended.",
+    )
+    .await?;
+    press_and_confirm(page, "button[commandfor=enable-bob]", Some("enable-bob")).await?;
+    user_page_says(page, "bob", "Enabled user bob; they sign in again.").await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_user_page_changes_a_user() -> TestResult<()> {
+    in_browser(Browser::Chrome, "user-page", the_user_page_changes_a_user).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_user_page_changes_a_user() -> TestResult<()> {
+    in_browser(Browser::Firefox, "user-page", the_user_page_changes_a_user).await
+}
+
+// --- JD-148 AMD02-03: the User page's cards and the email field -----------
+
+/// What overflows on the User page: each card whose content reaches past
+/// its own box (its `scrollWidth`, or any shown element inside it beyond
+/// its edges), and each card of the first row whose top is not the first
+/// card's. Empty when every card holds its column.
+const USER_CARDS_OVERFLOW: &str = "const cards = [...document.querySelectorAll('section.cards > .card')]; const bad = []; const name = (card) => card.querySelector('h2')?.textContent.trim(); for (const card of cards) { const box = card.getBoundingClientRect(); if (card.scrollWidth > card.clientWidth) { bad.push(`${name(card)} scrolls (${card.scrollWidth} > ${card.clientWidth})`); } for (const el of card.querySelectorAll('*')) { if (el.closest('.visually-hidden')) { continue; } const r = el.getBoundingClientRect(); if (r.width > 0 && (r.right > box.right + 0.5 || r.left < box.left - 0.5)) { bad.push(`${name(card)}: ${el.tagName.toLowerCase()}${el.id ? '#' + el.id : ''} at ${Math.round(r.left)}-${Math.round(r.right)}, card ${Math.round(box.left)}-${Math.round(box.right)}`); break; } } } const first = cards[0]?.getBoundingClientRect(); for (const card of cards) { const r = card.getBoundingClientRect(); if (first && r.top < first.bottom && Math.abs(r.top - first.top) > 0.5) { bad.push(`${name(card)} starts at ${r.top}, not ${first.top}`); } } return bad;";
+
+/// The User page's cards hold their columns at the default (fixed) width
+/// and at full width in a 1280 px and a 1600 px window, and in a 390 px one (500 px in
+/// headless Firefox): no card overflows, the Actions buttons wrap inside
+/// their card, the email field fits its card, and the first row's cards
+/// share their top (JD-148 AMD02-REQ-04). Before the narrow view's cards
+/// are checked, its measured window width is: at most 390 px in Chrome and
+/// 500 px in Firefox (AMD03-D-03). Each view's screenshot is kept in
+/// `target/browser-screenshots/` for the builder log.
+async fn the_user_page_cards_fit_at_every_width(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    sign_in_as_a_user(page).await?;
+    cli(dir, &["user", "create", "bob"])?;
+    cli(
+        dir,
+        &[
+            "user",
+            "email",
+            "bob",
+            "bob.with-a-longer-address@example.com",
+        ],
+    )?;
+    let s = &page.session;
+    let browser = if s
+        .run("return navigator.userAgent.includes('Firefox');", &[])
+        .await?
+        == json!(true)
+    {
+        Browser::Firefox
+    } else {
+        Browser::Chrome
+    };
+    // At 1280 px the page is narrower than the fixed width's limit, so
+    // 1600 px shows the fixed and full widths apart too.
+    for (width, full, view) in [
+        (1280, false, "1280-default"),
+        (1280, true, "1280-full"),
+        (1600, false, "1600-default"),
+        (1600, true, "1600-full"),
+        (390, false, "390"),
+    ] {
+        s.window_size(width, 900).await?;
+        page.goto("/admin/users/bob").await?;
+        s.run(
+            "if (arguments[0]) { localStorage.setItem('joedocs-width', 'full'); } else { localStorage.removeItem('joedocs-width'); }",
+            &[json!(full)],
+        )
+        .await?;
+        page.goto("/admin/users/bob").await?;
+        let state = s
+            .run(
+                "return { full: document.documentElement.dataset.width === 'full', buttons: document.querySelectorAll('article[aria-labelledby=user-actions-heading] .key-danger button').length };",
+                &[],
+            )
+            .await?;
+        ensure(
+            state == json!({"full": full && width > 390, "buttons": 3}),
+            || format!("{view}: {state}"),
+        )?;
+        if width == 390 {
+            // Headless Firefox keeps its window at least 500 px wide, so
+            // there the narrowest window it gives is checked (JD-148
+            // AMD03-D-03), as the other narrow-window tests do.
+            let narrowest = if browser == Browser::Firefox {
+                500
+            } else {
+                390
+            };
+            let sizes = s
+                .run(
+                    "const e = document.documentElement; return { vw: window.innerWidth, client: e.clientWidth };",
+                    &[],
+                )
+                .await?;
+            ensure(
+                sizes["vw"].as_u64().is_some_and(|vw| vw <= narrowest),
+                || format!("{view}: the window is not {narrowest} px or narrower: {sizes}"),
+            )?;
+        }
+        let path = screenshot_path(&format!("amd02-03-user-page-{view}"), browser);
+        s.screenshot(&path).await?;
+        let bad = s.run(USER_CARDS_OVERFLOW, &[]).await?;
+        ensure(bad == json!([]), || format!("{view}: {bad}"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_user_page_cards_fit_at_every_width() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "user-page-cards",
+        the_user_page_cards_fit_at_every_width,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_user_page_cards_fit_at_every_width() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "user-page-cards",
+        the_user_page_cards_fit_at_every_width,
+    )
+    .await
+}
+
+/// The email field leaves the check to the server (JD-148 AMD02-D-05): it
+/// saves `josé@example.com`, which the server accepts, and the server's
+/// own message refuses `a@@example.com` (AMD02-REQ-06).
+async fn the_user_page_email_field_leaves_the_check_to_the_server(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    cli(page.server.dir.path(), &["user", "create", "bob"])?;
+    let s = &page.session;
+    page.goto("/admin/users/bob").await?;
+    let submit = "article[aria-labelledby=user-email-heading] .role-form button[type=submit]";
+    let email = s.find("#user-email").await?;
+    s.type_into(&email, "josé@example.com").await?;
+    s.click(&s.find(submit).await?).await?;
+    user_page_says(page, "bob", "Set the email of bob to josé@example.com.").await?;
+    s.run("document.getElementById('user-email').value = '';", &[])
+        .await?;
+    let email = s.find("#user-email").await?;
+    s.type_into(&email, "a@@example.com").await?;
+    s.click(&s.find(submit).await?).await?;
+    s.wait_across_pages(
+        "the server's refusal of a@@example.com",
+        "return location.pathname.startsWith('/admin/users/bob') && document.readyState === 'complete' && (document.querySelector('.notice.error')?.textContent ?? '').includes('\"a@@example.com\" is not an email address');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_user_page_email_field_leaves_the_check_to_the_server() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "user-page-email",
+        the_user_page_email_field_leaves_the_check_to_the_server,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_user_page_email_field_leaves_the_check_to_the_server() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "user-page-email",
+        the_user_page_email_field_leaves_the_check_to_the_server,
+    )
+    .await
+}
+
+/// Which users the Users table shows, by name, comma-separated.
+const USERS_SHOWN: &str = "return [...document.querySelectorAll('#users-results tr[data-user]')].map((r) => r.dataset.user).join(',');";
+
+/// The one-line filter of `form` (JD-148 AMD02-D-02): no chip, count or
+/// Clear all, and `Filter:` beside the switch, the line one row high.
+fn one_line_filter(form: &str) -> String {
+    format!(
+        "const form = document.getElementById('{form}'); const line = form.querySelector('.filter-line'); const label = line?.querySelector('.filter-line-label'); const sw = line?.querySelector('label.switch'); const mid = (e) => {{ const r = e.getBoundingClientRect(); return r.top + r.height / 2; }}; return !!line && !form.querySelector('[data-filter-chips], [data-filter-count], [data-filter-clear], [data-filter-bar], [data-filter-panel]') && label.textContent === 'Filter:' && Math.abs(mid(label) - mid(sw)) < 2 && line.getBoundingClientRect().height <= sw.getBoundingClientRect().height + 1;"
+    )
+}
+
+/// Hide inactive users hides the disabled and the removed user without a
+/// reload, keeps `inactive=hide` in the address and says so in the live
+/// region; the switch, on one line, brings them back (JD-148 AMD01-REQ-10,
+/// AMD02-REQ-01 and AMD02-REQ-02).
+async fn hide_inactive_users_filters_the_users_table(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    sign_in_as_a_user(page).await?;
+    cli(dir, &["user", "create", "bob"])?;
+    cli(dir, &["user", "create", "carl"])?;
+    cli(dir, &["user", "disable", "carl"])?;
+    cli(dir, &["user", "create", "dave"])?;
+    cli(dir, &["user", "remove", "dave"])?;
+    let s = &page.session;
+    page.goto("/admin/users").await?;
+    s.run("window.joedocsStayed = true;", &[]).await?;
+    let all = s.run(USERS_SHOWN, &[]).await?;
+    ensure(all == json!("alice,bob,carl,dave"), || {
+        format!("shown at first: {all}")
+    })?;
+    let line = s.run(&one_line_filter("users-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "the filter is not one line".to_owned()
+    })?;
+    s.click(&s.find("label[for=uf-inactive]").await?).await?;
+    let hidden = s.wait_for(
+        "carl and dave hidden, the address kept",
+        &format!(
+            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob' && location.search === '?inactive=hide' && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await;
+    let state = s.run(&format!("return {{ shown: (() => {{ {USERS_SHOWN} }})(), search: location.search, said: document.getElementById('live-region')?.textContent, stayed: window.joedocsStayed === true }};"), &[]).await?;
+    hidden.map_err(|e| format!("{e}; the page: {state}"))?;
+    let line = s.run(&one_line_filter("users-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "on: the filter is not one line".to_owned()
+    })?;
+    // The switch turns it off.
+    s.click(&s.find("label[for=uf-inactive]").await?).await?;
+    s.wait_for(
+        "every user back after the switch",
+        &format!(
+            "return (() => {{ {USERS_SHOWN} }})() === 'alice,bob,carl,dave' && location.search === '' && !document.getElementById('uf-inactive').checked && document.getElementById('live-region')?.textContent.includes('Every user shown') && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await?;
+    // The address alone turns it on.
+    page.goto("/admin/users?inactive=hide").await?;
+    let shown = s.run(USERS_SHOWN, &[]).await?;
+    ensure(shown == json!("alice,bob"), || {
+        format!("shown from the address: {shown}")
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_hide_inactive_users_filters_the_users_table() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "hide-inactive-users",
+        hide_inactive_users_filters_the_users_table,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_hide_inactive_users_filters_the_users_table() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "hide-inactive-users",
+        hide_inactive_users_filters_the_users_table,
+    )
+    .await
+}
+
+// --- JD-148 AMD01-09: the project's Roles section ---------------------------
+
+/// Which users the project's Roles table shows, comma-separated.
+const ROLES_SHOWN: &str = "return [...document.querySelectorAll('#roles-results tr[data-role-user]')].map((r) => r.dataset.roleUser).join(',');";
+
+/// The Roles section is full width after `AGENTS.md`, sorts, links a
+/// global admin to each User page, and Hide inactive users, on one line,
+/// filters it without a reload, with the address and the live region; its
+/// form still sets a role after the table is swapped (JD-148
+/// AMD01-REQ-09, AMD02-REQ-02). A removed user is never listed.
+async fn the_project_roles_section_filters_sorts_and_sets(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    sign_in_as_a_user(page).await?;
+    cli(dir, &["user", "create", "bob", "--role", "reader"])?;
+    cli(dir, &["user", "create", "carl", "--role", "reader"])?;
+    cli(dir, &["user", "disable", "carl"])?;
+    cli(dir, &["user", "create", "dave", "--role", "reader"])?;
+    cli(dir, &["user", "remove", "dave"])?;
+    let s = &page.session;
+    page.goto("/admin/projects/demo").await?;
+    s.run("window.joedocsStayed = true;", &[]).await?;
+    let layout = s
+        .run(
+            "const at = (id) => { const e = document.getElementById(id); return e ? e.getBoundingClientRect().top + scrollY : -1; }; const section = document.querySelector('section.project-roles'); return { order: at('agents-heading') < at('roles-heading') && at('roles-heading') < at('keys-file-heading'), wide: Math.abs(section.getBoundingClientRect().width - document.querySelector('section.project-file').getBoundingClientRect().width) < 2, heads: [...section.querySelectorAll('thead th')].map((th) => th.textContent.replace(/[↕↑↓]/g, '').trim()).join('|'), link: section.querySelector('tr[data-role-user=bob] a')?.getAttribute('href') };",
+            &[],
+        )
+        .await?;
+    ensure(
+        layout
+            == json!({
+                "order": true,
+                "wide": true,
+                "heads": "User|Role|From|State|Authenticator|Last sign-in (UTC)|Change",
+                "link": "/admin/users/bob",
+            }),
+        || format!("layout: {layout}"),
+    )?;
+    let shown = s.run(ROLES_SHOWN, &[]).await?;
+    ensure(shown == json!("bob,carl"), || format!("shown: {shown}"))?;
+    // Sorted by State: disabled before waiting for setup.
+    s.click(
+        &s.find("section.project-roles thead th:nth-child(4) .sort-button")
+            .await?,
+    )
+    .await?;
+    s.wait_for(
+        "the table sorted by state",
+        &format!("return (() => {{ {ROLES_SHOWN} }})() === 'carl,bob';"),
+        WAIT,
+    )
+    .await?;
+    let line = s.run(&one_line_filter("roles-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "the filter is not one line".to_owned()
+    })?;
+    s.click(&s.find("label[for=rf-inactive]").await?).await?;
+    s.wait_for(
+        "carl hidden, the address, without a reload",
+        &format!(
+            "return (() => {{ {ROLES_SHOWN} }})() === 'bob' && location.search === '?inactive=hide' && document.getElementById('live-region')?.textContent.includes('Inactive users hidden') && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await?;
+    let line = s.run(&one_line_filter("roles-filters"), &[]).await?;
+    ensure(line == json!(true), || {
+        "on: the filter is not one line".to_owned()
+    })?;
+    s.click(&s.find("label[for=rf-inactive]").await?).await?;
+    s.wait_for(
+        "carl back after the switch",
+        &format!(
+            "return (() => {{ {ROLES_SHOWN} }})() === 'bob,carl' && location.search === '' && document.getElementById('live-region')?.textContent.includes('Every user shown') && window.joedocsStayed === true;"
+        ),
+        WAIT,
+    )
+    .await?;
+    // The swapped table's form still sets a role.
+    s.run(
+        "document.getElementById('pr-bob').value = 'comment_only';",
+        &[],
+    )
+    .await?;
+    s.click(&s.find("tr[data-role-user=bob] .role-form button").await?)
+        .await?;
+    s.wait_across_pages(
+        "bob comment_only on demo",
+        "return location.pathname === '/admin/projects/demo' && document.querySelector('.notice.ok')?.textContent.trim() === 'Set the role of bob on demo to comment_only.' && document.querySelector('tr[data-role-user=bob]')?.cells[1].textContent.trim() === 'comment_only';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_project_roles_section_filters_sorts_and_sets() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "project-roles",
+        the_project_roles_section_filters_sorts_and_sets,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_project_roles_section_filters_sorts_and_sets() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "project-roles",
+        the_project_roles_section_filters_sorts_and_sets,
+    )
+    .await
+}

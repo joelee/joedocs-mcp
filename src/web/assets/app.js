@@ -409,7 +409,28 @@
     return Object.freeze({ show, hide });
   })();
 
-  window.JoeDocs = Object.freeze({ ...window.JoeDocs, fillAgo, caption });
+  // A reload notice for a page that has stopped updating by itself (JD-148
+  // AMD02-D-04): what happened, and a Reload button (`data-reload`, handled
+  // below as the server's reload notice is). No page reloads itself: a
+  // reload could not say it was automatic, so it would count as the
+  // person's use of the session; their click does.
+  const reloadNotice = (text) => {
+    const notice = document.createElement("div");
+    notice.className = "notice warn";
+    notice.dataset.reloadNotice = "";
+    const said = document.createElement("p");
+    said.textContent = text;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.reload = "";
+    button.textContent = "Reload";
+    const holder = document.createElement("p");
+    holder.append(button);
+    notice.append(said, holder);
+    return notice;
+  };
+
+  window.JoeDocs = Object.freeze({ ...window.JoeDocs, fillAgo, caption, reloadNotice });
   fillAgo(document);
 
   // The print page (JD-84) is always light and its own width: neither

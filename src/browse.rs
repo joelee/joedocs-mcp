@@ -141,7 +141,36 @@ fn invalid(field: &'static str, message: impl Into<String>) -> Error {
 /// Returns [`Error::Store`] for an unknown project, a bad type, query,
 /// filter, start or limit, and database errors.
 pub fn search(store: &Store, spec: &SearchSpec) -> Result<Value, Error> {
-    let results = search_results(store, spec)?;
+    search_among(store, spec, None)
+}
+
+/// [`search`] over `visible` projects only, when given (JD-148 REQ-03):
+/// "every project" means every visible one. A named project is checked by
+/// the caller.
+///
+/// # Errors
+///
+/// As [`search`].
+pub fn search_among(
+    store: &Store,
+    spec: &SearchSpec,
+    visible: Option<&std::collections::BTreeSet<String>>,
+) -> Result<Value, Error> {
+    let results = match visible {
+        Some(visible) if matches!(spec.project.as_deref(), None | Some("*")) => {
+            store.search(&SearchRequest {
+                projects: visible.iter().cloned().collect(),
+                doc_type: spec.doc_type.clone(),
+                doc_types: Vec::new(),
+                query: spec.query.clone().unwrap_or_default(),
+                filters: spec.filters.clone(),
+                start: spec.start,
+                limit: spec.limit,
+                document_id: spec.document_id.clone(),
+            })?
+        }
+        _ => search_results(store, spec)?,
+    };
     to_json(&SearchDocumentsOut {
         items: results.items.into_iter().map(SearchHitOut::from).collect(),
         total: results.total,

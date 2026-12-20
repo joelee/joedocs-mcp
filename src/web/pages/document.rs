@@ -12,10 +12,11 @@ use super::super::link_map::{self, LinkMap};
 use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
 use super::super::plantuml::Diagrams;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
+use super::view::SessionView;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
 use crate::document::is_project_key;
-use crate::store::{self, Fetched, FileInfo, Store};
+use crate::store::{self, Capability, Fetched, FileInfo, Store};
 use crate::web::key_names::{Author, KeyNames};
 
 /// Most revisions the picker links; the History tab has the rest.
@@ -27,6 +28,21 @@ struct StoreResolver<'s> {
     project: &'s str,
     /// The document shown, when it is multi-file: links may name its files.
     folder: Option<&'s str>,
+    /// What the reader views: a link to a document of a project hidden
+    /// from them names nothing (JD-148 REQ-03).
+    view: &'s SessionView,
+}
+
+impl StoreResolver<'_> {
+    /// Whether the document `id` is in a project the reader may see; one
+    /// that does not exist is left to the caller.
+    fn sees(&self, id: &str) -> bool {
+        match self.store.document_project(id) {
+            Ok(Some(project)) => self.view.sees(&project),
+            Ok(None) => true,
+            Err(_) => false,
+        }
+    }
 }
 
 impl Resolver for StoreResolver<'_> {
@@ -43,10 +59,15 @@ impl Resolver for StoreResolver<'_> {
     }
 
     fn document(&self, id: &str) -> bool {
-        self.store.document_info(id).is_ok()
+        self.store
+            .document_info(id)
+            .is_ok_and(|info| self.view.sees(&info.project))
     }
 
     fn quick_document(&self, id: &str) -> QuickDocument {
+        if !self.sees(id) {
+            return QuickDocument::Missing;
+        }
         match self.store.document_info(id) {
             Ok(info) => QuickDocument::Live {
                 title: info.title,
@@ -58,6 +79,9 @@ impl Resolver for StoreResolver<'_> {
     }
 
     fn comment(&self, id: &str, number: u64) -> CommentState {
+        if !self.sees(id) {
+            return CommentState::Missing;
+        }
         match self.store.find_comment(id, number) {
             Ok(Some(row)) if row.removed_at.is_some() => CommentState::Removed,
             Ok(Some(_)) => CommentState::Live,
@@ -66,6 +90,9 @@ impl Resolver for StoreResolver<'_> {
     }
 
     fn files(&self, id: &str, revision: Option<u64>) -> store::LinkFiles {
+        if !self.sees(id) {
+            return store::LinkFiles::default();
+        }
         self.store.link_files(id, revision).unwrap_or_else(|error| {
             tracing::warn!(document = id, %error, "a quick link's files could not be read");
             store::LinkFiles::default()
@@ -195,6 +222,9 @@ impl Menu {
         (pinned, file): (Option<u64>, Option<&str>),
     ) -> Self {
         let main_latest = pinned.is_none() && file.is_none();
+        // What the person's role allows here (JD-148 REQ-04).
+        let may = |capability| session.roles.allows(&document.project, capability);
+        let user = session.admin.user().is_some();
         Self {
             revert: pinned
                 .filter(|version| {
@@ -208,15 +238,16 @@ impl Menu {
                 }),
             edit: (pinned.is_none() && super::editing::may_edit(state, session, document).is_ok())
                 .then(|| super::editing::edit_href(&document.id, file)),
-            comment: (document.multifile && session.admin.user().is_some())
+            comment: (document.multifile && user && may(Capability::Comment))
                 .then(|| format!("/admin/documents/{}/comments/new", document.id)),
-            archive: main_latest,
-            statuses: if main_latest && session.admin.user().is_some() {
+            archive: main_latest && may(Capability::Write),
+            statuses: if main_latest && user && may(Capability::Write) {
                 store.status_choices(&document.doc_type, &document.status)
             } else {
                 Vec::new()
             },
             offer: match (pinned, document.multifile, file) {
+                _ if !may(Capability::ManageProject) => Offer::Nothing,
                 (None, false, None) => Offer::Convert,
                 (None, true, Some(_)) => Offer::Move,
                 _ => Offer::Nothing,
@@ -397,10 +428,12 @@ pub(crate) fn view(
     let document = &fetched.document;
     record_view(store, session, &document.id);
     let files = listed_files(store, document, version)?;
+    let view = &session.view;
     let resolver = StoreResolver {
         store,
         project: &document.project,
         folder: document.multifile.then_some(document.id.as_str()),
+        view,
     };
     let rendered = if source {
         markdown::Rendered::default()
@@ -509,6 +542,7 @@ fn fetch(
 pub(crate) fn render_project_file(
     store: &Store,
     state: &WebState,
+    view: &SessionView,
     project: &str,
     markdown: &str,
 ) -> markdown::Rendered {
@@ -516,6 +550,7 @@ pub(crate) fn render_project_file(
         store,
         project,
         folder: None,
+        view,
     };
     render_body(store, state, markdown, &resolver)
 }
@@ -553,6 +588,7 @@ fn page_link_map(
 pub(crate) fn render_markdown(
     store: &Store,
     state: &WebState,
+    view: &SessionView,
     document: &store::DocumentInfo,
     markdown: &str,
 ) -> markdown::Rendered {
@@ -560,6 +596,7 @@ pub(crate) fn render_markdown(
         store,
         project: &document.project,
         folder: document.multifile.then_some(document.id.as_str()),
+        view,
     };
     render_body(store, state, markdown, &resolver)
 }
@@ -611,8 +648,10 @@ pub(crate) fn print(
     store: &Store,
     state: &WebState,
     request: &WebRequest,
+    session: &Session,
     id: &str,
 ) -> Result<Response, WebError> {
+    let view = &session.view;
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
     let fetched = fetch(store, id, file, version)?;
@@ -621,6 +660,7 @@ pub(crate) fn print(
         store,
         project: &document.project,
         folder: document.multifile.then_some(document.id.as_str()),
+        view,
     };
     let rendered = render_body(store, state, &fetched.markdown, &resolver);
     let fields = front_matter::parse(&fetched.markdown)

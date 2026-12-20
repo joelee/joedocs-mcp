@@ -15,7 +15,7 @@
       <dt>Index</dt><dd>{% if report.store.index_current %}<span class="badge badge-ok">current</span>{% else %}<span class="badge badge-warn">behind the history</span>{% endif %}</dd>
       <dt>Listening on</dt><dd><code>{{ report.bind }}</code></dd>
     </dl>
-    {% if !report.store.index_current %}<p><a href="/admin/maintenance">Rebuild it in Maintenance</a></p>{% endif %}
+    {% if !report.store.index_current && chrome.server_admin %}<p><a href="/admin/maintenance">Rebuild it in Maintenance</a></p>{% endif %}
   </article>
   <article class="card">
     <h2>History</h2>
@@ -24,16 +24,18 @@
     {% else %}
     <p>No commits yet</p>
     {% endif %}
-    {% if set.is_none() %}{% if let Some(at) = report.store.last_change %}
+    {% if let Some(at) = last_change %}
     <p class="hint">Last change {{ at }}</p>
-    {% endif %}{% endif %}
+    {% endif %}
   </article>
+  {% if chrome.server_admin %}
   <article class="card">
     <h2>Access</h2>
     <p>{{ report.store.keys_active }} API keys active, {{ report.store.keys_revoked }} revoked</p>
     <p class="hint">{{ report.store.admin_tokens_active }} admin tokens active, {{ report.store.admin_tokens_revoked }} revoked</p>
     <p><a href="/admin/keys">Manage API keys</a></p>
   </article>
+  {% endif %}
   <article class="card">
     <h2>Storage</h2>
     <dl class="facts">
@@ -42,7 +44,7 @@
       <dt>Database</dt><dd>{{ database }}</dd>
       <dt>History</dt><dd>{{ history }}</dd>
     </dl>
-    <p><a href="/admin/maintenance">Back up or check the store</a></p>
+    {% if chrome.server_admin %}<p><a href="/admin/maintenance">Back up or check the store</a></p>{% endif %}
   </article>
 </section>
 
@@ -151,7 +153,7 @@
   {% endif %}
 </section>
 
-{% if set.is_none() %}
+{% if let Some(audit) = audit %}
 <section aria-labelledby="activity-heading">
   <div class="section-head">
     <h2 id="activity-heading">Recent activity</h2>

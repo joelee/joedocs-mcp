@@ -176,6 +176,13 @@ impl Server {
             )
             .await?;
         assert_eq!(response.status, 200, "{:?}", response.json);
+        // Both of the session's ends (JD-148 REQ-10).
+        let ends = ["expires_at", "idle_expires_at"].map(|k| response.json[k].as_str());
+        assert!(
+            matches!(ends, [Some(latest), Some(unused)] if unused <= latest),
+            "{:?}",
+            response.json
+        );
         Ok(response.json["session"]
             .as_str()
             .ok_or("no session")?

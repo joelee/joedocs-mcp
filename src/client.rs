@@ -142,6 +142,9 @@ impl Error {
             Self::Usage(_) => crate::EXIT_DATA,
             Self::Remote { code, .. } => match code.as_str() {
                 "problems" => crate::EXIT_PROBLEMS,
+                // A role that does not allow it (JD-148 D-08), as a
+                // refused sign-in is.
+                "role_required" => EXIT_NOPERM,
                 "invalid_argument" | "not_found" | "already_exists" | "conflict" | "archived" => {
                     crate::EXIT_DATA
                 }
@@ -341,8 +344,12 @@ pub struct TextReply {
 pub struct MeReply {
     /// The user's name.
     pub user: String,
-    /// When the session expires.
+    /// When the session expires at the latest.
     pub expires_at: String,
+    /// When the session expires if unused (JD-148 REQ-10); a server before
+    /// 0.7.3 does not say.
+    #[serde(default)]
+    pub idle_expires_at: Option<String>,
     /// When the authenticator was set up, if it is.
     pub totp_enrolled_at: Option<String>,
     /// The last sign-in, if any.
@@ -1170,6 +1177,7 @@ mod tests {
         );
         assert_eq!(remote("not_found").exit_code(), 65);
         assert_eq!(remote("problems").exit_code(), 1);
+        assert_eq!(remote("role_required").exit_code(), 77);
         assert_eq!(remote("internal").exit_code(), 70);
         assert_eq!(Error::Usage(String::new()).exit_code(), 65);
     }

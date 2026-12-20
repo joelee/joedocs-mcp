@@ -42,7 +42,9 @@
   const FETCH_TIMEOUT_MS = 10000;
   let retryDelay = 0;
   let retryTimer = null;
-  // Signed out: nothing more is fetched until the page is reloaded.
+  // Stopped for good (signed out, the project set changed, or a reload
+  // notice): no stream is opened and nothing is fetched until the person
+  // reloads the page (JD-148 AMD03-D-01).
   let ended = false;
   // Counters shown with `?debug=1` (developer use).
   const stats = {
@@ -102,13 +104,41 @@
     }
   };
 
-  const signedOut = () => {
+  // Stops for good, the part every stop shares (JD-148 AMD04-D-01): the
+  // stream closed, both timers cleared, Pause disabled (it keeps its text
+  // and `aria-pressed`, and its click does nothing while `ended`), and the
+  // stop's own words on the live indicator. Each stop then does its own
+  // part: a notice, the live region, focus.
+  const stop = (text) => {
     ended = true;
     close();
     clearTimeout(retryTimer);
-    live("offline", "Signed out: reload to sign in");
+    clearTimeout(timer);
+    const pause = document.querySelector("[data-board-pause]");
+    if (pause) {
+      pause.disabled = true;
+    }
+    live("offline", text);
+  };
+
+  const signedOut = () => {
+    stop("Signed out: reload to sign in");
   };
   const loginPage = (res) => res.redirected && new URL(res.url).pathname === "/admin/login";
+
+  // Stops for good and shows a reload notice above the grid, its Reload
+  // button taking focus when focus was lost (JD-148 AMD02-D-04).
+  const reloadFor = (text) => {
+    stop("Stopped: reload");
+    const notice = window.JoeDocs?.reloadNotice(text);
+    if (notice && !board.querySelector("[data-reload-notice]")) {
+      (grid() || board.firstElementChild)?.before(notice);
+      if (!document.activeElement || document.activeElement === document.body) {
+        notice.querySelector("[data-reload]")?.focus({ preventScroll: true });
+      }
+    }
+    say(text);
+  };
 
   // The project set changed since the page was shown: the reply is the
   // reload notice, which takes the grid's place. The Board stops: no more
@@ -118,16 +148,12 @@
     if (!html.includes("data-set-changed")) {
       return false;
     }
-    ended = true;
-    close();
-    clearTimeout(retryTimer);
-    clearTimeout(timer);
+    stop("Project set changed");
     const template = document.createElement("template");
     template.innerHTML = html.trim();
     const notice = template.content.querySelector("[data-set-changed]");
     grid()?.replaceWith(notice);
     previewBox()?.hidePopover?.();
-    live("offline", "Project set changed");
     const region = document.getElementById("live-region");
     if (region) {
       region.textContent = notice.querySelector("p")?.textContent || "";
@@ -167,7 +193,7 @@
   };
 
   function open() {
-    if (source || !board.isConnected || document.hidden) {
+    if (ended || source || !board.isConnected || document.hidden) {
       return;
     }
     source = new EventSource(streamUrl());
@@ -200,6 +226,9 @@
   }
 
   const refreshSoon = () => {
+    if (ended) {
+      return;
+    }
     if (paused) {
       waiting = true;
       live("paused", "Paused, changes waiting");
@@ -243,8 +272,9 @@
       if (document.hidden) {
         return;
       }
+      // A retry is the script's, not the person's (AMD01-REQ-03).
       if (againInstant) {
-        refresh(true);
+        refresh(true, true);
       } else if (paused) {
         waiting = true;
       } else {
@@ -257,12 +287,22 @@
   // without animation even while paused. An automatic refresh that arrives
   // while paused is held: Resume fetches the latest grid.
   //
+  // `auto`: no one asked for this fetch (a live change, a reconnect, a
+  // retry), so it is sent with `X-JoeDocs-Refresh: auto` and does not keep
+  // the session from its idle limit (JD-148 AMD01-REQ-03). By default a
+  // filter change is the person's and any other refresh is not.
+  //
   // One fetch at a time. A refresh asked for while one is in flight waits
   // for it: a filter change as `againInstant`, run next as a filter change
   // (paused or not, reading the address as it is then, so several changes
   // need one fetch); an automatic one as `again`, through `refreshSoon`. A
   // failed filter fetch keeps `againInstant` for its retry.
-  function refresh(instant) {
+  function refresh(instant, auto = !instant) {
+    // Stopped: a refresh queued before the stop, or asked for since, does
+    // nothing (JD-148 AMD03-D-01).
+    if (ended) {
+      return;
+    }
     if (busy) {
       if (instant) {
         againInstant = true;
@@ -282,19 +322,20 @@
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
     let fetched = false;
-    fetch(fragmentUrl(), { credentials: "same-origin", signal: controller.signal })
+    const headers = auto ? { "X-JoeDocs-Refresh": "auto" } : {};
+    fetch(fragmentUrl(), { credentials: "same-origin", signal: controller.signal, headers })
       .then((res) => {
         if (loginPage(res)) {
           signedOut();
           return null;
         }
         // The address names something the Board no longer knows (a type
-        // or status removed from the configuration): reload once, so the
-        // page shows the refusal and its reset link, rather than retrying.
+        // or status removed from the configuration): stop, rather than
+        // retrying, and ask for a reload, which shows the refusal and its
+        // reset link. The person reloads: a reload by itself would count
+        // as their use of the session (JD-148 AMD02-D-04).
         if (res.status === 400) {
-          ended = true;
-          close();
-          location.reload();
+          reloadFor("The Board's filters no longer match the configuration: reload.");
           return null;
         }
         if (!res.ok) {
@@ -724,6 +765,11 @@
     }
     const pause = target.closest("[data-board-pause]");
     if (pause) {
+      // A stopped Board keeps its stop's words: a click that still reaches
+      // the disabled button changes nothing (JD-148 AMD04-D-01).
+      if (ended) {
+        return;
+      }
       paused = !paused;
       pause.setAttribute("aria-pressed", String(paused));
       pause.textContent = paused ? "Resume" : "Pause";
@@ -745,7 +791,8 @@
         live("live", "Live");
         if (waiting) {
           waiting = false;
-          refresh(false);
+          // Resume: the person's own action.
+          refresh(false, false);
         }
       }
       return;
@@ -874,9 +921,13 @@
 
   // The page is shown again: a filter change still waiting (its fetch
   // failed) runs as one; otherwise the latest grid, as any change would.
+  // A stopped Board stays stopped until the person reloads it.
   const catchUp = () => {
+    if (ended) {
+      return;
+    }
     if (againInstant) {
-      refresh(true);
+      refresh(true, true);
     } else {
       refreshSoon();
     }
@@ -885,14 +936,14 @@
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       close();
-    } else {
+    } else if (!ended) {
       open();
       catchUp();
     }
   });
   addEventListener("pagehide", close);
   addEventListener("pageshow", (event) => {
-    if (event.persisted) {
+    if (event.persisted && !ended) {
       opens = 0;
       open();
       catchUp();

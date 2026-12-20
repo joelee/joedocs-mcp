@@ -157,6 +157,9 @@ pub fn resolve(
     config.documents.index_file_set = sources
         .get("documents.index_file")
         .is_some_and(|source| *source != Source::Default);
+    config.admin.session_hours_set = sources
+        .get("admin.session_hours")
+        .is_some_and(|source| *source != Source::Default);
 
     Ok(Resolved {
         config,
@@ -468,7 +471,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 58);
+        assert_eq!(resolved.sources.len(), 60);
     }
 
     #[test]
@@ -610,6 +613,45 @@ mod tests {
         assert!(
             matches!(err, ConfigError::InvalidOverride { var: ref v, .. } if v == "MY_APP__DOCUMENTS__INDEX_FILE"),
             "{err}"
+        );
+    }
+
+    /// JD-148 D-05: `admin.session_hours` is retired: still accepted from a
+    /// file or an override, whatever its value, and then reported as
+    /// ignored.
+    #[test]
+    fn the_retired_session_hours_key_is_accepted_with_a_warning() {
+        let warned = |resolved: &Resolved| {
+            resolved
+                .config
+                .warnings()
+                .iter()
+                .any(|w| w.key == "admin.session_hours" && w.message.contains("ignored"))
+        };
+        let resolved = resolve_with(&MapEnv::new(), &MemFs::new()).unwrap();
+        assert!(!warned(&resolved), "unset: no warning");
+        let env = MapEnv::new().with("MY_APP__ADMIN__SESSION_HOURS", "500");
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert!(
+            warned(&resolved),
+            "set by its override, out of its old range"
+        );
+        let fs = MemFs::new().with("config.toml", "[admin]\nsession_hours = 8\n");
+        let resolved = resolve_with(&MapEnv::new(), &fs).unwrap();
+        assert!(
+            warned(&resolved),
+            "set in the file, even to the old default"
+        );
+        let env = MapEnv::new()
+            .with("MY_APP__ADMIN__AUTH_SESSION_LIFETIME_EXPIRY", "48")
+            .with("MY_APP__ADMIN__AUTH_SESSION_IDLE_EXPIRY", "4");
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert_eq!(
+            (
+                resolved.config.admin.auth_session_lifetime_expiry,
+                resolved.config.admin.auth_session_idle_expiry
+            ),
+            (48, 4)
         );
     }
 

@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
-{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
+{% import "filter_parts.html" as parts %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% if roles.is_some() %}<script src="{{ assets.filters|safe }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
 <div class="page-head">
   <div class="doc-crumbline">
@@ -11,13 +12,13 @@
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
     {% if let Some(href) = new_href %}<a role="menuitem" href="{{ href }}">New document</a>{% endif %}
-    {% if edit_files %}<a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=agents">Edit AGENTS.md</a>
+    {% if manage %}<a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=agents">Edit AGENTS.md</a>
     <a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=about">Edit ABOUT.md</a>{% endif %}
-    <button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
+    {% if chrome.server_admin || manage %}<button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
     <button type="button" role="menuitem" commandfor="project-fields" command="show-modal">Edit project fields</button>
     <button type="button" role="menuitem" commandfor="project-keys" command="show-modal">Edit front matter keys</button>
     <button type="button" role="menuitem" commandfor="project-rename-key" command="show-modal">Rename a front matter key</button>
-    <a role="menuitem" href="/admin/projects/{{ files.project.name }}?fix=keys">Fix front matter keys</a>
+    <a role="menuitem" href="/admin/projects/{{ files.project.name }}?fix=keys">Fix front matter keys</a>{% endif %}
   </div>
 </div>
 
@@ -47,18 +48,39 @@
       {% if let Some(count) = starred %}<dt>Starred</dt><dd><a href="/admin/documents?project={{ files.project.name }}&#38;starred=1">{{ count }}</a></dd>{% endif %}
     </dl>
   </article>
+  {% if let Some(keys) = keys %}
   <article class="card" aria-labelledby="keys-heading">
     <h2 id="keys-heading">API keys</h2>
-    {% if keys.is_empty() %}
+    {% if keys.granted.is_empty() %}
     <p class="empty">No API key is granted this project.</p>
     {% else %}
+    <div class="table-wrap">
     <table>
-      <thead><tr><th scope="col">Key</th><th scope="col">Permission</th></tr></thead>
-      <tbody>{% for (name, permission) in keys %}<tr><td><a href="/admin/keys/{{ name }}">{{ name }}</a></td><td>{{ permission }}</td></tr>{% endfor %}</tbody>
+      <thead><tr><th scope="col">Key</th><th scope="col">Permission</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
+      <tbody>{% for (name, permission) in keys.granted %}<tr data-grant="{{ name }}"><td>{% if chrome.server_admin %}<a href="/admin/keys/{{ name }}">{{ name }}</a>{% else %}{{ name }}{% endif %}</td><td>{{ permission }}</td><td>
+        <form method="post" action="/admin/projects/{{ files.project.name }}/keys/remove" class="inline">
+          <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+          <input type="hidden" name="key" value="{{ name }}">
+          <button type="submit" class="link" aria-label="Remove the grant of {{ name }}">Remove</button>
+        </form>
+      </td></tr>{% endfor %}</tbody>
     </table>
+    </div>
     {% endif %}
-    <p><a href="/admin/keys">Manage API keys</a></p>
+    {% if !keys.names.is_empty() %}
+    <form method="post" action="/admin/projects/{{ files.project.name }}/keys" class="filters key-grant">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <div><label for="pk-key">Key</label>
+        <select id="pk-key" name="key">{% for name in keys.names %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
+      <div><label for="pk-permission">Permission</label>
+        <select id="pk-permission" name="permission"><option value="read">read</option><option value="write">write</option></select></div>
+      <div><button type="submit" class="secondary">Grant</button></div>
+    </form>
+    <p class="hint">Granting a key the project already has changes its permission.</p>
+    {% endif %}
+    {% if chrome.server_admin %}<p><a href="/admin/keys">Manage API keys</a></p>{% endif %}
   </article>
+  {% endif %}
 </section>
 
 {% for panel in panels %}
@@ -67,21 +89,40 @@
   {% if let Some(html) = panel.html %}
   <article class="doc-body"><div class="markdown"{% if let Some(src) = panel.highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ html|safe }}</div></article>
   {% else %}
-  <p class="empty">No {{ panel.name }} yet. Agents write it with <code>update_project</code>{% if panel.slug == "agents" %}: instructions for agents working on this project{% else %}: about this project{% endif %}{% if edit_files %}, or edit it with Edit {{ panel.name }} in the Actions menu{% endif %}.</p>
+  <p class="empty">No {{ panel.name }} yet. Agents write it with <code>update_project</code>{% if panel.slug == "agents" %}: instructions for agents working on this project{% else %}: about this project{% endif %}{% if manage %}, or edit it with Edit {{ panel.name }} in the Actions menu{% endif %}.</p>
   {% endif %}
 </section>
 {% endfor %}
+
+{# A project's Roles section (JD-148 AMD01-REQ-09): full width, after the
+   AGENTS.md panel, for its admins who are signed-in users. Hide inactive
+   users uses the filter parts, as on the Users page; htmx swaps the table
+   alone and keeps `inactive=hide` in the address. #}
+{% if let Some(roles) = roles %}
+<section class="project-roles" aria-labelledby="roles-heading">
+  <h2 id="roles-heading">Roles</h2>
+  <p class="hint">A user's role here is their global role, unless a project role is set. Global admins are admins of every project, so are not listed.</p>
+  <form class="board-filters" id="roles-filters" method="get" action="/admin/projects/{{ files.project.name }}" data-filter-form data-filter-address=""
+        hx-get="/admin/projects/{{ files.project.name }}" hx-trigger="change, submit" hx-target="#roles-results" hx-push-url="true">
+    {% call parts::inactive_switch("rf", roles.hide_inactive) %}{% endcall %}
+  </form>
+  <div id="roles-results" class="results" aria-label="Roles" data-focus="keep" data-announce="Roles updated">
+  {{ roles.results|safe }}
+  </div>
+</section>
+{% endif %}
 
 <section class="project-file" aria-labelledby="keys-file-heading">
   <h2 id="keys-file-heading">Front matter keys <code>.joedocs.toml</code></h2>
   {% if let Some(text) = files.keys %}
   <article class="doc-body"><pre class="source"><code>{{ text }}</code></pre></article>
   {% else %}
-  <p class="empty">No project key file: the built-in and server lists apply. Add keys for this project with Edit front matter keys in the Actions menu.</p>
+  <p class="empty">No project key file: the built-in and server lists apply.{% if chrome.server_admin || manage %} Add keys for this project with Edit front matter keys in the Actions menu.{% endif %}</p>
   {% endif %}
-  <p><a href="/admin/front-matter">Server key file and built-in list</a></p>
+  {% if chrome.server_admin %}<p><a href="/admin/front-matter">Server key file and built-in list</a></p>{% endif %}
 </section>
 
+{% if chrome.server_admin || manage %}
 <dialog id="project-title" aria-labelledby="project-title-heading"{% if open == Some(Dialog::Title) %} open{% endif %}>
   <form method="post" action="/admin/projects/{{ files.project.name }}/title" class="stack">
     <h2 id="project-title-heading">Change the title</h2>
@@ -106,11 +147,12 @@
     <input id="pf-git-origin" name="git_origin" value="{{ fields_value.git_origin.as_deref().unwrap_or_default() }}" autocomplete="off" spellcheck="false">
     <label for="pf-agent-profile">Agent profile <span class="hint">(one line)</span></label>
     <input id="pf-agent-profile" name="agent_profile" value="{{ fields_value.agent_profile.as_deref().unwrap_or_default() }}" maxlength="500" autocomplete="off">
-    <label for="pf-owner">Owner</label>
+    {% if chrome.server_admin %}<label for="pf-owner">Owner</label>
     <select id="pf-owner" name="owner">
       <option value="">No owner</option>
       {% for user in owners %}<option value="{{ user }}"{% if fields_value.owner.as_deref() == Some(user.as_str()) %} selected{% endif %}>{{ user }}</option>{% endfor %}
-    </select>
+    </select>{% else %}<p class="hint">Owner: {% if let Some(owner) = fields.owner %}{{ owner }}{% else %}not set{% endif %}. A global admin changes it.</p>{% endif %}
+    <p class="hint">The owner must be an admin of the project, and stays one while they own it.</p>
     <div class="dialog-actions">
       <button type="button" class="secondary" commandfor="project-fields" command="close">Cancel</button>
       <button type="submit">Save</button>
@@ -171,7 +213,7 @@
   <ul class="fix-left-out">{% for why in fix.left_out %}<li><code>{{ why }}</code></li>{% endfor %}</ul>
   {% endif %}
   {% if !fix.patterns.is_empty() %}
-  <p class="hint">A key file holds a file pattern with a part starting with <code>~</code>, which JoeDocs reserves, so the key list leaves that pattern out. The fix does not change key files: remove the pattern with Edit front matter keys in this page's Actions menu (the project's <code>.joedocs.toml</code>), on the <a href="/admin/front-matter">Front matter keys</a> page (the server's), or with <code>joedocs front-matter put</code>.</p>
+  <p class="hint">A key file holds a file pattern with a part starting with <code>~</code>, which JoeDocs reserves, so the key list leaves that pattern out. The fix does not change key files: remove the pattern with Edit front matter keys in this page's Actions menu (the project's <code>.joedocs.toml</code>), on the {% if chrome.server_admin %}<a href="/admin/front-matter">Front matter keys</a>{% else %}Front matter keys{% endif %} page (the server's), or with <code>joedocs front-matter put</code>.</p>
   <ul class="fix-reserved">{% for why in fix.patterns %}<li><code>{{ why }}</code></li>{% endfor %}</ul>
   {% endif %}
   {% if !fix.left_out.is_empty() %}
@@ -212,4 +254,5 @@
   {% endif %}
   {% endif %}
 </dialog>
+{% endif %}
 {% endblock %}

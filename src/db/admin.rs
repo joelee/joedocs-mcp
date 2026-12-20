@@ -67,6 +67,10 @@ pub struct SessionRow {
     pub revoked_at: Option<String>,
     /// What opened it.
     pub kind: SessionKind,
+    /// When it was opened.
+    pub created_at: String,
+    /// Its last use, if any.
+    pub last_used_at: Option<String>,
 }
 
 const SELECT: &str = "SELECT id, name, created_at, last_used_at, revoked_at, failed_logins, locked_until FROM admin_tokens";
@@ -246,7 +250,9 @@ pub fn insert_session(
 /// Returns an error when the query fails.
 pub fn find_session(conn: &Connection, id: &str) -> rusqlite::Result<Option<SessionRow>> {
     conn.query_row(
-        "SELECT id, admin_token_id, secret_sha256, expires_at, revoked_at, kind FROM admin_sessions WHERE id = ?1",
+        "SELECT id, admin_token_id, secret_sha256, expires_at, revoked_at, kind, created_at,
+                last_used_at
+         FROM admin_sessions WHERE id = ?1",
         [id],
         |row| {
             let kind: String = row.get(5)?;
@@ -261,6 +267,8 @@ pub fn find_session(conn: &Connection, id: &str) -> rusqlite::Result<Option<Sess
                 } else {
                     SessionKind::Api
                 },
+                created_at: row.get(6)?,
+                last_used_at: row.get(7)?,
             })
         },
     )

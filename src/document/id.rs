@@ -56,6 +56,29 @@ impl DocumentId {
     pub fn seq(&self) -> u64 {
         self.seq
     }
+
+    /// The ID typed into the web interface's search box (JD-148 REQ-18):
+    /// `KEY-N` in any case, or two to four letters and digits with no dash
+    /// (`/^([a-z]{2,4})-?([0-9]+)$/i`), so `jd123` is `JD-123`. Spaces
+    /// around it are ignored; `None` for anything else, and for a number
+    /// no ID has (`jd01`).
+    #[must_use]
+    pub fn from_typed(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if let Ok(id) = text.parse() {
+            return Some(id);
+        }
+        let letters = text.bytes().take_while(u8::is_ascii_alphabetic).count();
+        let (key, digits) = text.split_at(letters);
+        let digits = digits.strip_prefix('-').unwrap_or(digits);
+        if !(2..=4).contains(&letters)
+            || digits.is_empty()
+            || !digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        format!("{key}-{digits}").parse().ok()
+    }
 }
 
 impl fmt::Display for DocumentId {
@@ -111,6 +134,32 @@ mod tests {
         assert_eq!((id.key(), id.seq()), ("JD", 42));
         assert_eq!(id.to_string(), "JD-42");
         assert_eq!(" jd-7 ".parse::<DocumentId>().unwrap().to_string(), "JD-7");
+    }
+
+    #[test]
+    fn a_typed_id_may_leave_out_its_dash() {
+        // JD-148 REQ-18: /^([a-z]{2,4})\-?([0-9]+)$/i, the letters upper-cased.
+        for (typed, id) in [
+            ("jd123", "JD-123"),
+            ("jDd-4566", "JDD-4566"),
+            ("JD-1", "JD-1"),
+            ("abcd7", "ABCD-7"),
+            (" jd12 ", "JD-12"),
+            // The KEY-N form keeps working, in any case.
+            ("x1-5", "X1-5"),
+            ("abcdefghij-3", "ABCDEFGHIJ-3"),
+        ] {
+            assert_eq!(
+                DocumentId::from_typed(typed).map(|id| id.to_string()),
+                Some(id.to_owned()),
+                "{typed}"
+            );
+        }
+        for not in [
+            "j123", "abcde1", "jd-", "jd 12", "jd--1", "jd", "123", "jd01", "jd-0", "",
+        ] {
+            assert_eq!(DocumentId::from_typed(not), None, "{not}");
+        }
     }
 
     #[test]

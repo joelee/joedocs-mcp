@@ -366,7 +366,9 @@ async fn login_sets_a_web_session_cookie_and_never_returns_the_token() -> TestRe
     assert_eq!(cookies.len(), 1, "{cookies:?}");
     let cookie = cookies[0];
     assert!(cookie.starts_with("joedocs_session=jdw_"), "{cookie}");
-    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=28800"] {
+    // The cookie lives for the session's lifetime, a week by default
+    // (JD-148 D-06).
+    for part in ["HttpOnly", "SameSite=Strict", "Path=/", "Max-Age=604800"] {
         assert!(cookie.contains(part), "{part} in {cookie}");
     }
     assert!(!cookie.contains("Secure"), "plain loopback HTTP: {cookie}");
@@ -1057,7 +1059,11 @@ async fn a_stored_theme_the_server_lacks_shows_the_default() -> TestResult<()> {
 
 #[tokio::test]
 async fn logout_ends_the_session_and_an_expired_one_returns_to_login() -> TestResult<()> {
-    let server = start_with(|c| c.admin.session_hours = 1).await?;
+    let server = start_with(|c| {
+        c.admin.auth_session_lifetime_expiry = 1;
+        c.admin.auth_session_idle_expiry = 1;
+    })
+    .await?;
     let cookie = server.login().await?;
     let csrf = server.csrf(&cookie).await?;
     let headers = format!("Cookie: {cookie}\r\nOrigin: {}\r\n", server.origin());
@@ -5761,8 +5767,21 @@ async fn the_users_page_creates_disables_and_resets_users_but_not_the_last_one()
         .await?;
     assert_eq!(reset.status, 200, "{}", reset.body);
     assert!(reset.body.contains("Cleared the authenticator of bob"));
-    // Alice is the only one who can sign in.
-    for action in ["disable", "reset-password", "reset-totp"] {
+    // Alice is the only one who can sign in: resetting her own password
+    // is refused for that; disabling herself and resetting her own
+    // authenticator are refused first as changes to herself (JD-148
+    // AMD02-D-03).
+    for (action, why) in [
+        (
+            "disable",
+            "you cannot disable yourself; another admin must do it",
+        ),
+        ("reset-password", "last user who can sign in"),
+        (
+            "reset-totp",
+            "you cannot reset your own authenticator; another admin must do it",
+        ),
+    ] {
         let refused = server
             .post_form(
                 &format!("/admin/users/alice/{action}"),
@@ -5772,10 +5791,7 @@ async fn the_users_page_creates_disables_and_resets_users_but_not_the_last_one()
             )
             .await?;
         assert_eq!(refused.status, 400, "{action}");
-        assert!(
-            refused.body.contains("last user who can sign in"),
-            "{action}"
-        );
+        assert!(refused.body.contains(why), "{action}: {}", refused.body);
     }
     let audit = server.audit()?;
     assert!(
@@ -5863,6 +5879,11 @@ async fn disabling_or_resetting_a_user_ends_their_browser_sessions_for_good() ->
     let dir = server.dir.path().to_owned();
     let (first, _, secret) = signed_in_user(&server, &initial).await?;
     assert!(opens(&server, &first).await?);
+    // Another active global admin, so Alice is not the last one (JD-148
+    // REQ-08).
+    let made = joedocs_cli(&dir, &["user", "create", "bob"])?;
+    let bob = made.lines().last().ok_or("no one-time password")?;
+    signed_in_as(&server, "bob", bob).await?;
     joedocs_cli(&dir, &["user", "disable", "alice"])?;
     joedocs_cli(&dir, &["user", "enable", "alice"])?;
     assert!(
@@ -6334,6 +6355,83 @@ async fn a_document_id_in_the_search_opens_that_document() -> TestResult<()> {
         assert_ne!(page.status, 303, "{query}");
         assert!(!page.body.contains("class=\"id-match\""), "{query}");
     }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_document_id_typed_without_its_dash_is_read_as_the_id() -> TestResult<()> {
+    let server = start_full(
+        |_| {},
+        |store| {
+            fixture(store)?;
+            store.create(
+                &joedocs::store::Actor::new("laptop-key", "claude-code"),
+                joedocs::store::NewDocument {
+                    project: "notes".into(),
+                    doc_type: Some("notes".into()),
+                    title: "Audio formats".into(),
+                    content: "We keep the mp3 files.\n".into(),
+                    ..joedocs::store::NewDocument::default()
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    // JD-148 REQ-18: `jd2` is JD-2, wherever the search box reads an ID.
+    for query in ["jd2", "Jd2", "%20jD2%20"] {
+        let reply = server
+            .get(&format!("/admin/search?q={query}"), Some(&cookie))
+            .await?;
+        assert_eq!(reply.status, 303, "{query}: {}", reply.body);
+        assert_eq!(
+            reply.header("location"),
+            Some("/admin/documents/JD-2"),
+            "{query}"
+        );
+    }
+    let live = server
+        .send("GET", "/admin/search?q=jd2", &htmx(&cookie), "")
+        .await?;
+    assert_eq!(live.status, 200, "{}", live.body);
+    assert!(live.body.contains("class=\"id-match\""), "{}", live.body);
+    let first = live
+        .body
+        .find("href=\"/admin/documents/")
+        .ok_or("no link")?;
+    assert!(
+        live.body[first..].starts_with("href=\"/admin/documents/JD-2\""),
+        "{}",
+        live.body
+    );
+    // The suggestions offer it first, its ID marked, as for `JD-1`.
+    let reply = suggest(&server, Some(&cookie), "jd1").await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(
+        suggest_rows(&reply.body).0.first().map(String::as_str),
+        Some("JD-1"),
+        "{}",
+        reply.body
+    );
+    assert!(
+        reply
+            .body
+            .contains("<code class=\"nowrap\"><mark>JD-1</mark></code>"),
+        "{}",
+        reply.body
+    );
+    // An ID that names no document is searched as text, as before (D-10):
+    // `mp3` would be MP-3, which does not exist.
+    for query in ["jd99999", "jd02", "mp3"] {
+        let page = server
+            .get(&format!("/admin/search?q={query}"), Some(&cookie))
+            .await?;
+        assert_ne!(page.status, 303, "{query}");
+        assert!(!page.body.contains("class=\"id-match\""), "{query}");
+    }
+    let page = server.get("/admin/search?q=mp3", Some(&cookie)).await?;
+    assert!(page.body.contains("Audio formats"), "{}", page.body);
     server.stop().await
 }
 
@@ -8718,7 +8816,9 @@ async fn the_board_stream_ends_at_session_expiry_and_server_shutdown() -> TestRe
             .wait_for(": keep-alive", std::time::Duration::from_secs(2))
             .await?
     );
-    server.clock.advance(9 * 3600);
+    // Past the idle limit, 24 hours by default: the stream's own checks
+    // are not the session's use (JD-148 D-07), so it ends.
+    server.clock.advance(25 * 3600);
     assert!(
         stream
             .wait_for("event: expired", std::time::Duration::from_secs(2))
@@ -11380,6 +11480,13 @@ async fn the_account_page_is_cards_in_three_tabs() -> TestResult<()> {
     for fact in ["Signed in as", "Authenticator", "Session ends"] {
         assert!(sets.body.contains(&format!("<dt>{fact}</dt>")), "{fact}");
     }
+    // Both of the session's ends (JD-148 REQ-10).
+    assert!(
+        sets.body.contains(" at the latest; <time datetime=\"")
+            && sets.body.contains("</time> if unused</dd>"),
+        "{}",
+        sets.body
+    );
     let tabs: Vec<(String, bool)> =
         tags(&sets.body[sets.body.find("aria-label=\"Account\"").ok_or("no tabs")?..])
             .into_iter()
@@ -19107,4 +19214,2235 @@ async fn a_page_with_code_offers_highlight_js_unless_turned_off() -> TestResult<
         server.stop().await?;
     }
     Ok(())
+}
+
+// --- Roles: what each person sees (0.7.3, JD-148 STEP-03) ------------------
+
+/// [`fixture`], a project `hideaway` (key `HW`) with a live document,
+/// `HW-1` "Zebra plan", and an archived one, `HW-2`, and `JD-5`, which
+/// links `HW-1` as a quick link, its comment and a bare ID.
+fn hidden_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    fixture(store)?;
+    let actor = Actor::new("laptop-key", "claude-code");
+    store.add_project("hideaway", "HW", Some("Hideaway"))?;
+    let hidden = store.create(
+        &actor,
+        NewDocument {
+            project: "hideaway".into(),
+            doc_type: Some("plans".into()),
+            title: "Zebra plan".into(),
+            content: "The zebraword lives here.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    assert_eq!(hidden.id, "HW-1");
+    let gone = store.create(
+        &actor,
+        NewDocument {
+            project: "hideaway".into(),
+            title: "Zebra archive".into(),
+            content: "Old zebraword.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    store.archive(&actor, &gone.id, "obsolete")?;
+    let linking = store.create(
+        &actor,
+        NewDocument {
+            project: "joedocs".into(),
+            title: "Linking note".into(),
+            content: "See ((HW-1)), ((HW-1-1)) and HW-1.\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    assert_eq!(linking.id, "JD-5");
+    Ok(())
+}
+
+/// A server with [`hidden_fixture`], and `alice` (a global writer with
+/// `no_access` on `hideaway`) signed in: her cookie.
+async fn start_hidden() -> TestResult<(Server, String)> {
+    start_hidden_with(|_| Ok(())).await
+}
+
+/// [`start_hidden`], with `more` done on the store after the fixture.
+async fn start_hidden_with(
+    more: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String)> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            hidden_fixture(store)?;
+            more(store)?;
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user_as(
+                "alice",
+                joedocs::store::GlobalRole::Writer,
+                &hash,
+                &joedocs::auth::OsRandom,
+            )?;
+            store.set_project_role(
+                "test",
+                "hideaway",
+                "alice",
+                Some(joedocs::store::Role::NoAccess),
+            )?;
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let (cookie, _, _) = signed_in_as(&server, "alice", &password).await?;
+    Ok((server, cookie))
+}
+
+/// Whether `body` shows anything of the hidden project. A search page
+/// shows its own query, so the words searched for are not counted.
+fn shows_hideaway(body: &str) -> bool {
+    [
+        "hideaway",
+        "Hideaway",
+        "HW-1",
+        "HW-2",
+        "Zebra plan",
+        "Zebra archive",
+        "zebraword lives",
+    ]
+    .iter()
+    .any(|word| body.contains(word))
+}
+
+#[tokio::test]
+async fn a_hidden_project_is_left_out_of_every_list_and_search() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    // Every list, count, search and suggestion leaves it out.
+    for path in [
+        "/admin/",
+        "/admin/board",
+        "/admin/board?fragment=1&set=all",
+        "/admin/documents",
+        "/admin/documents?fragment=1&set=all",
+        "/admin/projects",
+        "/admin/archive",
+        "/admin/search?q=zebraword",
+        "/admin/search?q=Zebra",
+        "/admin/search/suggest?q=Zebra&set=all",
+        "/admin/account?tab=sets",
+        "/admin/documents/new",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(!shows_hideaway(&page.body), "{path}: {}", page.body);
+    }
+    // An exact ID is searched as text, never opened or suggested.
+    for path in [
+        "/admin/search?q=HW-1",
+        "/admin/search?q=HW-2",
+        "/admin/search/suggest?q=HW-1&set=all",
+    ] {
+        let named = server.get(path, Some(&alice)).await?;
+        assert_eq!(named.status, 200, "{path}: {}", named.body);
+        assert!(!named.body.contains("Zebra"), "{path}: {}", named.body);
+        assert!(
+            !named.body.contains("/admin/documents/HW-"),
+            "{path}: {}",
+            named.body
+        );
+        assert!(!named.body.contains("archived"), "{path}: {}", named.body);
+    }
+    // Naming it in an address is naming no project.
+    for path in [
+        "/admin/documents?project=hideaway",
+        "/admin/board?project=hideaway",
+        "/admin/archive?project=hideaway",
+        "/admin/search?q=x&project=hideaway",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        assert!(!page.body.contains("Zebra"), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_hidden_projects_pages_are_404_and_links_to_it_name_nothing() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    // Its documents' and its own pages answer 404, as a missing one does.
+    for path in [
+        "/admin/documents/HW-1",
+        "/admin/documents/hw-1",
+        "/admin/documents/HW-1/history",
+        "/admin/documents/HW-1/diff?from=1&to=1",
+        "/admin/documents/HW-1/download",
+        "/admin/documents/HW-1/print",
+        "/admin/documents/HW-1/comments",
+        "/admin/documents/HW-1/comments/new",
+        "/admin/documents/HW-1/stream",
+        "/admin/documents/HW-1/edit",
+        "/admin/documents/HW-2",
+        "/admin/board/preview/HW-1",
+        "/admin/projects/hideaway",
+        "/admin/projects/HW",
+        "/admin/projects/hideaway/history",
+        "/admin/projects/hideaway/edit?file=about",
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 404, "{path}: {}", page.body);
+        assert!(!page.body.contains("Zebra"), "{path}: {}", page.body);
+    }
+    let missing = server.get("/admin/documents/HW-9", Some(&alice)).await?;
+    let hidden = server.get("/admin/documents/HW-1", Some(&alice)).await?;
+    assert_eq!(
+        hidden.body.replace("HW-1", "HW-9"),
+        missing.body,
+        "a hidden document's page is a missing one's"
+    );
+    // Links to its documents render as text, as an unknown ID does.
+    let linking = server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    assert_eq!(linking.status, 200, "{}", linking.body);
+    assert!(!linking.body.contains("Zebra"), "{}", linking.body);
+    assert!(
+        !linking.body.contains("href=\"/admin/documents/HW-1\""),
+        "{}",
+        linking.body
+    );
+    // The global admin's pages are unchanged.
+    let admin = server.login().await?;
+    let linking = server.get("/admin/documents/JD-5", Some(&admin)).await?;
+    assert!(linking.body.contains("Zebra plan"), "{}", linking.body);
+    assert_eq!(
+        server
+            .get("/admin/documents/HW-1", Some(&admin))
+            .await?
+            .status,
+        200
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn neither_the_preview_nor_a_new_document_reaches_a_hidden_project() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    // The editor's preview resolves links as the page does, and neither it
+    // nor a new document reaches the hidden project.
+    let csrf = server.csrf(&alice).await?;
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", "See ((HW-1)).")],
+        )
+        .await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    assert!(
+        preview.body.contains("No document HW-1"),
+        "{}",
+        preview.body
+    );
+    for (path, fields) in [
+        (
+            "/admin/preview",
+            vec![("project", "hideaway"), ("content", "x")],
+        ),
+        (
+            "/admin/documents",
+            new_form("hideaway", "briefs", "Sneaky", "draft", "x"),
+        ),
+    ] {
+        let refused = server.post_form(path, &alice, Some(&csrf), &fields).await?;
+        assert_eq!(refused.status, 404, "{path}: {}", refused.body);
+        assert!(!refused.body.contains("project set"), "{path}");
+    }
+    // The global admin's pages are unchanged.
+    let admin = server.login().await?;
+    for path in ["/admin/projects", "/admin/documents", "/admin/archive"] {
+        let page = server.get(path, Some(&admin)).await?;
+        assert!(page.body.contains("hideaway"), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_navigation_shows_only_the_pages_a_role_may_use() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let admin_only = [
+        "href=\"/admin/users\"",
+        "href=\"/admin/keys\"",
+        "href=\"/admin/audit\"",
+        "href=\"/admin/maintenance\"",
+        "href=\"/admin/front-matter\"",
+    ];
+    for path in ["/admin/", "/admin/projects", "/admin/projects/joedocs"] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        for link in admin_only {
+            assert!(!page.body.contains(link), "{path}: {link}");
+        }
+        for link in ["href=\"/admin/board\"", "href=\"/admin/documents\""] {
+            assert!(page.body.contains(link), "{path}: {link}");
+        }
+        assert!(!page.body.contains("Recent activity"), "{path}");
+        assert_eq!(html_problems(&page.body), Vec::<String>::new(), "{path}");
+    }
+    let admin = server.login().await?;
+    let page = server.get("/admin/", Some(&admin)).await?;
+    for link in &admin_only[..4] {
+        assert!(page.body.contains(link), "{link}");
+    }
+    assert!(page.body.contains("Recent activity"));
+    server.stop().await
+}
+
+// --- Roles: what each person may do (0.7.3, JD-148 STEP-04) ----------------
+
+/// The people of [`start_roles`], least first, with the level each has on
+/// `joedocs`: 1 reader, 2 `comment_only`, 3 writer, 4 project admin, 5
+/// global admin.
+const ROLE_PEOPLE: [(&str, u8); 5] = [
+    ("rita", 1),
+    ("carl", 2),
+    ("will", 3),
+    ("pam", 4),
+    ("gina", 5),
+];
+
+/// A server with [`fixture`], a comment on `JD-3`, an API key `ci` and the
+/// people of [`ROLE_PEOPLE`], each signed in: `(server, [(cookie, csrf)])`.
+async fn start_roles() -> TestResult<(Server, Vec<(String, String)>)> {
+    start_roles_configured(|_| {}).await
+}
+
+/// [`start_roles`] with `configure` applied to the server's configuration.
+async fn start_roles_configured(
+    configure: impl FnOnce(&mut Config),
+) -> TestResult<(Server, Vec<(String, String)>)> {
+    use joedocs::store::{GlobalRole, Role};
+    let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(configure, move |store| {
+        fixture(store)?;
+        store.create_key("ci", &[], &joedocs::auth::OsRandom)?;
+        store.add_comment(
+            &joedocs::store::Actor::new("laptop-key", "claude-code").with_key("key-1"),
+            &joedocs::store::NewComment {
+                document_id: "JD-3",
+                content: "A first comment.",
+                reply_to: None,
+            },
+        )?;
+        let roles = [
+            ("rita", GlobalRole::Reader, None),
+            ("carl", GlobalRole::Reader, Some(Role::CommentOnly)),
+            ("will", GlobalRole::Writer, None),
+            ("pam", GlobalRole::Reader, Some(Role::Admin)),
+            ("gina", GlobalRole::Admin, None),
+        ];
+        for (name, global, on_joedocs) in roles {
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user_as(name, global, &hash, &joedocs::auth::OsRandom)?;
+            if on_joedocs.is_some() {
+                store.set_project_role("test", "joedocs", name, on_joedocs)?;
+            }
+            if let Ok(mut slot) = keep.lock() {
+                slot.push(password.expose_secret().to_owned());
+            }
+        }
+        Ok(())
+    })
+    .await?;
+    let passwords = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let mut people = Vec::new();
+    for ((name, _), password) in ROLE_PEOPLE.iter().zip(&passwords) {
+        let (cookie, csrf, _) = signed_in_as(&server, name, password).await?;
+        people.push((cookie, csrf));
+    }
+    Ok((server, people))
+}
+
+/// Whether `reply` is the refusal for a role (JD-148 D-08).
+fn refused_for_role(reply: &Reply) -> bool {
+    reply.status == 403 && reply.body.contains("This needs ")
+}
+
+/// An action of the web interface: the level its role needs (the index
+/// in `ROLE_PEOPLE` order: 1 reader, 2 `comment_only`, 3 writer, 4 the
+/// project's admin, 5 a global admin), its method, path and form fields,
+/// and the status it answers when allowed. The actions run in this order,
+/// each person's on a server of their own, so the fields are valid for the
+/// state the earlier actions leave (JD-148 AMD01-REQ-07).
+type RoleAction = (
+    u8,
+    &'static str,
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    u16,
+);
+
+/// A field value the role test replaces with the digest the project's key
+/// fix preview shows at that moment, as a person's confirmation sends it.
+const FIX_DIGEST: &str = "<the preview's digest>";
+
+/// Every action the role test tries.
+const ROLE_ACTIONS: &[RoleAction] = &[
+    (1, "GET", "/admin/documents/JD-1", &[], 200),
+    (1, "GET", "/admin/documents/JD-1/history", &[], 200),
+    (1, "GET", "/admin/documents/JD-3/comments", &[], 200),
+    (1, "GET", "/admin/projects/joedocs", &[], 200),
+    (
+        1,
+        "POST",
+        "/admin/documents/JD-1/star",
+        &[("starred", "1")],
+        303,
+    ),
+    (2, "GET", "/admin/documents/JD-3/comments/new", &[], 200),
+    (
+        2,
+        "POST",
+        "/admin/documents/JD-3/comments",
+        &[("content", "Hi.")],
+        303,
+    ),
+    (3, "GET", "/admin/documents/new", &[], 200),
+    (3, "GET", "/admin/documents/JD-2/edit", &[], 200),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-2/status",
+        &[
+            ("status", "done"),
+            ("reason", "Shipped."),
+            ("revision", "1"),
+        ],
+        303,
+    ),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-1/revert",
+        &[("version", "1"), ("revision", "2"), ("reason", "Back.")],
+        303,
+    ),
+    (3, "POST", "/admin/archive/JD-4/restore", &[], 303),
+    (
+        3,
+        "POST",
+        "/admin/documents",
+        &[
+            ("project", "joedocs"),
+            ("type", "briefs"),
+            ("title", "Made"),
+            ("status", "draft"),
+            ("tags", "web, editor"),
+            ("content", "x"),
+        ],
+        303,
+    ),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-2/archive",
+        &[("reason", "done")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/comments/1/remove",
+        &[("reason", "x")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/comments/1/restore",
+        &[],
+        303,
+    ),
+    (4, "POST", "/admin/documents/JD-1/convert", &[], 303),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/move-file",
+        &[("file", "items/one"), ("to", "JD-1"), ("as", "")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/restore-file",
+        &[("file", "items/one"), ("version", "2")],
+        303,
+    ),
+    (
+        4,
+        "GET",
+        "/admin/projects/joedocs/edit?file=about",
+        &[],
+        200,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/files",
+        &[
+            ("file", "about"),
+            ("revision", "0"),
+            ("content", "About.\n"),
+        ],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/title",
+        &[("title", "JoeDocs")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/fields",
+        &[("git_origin", "https://example.com/joedocs.git")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/agents-reviewed",
+        &[("revision", "1")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/front-matter",
+        &[("content", "version = 1\n"), ("expected_revision", "2")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/front-matter/rename",
+        &[("old", "steps_count"), ("new", "x_steps")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/front-matter/fix",
+        &[("digest", FIX_DIGEST)],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/keys",
+        &[("key", "ci"), ("permission", "read")],
+        303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/projects/joedocs/keys/remove",
+        &[("key", "ci")],
+        303,
+    ),
+    (
+        5,
+        "POST",
+        "/admin/keys/ci/grant",
+        &[("project", "notes"), ("permission", "read")],
+        303,
+    ),
+    (
+        5,
+        "POST",
+        "/admin/keys/ci/ungrant",
+        &[("project", "notes")],
+        303,
+    ),
+    (5, "GET", "/admin/users", &[], 200),
+    (5, "POST", "/admin/users", &[("name", "zed")], 200),
+    (5, "POST", "/admin/users/rita/disable", &[], 303),
+    (5, "POST", "/admin/users/carl/reset-password", &[], 200),
+    (5, "GET", "/admin/keys", &[], 200),
+    (5, "GET", "/admin/keys/ci", &[], 200),
+    (5, "POST", "/admin/keys", &[("name", "made")], 200),
+    (5, "POST", "/admin/keys/ci/rename", &[("name", "ci2")], 303),
+    (5, "GET", "/admin/audit", &[], 200),
+    (5, "GET", "/admin/maintenance", &[], 200),
+    (5, "POST", "/admin/maintenance/check", &[], 200),
+    (5, "POST", "/admin/maintenance/backup", &[], 200),
+    (5, "GET", "/admin/front-matter", &[], 200),
+    (
+        5,
+        "POST",
+        "/admin/front-matter",
+        &[("content", "version = 1\n"), ("expected_revision", "0")],
+        303,
+    ),
+    (
+        5,
+        "POST",
+        "/admin/projects",
+        &[("name", "added"), ("key", "AD")],
+        303,
+    ),
+    (
+        5,
+        "POST",
+        "/admin/projects/joedocs/fields",
+        &[("owner", "gina")],
+        303,
+    ),
+];
+
+/// `fields` with [`FIX_DIGEST`] replaced by the digest the key fix preview
+/// shows `cookie` now (none for someone who may not see it).
+async fn role_action_fields(
+    server: &Server,
+    cookie: &str,
+    fields: &[(&'static str, &'static str)],
+) -> TestResult<Vec<(&'static str, String)>> {
+    let mut sent = Vec::new();
+    for (key, value) in fields {
+        let value = if *value == FIX_DIGEST {
+            let preview = server
+                .get("/admin/projects/joedocs?fix=keys", Some(cookie))
+                .await?;
+            preview.field("digest").unwrap_or_default()
+        } else {
+            (*value).to_owned()
+        };
+        sent.push((*key, value));
+    }
+    Ok(sent)
+}
+
+#[tokio::test]
+async fn each_action_is_allowed_to_the_roles_that_have_it_and_refused_to_the_rest() -> TestResult<()>
+{
+    // Each person on a server of their own, so an allowed action finds the
+    // state its fields were written for, and must answer exactly its
+    // status: a 404, another 403 or a 500 fails (JD-148 AMD01-REQ-07).
+    // The status workflow is on, so Change status has something to do (and
+    // a note may start as approved, as the fixture's second one does).
+    for (index, (name, level)) in ROLE_PEOPLE.iter().enumerate() {
+        let (server, people) = start_roles_configured(|c| {
+            c.status_workflow.enabled = true;
+            c.status_workflow.initial = vec!["draft".to_owned(), "approved".to_owned()];
+        })
+        .await?;
+        let (cookie, csrf) = &people[index];
+        for (needed, method, path, fields, status) in ROLE_ACTIONS {
+            let reply = if *method == "GET" {
+                server.get(path, Some(cookie)).await?
+            } else {
+                let fields = role_action_fields(&server, cookie, fields).await?;
+                let fields: Vec<(&str, &str)> =
+                    fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                server.post_form(path, cookie, Some(csrf), &fields).await?
+            };
+            if level >= needed {
+                assert_eq!(
+                    reply.status, *status,
+                    "{name} {method} {path}: {}",
+                    reply.body
+                );
+            } else {
+                assert!(
+                    refused_for_role(&reply),
+                    "{name} {method} {path}: {} {}",
+                    reply.status,
+                    reply.body
+                );
+                let (_, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+                assert_eq!(outcome, "role_required", "{name} {method} {path}");
+            }
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn each_role_sees_only_the_controls_it_may_use() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let page = |who: usize, path: &'static str| {
+        let cookie = people[who].0.clone();
+        let server = &server;
+        async move {
+            let reply = server.get(path, Some(&cookie)).await?;
+            assert_eq!(reply.status, 200, "{path}: {}", reply.body);
+            TestResult::Ok(reply.body)
+        }
+    };
+    let (rita, carl, will, pam, gina) = (0, 1, 2, 3, 4);
+    // A reader: no write control anywhere.
+    for (path, controls) in [
+        (
+            "/admin/documents/JD-2",
+            &[
+                "Edit</a>",
+                "Change status",
+                "Archive document",
+                "Convert to multi-file",
+            ][..],
+        ),
+        (
+            "/admin/documents/JD-1?version=1",
+            &["Revert to this revision"][..],
+        ),
+        ("/admin/documents/JD-3", &["Add new comment"][..]),
+        (
+            "/admin/documents/JD-3/comments",
+            &["Add new comment", ">Reply<", ">Remove<"][..],
+        ),
+        (
+            "/admin/documents/JD-3/history?file=items%2Fone",
+            &[">Restore<"][..],
+        ),
+        ("/admin/archive", &[">Restore<"][..]),
+        ("/admin/documents", &["New document"][..]),
+        (
+            "/admin/projects/joedocs",
+            &[
+                "Edit AGENTS.md",
+                "Change title",
+                "keys-heading",
+                "New document",
+            ][..],
+        ),
+    ] {
+        let body = page(rita, path).await?;
+        for control in controls {
+            assert!(!body.contains(control), "reader, {path}: {control}");
+        }
+    }
+    // comment_only: the comment controls only.
+    let body = page(carl, "/admin/documents/JD-3").await?;
+    assert!(body.contains("Add new comment"));
+    for control in ["Change status", "Archive document"] {
+        assert!(!body.contains(control), "comment_only: {control}");
+    }
+    let body = page(carl, "/admin/documents/JD-3/comments").await?;
+    assert!(
+        body.contains(">Reply<") && !body.contains(">Remove<"),
+        "{body}"
+    );
+    // A writer: the document controls, no project controls.
+    let body = page(will, "/admin/documents/JD-2").await?;
+    for control in ["Edit</a>", "Archive document"] {
+        assert!(body.contains(control), "writer: {control}");
+    }
+    assert!(!body.contains("Convert to multi-file"), "writer: convert");
+    assert!(page(will, "/admin/archive").await?.contains(">Restore<"));
+    let body = page(will, "/admin/projects/joedocs").await?;
+    assert!(body.contains("New document"), "writer: new document");
+    for control in ["Edit AGENTS.md", "Change title", "keys-heading", "pf-owner"] {
+        assert!(!body.contains(control), "writer, project page: {control}");
+    }
+    // The project's admin: its controls and Keys section, not the owner or
+    // the server's.
+    let body = page(pam, "/admin/projects/joedocs").await?;
+    for control in ["Edit AGENTS.md", "Change title", "keys-heading", "pk-key"] {
+        assert!(body.contains(control), "project admin: {control}");
+    }
+    assert!(!body.contains("id=\"pf-owner\""), "project admin: owner");
+    assert!(body.contains("A global admin changes it"));
+    assert!(!page(pam, "/admin/projects").await?.contains("Add project"));
+    let body = page(pam, "/admin/documents/JD-3/comments").await?;
+    assert!(body.contains(">Remove<"), "{body}");
+    assert_eq!(html_problems(&body), Vec::<String>::new());
+    // A global admin: everything, the owner included.
+    let body = page(gina, "/admin/projects/joedocs").await?;
+    assert!(body.contains("id=\"pf-owner\"") && body.contains("Manage API keys"));
+    assert!(page(gina, "/admin/projects").await?.contains("Add project"));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_admin_grants_keys_on_their_project_only() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, csrf) = &people[3];
+    let granted = server
+        .post_form(
+            "/admin/projects/joedocs/keys",
+            pam,
+            Some(csrf),
+            &[("key", "ci"), ("permission", "write")],
+        )
+        .await?;
+    assert_eq!(granted.status, 303, "{}", granted.body);
+    let to = granted.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(to, "/admin/projects/joedocs?granted_key=ci");
+    let page = server.get(&to, Some(pam)).await?;
+    assert!(page.body.contains("Granted API key ci on project joedocs."));
+    assert!(
+        page.body
+            .contains("data-grant=\"ci\"><td>ci</td><td>write</td>"),
+        "{}",
+        page.body
+    );
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:keys.grant", "ok")
+    );
+    // Another project, or a key's own page: refused.
+    for (path, fields) in [
+        (
+            "/admin/projects/notes/keys",
+            vec![("key", "ci"), ("permission", "read")],
+        ),
+        ("/admin/projects/notes/keys/remove", vec![("key", "ci")]),
+        (
+            "/admin/keys/ci/grant",
+            vec![("project", "joedocs"), ("permission", "read")],
+        ),
+    ] {
+        let refused = server.post_form(path, pam, Some(csrf), &fields).await?;
+        assert!(refused_for_role(&refused), "{path}: {}", refused.body);
+    }
+    assert_eq!(server.get("/admin/keys/ci", Some(pam)).await?.status, 403);
+    // Removing the grant.
+    let removed = server
+        .post_form(
+            "/admin/projects/joedocs/keys/remove",
+            pam,
+            Some(csrf),
+            &[("key", "ci")],
+        )
+        .await?;
+    assert_eq!(removed.status, 303, "{}", removed.body);
+    let page = server
+        .get("/admin/projects/joedocs?ungranted_key=ci", Some(pam))
+        .await?;
+    assert!(page.body.contains("No API key is granted this project."));
+    // A writer has no Keys section to post from.
+    let (will, will_csrf) = &people[2];
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/keys",
+            will,
+            Some(will_csrf),
+            &[("key", "ci"), ("permission", "read")],
+        )
+        .await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    server.stop().await
+}
+
+// --- JD-148 STEP-05: setting roles ------------------------------------------
+
+#[tokio::test]
+async fn a_global_admin_sets_a_global_role_but_never_loses_the_last_admin() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let page = server.get("/admin/users", Some(gina)).await?;
+    assert!(
+        page.body.contains("<th scope=\"col\" data-sort>Role</th>"),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body.contains("id=\"u-role\""),
+        "the create form asks for the role"
+    );
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    // The role form is on the User page (JD-148 AMD01-D-06).
+    let page = server.get("/admin/users/will", Some(gina)).await?;
+    assert!(page.body.contains("id=\"role-will\""), "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let set = server
+        .post_form(
+            "/admin/users/will/role",
+            gina,
+            Some(csrf),
+            &[("role", "reader")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let to = set.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&to, Some(gina)).await?;
+    assert!(
+        page.body.contains("Set the global role of will to reader."),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:users.role", "ok")
+    );
+    // Will is a reader now: the new document page needs a writer.
+    let (will, _) = &people[2];
+    assert!(refused_for_role(
+        &server.get("/admin/documents/new", Some(will)).await?
+    ));
+    // The last active global admin keeps the role: she cannot change her
+    // own (JD-148 AMD02-D-03), and no one else is a global admin.
+    let refused = server
+        .post_form(
+            "/admin/users/gina/role",
+            gina,
+            Some(csrf),
+            &[("role", "writer")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("you cannot change your own global role; another admin must do it"),
+        "{}",
+        refused.body
+    );
+    // Only a global admin sets one.
+    let (pam, pam_csrf) = &people[3];
+    let refused = server
+        .post_form(
+            "/admin/users/rita/role",
+            pam,
+            Some(pam_csrf),
+            &[("role", "writer")],
+        )
+        .await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_user_created_on_the_web_gets_the_role_chosen() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let created = server
+        .post_form(
+            "/admin/users",
+            gina,
+            Some(csrf),
+            &[("name", "nina"), ("role", "writer")],
+        )
+        .await?;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let page = server.get("/admin/users", Some(gina)).await?;
+    let row = page
+        .body
+        .split("data-user=\"nina\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .ok_or("no row for nina")?;
+    assert!(
+        row.contains("<td data-sort-value=\"writer\">writer</td>"),
+        "{row}"
+    );
+    // With no role sent, the web makes a reader (D-02).
+    let created = server
+        .post_form("/admin/users", gina, Some(csrf), &[("name", "rory")])
+        .await?;
+    assert_eq!(created.status, 200, "{}", created.body);
+    let page = server.get("/admin/users", Some(gina)).await?;
+    let row = page
+        .body
+        .split("data-user=\"rory\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .ok_or("no row for rory")?;
+    assert!(
+        row.contains("<td data-sort-value=\"reader\">reader</td>"),
+        "{row}"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_admin_sets_and_clears_project_roles() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, csrf) = &people[3];
+    let page = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert!(page.body.contains("id=\"roles-heading\""), "{}", page.body);
+    assert!(
+        page.body.contains("data-role-user=\"rita\""),
+        "{}",
+        page.body
+    );
+    assert!(
+        !page.body.contains("data-role-user=\"gina\""),
+        "a global admin is not listed"
+    );
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let set = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(csrf),
+            &[("user", "rita"), ("role", "writer")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let to = set.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&to, Some(pam)).await?;
+    assert!(
+        page.body
+            .contains("Set the role of rita on joedocs to writer."),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:projects.role", "ok")
+    );
+    let (rita, _) = &people[0];
+    assert_eq!(
+        server
+            .get("/admin/documents/JD-2/edit", Some(rita))
+            .await?
+            .status,
+        200
+    );
+    // Cleared: back to the global role.
+    let cleared = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(csrf),
+            &[("user", "rita"), ("role", "")],
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let to = cleared.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&to, Some(pam)).await?;
+    assert!(
+        page.body
+            .contains("Cleared the role of rita on joedocs: their global role applies."),
+        "{}",
+        page.body
+    );
+    assert!(refused_for_role(
+        &server.get("/admin/documents/JD-2/edit", Some(rita)).await?
+    ));
+    // A global admin has no project role; a writer cannot set one.
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(csrf),
+            &[("user", "gina"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let (will, will_csrf) = &people[2];
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            will,
+            Some(will_csrf),
+            &[("user", "rita"), ("role", "writer")],
+        )
+        .await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    assert!(
+        !server
+            .get("/admin/projects/joedocs", Some(will))
+            .await?
+            .body
+            .contains("roles-heading")
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_projects_owner_stays_one_of_its_admins() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    // Rita is a reader on joedocs: she cannot own it.
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/fields",
+            gina,
+            Some(csrf),
+            &[("owner", "rita")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("admin"), "{}", refused.body);
+    // Pam, its admin, can; then her role there cannot drop below admin.
+    let owned = server
+        .post_form(
+            "/admin/projects/joedocs/fields",
+            gina,
+            Some(csrf),
+            &[("owner", "pam")],
+        )
+        .await?;
+    assert_eq!(owned.status, 303, "{}", owned.body);
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            gina,
+            Some(csrf),
+            &[("user", "pam"), ("role", "writer")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("owner"), "{}", refused.body);
+    server.stop().await
+}
+
+// --- JD-148 amendment 01 ----------------------------------------------------
+
+#[tokio::test]
+async fn automatic_refreshes_and_stream_openings_leave_the_idle_deadline_where_it_was()
+-> TestResult<()> {
+    let server = start_full(|_| {}, stream_fixture).await?;
+    let same_site = "Sec-Fetch-Site: same-origin\r\n";
+    // Used at T; the idle limit is 24 hours by default.
+    let cookie = server.login().await?;
+    let auto = format!("Cookie: {cookie}\r\nX-JoeDocs-Refresh: auto\r\n");
+    for _ in 0..2 {
+        // T+10h, then T+20h.
+        server.clock.advance(10 * 3600);
+        let refetch = server
+            .send("GET", "/admin/board?fragment=1", &auto, "")
+            .await?;
+        assert_eq!(refetch.status, 200, "{}", refetch.body);
+        let reload = server
+            .send("GET", "/admin/documents/AL-7", &auto, "")
+            .await?;
+        assert_eq!(reload.status, 200, "{}", reload.body);
+        let board = server.open_stream("", &cookie, same_site).await?;
+        assert_eq!(board.status, 200, "{}", board.head);
+        let document = server
+            .open_stream_at(
+                "/admin/documents/AL-7/stream?revision=1",
+                &cookie,
+                same_site,
+            )
+            .await?;
+        assert_eq!(document.status, 200, "{}", document.head);
+        drop((board, document));
+    }
+    // T+24h+1m: none of them was the session's use.
+    server.clock.advance(4 * 3600 + 60);
+    let ended = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(ended.status, 303, "{}", ended.body);
+    // A person's own refetch, without the header, moves the deadline.
+    let cookie = server.login().await?;
+    server.clock.advance(20 * 3600);
+    let manual = server.get("/admin/board?fragment=1", Some(&cookie)).await?;
+    assert_eq!(manual.status, 200, "{}", manual.body);
+    server.clock.advance(4 * 3600 + 60);
+    let kept = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(kept.status, 200, "{}", kept.body);
+    // An automatic request is still refused once the idle limit passes.
+    server.clock.advance(25 * 3600);
+    let auto = format!("Cookie: {cookie}\r\nX-JoeDocs-Refresh: auto\r\n");
+    let late = server
+        .send("GET", "/admin/board?fragment=1", &auto, "")
+        .await?;
+    assert_eq!(late.status, 303, "{}", late.body);
+    server.stop().await
+}
+
+/// Sets `alice`'s project role on `project` in the test server's
+/// database, or clears it: what an admin's change would leave there.
+fn set_alice_role_in_db(server: &Server, project: &str, role: Option<&str>) -> TestResult<()> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let user: String = conn.query_row("SELECT id FROM users WHERE name = 'alice'", [], |r| {
+        r.get(0)
+    })?;
+    let project: i64 =
+        conn.query_row("SELECT id FROM projects WHERE name = ?1", [project], |r| {
+            r.get(0)
+        })?;
+    conn.execute(
+        "DELETE FROM project_roles WHERE user_id = ?1 AND project_id = ?2",
+        rusqlite::params![user, project],
+    )?;
+    if let Some(role) = role {
+        conn.execute(
+            "INSERT INTO project_roles (user_id, project_id, role, set_at, set_by) VALUES (?1, ?2, ?3, '2026-12-19T00:00:00Z', 'test')",
+            rusqlite::params![user, project, role],
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_link_map_leaves_out_a_hidden_document_both_ways() -> TestResult<()> {
+    let (server, alice) = start_hidden_with(|store| {
+        let actor = joedocs::store::Actor::new("laptop-key", "claude-code");
+        let linking = store.create(
+            &actor,
+            joedocs::store::NewDocument {
+                project: "hideaway".into(),
+                title: "Zebra links".into(),
+                content: "See JD-5.\n".into(),
+                ..joedocs::store::NewDocument::default()
+            },
+        )?;
+        assert_eq!(linking.id, "HW-3");
+        Ok(())
+    })
+    .await?;
+    let admin = server.login().await?;
+    let full = server.get("/admin/documents/JD-5", Some(&admin)).await?;
+    let map = link_map_section(&full.body);
+    for id in ["HW-1", "HW-3"] {
+        assert!(map.contains(id), "{id} in the global admin's map: {map}");
+    }
+    let page = server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let map = link_map_section(&page.body);
+    assert!(!map.contains("HW-"), "{map}");
+    assert!(!map.contains("outside your project set"), "{map}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_document_stream_ends_once_its_project_is_hidden() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let admin = server.login().await?;
+    let csrf = server.csrf(&admin).await?;
+    let same_site = "Sec-Fetch-Site: same-origin\r\n";
+    let wait = std::time::Duration::from_millis(1500);
+    // An edit after the role change: no revision, the stream ends.
+    let mut stream = server
+        .open_stream_at("/admin/documents/JD-5/stream?revision=1", &alice, same_site)
+        .await?;
+    assert_eq!(stream.status, 200, "{}", stream.head);
+    assert!(stream.wait_for("retry: 2000", wait).await?);
+    set_alice_role_in_db(&server, "joedocs", Some("no_access"))?;
+    let converted = server
+        .post_form("/admin/documents/JD-5/convert", &admin, Some(&csrf), &[])
+        .await?;
+    assert!(converted.status < 400, "{}", converted.body);
+    assert!(
+        stream.wait_for("event: gone", wait).await?,
+        "{}",
+        stream.seen
+    );
+    assert!(!stream.seen.contains("event: revision"), "{}", stream.seen);
+    assert!(stream.ends_within(wait).await?);
+    // An archive after the role change ends it the same way.
+    set_alice_role_in_db(&server, "joedocs", None)?;
+    let mut stream = server
+        .open_stream_at("/admin/documents/JD-5/stream?revision=2", &alice, same_site)
+        .await?;
+    assert_eq!(stream.status, 200, "{}", stream.head);
+    assert!(stream.wait_for("retry: 2000", wait).await?);
+    set_alice_role_in_db(&server, "joedocs", Some("no_access"))?;
+    let archived = server
+        .post_form(
+            "/admin/documents/JD-5/archive",
+            &admin,
+            Some(&csrf),
+            &[("reason", "done")],
+        )
+        .await?;
+    assert!(archived.status < 400, "{}", archived.body);
+    assert!(
+        stream.wait_for("event: gone", wait).await?,
+        "{}",
+        stream.seen
+    );
+    assert!(!stream.seen.contains("event: revision"), "{}", stream.seen);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_answers_for_a_hidden_document_as_for_a_missing_one() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let csrf = server.csrf(&alice).await?;
+    let mut replies = Vec::new();
+    for id in ["HW-1", "HW-2", "JD-999"] {
+        let reply = server
+            .post_form(
+                "/admin/preview",
+                &alice,
+                Some(&csrf),
+                &[("project", "joedocs"), ("document", id), ("content", "x")],
+            )
+            .await?;
+        replies.push((id, reply.status, reply.body.replace(id, "ID")));
+    }
+    assert_eq!(replies[0].1, 404, "{}", replies[0].2);
+    for (id, status, body) in &replies[1..] {
+        assert_eq!(*status, replies[0].1, "{id}: {body}");
+        assert_eq!(*body, replies[0].2, "{id}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_project_set_refuses_a_hidden_project_as_an_unknown_one() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let csrf = server.csrf(&alice).await?;
+    let made = server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Mine"), ("project", "joedocs")],
+        )
+        .await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let page = server.get("/admin/account", Some(&alice)).await?;
+    let mine = set_ids(&page.body)[0].clone();
+    let update = format!("/admin/account/sets/{mine}");
+    for path in ["/admin/account/sets", update.as_str()] {
+        for (hidden, missing) in [
+            (vec!["hideaway"], vec!["nowhere"]),
+            (vec!["joedocs", "hideaway"], vec!["joedocs", "nowhere"]),
+        ] {
+            let send = |projects: &[&'static str]| {
+                let mut fields = vec![("name", "Other")];
+                fields.extend(projects.iter().map(|p| ("project", *p)));
+                fields
+            };
+            let refused = server
+                .post_form(path, &alice, Some(&csrf), &send(&hidden))
+                .await?;
+            let unknown = server
+                .post_form(path, &alice, Some(&csrf), &send(&missing))
+                .await?;
+            assert_eq!(refused.status, unknown.status, "{path} {hidden:?}");
+            assert!(refused.status >= 400, "{path}: {}", refused.body);
+            assert_eq!(
+                refused.body.replace("hideaway", "NAME"),
+                unknown.body.replace("nowhere", "NAME"),
+                "{path} {hidden:?}"
+            );
+        }
+    }
+    // Nothing was saved.
+    let page = server.get("/admin/account", Some(&alice)).await?;
+    assert!(!page.body.contains("Other"), "{}", page.body);
+    assert_eq!(set_ids(&page.body), [mine]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_web_resets_the_last_active_global_admin_only_once_there_is_another() -> TestResult<()>
+{
+    let (server, initial) = start_with_user(|_| {}).await?;
+    let dir = server.dir.path().to_owned();
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let made = joedocs_cli(&dir, &["user", "create", "bob", "--role", "reader"])?;
+    let bob = made.lines().last().ok_or("no one-time password")?;
+    signed_in_as(&server, "bob", bob).await?;
+    // Her own authenticator is refused first as a change to herself
+    // (JD-148 AMD02-D-03); her own password is hers to reset, but not as
+    // the last active global admin.
+    for (action, why) in [
+        (
+            "reset-password",
+            "cannot reset the password of user alice, the last active global admin",
+        ),
+        (
+            "reset-totp",
+            "you cannot reset your own authenticator; another admin must do it",
+        ),
+    ] {
+        let refused = server
+            .post_form(
+                &format!("/admin/users/alice/{action}"),
+                &cookie,
+                Some(&csrf),
+                &[],
+            )
+            .await?;
+        assert_eq!(refused.status, 400, "{action}: {}", refused.body);
+        assert!(refused.body.contains(why), "{action}: {}", refused.body);
+    }
+    // On the server, the reset is the recovery path, and still works.
+    let local = joedocs_cli(&dir, &["user", "reset-totp", "alice"])?;
+    assert!(
+        local.contains("Cleared the authenticator of alice"),
+        "{local}"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn making_a_user_a_global_admin_on_the_web_says_how_many_project_roles_it_cleared()
+-> TestResult<()> {
+    let (server, initial) = start_with_user(|_| {}).await?;
+    let dir = server.dir.path().to_owned();
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    joedocs_cli(&dir, &["project", "add", "joedocs", "--key", "JD"])?;
+    joedocs_cli(&dir, &["user", "create", "bob", "--role", "reader"])?;
+    joedocs_cli(&dir, &["project", "role", "joedocs", "bob", "writer"])?;
+    let set = server
+        .post_form(
+            "/admin/users/bob/role",
+            &cookie,
+            Some(&csrf),
+            &[("role", "admin")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let back = set.header("location").ok_or("no location")?.to_owned();
+    let page = server.get(&back, Some(&cookie)).await?;
+    assert!(
+        page.body.contains(
+            "Set the global role of bob to admin. Cleared their 1 project role: a global admin is an admin of every project."
+        ),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_key_file_hint_names_edit_front_matter_keys_only_to_those_who_have_it() -> TestResult<()>
+{
+    let (server, people) = start_roles().await?;
+    for (who, offered) in [(0, false), (2, false), (3, true), (4, true)] {
+        let page = server
+            .get("/admin/projects/joedocs", Some(&people[who].0))
+            .await?;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let section = segment(
+            &page.body,
+            "<section class=\"project-file\" aria-labelledby=\"keys-file-heading\">",
+            "</section>",
+        );
+        assert!(
+            section.contains("No project key file: the built-in and server lists apply."),
+            "{}: {section}",
+            ROLE_PEOPLE[who].0
+        );
+        assert_eq!(
+            section.contains("Edit front matter keys"),
+            offered,
+            "{}: {section}",
+            ROLE_PEOPLE[who].0
+        );
+    }
+    server.stop().await
+}
+
+// --- JD-148 AMD01-08: the User page and the Users page filter ---------------
+
+/// Runs `sql` on the test server's database.
+fn in_db(server: &Server, sql: &str) -> TestResult<()> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    conn.execute_batch(sql)?;
+    Ok(())
+}
+
+/// The one value `sql` reads from the server's database, as text ("" for
+/// NULL).
+fn from_db(server: &Server, sql: &str) -> TestResult<String> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let value: Option<String> = conn.query_row(sql, [], |r| r.get(0))?;
+    Ok(value.unwrap_or_default())
+}
+
+/// The table row of `user` on the Users page `body`, or "" when it has none.
+fn user_row<'a>(body: &'a str, user: &str) -> &'a str {
+    body.split(&format!("<tr data-user=\"{user}\""))
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .unwrap_or("")
+}
+
+#[tokio::test]
+async fn the_user_page_shows_a_user_their_projects_and_their_forms() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, _) = &people[4];
+    let page = server.get("/admin/users/pam", Some(gina)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    for part in [
+        "<h1>",
+        ">pam<",
+        "id=\"role-pam\"",
+        "action=\"/admin/users/pam/role\"",
+        "action=\"/admin/users/pam/email\"",
+        "id=\"user-email\"",
+        "action=\"/admin/users/pam/disable\"",
+        "action=\"/admin/users/pam/reset-password\"",
+        "action=\"/admin/users/pam/reset-totp\"",
+        "<dt>Email validated</dt><dd>-</dd>",
+        "<dt>State</dt><dd>active</dd>",
+        "<dt>Devices</dt><dd>0</dd>",
+        "Last sign-in (UTC)",
+        "Created (UTC)",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    // Every project, with pam's role there and where it comes from.
+    let joedocs = segment(&page.body, "<tr data-project=\"joedocs\">", "</tr>");
+    assert!(
+        joedocs.contains("<td>admin</td><td>project role</td>")
+            && joedocs.contains("action=\"/admin/users/pam/project-role\""),
+        "{joedocs}"
+    );
+    let notes = segment(&page.body, "<tr data-project=\"notes\">", "</tr>");
+    assert!(
+        notes.contains("<td>reader</td><td>global role (reader)</td>"),
+        "{notes}"
+    );
+    // A global admin is admin of every project, with no project form.
+    let page = server.get("/admin/users/gina", Some(gina)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("A global admin is an admin of every project.")
+            && !page.body.contains("/admin/users/gina/project-role"),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:users.list", "ok")
+    );
+    // An unknown name.
+    let missing = server.get("/admin/users/nobody", Some(gina)).await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    // Someone who is not a global admin.
+    let (pam, _) = &people[3];
+    let refused = server.get("/admin/users/will", Some(pam)).await?;
+    assert!(refused_for_role(&refused), "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_session_cannot_open_or_post_to_the_user_page() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/users/alice", Some(&cookie)).await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    assert!(page.body.contains("signed-in user"), "{}", page.body);
+    for (path, fields) in [
+        ("/admin/users/alice/email", vec![("email", "a@example.com")]),
+        (
+            "/admin/users/alice/project-role",
+            vec![("project", "joedocs"), ("role", "reader")],
+        ),
+    ] {
+        let refused = server
+            .post_form(path, &cookie, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(refused.status, 403, "{path}: {}", refused.body);
+    }
+    let outcomes: Vec<_> = server
+        .audit()?
+        .into_iter()
+        .filter(|(t, _, _)| {
+            [
+                "admin:users.list",
+                "admin:users.email",
+                "admin:projects.role",
+            ]
+            .contains(&t.as_str())
+        })
+        .map(|(t, _, o)| format!("{t} {o}"))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            "admin:users.list user_required",
+            "admin:users.email user_required",
+            "admin:projects.role user_required"
+        ]
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_user_page_sets_and_clears_the_email() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let back = |reply: &Reply| reply.header("location").map(str::to_owned);
+    let set = server
+        .post_form(
+            "/admin/users/will/email",
+            gina,
+            Some(csrf),
+            &[("email", " will@example.com ")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let to = back(&set).ok_or("no location")?;
+    assert!(to.starts_with("/admin/users/will?"), "{to}");
+    let page = server.get(&to, Some(gina)).await?;
+    assert!(
+        page.body
+            .contains("Set the email of will to will@example.com.")
+            && page.body.contains("value=\"will@example.com\""),
+        "{}",
+        page.body
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:users.email", "ok")
+    );
+    let bad = server
+        .post_form(
+            "/admin/users/will/email",
+            gina,
+            Some(csrf),
+            &[("email", "will.example.com")],
+        )
+        .await?;
+    assert_eq!(bad.status, 400, "{}", bad.body);
+    assert!(
+        bad.body.contains("is not an email address") && bad.body.contains("id=\"user-email\""),
+        "{}",
+        bad.body
+    );
+    let cleared = server
+        .post_form(
+            "/admin/users/will/email",
+            gina,
+            Some(csrf),
+            &[("clear", "1")],
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let page = server
+        .get(&back(&cleared).ok_or("no location")?, Some(gina))
+        .await?;
+    assert!(
+        page.body.contains("Cleared the email of will."),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_user_page_sets_and_clears_a_project_role() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    let back = |reply: &Reply| reply.header("location").map(str::to_owned);
+    let set = server
+        .post_form(
+            "/admin/users/will/project-role",
+            gina,
+            Some(csrf),
+            &[("project", "joedocs"), ("role", "comment_only")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    let page = server
+        .get(&back(&set).ok_or("no location")?, Some(gina))
+        .await?;
+    assert!(
+        page.body
+            .contains("Set the role of will on joedocs to comment_only."),
+        "{}",
+        page.body
+    );
+    let row = segment(&page.body, "<tr data-project=\"joedocs\">", "</tr>");
+    assert!(
+        row.contains("<td>comment_only</td><td>project role</td>"),
+        "{row}"
+    );
+    let (tool, _, outcome) = server.audit()?.into_iter().rev().nth(1).ok_or("no row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:projects.role", "ok")
+    );
+    let cleared = server
+        .post_form(
+            "/admin/users/will/project-role",
+            gina,
+            Some(csrf),
+            &[("project", "joedocs"), ("role", "")],
+        )
+        .await?;
+    assert_eq!(cleared.status, 303, "{}", cleared.body);
+    let page = server
+        .get(&back(&cleared).ok_or("no location")?, Some(gina))
+        .await?;
+    assert!(
+        page.body
+            .contains("Cleared the role of will on joedocs: their global role applies."),
+        "{}",
+        page.body
+    );
+    // A global admin has no project role to set.
+    let refused = server
+        .post_form(
+            "/admin/users/gina/project-role",
+            gina,
+            Some(csrf),
+            &[("project", "joedocs"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_users_actions_and_role_form_return_to_the_user_page() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    for (path, fields, user) in [
+        ("/admin/users/will/role", vec![("role", "reader")], "will"),
+        ("/admin/users/rita/disable", vec![], "rita"),
+        ("/admin/users/rita/enable", vec![], "rita"),
+    ] {
+        let done = server.post_form(path, gina, Some(csrf), &fields).await?;
+        assert_eq!(done.status, 303, "{path}: {}", done.body);
+        let to = done.header("location").ok_or("no location")?.to_owned();
+        assert!(
+            to.starts_with(&format!("/admin/users/{user}?done=")),
+            "{to}"
+        );
+        let page = server.get(&to, Some(gina)).await?;
+        assert!(page.body.contains("class=\"notice ok\""), "{}", page.body);
+    }
+    // A refusal shows the User page with the reason.
+    let refused = server
+        .post_form(
+            "/admin/users/gina/role",
+            gina,
+            Some(csrf),
+            &[("role", "writer")],
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("you cannot change your own global role; another admin must do it")
+            && refused.body.contains("id=\"user-role-heading\""),
+        "{}",
+        refused.body
+    );
+    // The reset's page leads back to the User page.
+    let reset = server
+        .post_form("/admin/users/carl/reset-password", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(reset.status, 200, "{}", reset.body);
+    assert!(
+        reset.body.contains("href=\"/admin/users/carl\""),
+        "{}",
+        reset.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_users_table_links_each_name_and_has_no_actions_or_role_form() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, _) = &people[4];
+    let page = server.get("/admin/users", Some(gina)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let row = user_row(&page.body, "will");
+    assert!(
+        row.contains("<a href=\"/admin/users/will\">will</a>"),
+        "{row}"
+    );
+    assert!(row.contains(">writer<"), "{row}");
+    for gone in [
+        "id=\"role-will\"",
+        "/admin/users/will/disable",
+        ">Actions<",
+        "Manage</summary>",
+    ] {
+        assert!(!page.body.contains(gone), "{gone}: {}", page.body);
+    }
+    assert!(page.body.contains("Create user"), "{}", page.body);
+    server.stop().await
+}
+
+/// Puts the [`start_roles`] users in every state Hide inactive users
+/// tells apart (JD-148 AMD02-D-01): rita disabled, carl's setup expired,
+/// will locked, nina waiting for setup, and rory removed.
+async fn users_in_every_state(server: &Server, gina: &str, csrf: &str) -> TestResult<()> {
+    let disabled = server
+        .post_form("/admin/users/rita/disable", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(disabled.status, 303, "{}", disabled.body);
+    for name in ["nina", "rory"] {
+        let created = server
+            .post_form(
+                "/admin/users",
+                gina,
+                Some(csrf),
+                &[("name", name), ("role", "reader")],
+            )
+            .await?;
+        assert_eq!(created.status, 200, "{}", created.body);
+    }
+    in_db(
+        server,
+        "UPDATE users SET must_change_password = 1, initial_password_until = '2000-01-01T00:00:00Z' WHERE name = 'carl';
+         INSERT INTO sign_in_throttle (user_id, failures, locked_until, updated_at)
+         SELECT id, 5, '2999-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM users WHERE name = 'will';
+         UPDATE users SET removed_at = '2026-01-01T00:00:00Z' WHERE name = 'rory';",
+    )
+}
+
+#[tokio::test]
+async fn hide_inactive_users_hides_disabled_setup_expired_and_removed_users() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (gina, csrf) = &people[4];
+    users_in_every_state(&server, gina, csrf).await?;
+    let all = server.get("/admin/users", Some(gina)).await?;
+    for user in ["rita", "carl", "will", "nina", "rory", "gina"] {
+        assert!(
+            !user_row(&all.body, user).is_empty(),
+            "{user}: {}",
+            all.body
+        );
+    }
+    assert!(
+        all.body.contains("name=\"inactive\" value=\"hide\"")
+            && all.body.contains("Hide inactive users")
+            && !all
+                .body
+                .contains("name=\"inactive\" value=\"hide\" id=\"uf-inactive\" checked"),
+        "{}",
+        all.body
+    );
+    let hidden = server.get("/admin/users?inactive=hide", Some(gina)).await?;
+    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    assert_eq!(html_problems(&hidden.body), Vec::<String>::new());
+    for user in ["rita", "carl", "rory"] {
+        assert!(user_row(&hidden.body, user).is_empty(), "{user} shown");
+    }
+    for user in ["will", "nina", "pam", "gina"] {
+        assert!(!user_row(&hidden.body, user).is_empty(), "{user} hidden");
+    }
+    assert!(
+        hidden.body.contains("id=\"uf-inactive\" checked"),
+        "{}",
+        hidden.body
+    );
+    // htmx asks for the table alone.
+    let part = server
+        .send(
+            "GET",
+            "/admin/users?inactive=hide",
+            &format!("Cookie: {gina}\r\nHX-Request: true\r\nHX-Request-Type: partial\r\n"),
+            "",
+        )
+        .await?;
+    assert_eq!(part.status, 200, "{}", part.body);
+    assert!(
+        !part.body.contains("<html") && !user_row(&part.body, "will").is_empty(),
+        "{}",
+        part.body
+    );
+    assert!(user_row(&part.body, "rita").is_empty(), "{}", part.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn hide_inactive_users_in_the_roles_section_hides_disabled_setup_expired_and_removed_users()
+-> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, csrf) = &people[4];
+    users_in_every_state(&server, gina, csrf).await?;
+    let listed = |body: &str, user: &str| {
+        segment(body, "<section class=\"project-roles\"", "</section>")
+            .contains(&format!("data-role-user=\"{user}\""))
+    };
+    let all = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert_eq!(all.status, 200, "{}", all.body);
+    for user in ["rita", "carl", "will", "nina", "pam"] {
+        assert!(listed(&all.body, user), "{user}: {}", all.body);
+    }
+    // A removed user is never listed: no role on any project applies.
+    assert!(!listed(&all.body, "rory"), "{}", all.body);
+    let hidden = server
+        .get("/admin/projects/joedocs?inactive=hide", Some(pam))
+        .await?;
+    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    assert_eq!(html_problems(&hidden.body), Vec::<String>::new());
+    for user in ["rita", "carl", "rory"] {
+        assert!(!listed(&hidden.body, user), "{user} shown");
+    }
+    for user in ["will", "nina", "pam"] {
+        assert!(listed(&hidden.body, user), "{user} hidden");
+    }
+    server.stop().await
+}
+
+/// The Users page and a project's Roles section show their one switch on
+/// one line, `Filter:` and the switch, with no filter bar, panel, chip,
+/// count or Clear all (JD-148 AMD02-D-02).
+#[tokio::test]
+async fn a_single_switch_filter_is_one_line_without_chips_or_clear_all() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, _) = &people[4];
+    for (who, path, form, prefix) in [
+        (gina, "/admin/users", "users-filters", "uf"),
+        (pam, "/admin/projects/joedocs", "roles-filters", "rf"),
+    ] {
+        for query in ["", "?inactive=hide"] {
+            let page = server.get(&format!("{path}{query}"), Some(who)).await?;
+            assert_eq!(page.status, 200, "{}", page.body);
+            assert_eq!(html_problems(&page.body), Vec::<String>::new());
+            let filters = segment(
+                &page.body,
+                &format!("<form class=\"board-filters\" id=\"{form}\""),
+                "</form>",
+            );
+            for gone in [
+                "data-filter-chips",
+                "data-filter-clear",
+                "data-filter-count",
+                "data-filter-bar",
+                "data-filter-panel",
+                "filters-apply",
+                ">Show<",
+                "Clear all",
+            ] {
+                assert!(!filters.contains(gone), "{path}{query} {gone}: {filters}");
+            }
+            assert_eq!(filters.matches("Filter:").count(), 1, "{filters}");
+            let line = segment(filters, "<div class=\"filter-line\"", "</div>");
+            assert!(
+                line.contains(&format!("id=\"{prefix}-filter-label\">Filter:</span>"))
+                    && line.contains(&format!("aria-labelledby=\"{prefix}-filter-label\""))
+                    && line.contains(&format!(
+                        "name=\"inactive\" value=\"hide\" id=\"{prefix}-inactive\"{}>",
+                        if query.is_empty() { "" } else { " checked" }
+                    ))
+                    && line.contains("Hide inactive users"),
+                "{path}{query}: {filters}"
+            );
+            assert!(filters.contains("data-filter-form"), "{filters}");
+        }
+    }
+    server.stop().await
+}
+
+// --- JD-148 AMD01-09: the project's Roles section ---------------------------
+
+#[tokio::test]
+async fn the_roles_section_sits_after_agents_md_with_the_users_columns() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, pam_csrf) = &people[3];
+    let (gina, csrf) = &people[4];
+    let disabled = server
+        .post_form("/admin/users/rita/disable", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(disabled.status, 303, "{}", disabled.body);
+    let page = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let at = |part: &str| page.body.find(part).ok_or(format!("no {part}"));
+    let (agents, roles, keys) = (
+        at("id=\"agents-heading\"")?,
+        at("id=\"roles-heading\"")?,
+        at("id=\"keys-file-heading\"")?,
+    );
+    assert!(agents < roles && roles < keys, "{agents} {roles} {keys}");
+    let cards = segment(&page.body, "<section class=\"cards\"", "</section>");
+    assert!(!cards.contains("roles-heading"), "still a card: {cards}");
+    let section = segment(&page.body, "<section class=\"project-roles\"", "</section>");
+    let headers: Vec<&str> = section
+        .split("<th scope=\"col\"")
+        .skip(1)
+        .filter_map(|cell| cell.split('>').nth(1))
+        .map(|text| text.trim_end_matches("</th"))
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "User",
+            "Role",
+            "From",
+            "State",
+            "Authenticator",
+            "Last sign-in (UTC)",
+            "Change"
+        ],
+        "{section}"
+    );
+    assert!(section.contains("<table data-sortable>"), "{section}");
+    // The disabled user is listed with their state; a project admin gets
+    // no link to the User page.
+    let rita = segment(section, "<tr data-role-user=\"rita\">", "</tr>");
+    assert!(
+        rita.contains("<td>disabled</td>") && !rita.contains("href=\"/admin/users/rita\""),
+        "{rita}"
+    );
+    let will = segment(section, "<tr data-role-user=\"will\">", "</tr>");
+    assert!(will.contains("<td>active</td>"), "{will}");
+    // Hide inactive users.
+    assert!(section.contains("Hide inactive users"), "{section}");
+    let hidden = server
+        .get("/admin/projects/joedocs?inactive=hide", Some(pam))
+        .await?;
+    assert_eq!(hidden.status, 200, "{}", hidden.body);
+    let section = segment(
+        &hidden.body,
+        "<section class=\"project-roles\"",
+        "</section>",
+    );
+    assert!(
+        !section.contains("data-role-user=\"rita\"")
+            && section.contains("data-role-user=\"will\"")
+            && section.contains("id=\"rf-inactive\" checked"),
+        "{section}"
+    );
+    // A global admin's names link to the User page.
+    let page = server.get("/admin/projects/joedocs", Some(gina)).await?;
+    let section = segment(&page.body, "<section class=\"project-roles\"", "</section>");
+    assert!(
+        section.contains("<a href=\"/admin/users/rita\">rita</a>"),
+        "{section}"
+    );
+    // The form still sets a role.
+    let set = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(pam_csrf),
+            &[("user", "will"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(set.status, 303, "{}", set.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn htmx_gets_the_roles_table_alone_and_only_a_project_admin() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, csrf) = &people[4];
+    let disabled = server
+        .post_form("/admin/users/rita/disable", gina, Some(csrf), &[])
+        .await?;
+    assert_eq!(disabled.status, 303, "{}", disabled.body);
+    // htmx asks for the table alone.
+    let part = server
+        .send(
+            "GET",
+            "/admin/projects/joedocs?inactive=hide",
+            &format!("Cookie: {pam}\r\nHX-Request: true\r\nHX-Request-Type: partial\r\n"),
+            "",
+        )
+        .await?;
+    assert_eq!(part.status, 200, "{}", part.body);
+    assert!(
+        !part.body.contains("<html")
+            && part.body.contains("data-role-user=\"will\"")
+            && !part.body.contains("data-role-user=\"rita\""),
+        "{}",
+        part.body
+    );
+    // A reader asking for the table alone is refused.
+    let (carl, _) = &people[1];
+    let refused = server
+        .send(
+            "GET",
+            "/admin/projects/joedocs",
+            &format!("Cookie: {carl}\r\nHX-Request: true\r\nHX-Request-Type: partial\r\n"),
+            "",
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_admin_token_session_has_no_roles_section_and_cannot_set_one() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(!page.body.contains("roles-heading"), "{}", page.body);
+    assert!(page.body.contains("keys-heading"), "{}", page.body);
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            &cookie,
+            Some(&csrf),
+            &[("user", "alice"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(refused.body.contains("signed-in user"), "{}", refused.body);
+    let (tool, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+    assert_eq!(
+        (tool.as_str(), outcome.as_str()),
+        ("admin:projects.role", "user_required")
+    );
+    server.stop().await
+}
+
+// --- JD-148 AMD02-02: no self-changes ---------------------------------------
+
+/// The refusal of a change a person may not make to themselves (JD-148
+/// AMD02-D-03): `400 invalid_argument`, saying another admin must do it.
+fn refused_for_self(reply: &Reply, what: &str) -> bool {
+    reply.status == 400
+        && reply
+            .body
+            .contains(&format!("you cannot {what}; another admin must do it"))
+}
+
+#[tokio::test]
+async fn a_person_cannot_change_their_own_roles_state_or_authenticator_on_the_web() -> TestResult<()>
+{
+    let (server, people) = start_roles().await?;
+    let (pam, pam_csrf) = &people[3];
+    let (gina, csrf) = &people[4];
+    // Will is a second active global admin, so no last-admin rule applies.
+    in_db(
+        &server,
+        "UPDATE users SET role = 'admin' WHERE name = 'will';",
+    )?;
+    for (path, fields, what) in [
+        (
+            "/admin/users/gina/role",
+            vec![("role", "writer")],
+            "change your own global role",
+        ),
+        ("/admin/users/gina/disable", vec![], "disable yourself"),
+        (
+            "/admin/users/gina/reset-totp",
+            vec![],
+            "reset your own authenticator",
+        ),
+        (
+            "/admin/users/gina/project-role",
+            vec![("project", "joedocs"), ("role", "reader")],
+            "change your own project role",
+        ),
+    ] {
+        let refused = server.post_form(path, gina, Some(csrf), &fields).await?;
+        assert!(refused_for_self(&refused, what), "{path}: {}", refused.body);
+    }
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(pam_csrf),
+            &[("user", "pam"), ("role", "reader")],
+        )
+        .await?;
+    assert!(
+        refused_for_self(&refused, "change your own project role"),
+        "{}",
+        refused.body
+    );
+    // Nothing changed.
+    let gina_row = from_db(
+        &server,
+        "SELECT role || ',' || coalesce(disabled_at, '-') || ',' || coalesce(totp_enrolled_at, '-') FROM users WHERE name = 'gina'",
+    )?;
+    assert!(
+        gina_row.starts_with("admin,-,") && !gina_row.ends_with(",-"),
+        "{gina_row}"
+    );
+    let pam_role = from_db(
+        &server,
+        "SELECT pr.role FROM project_roles pr JOIN users u ON u.id = pr.user_id JOIN projects p ON p.id = pr.project_id WHERE u.name = 'pam' AND p.name = 'joedocs'",
+    )?;
+    assert_eq!(pam_role, "admin");
+    // The same changes to another user are allowed.
+    for (path, fields, status) in [
+        ("/admin/users/will/role", vec![("role", "writer")], 303),
+        ("/admin/users/rita/disable", vec![], 303),
+        ("/admin/users/carl/reset-totp", vec![], 200),
+        (
+            "/admin/users/carl/project-role",
+            vec![("project", "joedocs"), ("role", "reader")],
+            303,
+        ),
+    ] {
+        let done = server.post_form(path, gina, Some(csrf), &fields).await?;
+        assert_eq!(done.status, status, "{path}: {}", done.body);
+    }
+    let done = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(pam_csrf),
+            &[("user", "will"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(done.status, 303, "{}", done.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_persons_own_user_page_and_roles_row_have_no_forms_for_themselves() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, _) = &people[4];
+    let own = server.get("/admin/users/gina", Some(gina)).await?;
+    assert_eq!(own.status, 200, "{}", own.body);
+    assert_eq!(html_problems(&own.body), Vec::<String>::new());
+    for gone in [
+        "action=\"/admin/users/gina/role\"",
+        "commandfor=\"disable-gina\"",
+        "action=\"/admin/users/gina/disable\"",
+        "commandfor=\"reset-totp-gina\"",
+        "action=\"/admin/users/gina/reset-totp\"",
+    ] {
+        assert!(!own.body.contains(gone), "{gone}: {}", own.body);
+    }
+    let role = segment(
+        &own.body,
+        "aria-labelledby=\"user-role-heading\"",
+        "</article>",
+    );
+    assert!(
+        role.contains("<p class=\"role-text\">admin</p>")
+            && role.contains("Another admin changes your global role."),
+        "{role}"
+    );
+    // Reset password stays offered.
+    assert!(
+        own.body.contains("commandfor=\"reset-password-gina\"")
+            && own
+                .body
+                .contains("action=\"/admin/users/gina/reset-password\""),
+        "{}",
+        own.body
+    );
+    // Another user's page keeps every form.
+    let other = server.get("/admin/users/rita", Some(gina)).await?;
+    for kept in [
+        "action=\"/admin/users/rita/role\"",
+        "commandfor=\"disable-rita\"",
+        "commandfor=\"reset-totp-rita\"",
+        "commandfor=\"reset-password-rita\"",
+    ] {
+        assert!(other.body.contains(kept), "{kept}: {}", other.body);
+    }
+    // Pam's own row in the Roles section has no Change form; the others do.
+    let page = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let section = segment(&page.body, "<section class=\"project-roles\"", "</section>");
+    let row = |user: &str| segment(section, &format!("<tr data-role-user=\"{user}\">"), "</tr>");
+    assert!(
+        !row("pam").contains("<form") && row("pam").contains("Another admin sets yours."),
+        "{}",
+        row("pam")
+    );
+    assert!(row("will").contains("<form"), "{}", row("will"));
+    server.stop().await
 }

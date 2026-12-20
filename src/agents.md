@@ -26,7 +26,7 @@ These only read:
 - `joedocs status`: where the service runs, sizes, counts, index and health.
 - `joedocs check`: drift between the vault, the history and the index (exits `1` when it finds problems, and says how to fix each).
 - `joedocs config show` and `joedocs config paths`.
-- `joedocs project list`, `joedocs key list`, `joedocs archive list`.
+- `joedocs project list`, `joedocs key list`, `joedocs archive list`, `joedocs project roles NAME` and `joedocs project keys NAME`.
 - `joedocs front-matter show -t TYPE [-p PROJECT]`, `front-matter get [-p PROJECT]` and `front-matter default`: the front matter keys allowed, the key files and the built-in list.
 - `joedocs get DOCUMENT_ID`: print a document.
 - `joedocs list -p PROJECT` and `joedocs search [QUERY]`: list a project's documents, or find documents by text and front matter.
@@ -47,6 +47,7 @@ These change the store or what clients can do. Explain what you intend and why, 
 - `joedocs project add`, `joedocs key create`, `key grant`, `key ungrant`, `key rotate` and `key revoke`. A rotated or revoked key stops working at once, on every machine that uses it, and an ungranted project is out of reach on the key's next request.
 - `joedocs backup --restore`, which needs empty target directories and a stopped service.
 - `joedocs user create`, `disable`, `enable`, `unlock`, `reset-password`, `reset-totp` and `remove` (`create` and the resets print a one-time password for a person; never keep it), and turning the remote admin API on or off or `admin.token_login` off.
+- `joedocs user role NAME ROLE` (a person's global role), `joedocs user email NAME EMAIL` or `--clear` (their email, not yet validated), and `joedocs project role NAME USER ROLE` or `--clear` (their role on one project): they decide what a person sees and may do in the web interface and the admin API. `user create` makes a global admin unless `--role` names another role.
 - `joedocs admin-token create`, `list` and `revoke` (admin tokens are deprecated since 0.5.1).
 - Upgrading, restarting or stopping the service, and `joedocs systemd install` or `remove`.
 - Any change to the config file.

@@ -24,7 +24,9 @@ use super::{Chrome, Section, link};
 use crate::auth::OsRandom;
 use crate::db::UserRow;
 use crate::password;
-use crate::store::{ALL_PROJECTS, Admin, AdminRefusal, Error, ProjectRow, Store, UserState};
+use crate::store::{
+    ALL_PROJECTS, Admin, AdminRefusal, Error, GlobalRole, ProjectRow, SelfChange, Store, UserState,
+};
 use crate::web::themes::palette::Mode;
 
 /// One device on the Account page.
@@ -155,10 +157,26 @@ pub(crate) struct UserLine {
     pub(crate) devices: usize,
     pub(crate) created: String,
     pub(crate) you: bool,
-    /// The Manage menu's buttons, as `(action, class, label)`; none for a
-    /// removed user.
+    /// Their global role (JD-148 REQ-08).
+    pub(crate) role: &'static str,
+    /// The role form's choices, `(role, selected)`; none for a removed
+    /// user, whose role only shows.
+    pub(crate) roles: Vec<(&'static str, bool)>,
+    /// The User page's action buttons, as `(action, class, label)`; none
+    /// for a removed user.
     pub(crate) buttons: Vec<(&'static str, &'static str, &'static str)>,
     pub(crate) actions: Vec<(&'static str, String, String, String)>,
+    /// Disabled, their setup expired, or removed: what Hide inactive users
+    /// hides (JD-148 AMD02-D-01).
+    pub(crate) inactive: bool,
+}
+
+/// The Users table, also sent alone to htmx when the switch changes.
+#[derive(Template)]
+#[template(path = "users_results.html")]
+struct UsersResults {
+    users: Vec<UserLine>,
+    hide_inactive: bool,
 }
 
 #[derive(Template)]
@@ -167,11 +185,16 @@ struct UsersPage<'a> {
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
-    users: Vec<UserLine>,
+    results: UsersResults,
+    /// Whether Hide inactive users is on (`inactive=hide`).
+    hide_inactive: bool,
     notice: Option<String>,
     error: Option<String>,
     name: String,
     open: bool,
+    /// The create form's role choices, `(role, selected)`: `reader`
+    /// first chosen (D-02), or the role sent with a refused form.
+    create_roles: Vec<(&'static str, bool)>,
 }
 
 #[derive(Template)]
@@ -230,6 +253,27 @@ impl UserAction {
     fn guarded(self) -> bool {
         matches!(self, Self::Disable | Self::ResetPassword | Self::ResetTotp)
     }
+
+    /// The change to oneself it would be, refused for a person (JD-148
+    /// AMD02-D-03); `None` for the actions a person may take on
+    /// themselves.
+    fn self_change(self) -> Option<SelfChange> {
+        match self {
+            Self::Disable => Some(SelfChange::Disable),
+            Self::ResetTotp => Some(SelfChange::ResetTotp),
+            _ => None,
+        }
+    }
+
+    /// What a reset does, as the last-active-global-admin refusal says it
+    /// (JD-148 AMD01-REQ-05); `None` for the other actions.
+    fn reset_wording(self) -> Option<&'static str> {
+        match self {
+            Self::ResetPassword => Some("reset the password of"),
+            Self::ResetTotp => Some("reset the authenticator of"),
+            _ => None,
+        }
+    }
 }
 
 /// `403 user_required`: an admin token's session on a page only users use.
@@ -242,7 +286,7 @@ pub(crate) fn user_required() -> WebError {
 }
 
 /// The signed-in user of `session`, or `403 user_required`.
-fn user_of(session: &Session) -> Result<&UserRow, WebError> {
+pub(super) fn user_of(session: &Session) -> Result<&UserRow, WebError> {
     session.admin.user().ok_or_else(user_required)
 }
 
@@ -311,7 +355,7 @@ fn account_page(
             (status, None, None, Some(message), None, Tab::Appearance)
         }
     };
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     let (sets, mut editors) = set_lines(session, &projects);
     // A refused editor is sent open on the values sent; a refusal for a
     // set the user does not have is shown at the top of the tab.
@@ -575,12 +619,15 @@ pub(crate) fn save_project_set(
         .into_iter()
         .map(str::to_owned)
         .collect();
+    // A project hidden from the person is refused as an unknown one, the
+    // same way and at the same point (JD-148 AMD01-REQ-04).
+    let sees = |project: &str| session.view.sees(project);
     let saved = match id {
         None => store
-            .create_project_set(&user.id, &name, &projects, &OsRandom)
+            .create_seen_project_set(&user.id, &name, &projects, &sees, &OsRandom)
             .map(|_| "created"),
         Some(id) => store
-            .update_project_set(&user.id, id, &name, &projects)
+            .update_seen_project_set(&user.id, id, &name, &projects, &sees)
             .map(|()| "saved"),
     };
     match saved {
@@ -724,15 +771,74 @@ pub(crate) fn revoke_device(
 }
 
 /// `GET /admin/users`, with the outcome of the last action when the URL
-/// names it.
+/// names it, and `inactive=hide` to hide inactive users (JD-148
+/// AMD01-D-05); htmx gets the table alone.
 pub(crate) fn users(
     store: &Store,
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
     user_of(session)?;
+    let hide = request.query("inactive") == Some("hide");
+    if request.wants_fragment() {
+        return Ok(render(
+            StatusCode::OK,
+            &users_results(store, session, hide)?,
+        ));
+    }
     let notice = request.query("done").map(str::to_owned);
-    users_page(store, session, StatusCode::OK, notice, None, "")
+    users_page(
+        store,
+        session,
+        StatusCode::OK,
+        notice,
+        None,
+        ("", GlobalRole::Reader),
+        hide,
+    )
+}
+
+/// The Users table, without the inactive users when `hide`.
+fn users_results(store: &Store, session: &Session, hide: bool) -> Result<UsersResults, WebError> {
+    let me = session.admin.name().to_owned();
+    let users = store
+        .users()
+        .map_err(|e| WebError::from_store(&e))?
+        .into_iter()
+        .map(|listed| line(listed, &me))
+        .filter(|user| !(hide && user.inactive))
+        .collect();
+    Ok(UsersResults {
+        users,
+        hide_inactive: hide,
+    })
+}
+
+/// `POST /admin/users/{name}/role` with `role`: sets the user's global
+/// role (JD-148 REQ-08), refused when it would leave no active global
+/// admin, or an owner below admin on their project.
+pub(crate) fn set_role(
+    store: &mut Store,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    user_of(session)?;
+    self_guard(store, session, name, SelfChange::GlobalRole)?;
+    let set = request
+        .form("role")
+        .unwrap_or("")
+        .trim()
+        .parse::<GlobalRole>()
+        .map_err(|message| Error::invalid("role", message))
+        .and_then(|role| store.set_user_role(name, role));
+    match set {
+        Ok(set) => Ok(super::user::back_with(
+            name,
+            &crate::admin::role_set_message(name, &set),
+        )),
+        Err(error) => super::user::refused(store, session, name, &error, None),
+    }
 }
 
 fn users_page(
@@ -741,15 +847,10 @@ fn users_page(
     status: StatusCode,
     notice: Option<String>,
     error: Option<String>,
-    name: &str,
+    (name, role): (&str, GlobalRole),
+    hide_inactive: bool,
 ) -> Result<Response, WebError> {
-    let me = session.admin.name().to_owned();
-    let users = store
-        .users()
-        .map_err(|e| WebError::from_store(&e))?
-        .into_iter()
-        .map(|listed| line(listed, &me))
-        .collect();
+    let results = users_results(store, session, hide_inactive)?;
     let open = error.is_some() && !name.is_empty();
     Ok(render(
         status,
@@ -757,17 +858,25 @@ fn users_page(
             title: "Users",
             assets: assets::urls(&session.look),
             chrome: Chrome::new(session, Section::Users, ""),
-            users,
+            results,
+            hide_inactive,
             notice,
             error,
             name: name.to_owned(),
             open,
+            create_roles: GlobalRole::ALL
+                .into_iter()
+                .map(|r| (r.as_str(), r == role))
+                .collect(),
         },
     ))
 }
 
-fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
+pub(super) fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
     let name = listed.row.name.clone();
+    // A person does not disable themselves or reset their own
+    // authenticator (JD-148 AMD02-D-03).
+    let you = name == me;
     let (state, locked) = match &listed.state {
         UserState::SetupPending { until } => (format!("waiting for setup until {until}"), false),
         UserState::SetupExpired => ("setup expired: reset the password".to_owned(), false),
@@ -778,18 +887,21 @@ fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
     };
     let disabled = matches!(listed.state, UserState::Disabled);
     let removed = listed.row.removed_at.is_some();
+    let inactive = removed || matches!(listed.state, UserState::Disabled | UserState::SetupExpired);
     let mut buttons = Vec::new();
     if !removed {
-        buttons.push(if disabled {
-            ("enable", "secondary", "Enable")
-        } else {
-            ("disable", "danger", "Disable")
-        });
+        if disabled {
+            buttons.push(("enable", "secondary", "Enable"));
+        } else if !you {
+            buttons.push(("disable", "danger", "Disable"));
+        }
         if locked {
             buttons.push(("unlock", "secondary", "Unlock"));
         }
         buttons.push(("reset-password", "secondary", "Reset password"));
-        buttons.push(("reset-totp", "danger", "Reset authenticator"));
+        if !you {
+            buttons.push(("reset-totp", "danger", "Reset authenticator"));
+        }
     }
     let mut actions = Vec::new();
     let mut add = |action: &'static str, heading: String, body: &str, label: String| {
@@ -802,7 +914,7 @@ fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
             "They can sign in again; their old sessions and devices stay ended.",
             format!("Enable {name}"),
         );
-    } else {
+    } else if !you {
         add(
             "disable",
             format!("Disable {name}?"),
@@ -824,14 +936,26 @@ fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
         "A new one-time password is shown once; their authenticator is kept, and their sessions and devices end.",
         format!("Reset the password of {name}"),
     );
-    add(
-        "reset-totp",
-        format!("Reset the authenticator of {name}?"),
-        "Their authenticator is cleared and a new one-time password is shown once; they set up a new authenticator at the next sign-in, and their sessions and devices end.",
-        format!("Reset the authenticator of {name}"),
-    );
+    if !you {
+        add(
+            "reset-totp",
+            format!("Reset the authenticator of {name}?"),
+            "Their authenticator is cleared and a new one-time password is shown once; they set up a new authenticator at the next sign-in, and their sessions and devices end.",
+            format!("Reset the authenticator of {name}"),
+        );
+    }
+    let role = listed.row.role;
     UserLine {
-        you: name == me,
+        you,
+        role: role.as_str(),
+        roles: if removed {
+            Vec::new()
+        } else {
+            GlobalRole::ALL
+                .into_iter()
+                .map(|r| (r.as_str(), r == role))
+                .collect()
+        },
         name,
         state,
         enrolled: listed.row.totp_enrolled_at,
@@ -840,6 +964,7 @@ fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
         created: listed.row.created_at,
         actions: if removed { Vec::new() } else { actions },
         buttons,
+        inactive,
     }
 }
 
@@ -852,6 +977,9 @@ pub(crate) fn act(
     action: UserAction,
 ) -> Result<Response, WebError> {
     user_of(session)?;
+    if let Some(change) = action.self_change() {
+        self_guard(store, session, name, change)?;
+    }
     last_user_guard(store, session, name, action)?;
     let done = match action {
         UserAction::Disable => store
@@ -867,9 +995,24 @@ pub(crate) fn act(
             return Err(WebError::new(StatusCode::NOT_FOUND, "not_found", "no such page"));
         }
     };
-    let message =
-        done.map_err(|e| super::refused_with_link(&e, "/admin/users", "Back to Users"))?;
-    Ok(redirect(&link("/admin/users", &[("done", Some(&message))])))
+    match done {
+        Ok(message) => Ok(super::user::back_with(name, &message)),
+        Err(error) => super::user::refused(store, session, name, &error, None),
+    }
+}
+
+/// Refuses `change` to the signed-in person themselves (JD-148
+/// AMD02-D-03), showing their User page with why; anyone else's passes.
+pub(super) fn self_guard(
+    store: &Store,
+    session: &Session,
+    name: &str,
+    change: SelfChange,
+) -> Result<(), WebError> {
+    match session.admin.refuse_self_change(name, change) {
+        Ok(()) => Ok(()),
+        Err(error) => super::user::refused(store, session, name, &error, None).map(|_| ()),
+    }
 }
 
 /// Refuses `action` on the last user who can sign in.
@@ -885,19 +1028,33 @@ fn last_user_guard(
     let last = store
         .is_last_sign_in_user(name)
         .map_err(|e| WebError::from_store(&e))?;
-    if !last {
-        return Ok(());
-    }
-    let message = format!(
-        "{name} is the last user who can sign in, so it cannot be disabled or reset here; run `joedocs user ...` on the server instead."
-    );
-    let page = users_page(
+    let message = if last {
+        format!(
+            "{name} is the last user who can sign in, so it cannot be disabled or reset here; run `joedocs user ...` on the server instead."
+        )
+    } else {
+        // A reset of the last active global admin would leave no one to
+        // administer the server if their setup stopped half-way.
+        let refused = action
+            .reset_wording()
+            .map(|what| store.refuse_remote_reset(name, what))
+            .transpose();
+        match refused {
+            Ok(_) => return Ok(()),
+            Err(crate::store::Error::Invalid { message, .. }) => {
+                format!("{message}; or run `joedocs user ...` on the server.")
+            }
+            Err(other) => return Err(WebError::from_store(&other)),
+        }
+    };
+    let page = super::user::render_page(
         store,
         session,
+        name,
         StatusCode::BAD_REQUEST,
         None,
         Some(message.clone()),
-        "",
+        None,
     )?;
     Err(WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message).with_page(page))
 }
@@ -905,15 +1062,27 @@ fn last_user_guard(
 /// `POST /admin/users`: creates a user with a one-time password.
 pub(crate) async fn create(state: Arc<WebState>, request: WebRequest) -> Response {
     let name = request.form("name").unwrap_or("").trim().to_owned();
+    // The web asks for the role, `reader` chosen at first (D-02); the
+    // command line's default stays `admin`.
+    let role = match request.form("role").map(str::trim) {
+        None | Some("") => Ok(GlobalRole::Reader),
+        Some(text) => text.parse::<GlobalRole>(),
+    };
+    let role_sent = role.clone().ok();
     phased(
         state,
         request,
         "admin:users.create",
-        |_, _, _| Ok(()),
+        |_, session, _| server_admin(session),
         |()| crate::admin::prepare_password(&OsRandom),
         move |store, session, _, prepared| {
+            server_admin(session)?;
             let (password, hash) = prepared.map_err(|e| WebError::from_store(&e))?;
-            match store.create_user(&name, &hash, &OsRandom) {
+            let created = role
+                .map_err(|message| Error::invalid("role", message))
+                .and_then(|role| store.create_user_as(&name, role, &hash, &OsRandom));
+            let role = role_sent.unwrap_or(GlobalRole::Reader);
+            match created {
                 Ok(created) => Ok(reveal(
                     session,
                     &name,
@@ -925,8 +1094,15 @@ pub(crate) async fn create(state: Arc<WebState>, request: WebRequest) -> Respons
                 Err(error) => {
                     let refusal = WebError::from_store(&error);
                     let message = refusal.message.clone();
-                    let page =
-                        users_page(store, session, refusal.status, None, Some(message), &name)?;
+                    let page = users_page(
+                        store,
+                        session,
+                        refusal.status,
+                        None,
+                        Some(message),
+                        (&name, role),
+                        false,
+                    )?;
                     Err(refusal.with_page(page))
                 }
             }
@@ -947,9 +1123,19 @@ pub(crate) async fn reset(
         state,
         request,
         action.operation(),
-        move |store, session, _| last_user_guard(store, session, &checked, action),
+        move |store, session, _| {
+            server_admin(session)?;
+            if let Some(change) = action.self_change() {
+                self_guard(store, session, &checked, change)?;
+            }
+            last_user_guard(store, session, &checked, action)
+        },
         |()| crate::admin::prepare_password(&OsRandom),
         move |store, session, _, prepared| {
+            server_admin(session)?;
+            if let Some(change) = action.self_change() {
+                self_guard(store, session, &name, change)?;
+            }
             last_user_guard(store, session, &name, action)?;
             let (password, hash) = prepared.map_err(|e| WebError::from_store(&e))?;
             let (reset, message, next) = if action == UserAction::ResetTotp {
@@ -965,7 +1151,9 @@ pub(crate) async fn reset(
                     "choose their own password",
                 )
             };
-            let reset = reset.map_err(|e| super::refused_with_link(&e, "/admin/users", "Back to Users"))?;
+            let back = super::user::address(&name);
+            let reset = reset
+                .map_err(|e| super::refused_with_link(&e, &back, &format!("Back to {name}")))?;
             Ok(reveal(session, &name, &reset.until, &password, message, next))
         },
     )
@@ -1173,6 +1361,19 @@ where
 
 /// A refused request and who made it, when known.
 type Refusal = Box<(Option<Admin>, WebError)>;
+
+/// Refuses a person who is not a global admin (JD-148 REQ-08): the forms
+/// that hash a password run outside the dispatcher's check.
+fn server_admin(session: &Session) -> Result<(), WebError> {
+    if session.roles.is_global_admin() {
+        Ok(())
+    } else {
+        Err(super::super::role_required(
+            crate::store::Capability::ManageServer,
+            None,
+        ))
+    }
+}
 
 /// `check`'s result and the signed-in user who asked, or the refusal and
 /// who made the request.

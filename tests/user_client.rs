@@ -295,6 +295,11 @@ fn the_first_sign_in_sets_up_totp_with_a_terminal_qr_code_then_only_a_code_is_ne
         status.contains("as alice") && status.contains("device: phoenix"),
         "{status}"
     );
+    // Both of the session's ends (JD-148 REQ-10).
+    assert!(
+        status.contains("\n  session expires: ") && status.contains("\n  session ends if unused: "),
+        "{status}"
+    );
     // After the session ends, a code alone renews it.
     server.clock.advance(8 * 3600);
     terminal.asked.borrow_mut().clear();
@@ -305,6 +310,49 @@ fn the_first_sign_in_sets_up_totp_with_a_terminal_qr_code_then_only_a_code_is_ne
     let asked = terminal.asked.borrow().clone();
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert!(asked[0].contains("Session expired. Code for"), "{asked:?}");
+}
+
+#[test]
+fn roles_are_set_and_listed_in_client_mode() {
+    let server = Server::start().unwrap();
+    let terminal = server.first_sign_in().unwrap();
+    let run = |args: &[&str]| server.run(&terminal, false, args).unwrap();
+    run(&["project", "add", "joedocs", "--key", "JD"]);
+    let created = run(&["user", "create", "bob", "--role", "reader"]);
+    assert!(created.starts_with("Created user bob."), "{created}");
+    assert_eq!(
+        run(&["user", "role", "bob", "writer"]),
+        "Set the global role of bob to writer.\n"
+    );
+    let list = run(&["user", "list"]);
+    let bob = list
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default();
+    assert_eq!(
+        bob.split_whitespace().rev().nth(1),
+        Some("writer"),
+        "{list}"
+    );
+    assert_eq!(
+        run(&["project", "role", "joedocs", "bob", "comment_only"]),
+        "Set the role of bob on joedocs to comment_only.\n"
+    );
+    let roles = run(&["project", "roles", "joedocs"]);
+    assert!(
+        roles
+            .lines()
+            .any(|l| l.starts_with("bob") && l.contains("comment_only")),
+        "{roles}"
+    );
+    assert_eq!(
+        run(&["project", "role", "joedocs", "bob", "--clear"]),
+        "Cleared the role of bob on joedocs; their global role (writer) applies.\n"
+    );
+    assert_eq!(
+        run(&["project", "keys", "joedocs"]),
+        "No API key is granted joedocs.\n"
+    );
 }
 
 #[test]
@@ -818,5 +866,151 @@ fn the_first_sign_in_asks_for_the_new_password_before_showing_the_secret_and_the
             .iter()
             .any(|e| e.contains("First choose your password")),
         "the order is explained: {events:#?}"
+    );
+}
+
+// --- JD-148 amendment 01 ----------------------------------------------------
+
+/// A server that answers every request as a 0.7.2 server answers a route it
+/// does not have, recording each request line.
+fn older_server(seen: Arc<std::sync::Mutex<Vec<String>>>) -> TestResult<String> {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut read = Vec::new();
+            let mut buf = [0_u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                read.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&read);
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().parse::<usize>().unwrap_or(0))
+                        })
+                        .unwrap_or(0);
+                    if read.len() >= end + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let line = String::from_utf8_lossy(&read)
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            if let Ok(mut seen) = seen.lock() {
+                seen.push(line);
+            }
+            let body = r#"{"error":{"code":"not_found","message":"no such admin API route"}}"#;
+            let reply = format!(
+                "HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    Ok(url)
+}
+
+#[test]
+fn a_user_created_with_a_role_on_an_older_server_is_not_created_at_all() {
+    let server = Server::start().unwrap();
+    let terminal = Terminal::quiet(Arc::clone(&server.clock));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = older_server(Arc::clone(&seen)).unwrap();
+    store_device(&server, &url).unwrap();
+    let refused = server
+        .run_at(
+            &url,
+            &terminal,
+            false,
+            &[
+                "--user", "alice", "user", "create", "bob", "--role", "reader",
+            ],
+        )
+        .unwrap_err();
+    let message = refused.to_string();
+    assert!(
+        message.contains("has no admin API route for `joedocs user create`")
+            && message.contains("upgrade it"),
+        "{message}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("POST /admin/v1/users/bob/create ")),
+        "{seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|l| l.starts_with("POST /admin/v1/users ")),
+        "the old create route makes an admin: {seen:?}"
+    );
+}
+
+#[test]
+fn a_users_email_is_set_and_cleared_in_client_mode() {
+    let server = Server::start().unwrap();
+    let terminal = server.first_sign_in().unwrap();
+    let run = |args: &[&str]| server.run(&terminal, false, args).unwrap();
+    run(&["user", "create", "bob", "--role", "reader"]);
+    assert_eq!(
+        run(&["user", "email", "bob", "bob@example.com"]),
+        "Set the email of bob to bob@example.com.\n"
+    );
+    let list = run(&["user", "list"]);
+    let bob = list
+        .lines()
+        .find(|l| l.starts_with("bob"))
+        .unwrap_or_default();
+    assert_eq!(
+        bob.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["bob@example.com", "reader"],
+        "{list}"
+    );
+    assert_eq!(
+        run(&["user", "email", "bob", "--clear"]),
+        "Cleared the email of bob.\n"
+    );
+    let refused = server
+        .run(&terminal, false, &["user", "email", "bob", "bob"])
+        .unwrap_err();
+    assert!(refused.to_string().contains("email"), "{refused}");
+}
+
+#[test]
+fn a_users_email_on_an_older_server_says_to_upgrade_it() {
+    let server = Server::start().unwrap();
+    let terminal = Terminal::quiet(Arc::clone(&server.clock));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let url = older_server(Arc::clone(&seen)).unwrap();
+    store_device(&server, &url).unwrap();
+    let refused = server
+        .run_at(
+            &url,
+            &terminal,
+            false,
+            &["--user", "alice", "user", "email", "bob", "--clear"],
+        )
+        .unwrap_err();
+    let message = refused.to_string();
+    assert!(
+        message.contains("has no admin API route for `joedocs user email`")
+            && message.contains("upgrade it"),
+        "{message}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert!(
+        seen.iter()
+            .any(|l| l.starts_with("POST /admin/v1/users/bob/email ")),
+        "{seen:?}"
     );
 }

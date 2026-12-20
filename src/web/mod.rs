@@ -36,6 +36,10 @@
 //! | `POST /admin/account/sets/{id}/delete` | `admin:me.sets.delete`, only when refused |
 //! | `GET /admin/users` | `admin:users.list` |
 //! | `POST /admin/users` | `admin:users.create` |
+//! | `GET /admin/users/{name}` | `admin:users.list` |
+//! | `POST /admin/users/{name}/role` | `admin:users.role` |
+//! | `POST /admin/users/{name}/email` | `admin:users.email` |
+//! | `POST /admin/users/{name}/project-role` | `admin:projects.role` |
 //! | `POST /admin/users/{name}/disable` | `admin:users.disable` |
 //! | `POST /admin/users/{name}/enable` | `admin:users.enable` |
 //! | `POST /admin/users/{name}/unlock` | `admin:users.unlock` |
@@ -134,7 +138,7 @@ use axum::routing::any;
 use secrecy::SecretString;
 
 use crate::mcp::{BODY_LIMIT, ServerOptions, Shared, classify, host_allowed};
-use crate::store::{self, Admin, AdminRefusal, Store};
+use crate::store::{self, Admin, AdminRefusal, Capability, Store};
 
 /// The client name on the web interface's audit rows.
 pub const CLIENT: &str = "joedocs-web";
@@ -142,7 +146,9 @@ pub const CLIENT: &str = "joedocs-web";
 /// Web interface settings, from `[admin]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebOptions {
-    /// `admin.session_hours`.
+    /// The longest a session lasts, in hours:
+    /// `admin.auth_session_lifetime_expiry` (JD-148 D-06). It is also the
+    /// session cookie's `Max-Age`.
     pub session_hours: u32,
     /// How `PlantUML` diagrams are drawn: from `admin.web_plantuml_url`
     /// and `admin.use_plantuml_cli`, chosen when the server starts.
@@ -322,6 +328,16 @@ pub(crate) enum Route {
     UsersList,
     UsersCreate,
     UserAction(String, pages::users::UserAction),
+    /// `POST /admin/users/{name}/role`: sets a user's global role
+    /// (JD-148 REQ-08).
+    UserRole(String),
+    /// `GET /admin/users/{name}`: the User page (JD-148 AMD01-D-06).
+    User(String),
+    /// `POST /admin/users/{name}/email`: sets or clears a user's email.
+    UserEmail(String),
+    /// `POST /admin/users/{name}/project-role`: sets or clears a user's
+    /// role on one project, from their User page.
+    UserProjectRole(String),
     Home,
     Board,
     BoardStream,
@@ -393,6 +409,15 @@ pub(crate) enum Route {
     /// `POST /admin/projects/{name}/front-matter/fix`: renames the keys
     /// the list refuses to `x_<key>` (JD-128 REQ-08).
     ProjectKeyFix(String),
+    /// `POST /admin/projects/{name}/keys`: grants an API key on the
+    /// project, from its Keys section (JD-148 D-03).
+    ProjectKeyGrant(String),
+    /// `POST /admin/projects/{name}/keys/remove`: removes a key's grant on
+    /// the project.
+    ProjectKeyUngrant(String),
+    /// `POST /admin/projects/{name}/roles`: sets or clears a user's role on
+    /// the project, from its Roles section (JD-148 REQ-05).
+    ProjectRole(String),
     /// `GET /admin/front-matter`: the server key file and the built-in
     /// list (JD-124 D-09).
     FrontMatter,
@@ -425,6 +450,25 @@ pub(crate) enum Route {
     Reindex,
     Backup,
     Unknown,
+}
+
+/// What a route needs of the person (JD-148 REQ-02, REQ-04, D-01): the
+/// dispatcher checks it before the page runs. Every route names one, so a
+/// new route does not compile without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Need {
+    /// No more than its access: the public, sign-in and setup routes.
+    Nothing,
+    /// A capability not tied to one project: anywhere for a project's
+    /// capability, or the global role's.
+    Anywhere(Capability),
+    /// A capability on the project of the document in its path.
+    OnDocument(Capability),
+    /// A capability on the project in its path.
+    OnProject(Capability),
+    /// A capability on the project its form names (`project`); a form
+    /// naming none, or no project, is left to the page.
+    OnFormProject(Capability),
 }
 
 /// Who may use a route.
@@ -467,11 +511,8 @@ impl Route {
             }
             ("/admin/users", _) if get => Self::UsersList,
             ("/admin/users", _) if post => Self::UsersCreate,
-            (_, ["users", name, action]) if post && !name.is_empty() => {
-                match pages::users::UserAction::of(action) {
-                    Some(action) => Self::UserAction(percent_decode(name), action),
-                    None => Self::Unknown,
-                }
+            (_, ["users", name, rest @ ..]) if !name.is_empty() => {
+                Self::user(get, post, name, rest)
             }
             ("/admin/", _) if get => Self::Home,
             ("/admin/board", _) if get => Self::Board,
@@ -568,6 +609,24 @@ impl Route {
         }
     }
 
+    /// A user's page and its forms: `GET /admin/users/{name}` (JD-148
+    /// AMD01-D-06), and `POST` to `/role`, `/email`, `/project-role` or an
+    /// action.
+    fn user(get: bool, post: bool, name: &str, rest: &[&str]) -> Self {
+        let name = percent_decode(name);
+        match (rest, get, post) {
+            ([], true, _) => Self::User(name),
+            (["role"], _, true) => Self::UserRole(name),
+            (["email"], _, true) => Self::UserEmail(name),
+            (["project-role"], _, true) => Self::UserProjectRole(name),
+            ([action], _, true) => match pages::users::UserAction::of(action) {
+                Some(action) => Self::UserAction(name, action),
+                None => Self::Unknown,
+            },
+            _ => Self::Unknown,
+        }
+    }
+
     /// A project's page and its sub-pages (JD-89):
     /// `/admin/projects/{name}[/history|/diff|/title|/agents-reviewed]`,
     /// and its key file and key rename (JD-124).
@@ -585,6 +644,9 @@ impl Route {
             (["front-matter"], _, true) => Self::ProjectFrontMatter(name),
             (["front-matter", "rename"], _, true) => Self::ProjectKeyRename(name),
             (["front-matter", "fix"], _, true) => Self::ProjectKeyFix(name),
+            (["keys"], _, true) => Self::ProjectKeyGrant(name),
+            (["keys", "remove"], _, true) => Self::ProjectKeyUngrant(name),
+            (["roles"], _, true) => Self::ProjectRole(name),
             _ => Self::Unknown,
         }
     }
@@ -608,6 +670,155 @@ impl Route {
         }
     }
 
+    /// What the route needs of the person (D-01).
+    fn need(&self) -> Need {
+        use Capability::{Account, Comment, ManageProject, ManageServer, Read, Write};
+        match self {
+            Self::LoginPage
+            | Self::Login
+            | Self::SignIn
+            | Self::SetupPage
+            | Self::Setup
+            | Self::Unknown => Need::Nothing,
+            Self::Logout
+            | Self::Account
+            | Self::AccountPassword
+            | Self::ProjectSetSwitch
+            | Self::AccountTheme
+            | Self::SetCreate
+            | Self::SetUpdate(_)
+            | Self::SetDelete(_)
+            | Self::DeviceRevoke(_)
+            | Self::Home
+            | Self::Board
+            | Self::BoardStream
+            | Self::DocumentsList
+            | Self::Search
+            | Self::SearchSuggest
+            | Self::ProjectsList
+            | Self::ArchiveList
+            | Self::Diagram(_) => Need::Anywhere(Account),
+            Self::UsersList
+            | Self::UsersCreate
+            | Self::UserAction(..)
+            | Self::UserRole(_)
+            | Self::User(_)
+            | Self::UserEmail(_)
+            | Self::UserProjectRole(_)
+            | Self::ProjectsAdd
+            | Self::FrontMatter
+            | Self::FrontMatterWrite
+            | Self::KeysList
+            | Self::KeysCreate
+            | Self::KeysGrant(_)
+            | Self::KeysUngrant(_)
+            | Self::KeysRotate(_)
+            | Self::KeysRevoke(_)
+            | Self::KeysReactivate(_)
+            | Self::Key(_)
+            | Self::KeysRename(_)
+            | Self::Audit
+            | Self::Maintenance
+            | Self::Check
+            | Self::Reindex
+            | Self::Backup => Need::Anywhere(ManageServer),
+            Self::BoardPreview(_)
+            | Self::Document(_)
+            | Self::History(_)
+            | Self::Diff(_)
+            | Self::Download(_)
+            | Self::Print(_)
+            | Self::DocumentStream(_)
+            | Self::Comments(_)
+            | Self::Star(_) => Need::OnDocument(Read),
+            Self::CommentNew(_)
+            | Self::CommentEditPage(..)
+            | Self::CommentAdd(_)
+            | Self::CommentEdit(..) => Need::OnDocument(Comment),
+            Self::DocumentEditPage(_)
+            | Self::DocumentEdit(_)
+            | Self::DocumentRevert(_)
+            | Self::DocumentStatus(_)
+            | Self::DocumentArchive(_)
+            | Self::ArchiveRestore(_) => Need::OnDocument(Write),
+            Self::CommentRemove(..)
+            | Self::CommentRestore(..)
+            | Self::DocumentConvert(_)
+            | Self::FileMove(_)
+            | Self::FileRestore(_) => Need::OnDocument(ManageProject),
+            Self::Project(_) | Self::ProjectHistory(_) | Self::ProjectDiff(_) => {
+                Need::OnProject(Read)
+            }
+            Self::ProjectTitle(_)
+            | Self::ProjectFields(_)
+            | Self::ProjectFileEditPage(_)
+            | Self::ProjectFileWrite(_)
+            | Self::AgentsReviewed(_)
+            | Self::ProjectFrontMatter(_)
+            | Self::ProjectKeyRename(_)
+            | Self::ProjectKeyFix(_)
+            | Self::ProjectKeyGrant(_)
+            | Self::ProjectKeyUngrant(_)
+            | Self::ProjectRole(_) => Need::OnProject(ManageProject),
+            Self::DocumentNew => Need::Anywhere(Write),
+            Self::DocumentCreate => Need::OnFormProject(Write),
+            // The comment page's preview is the least of the editors'.
+            Self::Preview => Need::OnFormProject(Comment),
+        }
+    }
+
+    /// The document a route is on, by the ID in its path.
+    fn document_id(&self) -> Option<&str> {
+        match self {
+            Self::BoardPreview(id)
+            | Self::Document(id)
+            | Self::History(id)
+            | Self::Diff(id)
+            | Self::Download(id)
+            | Self::Print(id)
+            | Self::DocumentStream(id)
+            | Self::Comments(id)
+            | Self::CommentNew(id)
+            | Self::CommentEditPage(id, _)
+            | Self::CommentAdd(id)
+            | Self::CommentEdit(id, _)
+            | Self::CommentRemove(id, _)
+            | Self::CommentRestore(id, _)
+            | Self::DocumentEditPage(id)
+            | Self::DocumentEdit(id)
+            | Self::DocumentRevert(id)
+            | Self::ArchiveRestore(id)
+            | Self::DocumentConvert(id)
+            | Self::Star(id)
+            | Self::DocumentArchive(id)
+            | Self::DocumentStatus(id)
+            | Self::FileMove(id)
+            | Self::FileRestore(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The project a route is on, by the name in its path.
+    fn project_name(&self) -> Option<&str> {
+        match self {
+            Self::Project(name)
+            | Self::ProjectHistory(name)
+            | Self::ProjectDiff(name)
+            | Self::ProjectTitle(name)
+            | Self::ProjectFields(name)
+            | Self::ProjectFileEditPage(name)
+            | Self::ProjectFileWrite(name)
+            | Self::AgentsReviewed(name)
+            | Self::ProjectFrontMatter(name)
+            | Self::ProjectKeyRename(name)
+            | Self::ProjectKeyFix(name)
+            | Self::ProjectKeyGrant(name)
+            | Self::ProjectKeyUngrant(name)
+            | Self::ProjectRole(name) => Some(name),
+            _ => None,
+        }
+    }
+
     /// The API key an action on a key is done to, by the name in its path
     /// (JD-102 D-02): the audit log records it as the entry's target.
     fn target_key(&self) -> Option<&str> {
@@ -618,6 +829,15 @@ impl Route {
             | Self::KeysRevoke(name)
             | Self::KeysReactivate(name)
             | Self::KeysRename(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The API key a project's Keys section acts on, by the name in its
+    /// form (JD-148 D-03), for the audit log as [`Route::target_key`].
+    fn form_key<'r>(&self, request: &'r WebRequest) -> Option<&'r str> {
+        match self {
+            Self::ProjectKeyGrant(_) | Self::ProjectKeyUngrant(_) => request.form("key"),
             _ => None,
         }
     }
@@ -640,8 +860,11 @@ impl Route {
             Self::SetUpdate(_) => "admin:me.sets.update",
             Self::SetDelete(_) => "admin:me.sets.delete",
             Self::DeviceRevoke(_) => "admin:devices.revoke",
-            Self::UsersList => "admin:users.list",
+            Self::UsersList | Self::User(_) => "admin:users.list",
             Self::UsersCreate => "admin:users.create",
+            Self::UserRole(_) => "admin:users.role",
+            Self::UserEmail(_) => "admin:users.email",
+            Self::ProjectRole(_) | Self::UserProjectRole(_) => "admin:projects.role",
             Self::UserAction(_, action) => action.operation(),
             Self::Home => "admin:status",
             Self::Board => "admin:documents.board",
@@ -685,8 +908,8 @@ impl Route {
             Self::FrontMatterWrite => "admin:front_matter.put",
             Self::KeysList => "admin:keys.list",
             Self::KeysCreate => "admin:keys.create",
-            Self::KeysGrant(_) => "admin:keys.grant",
-            Self::KeysUngrant(_) => "admin:keys.ungrant",
+            Self::KeysGrant(_) | Self::ProjectKeyGrant(_) => "admin:keys.grant",
+            Self::KeysUngrant(_) | Self::ProjectKeyUngrant(_) => "admin:keys.ungrant",
             Self::KeysRotate(_) => "admin:keys.rotate",
             Self::KeysRevoke(_) => "admin:keys.revoke",
             Self::KeysReactivate(_) => "admin:keys.reactivate",
@@ -891,8 +1114,10 @@ fn first<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 pub(crate) struct Session {
     /// Who signed in: an admin token, or (from 0.5.1) a user.
     pub(crate) admin: Admin,
-    /// When the session expires.
+    /// When the session expires at the latest.
     pub(crate) expires_at: String,
+    /// When the session expires if unused from now on (JD-148 REQ-10).
+    pub(crate) idle_expires_at: String,
     /// The CSRF token forms carry.
     pub(crate) csrf: String,
     /// The session token itself, to end it.
@@ -900,6 +1125,9 @@ pub(crate) struct Session {
     /// The user's project sets and the projects the session views
     /// (JD-100 REQ-03); every project for an admin token.
     pub(crate) view: pages::view::SessionView,
+    /// What the person may do (JD-148 REQ-02): an admin token's session
+    /// is a global admin's.
+    pub(crate) roles: store::Roles,
     /// The request's path, without its query: where the project set
     /// switch returns to.
     pub(crate) path: String,
@@ -1174,6 +1402,7 @@ async fn run(
         // renamed.
         let target = route
             .target_key()
+            .or_else(|| route.form_key(&request))
             .and_then(|name| store.key_id(name).ok().flatten());
         let (who, result) = match checked {
             Err(refused) => (None, Err(refused)),
@@ -1346,7 +1575,11 @@ async fn backup(state: Arc<WebState>, request: WebRequest) -> Response {
             &state.shared,
             |store| {
                 signed_in(store, &state, &request)
-                    .map(|session| session.admin)
+                    .and_then(|session| {
+                        checked_route(store, &session, &Route::Backup, &request)
+                            .map(|()| session.admin.clone())
+                            .map_err(|refused| Box::new((Some(session.admin), refused)))
+                    })
                     .map_err(|refusal| {
                         let (who, refused) = *refusal;
                         write_audit(store, who.as_ref(), operation, refused.code);
@@ -1394,7 +1627,8 @@ fn handle(
         Access::Session => match signed_in(store, state, request) {
             Ok(session) => (
                 Some(session.admin.clone()),
-                pages::page(store, state, route, request, &session)
+                checked_route(store, &session, route, request)
+                    .and_then(|()| pages::page(store, state, route, request, &session))
                     .map_err(|refused| refused.looking(&session.look)),
             ),
             Err(refusal) => {
@@ -1405,6 +1639,83 @@ fn handle(
     }
 }
 
+/// The refusal of a role (JD-148 D-08): `403 role_required`, naming the
+/// role needed and, when it is a project's, the project.
+pub(crate) fn role_required(capability: Capability, project: Option<&str>) -> WebError {
+    WebError::from_store(&store::Error::role_required(capability, project))
+}
+
+/// Checks what `route` needs of `session`'s person (JD-148 REQ-02): a
+/// hidden project's pages answer as missing ones do, then the route's
+/// capability is checked, before the page runs.
+pub(crate) fn checked_route(
+    store: &Store,
+    session: &Session,
+    route: &Route,
+    request: &WebRequest,
+) -> Result<(), WebError> {
+    hidden(store, session, route)?;
+    let stored = |e: store::Error| WebError::from_store(&e);
+    let (project, capability) = match route.need() {
+        Need::Nothing => return Ok(()),
+        Need::Anywhere(capability) => {
+            return if session.roles.allows_anywhere(capability) {
+                Ok(())
+            } else {
+                Err(role_required(capability, None))
+            };
+        }
+        Need::OnDocument(capability) => {
+            let id = route.document_id().unwrap_or_default();
+            (store.document_project(id).map_err(stored)?, capability)
+        }
+        Need::OnProject(capability) => {
+            let name = route.project_name().unwrap_or_default();
+            (store.project_name(name).map_err(stored)?, capability)
+        }
+        Need::OnFormProject(capability) => {
+            let named = request.form("project").map(str::trim).unwrap_or_default();
+            let project = store.project_name(named).map_err(stored)?;
+            if project.as_deref().is_some_and(|p| !session.view.sees(p)) {
+                return Err(stored(store::Error::ProjectNotFound(named.to_owned())));
+            }
+            (project, capability)
+        }
+    };
+    match project {
+        Some(project) if !session.roles.allows(&project, capability) => {
+            Err(role_required(capability, Some(&project)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Refuses a route on a hidden project's document or page (JD-148 REQ-03,
+/// D-04) with the reply a missing one gets: `404`, saying nothing more.
+fn hidden(store: &Store, session: &Session, route: &Route) -> Result<(), WebError> {
+    if !session.view.hides_some() {
+        return Ok(());
+    }
+    let refused = |error: store::Error| Err(WebError::from_store(&error));
+    if let Some(id) = route.document_id() {
+        let project = store
+            .document_project(id)
+            .map_err(|e| WebError::from_store(&e))?;
+        if project.is_some_and(|p| !session.view.sees(&p)) {
+            return refused(store::Error::NotFound(id.to_owned()));
+        }
+    }
+    if let Some(name) = route.project_name() {
+        let project = store
+            .project_name(name)
+            .map_err(|e| WebError::from_store(&e))?;
+        if project.is_some_and(|p| !session.view.sees(&p)) {
+            return refused(store::Error::ProjectNotFound(name.to_owned()));
+        }
+    }
+    Ok(())
+}
+
 /// The session of a request for a signed-in page and, for a `POST`, the
 /// same-origin rule and the CSRF token. A refusal says who asked, when
 /// the session was valid.
@@ -1413,8 +1724,8 @@ fn signed_in(
     state: &WebState,
     request: &WebRequest,
 ) -> Result<Session, Box<(Option<Admin>, WebError)>> {
-    let session =
-        open_session(store, state, request).map_err(|refused| Box::new((None, refused)))?;
+    let session = open_session(store, state, request, Use::of(request))
+        .map_err(|refused| Box::new((None, refused)))?;
     if request.method == Method::POST {
         let who = Some(session.admin.clone());
         // A refusal of a valid session's form shows in that session's look.
@@ -1438,12 +1749,48 @@ fn signed_in(
     Ok(session)
 }
 
+/// Whether checking a session counts as its use, for the idle limit
+/// (JD-148 D-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Use {
+    /// A request the person made: a page, a form, a preview, a suggestion.
+    Counted,
+    /// A request no one made: a live stream's opening and its checks that
+    /// the session still holds, and a page script's automatic refresh.
+    NotCounted,
+}
+
+/// The header a page script sends on a request it makes without the
+/// person acting (JD-148 AMD01-REQ-03), with the value `auto`.
+pub(crate) const REFRESH_HEADER: &str = "x-joedocs-refresh";
+
+impl Use {
+    /// How a page request counts: not at all when a script marks it as
+    /// automatic (the Board's refetch after a live change, a document
+    /// page's reload). The header can only make a request not count, so it
+    /// needs no protection.
+    fn of(request: &WebRequest) -> Self {
+        let automatic = request
+            .headers
+            .get(REFRESH_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("auto"));
+        if automatic {
+            Self::NotCounted
+        } else {
+            Self::Counted
+        }
+    }
+}
+
 /// The request's web session, or a refusal that sends the browser to the
-/// login page (and back here afterwards, for a page).
+/// login page (and back here afterwards, for a page). `counted` says whether
+/// the check counts as the session's use.
 fn open_session(
     store: &Store,
     state: &WebState,
     request: &WebRequest,
+    counted: Use,
 ) -> Result<Session, WebError> {
     let cookie = session::session_cookie(&request.headers);
     let checked = cookie
@@ -1453,22 +1800,29 @@ fn open_session(
             if secrecy::ExposeSecret::expose_secret(token)
                 .starts_with(crate::auth::USER_WEB_SESSION_PREFIX)
             {
-                return store
-                    .user_web_session(token)
-                    .map(|s| (Admin::User(s.user), s.expires_at));
+                let checked = match counted {
+                    Use::Counted => store.user_web_session(token),
+                    Use::NotCounted => store.user_web_session_held(token),
+                };
+                return checked.map(|s| (Admin::User(s.user), s.expires_at, s.idle_expires_at));
             }
             if !state.token_login {
                 return Err(store::Error::AdminRefused(AdminRefusal::NoSession));
             }
-            store
-                .web_session(token)
-                .map(|web| (Admin::Token(web.admin), web.expires_at))
+            let checked = match counted {
+                Use::Counted => store.web_session(token),
+                Use::NotCounted => store.web_session_held(token),
+            };
+            checked.map(|web| (Admin::Token(web.admin), web.expires_at, web.idle_expires_at))
         });
     match (checked, cookie) {
-        (Ok((admin, expires_at)), Some(token)) => {
+        (Ok((admin, expires_at, idle_expires_at)), Some(token)) => {
+            let roles = store
+                .roles(&admin)
+                .map_err(|error| WebError::from_store(&error))?;
             let (view, look) = match &admin {
                 Admin::User(user) => (
-                    pages::view::SessionView::of_user(store, &user.id)
+                    pages::view::SessionView::of_user(store, &user.id, &roles)
                         .map_err(|error| WebError::from_store(&error))?,
                     state.look(
                         state.options.themes.slots(
@@ -1484,8 +1838,10 @@ fn open_session(
                 csrf: session::csrf_token(&token),
                 admin,
                 expires_at,
+                idle_expires_at,
                 token,
                 view,
+                roles,
                 path: request.path.clone(),
                 look,
             })

@@ -99,8 +99,11 @@ struct CommentsPage<'a> {
     comments: Vec<Shown>,
     /// What the last action did, when the URL says.
     notice: Option<String>,
-    /// Whether the session may write comments: a signed-in user's.
+    /// Whether the session may write comments: a signed-in user's, with
+    /// the `comment_only` role or above (JD-148 REQ-04).
     writes: bool,
+    /// Whether it may remove and restore comments: the project's admins.
+    manages: bool,
     needs_pele: bool,
     /// highlight.js's address when a comment has code for it.
     highlight: Option<&'static str>,
@@ -157,7 +160,7 @@ pub(crate) fn list(
             let row = &comment.row;
             let (html, gone) = match &comment.content {
                 Some(text) => {
-                    let rendered = render_markdown(store, state, &document, text);
+                    let rendered = render_markdown(store, state, &session.view, &document, text);
                     needs_pele |= rendered.needs_pele;
                     highlight = highlight.or(super::document::highlight_src(&rendered));
                     (rendered.html, None)
@@ -204,7 +207,13 @@ pub(crate) fn list(
         history_href: format!("/admin/documents/{}/history", document.id),
         comments,
         notice: notice(request, &document.id),
-        writes: user.is_some(),
+        writes: user.is_some()
+            && session
+                .roles
+                .allows(&document.project, crate::store::Capability::Comment),
+        manages: session
+            .roles
+            .allows(&document.project, crate::store::Capability::ManageProject),
         needs_pele,
         highlight,
         document: &document,

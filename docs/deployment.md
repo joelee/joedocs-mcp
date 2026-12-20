@@ -236,7 +236,8 @@ The admin commands can also run from another machine, through the server's admin
    ```toml
    [admin]
    enabled = true
-   session_hours = 8    # how long a login lasts
+   auth_session_lifetime_expiry = 168   # the longest a sign-in lasts, in hours
+   auth_session_idle_expiry = 24        # or this long unused
    ```
 
 2. On the server, create your user (with Docker: `docker exec joedocs joedocs user create alice`; the image creates `admin` on its first start):
@@ -245,7 +246,7 @@ The admin commands can also run from another machine, through the server's admin
    joedocs user create alice
    ```
 
-   It prints a one-time password on the last line, valid for 72 hours. Users are created only by an admin; every user is an admin in 0.5.1.
+   It prints a one-time password on the last line, valid for 72 hours. Users are created only by a global admin, and `user create` makes one unless `--role` names another role (see Roles, below).
 3. Sign in from the machine you manage it from. The first `joedocs auth login` asks for the server's URL, checks it, and saves it as `client.server` in `~/.config/joedocs/config.toml` (or the config file in use); you can also set it there yourself, with your user name:
 
    ```toml
@@ -262,7 +263,7 @@ The admin commands can also run from another machine, through the server's admin
    joedocs auth logout
    ```
 
-   At this first sign-in it asks you to choose your password (12 or more characters, typed twice), then shows a TOTP secret, its `otpauth://` URI and a QR code: add it to Google Authenticator (or another TOTP app) and type a code from it. The machine keeps a device credential in `~/.local/state/joedocs/devices.toml` (`0600`), so later sign-ins there need only a code: when a session ends after `admin.session_hours`, the next command asks for one. A device unused for `admin.device_days` (30 by default) signs in with the password again.
+   At this first sign-in it asks you to choose your password (12 or more characters, typed twice), then shows a TOTP secret, its `otpauth://` URI and a QR code: add it to Google Authenticator (or another TOTP app) and type a code from it. The machine keeps a device credential in `~/.local/state/joedocs/devices.toml` (`0600`), so later sign-ins there need only a code: when a session ends (after `admin.auth_session_lifetime_expiry`, or `admin.auth_session_idle_expiry` unused), the next command asks for one. A device unused for `admin.device_days` (30 by default) signs in with the password again.
 
 `joedocs auth devices` lists your devices and `auth devices revoke NAME` ends one; `joedocs user disable alice` on the server (or as another signed-in user) ends all of a user's sessions and devices at once, and `user reset-totp alice` lets a user who lost their authenticator set up a new one. The server's `/admin/v1/` path must be reachable the same way as `/mcp` (for example through `tailscale serve`), and `server.allowed_hosts` must list the name you use.
 
@@ -270,11 +271,13 @@ The admin commands can also run from another machine, through the server's admin
 
 A name that is no user's is locked the same way, so a refusal never says whether a name exists. Its count lives only in the server's memory (at most 100,000 names; real users' counts are in the database and are never pushed out). So a restart forgets unknown names' locks, and a sustained flood of failed sign-ins with made-up names (about ten minutes of a fully busy hashing gate) can lift one early; someone watching for that could tell an unknown name from a real one. The flood shows in the audit log as many `admin:auth.login` rows with outcome `unauthorized` (or `busy`); `joedocs audit` lists them.
 
+**Roles** (0.7.3). Each user has a global role, `admin`, `writer`, `reader` or `no_access`, and may have a role on a project that overrides it there, `admin`, `writer`, `comment_only`, `reader` or `no_access`; the [reference](reference.md#roles) lists what each may do. Set them with `joedocs user role alice writer` and `joedocs project role joedocs alice admin` (`--clear` to go back to the global role), or on the user's own page (from the Users page) and a project page's Roles section; `joedocs project roles joedocs` lists them. A project's own admins set its project roles and grant API keys on it; managing users, adding projects and the other key commands stay a global admin's. Nobody changes their own role, disables themselves or resets their own authenticator: another admin does it. A project's owner must be an admin of it, and the last active global admin keeps the role, so at least one person can always manage the server; the server's own `joedocs user` commands still work without signing in. Roles decide what people see and do in the web interface and the admin API only: API keys and their grants decide what agents do over MCP, as before.
+
 **Admin tokens (deprecated).** Before 0.5.1 the admin API took an admin token (`joedocs admin-token create NAME` on the server, `JOEDOCS_ADMIN_TOKEN` and `joedocs login` on the client). They still work and print a warning; once nobody uses them, set `[admin] token_login = false`, restart, and revoke them with `joedocs admin-token revoke NAME`.
 
 ## 6b. Admin web interface
 
-The admin API can also serve pages for a browser under `/admin/`: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
+The admin API can also serve pages for a browser under `/admin/`, each person seeing and doing what their [roles](#6a-manage-from-another-machine) allow: browse, search and read documents, edit and create those of the editable types (`documents.editable_types`, 0.7.3), revert and comment on any, follow history and diffs, manage projects and keys, read the audit log, restore archives, and check, reindex or back up the store (the [reference](reference.md#admin-web-interface) lists every page). It is off until you turn it on, and needs the admin API.
 
 1. On the server, turn both on and restart the service:
 
@@ -286,7 +289,7 @@ The admin API can also serve pages for a browser under `/admin/`: browse, search
 
    `joedocs serve` then prints `JoeDocs web interface: http://127.0.0.1:8750/admin/`, and `joedocs status` says it is on.
 2. Create a user as in 6a step 2.
-3. Open `https://<your server>/admin/` and sign in with your user name and password and a code. At the first sign-in, the one-time password leads to the setup page: choose your password, then scan its QR code (or type the secret) into your authenticator and type a code. The browser keeps a web session for `admin.session_hours`; the password is not stored. The Users page creates and manages users, and Your account (in the session menu) changes your password and revokes your devices.
+3. Open `https://<your server>/admin/` and sign in with your user name and password and a code. At the first sign-in, the one-time password leads to the setup page: choose your password, then scan its QR code (or type the secret) into your authenticator and type a code. The browser keeps a web session until `admin.auth_session_lifetime_expiry`, or `admin.auth_session_idle_expiry` without use; the password is not stored. The Users page creates and manages users, and Your account (in the session menu) changes your password and revokes your devices.
 
 **HTTPS.** Signing in is refused over plain HTTP except on the server itself (`http://localhost:8750/admin/`, `127.0.0.1` or `[::1]`), so reach it through `tailscale serve` or a TLS proxy (section 5), not through `bind` set to a Tailscale address. Over HTTPS the session cookie is `Secure` and host-only (`__Host-`).
 

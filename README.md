@@ -102,14 +102,14 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 
 ### For you
 
-- **Admin web interface.** Optional pages under `/admin/` for the server's administrators: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams, highlighted code), edit and create documents of the types you choose (`notes` and `briefs`, a request for agents in your own words, by default) and a project's `AGENTS.md` and `ABOUT.md` in a Markdown editor with a live preview and Markdown help, revert a document of any type to an earlier revision, follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
+- **Admin web interface.** Optional pages under `/admin/` for the server's people, each seeing and doing what their roles allow: a live Board of the documents of several projects as cards in status columns, lit where an agent needs you and moving as agents work; browse, search and read documents with rich rendering (callouts, wiki links, Mermaid and PlantUML diagrams, highlighted code), edit and create documents of the types you choose (`notes` and `briefs`, a request for agents in your own words, by default) and a project's `AGENTS.md` and `ABOUT.md` in a Markdown editor with a live preview and Markdown help, revert a document of any type to an earlier revision, follow their history and diffs, manage projects, API keys and users, read the audit log, restore archived documents, and check, reindex or back up the store.
 - **Full history.** One git commit per change, authored by the API key that made it. Agents can read any earlier revision, diff two of them, or restore one.
 - **Plain Markdown you own.** One folder per project and type, and one per document (`my-app/plans/Rate limiting/Rate limiting.md`), with front matter for status, tags and your own keys. No database lock-in: the files are the content.
 
 ### For running it
 
 - **Scoped API keys.** Each key gets `read` or `write` access to specific projects. Tokens are shown once and stored hashed, and can be rotated or revoked at once.
-- **User accounts with two-factor sign-in.** Administrators sign in to the web interface and the admin command line with a password and a TOTP code; the authenticator is set up at the first sign-in, and passwords are hashed with Argon2id.
+- **User accounts with two-factor sign-in and roles.** People sign in to the web interface and the admin command line with a password and a TOTP code; the authenticator is set up at the first sign-in, and passwords are hashed with Argon2id. Each has a global role and, where needed, a role per project (admin, writer, comment only, reader or no access), so a team shares a server with some projects hidden or read-only. Sessions end after a lifetime, or sooner when unused. Agents' API keys keep their own grants.
 - **Easy to run.** One binary with SQLite built in. It runs as a systemd service on Linux, under `brew services` on macOS, or in Docker. Reach it from anywhere over Tailscale or behind your own TLS proxy.
 
 ## Use cases
@@ -133,7 +133,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.2 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.3 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -149,7 +149,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.2
+  joeworks/joedocs:0.7.3
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -235,13 +235,12 @@ web_ui = true
 joedocs user create alice   # prints a one-time password for alice's first sign-in
 ```
 
-Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page manages users, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. A signed-in user edits and creates documents of the editable types (`documents.editable_types`), reverts any document to an earlier revision, writes a project's `AGENTS.md` and `ABOUT.md`, and comments on any document, each change a revision written as that user; the other changes it offers are the admin commands' and, while the status workflow is on, a document's status.
+Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-time password: the first sign-in sets up an authenticator app (with a QR code) and your own password, and later sign-ins take the password and a code. The Users page lists users, each name opening the user's own page to manage them, and Your account changes your password. Over anything but `localhost` the interface needs HTTPS, such as `tailscale serve`; the [deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#6b-admin-web-interface) covers proxies and drawing PlantUML diagrams. What each signed-in user sees and may do follows their roles (0.7.3): a global role, and optionally a role per project, `admin`, `writer`, `comment_only`, `reader` or `no_access`, set on each user's page and each project's page. A writer edits and creates documents of the editable types (`documents.editable_types`), reverts any document to an earlier revision and, while the status workflow is on, changes a document's status; anyone from `comment_only` up comments; a project's admins write its `AGENTS.md` and `ABOUT.md`, set its roles and grant API keys on it; global admins run the admin commands. Each change is a revision written as that user. A project a user has no access to is hidden from them. `alice`, created with `user create`, is a global admin.
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, thirteen have shipped, from 0.6.0 to 0.7.2. The latest three brought comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2), a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1), and official front matter keys, every document multi-file and project fields for agents (0.7.0). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, fourteen have shipped, from 0.6.0 to 0.7.3. The latest three brought editing in the web interface, with a Markdown editor, a `briefs` type, reverting to an earlier revision, roles for people (global and per project: admin, writer, comment only, reader and no access) and sessions that end when unused (0.7.3), comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2), and a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.7.3, editing in the web interface:** an edit page and a new `briefs` type for users to write in, a "Create new document" button, reverting a document to an earlier revision, and `writer` and `reader` users with grants per project, building on project owners. Writers own their MCP keys, within the projects they are granted. With ways to stop hand edits of the vault, so every change is in the history.
 - **0.7.4, skills over MCP:** a `get_skill` tool, so agents load the JoeDocs skills from the server, which keeps them in step with its release, rather than every agent updating its copies after each release.
 - **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.

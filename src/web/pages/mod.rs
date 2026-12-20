@@ -15,9 +15,12 @@ mod keys;
 pub(crate) mod login;
 pub(crate) mod maintenance;
 mod overview;
+mod project_keys;
+mod project_roles;
 mod projects;
 mod search;
 pub(crate) mod setup;
+mod user;
 pub(crate) mod users;
 pub(crate) mod view;
 
@@ -89,6 +92,15 @@ impl Section {
             Self::Maintenance => "/admin/maintenance",
             Self::Search => "/admin/search",
         }
+    }
+
+    /// Whether only a global admin may use the page (JD-148 REQ-04), so
+    /// the menu offers it to them alone.
+    fn for_server_admin(self) -> bool {
+        matches!(
+            self,
+            Self::Keys | Self::Users | Self::Audit | Self::Maintenance
+        )
     }
 
     /// The view a page remembers in the browser, when it does: the
@@ -168,6 +180,8 @@ pub(crate) struct SetChoice<'a> {
 pub(crate) struct Chrome<'a> {
     pub(crate) admin: &'a str,
     pub(crate) expires_at: &'a str,
+    /// When the session ends if unused from now on (JD-148 REQ-10).
+    pub(crate) idle_expires_at: &'a str,
     pub(crate) csrf: &'a str,
     pub(crate) query: &'a str,
     pub(crate) nav: Vec<NavItem>,
@@ -193,6 +207,10 @@ pub(crate) struct Chrome<'a> {
     /// The send ID of the save (AMD03-D-04): `app.js` removes the draft
     /// only when the draft holds it.
     pub(crate) draft_sent: Option<String>,
+    /// Whether the person is a global admin, who alone is offered the
+    /// server's pages (JD-148 REQ-04): Users, API keys, Audit, Maintenance
+    /// and the server's key file.
+    pub(crate) server_admin: bool,
 }
 
 impl<'a> Chrome<'a> {
@@ -219,6 +237,7 @@ impl<'a> Chrome<'a> {
         Self {
             admin: session.admin.name(),
             expires_at: &session.expires_at,
+            idle_expires_at: &session.idle_expires_at,
             csrf: &session.csrf,
             query,
             set_name,
@@ -229,8 +248,10 @@ impl<'a> Chrome<'a> {
             draft_sent: None,
             sprite: crate::web::icons::sprite(),
             section_icon: section.icon(),
+            server_admin: session.roles.is_global_admin(),
             nav: Section::ALL
                 .iter()
+                .filter(|s| !s.for_server_admin() || session.roles.is_global_admin())
                 .map(|s| NavItem {
                     href: s.href(),
                     label: s.label(),
@@ -381,7 +402,7 @@ pub(crate) fn page(
         Route::Comments(id) => comments::list(store, state, request, session, id),
         Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
         Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
-        Route::Print(id) => document::print(store, state, request, id),
+        Route::Print(id) => document::print(store, state, request, session, id),
         Route::Search => search::page(store, request, session),
         Route::SearchSuggest => search::suggest(store, request, session),
         Route::ProjectsList => projects::list(store, request, session),
@@ -397,6 +418,8 @@ pub(crate) fn page(
         }
         Route::ProjectKeyRename(name) => projects::rename_key(store, state, request, session, name),
         Route::ProjectKeyFix(name) => projects::fix_keys(store, state, request, session, name),
+        Route::ProjectKeyGrant(name) => project_keys::grant(store, request, name),
+        Route::ProjectKeyUngrant(name) => project_keys::ungrant(store, request, name),
         Route::FrontMatter => front_matter::page(store, request, session),
         Route::FrontMatterWrite => front_matter::write(store, request, session),
         Route::KeysList => keys::list(store, request, session),
@@ -428,6 +451,11 @@ pub(crate) fn page(
         Route::DeviceRevoke(name) => users::revoke_device(store, session, name),
         Route::UsersList => users::users(store, request, session),
         Route::UserAction(name, action) => users::act(store, session, name, *action),
+        Route::UserRole(name) => users::set_role(store, request, session, name),
+        Route::User(name) => user::page(store, request, session, name),
+        Route::UserEmail(name) => user::set_email(store, request, session, name),
+        Route::UserProjectRole(name) => user::set_project_role(store, request, session, name),
+        Route::ProjectRole(name) => project_roles::set(store, request, session, name),
         Route::Check => maintenance::check(store, state, session),
         Route::Reindex => maintenance::reindex(store, session),
         _ => Err(WebError::new(

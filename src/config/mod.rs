@@ -380,9 +380,25 @@ impl Default for DocumentsConfig {
 pub struct AdminConfig {
     /// Whether to serve the admin API. Off by default.
     pub enabled: bool,
-    /// How long a session opened by `joedocs auth login`, the web sign-in
-    /// or `joedocs login` lasts, in hours (1 to 168).
+    /// Deprecated (JD-148 D-05): replaced by
+    /// [`Self::auth_session_lifetime_expiry`] and
+    /// [`Self::auth_session_idle_expiry`], so this has no effect. It is
+    /// still accepted, with a warning, so an older config file still starts
+    /// the server; removed in 1.0.
     pub session_hours: u32,
+    /// Whether a layer other than the defaults set [`Self::session_hours`],
+    /// which [`Config::warnings`] then reports. Set by the resolver, never
+    /// read from or written to a file.
+    #[serde(skip)]
+    pub session_hours_set: bool,
+    /// The longest a session opened by `joedocs auth login`, the web
+    /// sign-in or `joedocs login` lasts, in hours (1 to 8760), however much
+    /// it is used (JD-148 D-06).
+    pub auth_session_lifetime_expiry: u32,
+    /// How long such a session lasts unused, in hours (1 to 8760, and not
+    /// above the lifetime): every request made with it counts as use
+    /// (JD-148 D-06, D-07).
+    pub auth_session_idle_expiry: u32,
     /// Whether to serve the admin web interface under `/admin/`. Off by
     /// default; needs `enabled`.
     pub web_ui: bool,
@@ -443,6 +459,9 @@ impl Default for AdminConfig {
         Self {
             enabled: false,
             session_hours: 8,
+            session_hours_set: false,
+            auth_session_lifetime_expiry: 168,
+            auth_session_idle_expiry: 24,
             web_ui: false,
             web_plantuml_url: String::new(),
             use_plantuml_cli: false,

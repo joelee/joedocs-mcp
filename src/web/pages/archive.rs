@@ -39,6 +39,16 @@ struct ArchiveResults {
     csrf: String,
     /// The active project set has no projects: no rows, and they say why.
     empty_set: bool,
+    /// The projects whose documents the person may restore: a writer's
+    /// (JD-148 REQ-04).
+    restorable: std::collections::BTreeSet<String>,
+}
+
+impl ArchiveResults {
+    /// Whether `project`'s documents offer Restore.
+    fn restores(&self, project: &str) -> bool {
+        self.restorable.contains(project)
+    }
 }
 
 /// The orders the View menu offers, as `(sort, label)`; the first is the
@@ -120,7 +130,7 @@ pub(crate) fn list(
     if fragment && view::check(request, session)? == SetCheck::Changed {
         return Ok(view::changed());
     }
-    let all = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let all = super::view::projects(store, session)?;
     // A project outside the set gets the neutral page (REQ-10).
     if let Some(page) = view::outside(request, session, &all, Section::Archive) {
         return Ok(if fragment { view::changed() } else { page });
@@ -148,6 +158,15 @@ pub(crate) fn list(
     let results = ArchiveResults {
         items,
         csrf: session.csrf.clone(),
+        restorable: all
+            .iter()
+            .filter(|p| {
+                session
+                    .roles
+                    .allows(&p.name, crate::store::Capability::Write)
+            })
+            .map(|p| p.name.clone())
+            .collect(),
         empty_set,
     };
     if fragment {

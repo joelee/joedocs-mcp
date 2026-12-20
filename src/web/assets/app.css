@@ -517,9 +517,20 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .agents-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
-.project-file, .key-audit { margin-top: var(--space-6); }
+.project-file, .project-roles, .key-audit { margin-top: var(--space-6); }
+/* The Roles table scrolls inside its frame: its visually hidden labels are
+   placed against the frame, not the page, so they never widen it. */
+.project-roles .table-wrap { position: relative; }
 .key-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .key-grant { margin-top: var(--space-4); }
+.role-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; }
+/* The User page's cards hold their columns at any width (JD-148
+   AMD02-REQ-04): the Actions buttons wrap, and a field shrinks to its card
+   rather than widening it. Scoped to the User page; other cards keep
+   theirs. */
+.user-cards > .card { min-width: 0; }
+.user-cards .key-danger { flex-wrap: wrap; }
+.user-cards .role-form > input, .user-cards .role-form > select { flex: 1 1 8rem; min-width: 0; }
 .key-audit .table-wrap { margin-bottom: var(--space-3); }
 .board-notices:empty { display: none; }
 .board-notices .agents-notice:last-child { margin-bottom: var(--space-4); }
@@ -859,6 +870,10 @@ main:has(.board-page) { max-width: none; }
 .board-filters [hidden] { display: none !important; }
 /* Text buttons are targets too: at least 24px high (WCAG 2.5.8). */
 .board-filters button.link { min-height: 1.5rem; }
+/* A form whose one filter is a switch (the Users page, a project's Roles
+   section; JD-148 AMD02-D-02): `Filter:` and the switch on one line. */
+.filter-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.filter-line-label { color: var(--muted); font-size: var(--text-sm); font-weight: 600; }
 .fbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); box-shadow: var(--shadow); }
 .board-filters:has(.fpanel:not([hidden])) .fbar { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .fbar-toggle { display: inline-flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); background: none; border-color: transparent; color: var(--text); font-weight: 600; min-height: 2rem; }

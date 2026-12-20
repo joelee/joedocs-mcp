@@ -34,12 +34,16 @@ fn with_code<'a>(code: &'a str, device: Option<&'a str>) -> SignInRequest<'a> {
     }
 }
 
-fn now_code(fx: &Fixture, secret: &[u8]) -> String {
+pub(super) fn now_code(fx: &Fixture, secret: &[u8]) -> String {
     crate::totp::code(secret, crate::totp::step_at(fx.clock.now().as_second()))
 }
 
 /// Signs `name` in with a correct password and `request`.
-fn sign_in(fx: &mut Fixture, name: &str, request: &SignInRequest<'_>) -> Result<SignedIn, Error> {
+pub(super) fn sign_in(
+    fx: &mut Fixture,
+    name: &str,
+    request: &SignInRequest<'_>,
+) -> Result<SignedIn, Error> {
     let begin = fx.store.sign_in_begin(name).unwrap();
     if let Some(locked) = begin.locked() {
         return Err(locked.clone().into());
@@ -50,7 +54,7 @@ fn sign_in(fx: &mut Fixture, name: &str, request: &SignInRequest<'_>) -> Result<
 
 /// A user who has set up TOTP and chosen a password; returns the TOTP
 /// secret. The clock is moved past the setup code's step.
-fn active_user(fx: &mut Fixture, name: &str) -> Vec<u8> {
+pub(super) fn active_user(fx: &mut Fixture, name: &str) -> Vec<u8> {
     fx.store
         .create_user(name, "$argon2id$one-time", &OsRandom)
         .unwrap();
@@ -356,6 +360,10 @@ fn resets_and_disabling_end_sessions_and_devices_and_a_disable_between_phases_wi
     ));
 
     let secret = active_user(&mut fx, "bob");
+    // A writer, so disabling him is not refused as the last active global
+    // admin (JD-148 REQ-08): Alice's reset left him the only one.
+    let bob = fx.store.user("bob").unwrap();
+    crate::db::set_user_role(&fx.store.conn, &bob.id, GlobalRole::Writer, "t").unwrap();
     let begin = fx.store.sign_in_begin("bob").unwrap();
     fx.store.disable_user("bob").unwrap();
     let code = now_code(&fx, &secret);

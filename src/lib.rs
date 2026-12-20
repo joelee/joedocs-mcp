@@ -614,11 +614,12 @@ fn remote_auth(
             let text = |value: Option<String>| value.unwrap_or_else(|| "-".to_owned());
             writeln!(
                 out,
-                "Signed in to {} as {}\n  device: {}\n  session expires: {}\n  authenticator set up: {}\n  last sign-in: {}",
+                "Signed in to {} as {}\n  device: {}\n  session expires: {}\n  session ends if unused: {}\n  authenticator set up: {}\n  last sign-in: {}",
                 remote.server(),
                 me.user,
                 text(me.device),
                 me.expires_at,
+                text(me.idle_expires_at),
                 text(me.totp_enrolled_at),
                 text(me.last_login_at),
             )?;
@@ -651,9 +652,56 @@ fn remote_user(
     let action = |name: &str, action: &str| format!("users/{}/{action}", percent_encode(name));
     match command {
         UserCommand::List => remote_text(remote, &Method::GET, "users", None, out),
-        UserCommand::Create { name } => {
+        // A role goes only to the route older servers do not have, so one
+        // that ignores it never creates a global admin (JD-148 AMD01-D-01).
+        UserCommand::Create {
+            name,
+            role: Some(role),
+        } => {
+            let body = json!({"role": role.as_str()});
+            remote_text(
+                remote,
+                &Method::POST,
+                &action(name, "create"),
+                Some(&body),
+                out,
+            )
+            .map_err(|e| match e {
+                Error::Client(error) => newer_route(error, remote.server(), "user create").into(),
+                other => other,
+            })
+        }
+        UserCommand::Create { name, role: None } => {
             let body = json!({"name": name});
             remote_text(remote, &Method::POST, "users", Some(&body), out)
+        }
+        UserCommand::Role { name, role } => {
+            let body = json!({"role": role.as_str()});
+            remote_text(
+                remote,
+                &Method::POST,
+                &action(name, "role"),
+                Some(&body),
+                out,
+            )
+            .map_err(|e| match e {
+                Error::Client(error) => newer_route(error, remote.server(), "user role").into(),
+                other => other,
+            })
+        }
+        UserCommand::Email { name, email, .. } => {
+            let body = json!({"email": email});
+            remote_text(
+                remote,
+                &Method::POST,
+                &action(name, "email"),
+                Some(&body),
+                out,
+            )
+            .map_err(|e| match e {
+                Error::Client(error) => newer_route(error, remote.server(), "user email").into(),
+                other => other,
+            })
         }
         UserCommand::Disable { name } => {
             remote_text(remote, &Method::POST, &action(name, "disable"), None, out)
@@ -860,6 +908,50 @@ fn project_fields_body(change: &store::ProjectFieldsChange<'_>) -> serde_json::V
     body.into()
 }
 
+/// `project roles`, `project role` and `project keys` through the admin
+/// API (JD-148 REQ-09); any other project command does nothing here.
+fn remote_roles(
+    remote: &client::Remote<'_>,
+    command: &ProjectCommand,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    use reqwest::Method;
+    let encoded = |name: &str| percent_encode(name);
+    let (method, path, body, name) = match command {
+        ProjectCommand::Roles { name } => (
+            Method::GET,
+            format!("projects/{}/roles", encoded(name)),
+            None,
+            "project roles",
+        ),
+        ProjectCommand::Role {
+            name,
+            user_name,
+            role,
+            ..
+        } => (
+            Method::POST,
+            format!("projects/{}/roles", encoded(name)),
+            Some(serde_json::json!({"user": user_name, "role": role.map(store::Role::as_str)})),
+            "project role",
+        ),
+        ProjectCommand::Keys { name, available } => (
+            Method::GET,
+            with_query(
+                &format!("projects/{}/keys", encoded(name)),
+                &[("available", available.then_some("true"))],
+            ),
+            None,
+            "project keys",
+        ),
+        _ => return Ok(()),
+    };
+    remote_text(remote, &method, &path, body.as_ref(), out).map_err(|e| match e {
+        Error::Client(error) => newer_route(error, remote.server(), name).into(),
+        other => other,
+    })
+}
+
 /// The admin commands that run remotely and print what they print locally.
 fn remote_admin(
     remote: &client::Remote<'_>,
@@ -888,6 +980,12 @@ fn remote_admin(
                 other => other,
             })
         }
+        Command::Project {
+            command:
+                command @ (ProjectCommand::Roles { .. }
+                | ProjectCommand::Role { .. }
+                | ProjectCommand::Keys { .. }),
+        } => remote_roles(remote, command, out),
         Command::Key { command } => remote_key(remote, command, out),
         Command::Archive {
             command: ArchiveCommand::List { project, doc_type },

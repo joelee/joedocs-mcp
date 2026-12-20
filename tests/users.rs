@@ -165,3 +165,201 @@ fn removed_users_keep_their_name_taken() {
         .code(65)
         .stderr(predicate::str::contains("removed"));
 }
+
+// --- JD-148 STEP-06: roles on the command line --------------------------------
+
+#[test]
+fn users_get_a_global_role_admin_unless_named_and_it_is_listed_last() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["user", "create", "alice"]).unwrap();
+    stdout(root.path(), &["user", "create", "bob", "--role", "reader"]).unwrap();
+    let list = stdout(root.path(), &["user", "list"]).unwrap();
+    let header = list.lines().next().unwrap_or_default();
+    // ROLE comes after the earlier columns; EMAIL follows it (AMD01-D-07).
+    assert_eq!(
+        header.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["EMAIL", "ROLE"],
+        "{header}"
+    );
+    assert_eq!(
+        list_row(root.path(), "alice")
+            .unwrap()
+            .split_whitespace()
+            .rev()
+            .nth(1),
+        Some("admin")
+    );
+    assert_eq!(
+        list_row(root.path(), "bob")
+            .unwrap()
+            .split_whitespace()
+            .rev()
+            .nth(1),
+        Some("reader")
+    );
+    let out = stdout(root.path(), &["user", "role", "bob", "writer"]).unwrap();
+    assert_eq!(out, "Set the global role of bob to writer.\n");
+    assert_eq!(
+        list_row(root.path(), "bob")
+            .unwrap()
+            .split_whitespace()
+            .rev()
+            .nth(1),
+        Some("writer")
+    );
+    cmd(root.path())
+        .args(["user", "create", "carl", "--role", "boss"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("not a global role"));
+}
+
+#[test]
+fn project_roles_are_listed_set_and_cleared() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["project", "add", "joedocs", "--key", "JD"]).unwrap();
+    stdout(root.path(), &["user", "create", "alice"]).unwrap();
+    stdout(root.path(), &["user", "create", "rita", "--role", "reader"]).unwrap();
+    let out = stdout(
+        root.path(),
+        &["project", "role", "joedocs", "rita", "writer"],
+    )
+    .unwrap();
+    assert_eq!(out, "Set the role of rita on joedocs to writer.\n");
+    let roles = stdout(root.path(), &["project", "roles", "joedocs"]).unwrap();
+    assert!(roles.starts_with("USER"), "{roles}");
+    let rita = roles
+        .lines()
+        .find(|l| l.starts_with("rita"))
+        .unwrap_or_default();
+    assert!(
+        rita.split_whitespace().collect::<Vec<_>>() == ["rita", "writer", "reader", "writer"],
+        "{roles}"
+    );
+    assert!(
+        !roles.contains("alice"),
+        "a global admin is not listed: {roles}"
+    );
+    let out = stdout(
+        root.path(),
+        &["project", "role", "joedocs", "rita", "--clear"],
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        "Cleared the role of rita on joedocs; their global role (reader) applies.\n"
+    );
+    cmd(root.path())
+        .args(["project", "role", "joedocs", "alice", "reader"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("global admin"));
+    cmd(root.path())
+        .args(["project", "role", "joedocs", "rita"])
+        .assert()
+        .code(2);
+}
+
+/// The commands on the server are not a person, so the self-change rule
+/// of the web interface and the admin API does not apply to them: they
+/// still set any user's global and project role, disable them and reset
+/// their authenticator (JD-148 AMD02-D-03).
+#[test]
+fn the_local_commands_still_change_any_users_roles_state_and_authenticator() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["project", "add", "joedocs", "--key", "JD"]).unwrap();
+    stdout(root.path(), &["user", "create", "alice"]).unwrap();
+    stdout(root.path(), &["user", "create", "bob"]).unwrap();
+    for (args, said) in [
+        (
+            &["user", "role", "alice", "writer"][..],
+            "Set the global role of alice to writer.",
+        ),
+        (
+            &["project", "role", "joedocs", "alice", "admin"][..],
+            "Set the role of alice on joedocs to admin.",
+        ),
+        (&["user", "reset-totp", "alice"][..], "authenticator"),
+        (&["user", "disable", "alice"][..], "Disabled user alice"),
+    ] {
+        let out = stdout(root.path(), args).unwrap();
+        assert!(out.contains(said), "{args:?}: {out}");
+    }
+    assert!(list_row(root.path(), "alice").unwrap().contains("disabled"));
+}
+
+#[test]
+fn a_projects_keys_are_listed_and_the_others_named() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["project", "add", "joedocs", "--key", "JD"]).unwrap();
+    stdout(
+        root.path(),
+        &["key", "create", "ci", "--grant", "joedocs:write"],
+    )
+    .unwrap();
+    stdout(root.path(), &["key", "create", "spare"]).unwrap();
+    let keys = stdout(root.path(), &["project", "keys", "joedocs"]).unwrap();
+    assert_eq!(
+        keys.lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .collect::<Vec<_>>(),
+        [vec!["KEY", "PERMISSION"], vec!["ci", "write"]],
+        "{keys}"
+    );
+    let available = stdout(root.path(), &["project", "keys", "joedocs", "--available"]).unwrap();
+    assert_eq!(available, "spare\n");
+}
+
+// --- JD-148 amendment 01: a user's email ------------------------------------
+
+#[test]
+fn a_users_email_is_set_listed_last_and_cleared() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["user", "create", "bob", "--role", "reader"]).unwrap();
+    let header = stdout(root.path(), &["user", "list"]).unwrap();
+    let header = header.lines().next().unwrap_or_default().to_owned();
+    assert_eq!(
+        header.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["EMAIL", "ROLE"],
+        "{header}"
+    );
+    let row = list_row(root.path(), "bob").unwrap();
+    assert_eq!(
+        row.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["-", "reader"],
+        "{row}"
+    );
+    let out = stdout(root.path(), &["user", "email", "bob", " bob@example.com "]).unwrap();
+    assert_eq!(out, "Set the email of bob to bob@example.com.\n");
+    let row = list_row(root.path(), "bob").unwrap();
+    assert_eq!(
+        row.split_whitespace().rev().take(2).collect::<Vec<_>>(),
+        ["bob@example.com", "reader"],
+        "{row}"
+    );
+    cmd(root.path())
+        .args(["user", "email", "bob", "bob.example.com"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("email"));
+    let out = stdout(root.path(), &["user", "email", "bob", "--clear"]).unwrap();
+    assert_eq!(out, "Cleared the email of bob.\n");
+    assert!(
+        list_row(root.path(), "bob")
+            .unwrap()
+            .trim_end()
+            .ends_with('-')
+    );
+    // One of EMAIL and --clear, never both nor neither.
+    for args in [
+        &["user", "email", "bob"][..],
+        &["user", "email", "bob", "a@example.com", "--clear"][..],
+    ] {
+        cmd(root.path()).args(args).assert().code(2);
+    }
+    cmd(root.path())
+        .args(["user", "email", "nobody", "a@example.com"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("nobody"));
+}

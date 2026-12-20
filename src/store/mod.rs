@@ -50,6 +50,7 @@ mod registry;
 mod reindex;
 mod relink;
 mod revisions;
+mod roles;
 mod search;
 mod settings;
 mod sign_in;
@@ -97,7 +98,7 @@ pub use linked::{
     is_document_id, succession,
 };
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
-pub use principal::Admin;
+pub use principal::{Admin, SelfChange};
 pub use project_fields::{FieldChange, ProjectFields, ProjectFieldsChange, ProjectFieldsSet};
 pub use project_files::{
     AgentsNotice, ProjectDiff, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite,
@@ -107,6 +108,9 @@ pub use registry::CreatedKey;
 pub use reindex::Reindexed;
 pub use relink::{Relinked, RenameOptions, Renamed};
 pub use revisions::{Diff, HistoryPage, MAX_DIFF_CONTEXT, MAX_HISTORY_LIMIT};
+pub use roles::{
+    Capability, GlobalRole, GlobalRoleSet, ProjectRoleListing, Role, Roles, effective_role,
+};
 pub use search::{MAX_SEARCH_LIMIT, SearchHit, SearchRequest, SearchResults};
 pub use settings::{ALL_PROJECTS, MAX_SET_NAME_CHARS, ProjectSet, ProjectSets, ThemeChoice};
 pub use sign_in::{
@@ -174,6 +178,10 @@ pub enum Error {
     /// refused as `permission_denied`.
     #[error("{0}")]
     CommentDenied(String),
+    /// The person's role does not allow it (JD-148 D-08): refused as
+    /// `403 role_required`, with the role needed.
+    #[error("{0}")]
+    RoleRequired(String),
     /// A key had this name before: names are never used again (JD-102
     /// D-01). Refused as `already_exists`.
     #[error("API key name {0} was used by a key before; names are never used again")]
@@ -373,6 +381,7 @@ impl Error {
                 | Self::UserNotFound(_)
                 | Self::AlreadyExists(_)
                 | Self::CommentDenied(_)
+                | Self::RoleRequired(_)
                 | Self::CommentNotFound(_)
                 | Self::CommentRemoved(_)
                 | Self::KeyNameRetired(_)
@@ -384,6 +393,15 @@ impl Error {
                 | Self::NotInitialised(_)
                 | Self::HomeNotEmpty(_)
         )
+    }
+
+    /// The refusal for a role without `capability`, on `project` when one
+    /// decides it (JD-148 D-08): "This needs the writer role or above on
+    /// project joedocs."
+    #[must_use]
+    pub fn role_required(capability: Capability, project: Option<&str>) -> Self {
+        let on = project.map_or_else(String::new, |p| format!(" on project {p}"));
+        Self::RoleRequired(format!("This needs {}{on}.", capability.needs()))
     }
 
     pub(crate) fn invalid(field: &'static str, message: impl Into<String>) -> Self {
@@ -465,6 +483,9 @@ pub struct Settings {
     /// The status workflow (JD-128): transitions, starting statuses and
     /// reasons, checked while it is enabled.
     pub status_workflow: crate::config::StatusWorkflowConfig,
+    /// How long a session lasts unused, in hours
+    /// (`admin.auth_session_idle_expiry`, JD-148 D-06).
+    pub session_idle_hours: u32,
 }
 
 impl Settings {
@@ -480,6 +501,7 @@ impl Settings {
             max_files: u64::from(config.documents.max_files),
             front_matter_keys: config.documents.front_matter_keys,
             status_workflow: config.status_workflow.clone(),
+            session_idle_hours: config.admin.auth_session_idle_expiry,
         }
     }
 }

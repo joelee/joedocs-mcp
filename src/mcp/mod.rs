@@ -94,11 +94,11 @@ impl ServerOptions {
             device_days: config.admin.device_days,
             token_login: config.admin.token_login,
             admin: config.admin.enabled.then_some(AdminOptions {
-                session_hours: config.admin.session_hours,
+                session_hours: config.admin.auth_session_lifetime_expiry,
                 config_file: None,
             }),
             web: (config.admin.enabled && config.admin.web_ui).then(|| crate::web::WebOptions {
-                session_hours: config.admin.session_hours,
+                session_hours: config.admin.auth_session_lifetime_expiry,
                 // `run` looks for the `plantuml` command (`choose_diagrams`).
                 diagrams: crate::web::plantuml::Diagrams::server_or_source(
                     &config.admin.web_plantuml_url,

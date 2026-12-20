@@ -26,7 +26,7 @@ use axum::response::{IntoResponse as _, Response};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
-use super::{Route, WebError, WebRequest, WebState, open_session, session, write_audit};
+use super::{Route, Use, WebError, WebRequest, WebState, open_session, session, write_audit};
 
 /// Most streams open at once on one server (D-06): Board and document
 /// streams share them.
@@ -275,15 +275,21 @@ pub(super) async fn stream(
             };
             let (who, result) = if session::same_origin(&checking.headers, &opening.allowed_origins)
             {
-                match open_session(&store, &opening, &checking) {
+                // Opening a stream, or opening it again after a drop, is
+                // not the person's use (JD-148 AMD01-REQ-03).
+                match open_session(&store, &opening, &checking, Use::NotCounted) {
                     Ok(session) => {
-                        // A document stream needs a live document: its revision
-                        // now, for a page already behind it.
-                        let current = document
-                            .as_deref()
-                            .map(|id| store.document_info(id).map(|info| info.revision))
-                            .transpose()
-                            .map_err(|e| WebError::from_store(&e));
+                        // A document stream needs a live document the person
+                        // may see (JD-148 REQ-03): its revision now, for a
+                        // page already behind it.
+                        let current = super::checked_route(&store, &session, &route, &checking)
+                            .and_then(|()| {
+                                document
+                                    .as_deref()
+                                    .map(|id| store.document_info(id).map(|info| info.revision))
+                                    .transpose()
+                                    .map_err(|e| WebError::from_store(&e))
+                            });
                         let place = current.and_then(|current| {
                             let place = opening.board_signal.try_open().ok_or_else(|| {
                                 WebError::new(
@@ -420,32 +426,59 @@ async fn document_feed(
     let catch_up = (current > shown).then(|| revision_event(current));
     let last = Arc::new(std::sync::atomic::AtomicU64::new(current.max(shown)));
     let turn = |_: Signal| {
-        let (state, id, last) = (Arc::clone(&state), id.clone(), Arc::clone(&last));
+        let (state, request, id, last) = (
+            Arc::clone(&state),
+            request.clone(),
+            id.clone(),
+            Arc::clone(&last),
+        );
         async move {
+            // The person's roles are read again with the revision, under
+            // the same lock, without counting it as use: a project hidden
+            // since the stream opened ends it as a missing document would,
+            // and its revision is never sent (JD-148 AMD01-REQ-04).
             let read = tokio::task::spawn_blocking(move || {
-                state
-                    .shared
-                    .store()
-                    .lock()
-                    .map(|store| store.document_info(&id).map(|info| info.revision))
-                    .ok()
+                let store = state.shared.store().lock().ok()?;
+                let Ok(session) = open_session(&store, &state, &request, Use::NotCounted) else {
+                    return Some(Seen::Expired);
+                };
+                Some(match store.document_info(&id) {
+                    Ok(info) if session.view.sees(&info.project) => Seen::Revision(info.revision),
+                    Ok(_)
+                    | Err(crate::store::Error::NotFound(_) | crate::store::Error::Archived(_)) => {
+                        Seen::Gone
+                    }
+                    Err(_) => Seen::Unread,
+                })
             })
             .await
             .ok()
             .flatten();
             match read {
-                Some(Ok(revision)) if revision > last.load(Ordering::Acquire) => {
+                Some(Seen::Revision(revision)) if revision > last.load(Ordering::Acquire) => {
                     last.store(revision, Ordering::Release);
                     Turn::Send(revision_event(revision))
                 }
-                Some(Err(crate::store::Error::NotFound(_) | crate::store::Error::Archived(_))) => {
-                    Turn::End(Bytes::from_static(b"event: gone\ndata: -\n\n"))
+                Some(Seen::Gone) => Turn::End(Bytes::from_static(b"event: gone\ndata: -\n\n")),
+                Some(Seen::Expired) => {
+                    Turn::End(Bytes::from_static(b"event: expired\ndata: -\n\n"))
                 }
                 _ => Turn::Skip,
             }
         }
     };
     run_feed_with(rx, catch_up, tx, &shutdown, keep_alive, session, turn).await;
+}
+
+/// What a document stream's turn found: the document's revision, or why
+/// the stream ends, or nothing it could read.
+enum Seen {
+    Revision(u64),
+    /// Archived, missing, or in a project the person no longer sees.
+    Gone,
+    /// The session no longer holds.
+    Expired,
+    Unread,
 }
 
 /// One stream's event loop, apart from the server so tests can drive it:
@@ -550,6 +583,8 @@ async fn deliver(tx: &Outgoing, shutdown: &CancellationToken, bytes: Bytes) -> b
 }
 
 /// Whether the request's session is still valid (not expired or revoked).
+/// The check is not the session's use (JD-148 D-07): a page left open
+/// still ends after the idle limit.
 async fn session_holds(state: &Arc<WebState>, request: &WebRequest) -> bool {
     let state = Arc::clone(state);
     let request = request.clone();
@@ -558,7 +593,7 @@ async fn session_holds(state: &Arc<WebState>, request: &WebRequest) -> bool {
             .shared
             .store()
             .lock()
-            .is_ok_and(|store| open_session(&store, &state, &request).is_ok())
+            .is_ok_and(|store| open_session(&store, &state, &request, Use::NotCounted).is_ok())
     })
     .await
     .unwrap_or(false)

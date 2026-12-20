@@ -21,7 +21,7 @@ use super::{ApiError, ApiState, Call, Refused, UserRoute, authorized, refused, r
 use crate::auth::{DEVICE_PREFIX, OsRandom};
 use crate::cli::UserCommand;
 use crate::password::{self, Verified};
-use crate::store::{Admin, SignInRequest, SignedIn, Store, UserSession};
+use crate::store::{Admin, GlobalRole, SelfChange, SignInRequest, SignedIn, Store, UserSession};
 
 /// The default name of a device that names none.
 const DEFAULT_DEVICE: &str = "device";
@@ -228,6 +228,7 @@ pub(super) async fn me(state: Arc<ApiState>, call: Call) -> Response {
         let reply = json!({
             "user": user.name,
             "expires_at": session.expires_at,
+            "idle_expires_at": session.idle_expires_at,
             "totp_enrolled_at": user.totp_enrolled_at,
             "last_login_at": user.last_login_at,
             "device": device_name(store, &session),
@@ -417,17 +418,9 @@ pub(super) async fn users(
     route: UserRoute,
     body: Bytes,
 ) -> Response {
-    let command = match route {
-        UserRoute::List => Some(UserCommand::List),
-        UserRoute::Create => string(&body, "name").map(|name| UserCommand::Create { name }),
-        UserRoute::Disable(name) => Some(UserCommand::Disable { name }),
-        UserRoute::Enable(name) => Some(UserCommand::Enable { name }),
-        UserRoute::Unlock(name) => Some(UserCommand::Unlock { name }),
-        UserRoute::ResetPassword(name) => Some(UserCommand::ResetPassword { name }),
-        UserRoute::ResetTotp(name) => Some(UserCommand::ResetTotp { name }),
-    };
+    let command = user_command(route, &body);
     let prepared = match &command {
-        Some(command) if crate::admin::needs_password(command) => {
+        Ok(command) if crate::admin::needs_password(command) => {
             match prepare(&state, &call).await {
                 Ok(prepared) => Some(prepared),
                 Err(reply) => return *reply,
@@ -440,9 +433,25 @@ pub(super) async fn users(
             Ok((who, _)) => who,
             Err(refusal) => return Ok((refusal.who, Err(refusal.error))),
         };
-        let Some(command) = command else {
-            return Ok((Some(who), Err(argument("send {\"name\": \"alice\"}"))));
+        // Users and global roles are a global admin's (JD-148 REQ-08).
+        let roles = store.roles(&who).map_err(|e| ApiError::from(&e))?;
+        if !roles.is_global_admin() {
+            let refusal = ApiError::from(&crate::store::Error::role_required(
+                crate::store::Capability::ManageServer,
+                None,
+            ));
+            return Ok((Some(who), Err(refusal)));
+        }
+        let command = match command {
+            Ok(command) => command,
+            Err(refusal) => return Ok((Some(who), Err(refusal))),
         };
+        // Not a change to oneself (JD-148 AMD02-D-03).
+        if let Some((name, change)) = self_change_of(&command)
+            && let Err(refused) = who.refuse_self_change(name, change)
+        {
+            return Ok((Some(who), Err(ApiError::from(&refused))));
+        }
         if let Some(name) = guarded(&command) {
             let last = store
                 .is_last_sign_in_user(name)
@@ -454,6 +463,12 @@ pub(super) async fn users(
                 return Ok((Some(who), Err(refusal)));
             }
         }
+        // Nor the last active global admin (JD-148 AMD01-REQ-05).
+        if let Some((name, what)) = reset_of(&command)
+            && let Err(refused) = store.refuse_remote_reset(name, what)
+        {
+            return Ok((Some(who), Err(ApiError::from(&refused))));
+        }
         let result = super::text(|out| {
             crate::admin::user_prepared(store, &command, prepared, &OsRandom, out)
         });
@@ -462,12 +477,94 @@ pub(super) async fn users(
     .await
 }
 
+/// The command a `/admin/v1/users` route runs, from its body: `name` to
+/// create a global admin (JD-148 D-02), `role` to create a user with that
+/// role on `users/{name}/create` or to set one on `users/{name}/role`.
+/// A `role` that is present but not a global role's name is refused before
+/// any password is prepared (JD-148 AMD01-REQ-01), and `POST /admin/v1/users`
+/// takes none, so no script relies on a key an older server ignores
+/// (AMD01-D-01).
+fn user_command(route: UserRoute, body: &[u8]) -> Result<UserCommand, ApiError> {
+    let role = || global_role(body);
+    Ok(match route {
+        UserRoute::List => UserCommand::List,
+        UserRoute::Create => {
+            if role_sent(body) {
+                return Err(argument(
+                    "POST /admin/v1/users creates a global admin and takes no role; send {\"role\": \"reader\"} to POST /admin/v1/users/{name}/create instead",
+                ));
+            }
+            UserCommand::Create {
+                name: string(body, "name").ok_or_else(|| argument("send {\"name\": \"alice\"}"))?,
+                role: None,
+            }
+        }
+        UserRoute::CreateNamed(name) => UserCommand::Create {
+            name,
+            role: Some(role()?.ok_or_else(|| argument("send {\"role\": \"reader\"}"))?),
+        },
+        UserRoute::Role(name) => UserCommand::Role {
+            name,
+            role: role()?.ok_or_else(|| argument("send {\"role\": \"writer\"}"))?,
+        },
+        UserRoute::Email(name) => {
+            let email = email(body)?;
+            UserCommand::Email {
+                name,
+                clear: email.is_none(),
+                email,
+            }
+        }
+        UserRoute::Disable(name) => UserCommand::Disable { name },
+        UserRoute::Enable(name) => UserCommand::Enable { name },
+        UserRoute::Unlock(name) => UserCommand::Unlock { name },
+        UserRoute::ResetPassword(name) => UserCommand::ResetPassword { name },
+        UserRoute::ResetTotp(name) => UserCommand::ResetTotp { name },
+    })
+}
+
+/// The `email` of a `POST /admin/v1/users/{name}/email` body:
+/// `{"email": "a@example.com"}` sets it, `{"email": null}` clears it, and
+/// anything else is refused (JD-148 AMD01-D-07).
+fn email(body: &[u8]) -> Result<Option<String>, ApiError> {
+    let shape = || {
+        argument("send {\"email\": \"a@example.com\"} to set it, or {\"email\": null} to clear it")
+    };
+    let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| shape())?;
+    match value.as_object().and_then(|o| o.get("email")) {
+        Some(serde_json::Value::String(email)) => Ok(Some(email.clone())),
+        Some(serde_json::Value::Null) => Ok(None),
+        _ => Err(shape()),
+    }
+}
+
+/// The user a command changes, and how, when a person may not make that
+/// change to themselves (JD-148 AMD02-D-03).
+fn self_change_of(command: &UserCommand) -> Option<(&str, SelfChange)> {
+    match command {
+        UserCommand::Role { name, .. } => Some((name, SelfChange::GlobalRole)),
+        UserCommand::Disable { name } => Some((name, SelfChange::Disable)),
+        UserCommand::ResetTotp { name } => Some((name, SelfChange::ResetTotp)),
+        _ => None,
+    }
+}
+
 /// The user a command would lock out, for the last-user rule.
 fn guarded(command: &UserCommand) -> Option<&str> {
     match command {
         UserCommand::Disable { name }
         | UserCommand::ResetPassword { name }
         | UserCommand::ResetTotp { name } => Some(name),
+        _ => None,
+    }
+}
+
+/// The user a reset command resets, and what it does as the
+/// last-active-global-admin refusal says it.
+fn reset_of(command: &UserCommand) -> Option<(&str, &'static str)> {
+    match command {
+        UserCommand::ResetPassword { name } => Some((name, "reset the password of")),
+        UserCommand::ResetTotp { name } => Some((name, "reset the authenticator of")),
         _ => None,
     }
 }
@@ -552,11 +649,13 @@ fn session_reply(signed: &SignedIn) -> Response {
             user,
             session,
             expires_at,
+            idle_expires_at,
             device,
         } => {
             let mut reply = json!({
                 "session": session.expose_secret(),
                 "expires_at": expires_at,
+                "idle_expires_at": idle_expires_at,
                 "user": user.name,
                 "name": user.name,
             });
@@ -601,6 +700,25 @@ fn busy() -> ApiError {
     );
     error.retry_after = Some(1);
     error
+}
+
+/// Whether a JSON body has a `role` key, whatever its value.
+fn role_sent(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body).is_ok_and(|v| v.get("role").is_some())
+}
+
+/// The `role` of a JSON body: `None` when the key is absent, the global
+/// role it names, or a refusal for anything else (null, a number, a
+/// boolean, a list, an object or unknown text).
+fn global_role(body: &[u8]) -> Result<Option<GlobalRole>, ApiError> {
+    let value = serde_json::from_slice::<Value>(body).ok();
+    match value.as_ref().and_then(|v| v.get("role")) {
+        None => Ok(None),
+        Some(Value::String(text)) => text.parse::<GlobalRole>().map(Some).map_err(argument),
+        Some(_) => Err(argument(
+            "role must be a global role's name: admin, writer, reader or no_access",
+        )),
+    }
 }
 
 /// The text field `name` of a JSON body, if present.

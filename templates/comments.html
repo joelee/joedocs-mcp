@@ -25,9 +25,9 @@
   <article class="comment comment-removed" id="c{{ comment.number }}" aria-label="Comment {{ comment.id }}, removed">
     <p class="comment-head"><a href="#c{{ comment.number }}" class="comment-id"><code>{{ comment.id }}</code></a> <span>Comment removed by {{ gone.by }} on <time datetime="{{ gone.at }}">{{ gone.at }}</time></span></p>
     {% if let Some(reply) = comment.reply %}<p class="comment-reply hint">{% if reply.removed %}Reply to a removed comment, {% else %}Reply to {% endif %}<a href="#c{{ reply.number }}"><code>{{ reply.id }}</code></a></p>{% endif %}
-    <div class="comment-actions">
+    {% if manages %}<div class="comment-actions">
       <button type="button" class="link" commandfor="restore-c{{ comment.number }}" command="show-modal">Restore</button>
-    </div>
+    </div>{% endif %}
     <dialog id="restore-c{{ comment.number }}" aria-labelledby="restore-c{{ comment.number }}-heading">
       <form method="post" action="{{ tab.href }}/{{ comment.number }}/restore" class="stack" data-busy="Restoring…">
         <h2 id="restore-c{{ comment.number }}-heading">Restore comment {{ comment.id }}?</h2>
@@ -48,8 +48,8 @@
     <div class="markdown comment-body"{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ comment.html|safe }}</div>
     <div class="comment-actions">
       {% if writes %}<a href="{{ tab.href }}/new?reply_to={{ comment.id }}">Reply</a>{% endif %}
-      {% if comment.mine %}<a href="{{ tab.href }}/{{ comment.number }}/edit">Edit</a>{% endif %}
-      <button type="button" class="link link-danger" commandfor="remove-c{{ comment.number }}" command="show-modal">Remove</button>
+      {% if comment.mine && writes %}<a href="{{ tab.href }}/{{ comment.number }}/edit">Edit</a>{% endif %}
+      {% if manages %}<button type="button" class="link link-danger" commandfor="remove-c{{ comment.number }}" command="show-modal">Remove</button>{% endif %}
     </div>
     <dialog id="remove-c{{ comment.number }}" aria-labelledby="remove-c{{ comment.number }}-heading">
       <form method="post" action="{{ tab.href }}/{{ comment.number }}/remove" class="stack" data-busy="Removing…">

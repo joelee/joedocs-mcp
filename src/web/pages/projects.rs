@@ -14,10 +14,11 @@ use axum::response::Response;
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
+use super::document::render_project_file;
 use super::history::{DiffLine, classify};
 use super::{Chrome, Section, link};
 use crate::store::{
-    AgentsNotice, FieldChange, KeyChange, KeyScope, PreviewedKeyFix, ProjectFields,
+    AgentsNotice, Capability, FieldChange, KeyChange, KeyScope, PreviewedKeyFix, ProjectFields,
     ProjectFieldsChange, ProjectFile, ProjectFiles, ProjectKeyFix, STARRED, Store,
 };
 
@@ -117,7 +118,7 @@ fn page(
     error: Option<String>,
     form: AddForm,
 ) -> Result<Response, WebError> {
-    let projects = store.projects().map_err(|e| WebError::from_store(&e))?;
+    let projects = super::view::projects(store, session)?;
     let counts = store
         .summary()
         .map_err(|e| WebError::from_store(&e))?
@@ -173,6 +174,9 @@ pub(crate) struct NoticeView {
     /// Whether it is shown on the project's own page (so it does not name
     /// the project again).
     pub(crate) here: bool,
+    /// Whether the page is an admin token's session's, which cannot mark
+    /// it reviewed (else a user without the project's admin role).
+    pub(crate) by_token: bool,
 }
 
 impl NoticeView {
@@ -180,11 +184,12 @@ impl NoticeView {
     /// signed-in user.
     pub(crate) fn on_project_page(notice: &AgentsNotice, session: &Session) -> Self {
         Self {
-            review: session
-                .admin
-                .user()
-                .is_some()
-                .then(|| (notice.revision, session.csrf.clone())),
+            review: (session.admin.user().is_some()
+                && session
+                    .roles
+                    .allows(&notice.project, Capability::ManageProject))
+            .then(|| (notice.revision, session.csrf.clone())),
+            by_token: session.admin.user().is_none(),
             here: true,
             ..Self::elsewhere(notice)
         }
@@ -205,6 +210,7 @@ impl NoticeView {
             ),
             review: None,
             here: false,
+            by_token: false,
         }
     }
 }
@@ -227,9 +233,10 @@ struct ProjectPage<'a> {
     /// New document in the Actions menu, to a user `may_write` allows
     /// here while any type is editable (JD-141 REQ-09).
     new_href: Option<String>,
-    /// Edit AGENTS.md and Edit ABOUT.md in the Actions menu, to a user
-    /// `may_write` allows here (JD-141 REQ-11).
-    edit_files: bool,
+    /// The project admin's actions (JD-148 REQ-04): Edit AGENTS.md and
+    /// Edit ABOUT.md (JD-141 REQ-11), the title, fields, key file and its
+    /// fixes, and Mark reviewed, to a user with the role here.
+    manage: bool,
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
@@ -242,7 +249,10 @@ struct ProjectPage<'a> {
     /// The signed-in user's starred documents of it; `None` for an admin
     /// token's session, which has no stars.
     starred: Option<u64>,
-    keys: Vec<(String, String)>,
+    /// The API keys section, to the project's admins (JD-148 D-03).
+    keys: Option<super::project_keys::KeysSection>,
+    /// The Roles section, to the project's admins (JD-148 REQ-05).
+    roles: Option<super::project_roles::RolesSection>,
     notice: Option<NoticeView>,
     panels: Vec<FilePanel>,
     needs_pele: bool,
@@ -400,10 +410,15 @@ struct Outcome {
     /// AMD01-D-02), and the send ID the address names (AMD03-D-04).
     draft_done: Option<String>,
     draft_sent: Option<String>,
+    /// Hide inactive users in the Roles section (`inactive=hide`, JD-148
+    /// AMD01-REQ-09).
+    hide_inactive: bool,
 }
 
 /// `GET /admin/projects/{name}`, with the outcome of the last action when
-/// the URL names it (`titled` or `reviewed`).
+/// the URL names it (`titled` or `reviewed`); htmx asking for a part gets
+/// the Roles section's table alone, which only the project's admins who
+/// are signed-in users see.
 pub(crate) fn project(
     store: &Store,
     state: &WebState,
@@ -414,6 +429,19 @@ pub(crate) fn project(
     let files = store
         .project_files(name, None)
         .map_err(|e| WebError::from_store(&e))?;
+    let hide_inactive = request.query("inactive") == Some("hide");
+    if request.wants_fragment() {
+        let name = &files.project.name;
+        if !session.roles.allows(name, Capability::ManageProject) {
+            return Err(super::super::role_required(
+                Capability::ManageProject,
+                Some(name),
+            ));
+        }
+        super::users::user_of(session)?;
+        let section = super::project_roles::section(store, session, name, hide_inactive)?;
+        return Ok(render(StatusCode::OK, &section.results));
+    }
     let message = if request.query("titled").is_some() {
         Some(format!(
             "Changed the title of project {} to: {}",
@@ -447,6 +475,10 @@ pub(crate) fn project(
         renamed_message(count, request.query("old"), request.query("new"))
     } else if let Some(fixed) = request.query("keys_fixed") {
         fixed_message(fixed, request.query("more"), request.query("left"))
+    } else if let Some(text) = super::project_keys::message(request, &files.project.name) {
+        Some(text)
+    } else if let Some(text) = super::project_roles::message(request, &files.project.name) {
+        Some(text)
     } else {
         request
             .query("reviewed")
@@ -479,6 +511,7 @@ pub(crate) fn project(
         fix,
         draft_done,
         draft_sent: request.query("sent").map(str::to_owned),
+        hide_inactive,
         ..Outcome::default()
     };
     project_page(store, state, session, StatusCode::OK, &files, outcome)
@@ -516,16 +549,15 @@ fn project_page(
         .iter()
         .find(|c| &c.name == name)
         .map_or(0, |c| c.archived);
-    let keys = store
-        .keys()
-        .map_err(stored)?
-        .into_iter()
-        .filter(|key| key.revoked_at.is_none())
-        .filter_map(|key| {
-            let grant = key.grants.iter().find(|g| &g.project == name)?;
-            Some((key.name.clone(), grant.permission.to_string()))
-        })
-        .collect();
+    let manage = session.roles.allows(name, Capability::ManageProject);
+    let keys = manage
+        .then(|| super::project_keys::section(store, name))
+        .transpose()?;
+    // Roles are set by people: an admin token's session gets no section
+    // (JD-148 AMD01-D-02).
+    let roles = (manage && session.admin.user().is_some())
+        .then(|| super::project_roles::section(store, session, name, outcome.hide_inactive))
+        .transpose()?;
     let notice = store
         .agents_notice(name)
         .map_err(stored)?
@@ -552,8 +584,8 @@ fn project_page(
     ]
     .into_iter()
     .map(|(file, slug, text)| {
-        let rendered =
-            text.map(|text| super::document::render_project_file(store, state, name, text));
+        let render = |text| render_project_file(store, state, &session.view, name, text);
+        let rendered = text.map(render);
         needs_pele |= rendered.as_ref().is_some_and(|r| r.needs_pele);
         FilePanel {
             slug,
@@ -568,7 +600,7 @@ fn project_page(
         new_href: (!state.options.editable_types.is_empty()
             && super::editing::may_write(session, name).is_ok())
         .then(|| format!("/admin/documents/new?project={name}")),
-        edit_files: super::editing::may_write(session, name).is_ok(),
+        manage: manage && super::editing::may(session, name, Capability::ManageProject).is_ok(),
         title: &files.project.title,
         assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, "")
@@ -579,6 +611,7 @@ fn project_page(
         attention_href,
         starred,
         keys,
+        roles,
         notice,
         panels,
         needs_pele,
@@ -658,6 +691,7 @@ pub(crate) fn fields(
     let form = |key: &str| request.form(key).unwrap_or("").trim().to_owned();
     let (git_origin, agent_profile, owner) =
         (form("git_origin"), form("agent_profile"), form("owner"));
+    let owner_change = owner_change(store, session, name, request.form("owner"), &owner)?;
     let set = store
         .set_project_fields(
             &super::actor(session),
@@ -665,7 +699,7 @@ pub(crate) fn fields(
             &ProjectFieldsChange {
                 git_origin: FieldChange::from_form(&git_origin),
                 agent_profile: FieldChange::from_form(&agent_profile),
-                owner: FieldChange::from_form(&owner),
+                owner: owner_change,
             },
         )
         .map_err(|e| WebError::from_store(&e));
@@ -702,6 +736,34 @@ pub(crate) fn fields(
             let shown = project_page(store, state, session, refused.status, &files, outcome)?;
             Err(refused.with_page(shown))
         }
+    }
+}
+
+/// What the fields form does to the owner: a global admin's sets or clears
+/// it as before; a project admin's form has no owner, so keeps it, and
+/// one that changes it is refused (JD-148 REQ-04: `owner` is the global
+/// admin's).
+fn owner_change<'a>(
+    store: &Store,
+    session: &Session,
+    project: &str,
+    sent: Option<&str>,
+    owner: &'a str,
+) -> Result<FieldChange<'a>, WebError> {
+    if session.roles.is_global_admin() {
+        return Ok(sent.map_or(FieldChange::Keep, |_| FieldChange::from_form(owner)));
+    }
+    let Some(_) = sent else {
+        return Ok(FieldChange::Keep);
+    };
+    let current = store
+        .project_fields(project)
+        .map_err(|e| WebError::from_store(&e))?
+        .owner;
+    if current.as_deref().unwrap_or_default() == owner {
+        Ok(FieldChange::Keep)
+    } else {
+        Err(super::super::role_required(Capability::ManageServer, None))
     }
 }
 

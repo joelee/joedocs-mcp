@@ -13,7 +13,9 @@
 // revision the page holds, so a change in between is sent at once; a stream
 // refused on opening is followed by one fetch of the page, which says
 // whether the document is gone or the session ended (MED-05). A page's
-// first Mermaid diagram reloads it, for Pele and its content policy (MED-03).
+// first Mermaid diagram needs a reload, for Pele and its content policy
+// (MED-03): the page asks for it, and the person reloads (JD-148
+// AMD02-D-04).
 "use strict";
 
 (() => {
@@ -66,6 +68,25 @@
     announce(text);
   };
 
+  // Stops for good and shows a reload notice at the top of the page, its
+  // Reload button taking focus when focus was lost (JD-148 AMD02-D-04).
+  const reloadFor = (text) => {
+    ended = true;
+    pending = false;
+    close();
+    clearTimeout(retryTimer);
+    clearTimeout(reopenTimer);
+    const wrapper = page();
+    const notice = window.JoeDocs?.reloadNotice(text);
+    if (wrapper && notice && !wrapper.querySelector("[data-reload-notice]")) {
+      wrapper.prepend(notice);
+      if (!document.activeElement || document.activeElement === document.body) {
+        notice.querySelector("[data-reload]")?.focus({ preventScroll: true });
+      }
+    }
+    announce(text);
+  };
+
   // Something the reader is doing that a swap would undo.
   const inTheWay = () => {
     const wrapper = page();
@@ -98,12 +119,12 @@
     }
     // The page's first Mermaid diagram (JD-66 MED-03): Pele and the
     // content policy that lets it style its drawing come only with a whole
-    // page, so the page reloads (the browser keeps the scroll position).
-    // A page that had a diagram when it opened has both, and swaps.
+    // page, so the page stops updating and asks for a reload, which the
+    // person makes (JD-148 AMD02-D-04: a reload by itself would count as
+    // their use of the session). A page that had a diagram when it opened
+    // has both, and swaps.
     if (typeof pele === "undefined" && fresh.querySelector(".diagram.mermaid")) {
-      ended = true;
-      close();
-      location.reload();
+      reloadFor("A diagram was added: reload to show it.");
       return;
     }
     const y = window.scrollY;
@@ -142,7 +163,13 @@
     busy = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    return fetch(location.href, { credentials: "same-origin", signal: controller.signal })
+    // Always the script's own reload, never the reader's: it does not keep
+    // the session from its idle limit (JD-148 AMD01-REQ-03).
+    return fetch(location.href, {
+      credentials: "same-origin",
+      signal: controller.signal,
+      headers: { "X-JoeDocs-Refresh": "auto" },
+    })
       .then((res) => {
         if (loginPage(res)) {
           stop("Signed out: reload to sign in.");

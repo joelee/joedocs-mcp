@@ -11,7 +11,7 @@ use super::admin_tokens::later;
 use super::sign_in::can_sign_in_now;
 use super::{Error, Store};
 use crate::auth::{RandomSource, hex};
-use crate::db::{self, UserRow};
+use crate::db::{self, GlobalRole, UserRow};
 use crate::document::is_slug;
 
 /// Hours a one-time initial password works before the account must be
@@ -69,17 +69,34 @@ pub struct CreatedUser {
 }
 
 impl Store {
-    /// Creates `name` with the one-time initial password whose PHC string
-    /// is `initial_hash`, valid for [`INITIAL_PASSWORD_HOURS`]. The user has
-    /// no authenticator until the first sign-in sets one up.
+    /// Creates `name` as a global admin (JD-148 D-02), as
+    /// [`Store::create_user_as`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::create_user_as`].
+    pub fn create_user(
+        &mut self,
+        name: &str,
+        initial_hash: &str,
+        random: &dyn RandomSource,
+    ) -> Result<CreatedUser, Error> {
+        self.create_user_as(name, GlobalRole::Admin, initial_hash, random)
+    }
+
+    /// Creates `name`, with the global role `role` and the one-time
+    /// initial password whose PHC string is `initial_hash`, valid for
+    /// [`INITIAL_PASSWORD_HOURS`]. The user has no authenticator until the
+    /// first sign-in sets one up.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] for a bad name, [`Error::AlreadyExists`]
     /// for a name in use or once used, and random or database errors.
-    pub fn create_user(
+    pub fn create_user_as(
         &mut self,
         name: &str,
+        role: GlobalRole,
         initial_hash: &str,
         random: &dyn RandomSource,
     ) -> Result<CreatedUser, Error> {
@@ -103,6 +120,9 @@ impl Store {
             )));
         }
         db::insert_user(&tx, &id, name, initial_hash, &until, &now)?;
+        if role != GlobalRole::Admin {
+            db::set_user_role(&tx, &id, role, &now)?;
+        }
         let row = db::find_user_by_id(&tx, &id)?.ok_or_else(|| Error::UserNotFound(name.into()))?;
         tx.commit()?;
         Ok(CreatedUser { row, until })
@@ -145,17 +165,40 @@ impl Store {
     }
 
     /// Disables `name`: sign-in is refused, and their sessions end and
-    /// their devices are revoked at once.
+    /// their devices are revoked at once. Refused for the last active
+    /// global admin and a project's owner (JD-148 REQ-06, REQ-08).
     ///
     /// # Errors
     ///
-    /// As [`Store::user`].
+    /// As [`Store::user`], and [`Error::Invalid`] for those two.
     pub fn disable_user(&mut self, name: &str) -> Result<UserRow, Error> {
         let now = self.now();
         let tx = self.conn.transaction()?;
         let row = live_user(&tx, name)?;
+        Self::refuse_losing(&tx, &row, &now, "disable")?;
         db::set_user_disabled(&tx, &row.id, Some(&now), &now)?;
         db::revoke_all_of(&tx, &row.id, None, &now)?;
+        let row = live_user(&tx, name)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// Sets (`Some`) or clears (`None`) `name`'s email (JD-148
+    /// AMD01-REQ-12). An email is trimmed, then must be at most 254
+    /// characters with exactly one `@`, something on each side of it, and
+    /// no whitespace or control character; it is stored as given, and need
+    /// not be unique. A different email, or clearing it, clears when it was
+    /// validated; the same email again changes nothing (AMD01-D-08).
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::user`], and [`Error::Invalid`] naming `email`.
+    pub fn set_user_email(&mut self, name: &str, email: Option<&str>) -> Result<UserRow, Error> {
+        let email = email.map(checked_email).transpose()?;
+        let now = self.now();
+        let tx = self.conn.transaction()?;
+        let row = live_user(&tx, name)?;
+        db::set_user_email(&tx, &row.id, email, &now)?;
         let row = live_user(&tx, name)?;
         tx.commit()?;
         Ok(row)
@@ -228,15 +271,18 @@ impl Store {
     }
 
     /// Removes `name`: sessions and devices are revoked, and the name stays
-    /// taken so it is never reused. Run on the server only.
+    /// taken so it is never reused. Run on the server only. Refused for the
+    /// last active global admin and a project's owner (JD-148 REQ-06,
+    /// REQ-08).
     ///
     /// # Errors
     ///
-    /// As [`Store::user`].
+    /// As [`Store::user`], and [`Error::Invalid`] for those two.
     pub fn remove_user(&mut self, name: &str) -> Result<UserRow, Error> {
         let now = self.now();
         let tx = self.conn.transaction()?;
         let row = live_user(&tx, name)?;
+        Self::refuse_losing(&tx, &row, &now, "remove")?;
         db::set_user_removed(&tx, &row.id, &now)?;
         db::revoke_all_of(&tx, &row.id, None, &now)?;
         db::throttle_clear(&tx, &row.id)?;
@@ -271,6 +317,41 @@ impl Store {
     /// When a one-time password set now stops working.
     fn initial_until(&self) -> String {
         later(self.clock.now(), INITIAL_PASSWORD_HOURS * 3600)
+    }
+}
+
+/// The longest email kept, in characters (RFC 5321's path limit, less its
+/// angle brackets).
+const MAX_EMAIL_CHARS: usize = 254;
+
+/// `email` trimmed, if it is an email as JD-148 AMD01-D-08 says.
+fn checked_email(email: &str) -> Result<&str, Error> {
+    let email = email.trim();
+    let refuse = |why: &str| {
+        Err(Error::invalid(
+            "email",
+            format!(
+                "\"{}\" is not an email address: {why}",
+                email.escape_debug()
+            ),
+        ))
+    };
+    if email.chars().count() > MAX_EMAIL_CHARS {
+        return Err(Error::invalid(
+            "email",
+            format!("an email address has at most {MAX_EMAIL_CHARS} characters"),
+        ));
+    }
+    if email.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return refuse("it has a space or a control character");
+    }
+    match email.split_once('@') {
+        Some((local, domain))
+            if !local.is_empty() && !domain.is_empty() && !domain.contains('@') =>
+        {
+            Ok(email)
+        }
+        _ => refuse("it needs exactly one @, with something on each side"),
     }
 }
 

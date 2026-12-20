@@ -450,18 +450,7 @@ impl Command {
             } => "document restore-file",
             Self::Check => "check",
             Self::FrontMatter { command } => command.name(),
-            Self::Project {
-                command: ProjectCommand::Add { .. },
-            } => "project add",
-            Self::Project {
-                command: ProjectCommand::List,
-            } => "project list",
-            Self::Project {
-                command: ProjectCommand::Title { .. },
-            } => "project title",
-            Self::Project {
-                command: ProjectCommand::Set { .. },
-            } => "project set",
+            Self::Project { command } => command.name(),
             Self::Key {
                 command: KeyCommand::Create { .. },
             } => "key create",
@@ -657,6 +646,36 @@ pub enum ProjectCommand {
     },
     /// List projects.
     List,
+    /// List each user's role on a project (global admins are admins of
+    /// every project, so are left out).
+    Roles {
+        /// Project name.
+        name: String,
+    },
+    /// Set or clear a user's role on a project: admin, writer,
+    /// `comment_only`, reader or `no_access`.
+    Role {
+        /// Project name.
+        name: String,
+        /// User name (not `user`: the global `--user` flag has that name).
+        #[arg(value_name = "USER")]
+        user_name: String,
+        /// The project role: admin, writer, `comment_only`, reader or
+        /// `no_access`.
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        role: Option<crate::store::Role>,
+        /// Clear the user's project role: their global role applies.
+        #[arg(long)]
+        clear: bool,
+    },
+    /// List the API keys with grants on a project, and their permission.
+    Keys {
+        /// Project name.
+        name: String,
+        /// List instead the names of the live keys with no grant on it.
+        #[arg(long)]
+        available: bool,
+    },
     /// Change a project's title (its name and key never change).
     Title {
         /// Project name.
@@ -691,6 +710,20 @@ pub enum ProjectCommand {
 }
 
 impl ProjectCommand {
+    /// The command's name, for logs.
+    #[must_use]
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "project add",
+            Self::List => "project list",
+            Self::Roles { .. } => "project roles",
+            Self::Role { .. } => "project role",
+            Self::Keys { .. } => "project keys",
+            Self::Title { .. } => "project title",
+            Self::Set { .. } => "project set",
+        }
+    }
+
     /// `project set`'s change, for any other command nothing.
     #[must_use]
     pub fn fields_change(&self) -> crate::store::ProjectFieldsChange<'_> {
@@ -879,9 +912,33 @@ pub enum UserCommand {
     Create {
         /// User name: lower-case letters, digits and '-'.
         name: String,
+        /// Their global role, their role on every project unless a
+        /// project role is set: admin (the default), writer, reader or
+        /// `no_access`.
+        #[arg(long, value_name = "ROLE")]
+        role: Option<crate::store::GlobalRole>,
     },
     /// List users and where each stands (never their secrets).
     List,
+    /// Set a user's global role: admin, writer, reader or `no_access`. The
+    /// last active global admin keeps theirs.
+    Role {
+        /// User name.
+        name: String,
+        /// The global role.
+        role: crate::store::GlobalRole,
+    },
+    /// Set a user's email address, or clear it with --clear.
+    #[command(group(clap::ArgGroup::new("value").required(true).args(["email", "clear"])))]
+    Email {
+        /// User name.
+        name: String,
+        /// Their email address.
+        email: Option<String>,
+        /// Clear their email address.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Disable a user: sign-in is refused, and their sessions and devices
     /// end at once.
     Disable {
@@ -924,6 +981,8 @@ impl UserCommand {
         match self {
             Self::Create { .. } => "user create",
             Self::List => "user list",
+            Self::Role { .. } => "user role",
+            Self::Email { .. } => "user email",
             Self::Disable { .. } => "user disable",
             Self::Enable { .. } => "user enable",
             Self::Unlock { .. } => "user unlock",
