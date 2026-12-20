@@ -5767,8 +5767,21 @@ async fn the_users_page_creates_disables_and_resets_users_but_not_the_last_one()
         .await?;
     assert_eq!(reset.status, 200, "{}", reset.body);
     assert!(reset.body.contains("Cleared the authenticator of bob"));
-    // Alice is the only one who can sign in.
-    for action in ["disable", "reset-password", "reset-totp"] {
+    // Alice is the only one who can sign in: resetting her own password
+    // is refused for that; disabling herself and resetting her own
+    // authenticator are refused first as changes to herself (JD-148
+    // AMD02-D-03).
+    for (action, why) in [
+        (
+            "disable",
+            "you cannot disable yourself; another admin must do it",
+        ),
+        ("reset-password", "last user who can sign in"),
+        (
+            "reset-totp",
+            "you cannot reset your own authenticator; another admin must do it",
+        ),
+    ] {
         let refused = server
             .post_form(
                 &format!("/admin/users/alice/{action}"),
@@ -5778,10 +5791,7 @@ async fn the_users_page_creates_disables_and_resets_users_but_not_the_last_one()
             )
             .await?;
         assert_eq!(refused.status, 400, "{action}");
-        assert!(
-            refused.body.contains("last user who can sign in"),
-            "{action}"
-        );
+        assert!(refused.body.contains(why), "{action}: {}", refused.body);
     }
     let audit = server.audit()?;
     assert!(
@@ -20081,7 +20091,8 @@ async fn a_global_admin_sets_a_global_role_but_never_loses_the_last_admin() -> T
     assert!(refused_for_role(
         &server.get("/admin/documents/new", Some(will)).await?
     ));
-    // The last active global admin keeps the role.
+    // The last active global admin keeps the role: she cannot change her
+    // own (JD-148 AMD02-D-03), and no one else is a global admin.
     let refused = server
         .post_form(
             "/admin/users/gina/role",
@@ -20091,7 +20102,13 @@ async fn a_global_admin_sets_a_global_role_but_never_loses_the_last_admin() -> T
         )
         .await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
-    assert!(refused.body.contains("last"), "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("you cannot change your own global role; another admin must do it"),
+        "{}",
+        refused.body
+    );
     // Only a global admin sets one.
     let (pam, pam_csrf) = &people[3];
     let refused = server
@@ -20526,9 +20543,18 @@ async fn the_web_resets_the_last_active_global_admin_only_once_there_is_another(
     let made = joedocs_cli(&dir, &["user", "create", "bob", "--role", "reader"])?;
     let bob = made.lines().last().ok_or("no one-time password")?;
     signed_in_as(&server, "bob", bob).await?;
-    for (action, what) in [
-        ("reset-password", "reset the password of"),
-        ("reset-totp", "reset the authenticator of"),
+    // Her own authenticator is refused first as a change to herself
+    // (JD-148 AMD02-D-03); her own password is hers to reset, but not as
+    // the last active global admin.
+    for (action, why) in [
+        (
+            "reset-password",
+            "cannot reset the password of user alice, the last active global admin",
+        ),
+        (
+            "reset-totp",
+            "you cannot reset your own authenticator; another admin must do it",
+        ),
     ] {
         let refused = server
             .post_form(
@@ -20539,13 +20565,7 @@ async fn the_web_resets_the_last_active_global_admin_only_once_there_is_another(
             )
             .await?;
         assert_eq!(refused.status, 400, "{action}: {}", refused.body);
-        assert!(
-            refused.body.contains(&format!(
-                "cannot {what} user alice, the last active global admin"
-            )),
-            "{action}: {}",
-            refused.body
-        );
+        assert!(refused.body.contains(why), "{action}: {}", refused.body);
     }
     // On the server, the reset is the recovery path, and still works.
     let local = joedocs_cli(&dir, &["user", "reset-totp", "alice"])?;
@@ -20622,6 +20642,14 @@ fn in_db(server: &Server, sql: &str) -> TestResult<()> {
     let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
     conn.execute_batch(sql)?;
     Ok(())
+}
+
+/// The one value `sql` reads from the server's database, as text ("" for
+/// NULL).
+fn from_db(server: &Server, sql: &str) -> TestResult<String> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let value: Option<String> = conn.query_row(sql, [], |r| r.get(0))?;
+    Ok(value.unwrap_or_default())
 }
 
 /// The table row of `user` on the Users page `body`, or "" when it has none.
@@ -20895,7 +20923,10 @@ async fn the_users_actions_and_role_form_return_to_the_user_page() -> TestResult
         .await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
     assert!(
-        refused.body.contains("last") && refused.body.contains("id=\"role-gina\""),
+        refused
+            .body
+            .contains("you cannot change your own global role; another admin must do it")
+            && refused.body.contains("id=\"user-role-heading\""),
         "{}",
         refused.body
     );
@@ -21257,5 +21288,161 @@ async fn an_admin_token_session_has_no_roles_section_and_cannot_set_one() -> Tes
         (tool.as_str(), outcome.as_str()),
         ("admin:projects.role", "user_required")
     );
+    server.stop().await
+}
+
+// --- JD-148 AMD02-02: no self-changes ---------------------------------------
+
+/// The refusal of a change a person may not make to themselves (JD-148
+/// AMD02-D-03): `400 invalid_argument`, saying another admin must do it.
+fn refused_for_self(reply: &Reply, what: &str) -> bool {
+    reply.status == 400
+        && reply
+            .body
+            .contains(&format!("you cannot {what}; another admin must do it"))
+}
+
+#[tokio::test]
+async fn a_person_cannot_change_their_own_roles_state_or_authenticator_on_the_web() -> TestResult<()>
+{
+    let (server, people) = start_roles().await?;
+    let (pam, pam_csrf) = &people[3];
+    let (gina, csrf) = &people[4];
+    // Will is a second active global admin, so no last-admin rule applies.
+    in_db(
+        &server,
+        "UPDATE users SET role = 'admin' WHERE name = 'will';",
+    )?;
+    for (path, fields, what) in [
+        (
+            "/admin/users/gina/role",
+            vec![("role", "writer")],
+            "change your own global role",
+        ),
+        ("/admin/users/gina/disable", vec![], "disable yourself"),
+        (
+            "/admin/users/gina/reset-totp",
+            vec![],
+            "reset your own authenticator",
+        ),
+        (
+            "/admin/users/gina/project-role",
+            vec![("project", "joedocs"), ("role", "reader")],
+            "change your own project role",
+        ),
+    ] {
+        let refused = server.post_form(path, gina, Some(csrf), &fields).await?;
+        assert!(refused_for_self(&refused, what), "{path}: {}", refused.body);
+    }
+    let refused = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(pam_csrf),
+            &[("user", "pam"), ("role", "reader")],
+        )
+        .await?;
+    assert!(
+        refused_for_self(&refused, "change your own project role"),
+        "{}",
+        refused.body
+    );
+    // Nothing changed.
+    let gina_row = from_db(
+        &server,
+        "SELECT role || ',' || coalesce(disabled_at, '-') || ',' || coalesce(totp_enrolled_at, '-') FROM users WHERE name = 'gina'",
+    )?;
+    assert!(
+        gina_row.starts_with("admin,-,") && !gina_row.ends_with(",-"),
+        "{gina_row}"
+    );
+    let pam_role = from_db(
+        &server,
+        "SELECT pr.role FROM project_roles pr JOIN users u ON u.id = pr.user_id JOIN projects p ON p.id = pr.project_id WHERE u.name = 'pam' AND p.name = 'joedocs'",
+    )?;
+    assert_eq!(pam_role, "admin");
+    // The same changes to another user are allowed.
+    for (path, fields, status) in [
+        ("/admin/users/will/role", vec![("role", "writer")], 303),
+        ("/admin/users/rita/disable", vec![], 303),
+        ("/admin/users/carl/reset-totp", vec![], 200),
+        (
+            "/admin/users/carl/project-role",
+            vec![("project", "joedocs"), ("role", "reader")],
+            303,
+        ),
+    ] {
+        let done = server.post_form(path, gina, Some(csrf), &fields).await?;
+        assert_eq!(done.status, status, "{path}: {}", done.body);
+    }
+    let done = server
+        .post_form(
+            "/admin/projects/joedocs/roles",
+            pam,
+            Some(pam_csrf),
+            &[("user", "will"), ("role", "reader")],
+        )
+        .await?;
+    assert_eq!(done.status, 303, "{}", done.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_persons_own_user_page_and_roles_row_have_no_forms_for_themselves() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let (pam, _) = &people[3];
+    let (gina, _) = &people[4];
+    let own = server.get("/admin/users/gina", Some(gina)).await?;
+    assert_eq!(own.status, 200, "{}", own.body);
+    assert_eq!(html_problems(&own.body), Vec::<String>::new());
+    for gone in [
+        "action=\"/admin/users/gina/role\"",
+        "commandfor=\"disable-gina\"",
+        "action=\"/admin/users/gina/disable\"",
+        "commandfor=\"reset-totp-gina\"",
+        "action=\"/admin/users/gina/reset-totp\"",
+    ] {
+        assert!(!own.body.contains(gone), "{gone}: {}", own.body);
+    }
+    let role = segment(
+        &own.body,
+        "aria-labelledby=\"user-role-heading\"",
+        "</article>",
+    );
+    assert!(
+        role.contains("<p class=\"role-text\">admin</p>")
+            && role.contains("Another admin changes your global role."),
+        "{role}"
+    );
+    // Reset password stays offered.
+    assert!(
+        own.body.contains("commandfor=\"reset-password-gina\"")
+            && own
+                .body
+                .contains("action=\"/admin/users/gina/reset-password\""),
+        "{}",
+        own.body
+    );
+    // Another user's page keeps every form.
+    let other = server.get("/admin/users/rita", Some(gina)).await?;
+    for kept in [
+        "action=\"/admin/users/rita/role\"",
+        "commandfor=\"disable-rita\"",
+        "commandfor=\"reset-totp-rita\"",
+        "commandfor=\"reset-password-rita\"",
+    ] {
+        assert!(other.body.contains(kept), "{kept}: {}", other.body);
+    }
+    // Pam's own row in the Roles section has no Change form; the others do.
+    let page = server.get("/admin/projects/joedocs", Some(pam)).await?;
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let section = segment(&page.body, "<section class=\"project-roles\"", "</section>");
+    let row = |user: &str| segment(section, &format!("<tr data-role-user=\"{user}\">"), "</tr>");
+    assert!(
+        !row("pam").contains("<form") && row("pam").contains("Another admin sets yours."),
+        "{}",
+        row("pam")
+    );
+    assert!(row("will").contains("<form"), "{}", row("will"));
     server.stop().await
 }

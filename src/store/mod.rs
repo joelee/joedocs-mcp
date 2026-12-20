@@ -98,7 +98,7 @@ pub use linked::{
     is_document_id, succession,
 };
 pub use marks::{RECENT_VIEWS, STARRED, VIEWED};
-pub use principal::Admin;
+pub use principal::{Admin, SelfChange};
 pub use project_fields::{FieldChange, ProjectFields, ProjectFieldsChange, ProjectFieldsSet};
 pub use project_files::{
     AgentsNotice, ProjectDiff, ProjectFile, ProjectFiles, ProjectRevision, ProjectWrite,

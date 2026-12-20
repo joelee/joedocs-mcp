@@ -768,8 +768,19 @@ async fn the_last_user_who_can_sign_in_cannot_be_disabled_or_reset_remotely() ->
     let (_, done) = server.set_up("alice", PASSWORD).await?;
     let headers = Server::user_headers(&done);
     // Bob has not set up an authenticator, so alice is the only one who can
-    // sign in.
-    for action in ["disable", "reset-password", "reset-totp"] {
+    // sign in. Disabling herself and resetting her own authenticator are
+    // refused first as changes to herself (JD-148 AMD02-D-03).
+    for (action, why) in [
+        (
+            "disable",
+            "you cannot disable yourself; another admin must do it",
+        ),
+        ("reset-password", "last user who can sign in"),
+        (
+            "reset-totp",
+            "you cannot reset your own authenticator; another admin must do it",
+        ),
+    ] {
         let reply = server
             .post(
                 &format!("/admin/v1/users/alice/{action}"),
@@ -778,11 +789,7 @@ async fn the_last_user_who_can_sign_in_cannot_be_disabled_or_reset_remotely() ->
             )
             .await?;
         assert_eq!(reply.status, 400, "{action}");
-        assert!(
-            reply.body.contains("last user who can sign in"),
-            "{}",
-            reply.body
-        );
+        assert!(reply.body.contains(why), "{action}: {}", reply.body);
     }
     let still = server.send("GET", "/admin/v1/me", &headers, "").await?;
     assert_eq!(still.status, 200);
@@ -1455,10 +1462,19 @@ async fn an_empty_grant_list_from_someone_who_administers_no_project_is_a_role_r
 async fn a_remote_reset_of_the_last_active_global_admin_waits_for_another() -> TestResult<()> {
     // Alice is the only active global admin; Bob, an enrolled reader, can
     // sign in, so the last-sign-in-user rule does not apply.
-    let (server, alice, _) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
-    for (action, what) in [
-        ("reset-password", "reset the password of"),
-        ("reset-totp", "reset the authenticator of"),
+    let (server, alice, bob) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;
+    // Her own authenticator is refused first as a change to herself
+    // (JD-148 AMD02-D-03); her own password is hers to reset, but not as
+    // the last active global admin.
+    for (action, why) in [
+        (
+            "reset-password",
+            "cannot reset the password of user alice, the last active global admin",
+        ),
+        (
+            "reset-totp",
+            "you cannot reset your own authenticator; another admin must do it",
+        ),
     ] {
         let refused = server
             .post(
@@ -1472,12 +1488,7 @@ async fn a_remote_reset_of_the_last_active_global_admin_waits_for_another() -> T
         let message = refused.json["error"]["message"]
             .as_str()
             .unwrap_or_default();
-        assert!(
-            message.contains(&format!(
-                "cannot {what} user alice, the last active global admin"
-            )),
-            "{message}"
-        );
+        assert!(message.contains(why), "{action}: {message}");
     }
     // Making Bob a global admin clears his project role on hideaway, and
     // says so.
@@ -1493,8 +1504,9 @@ async fn a_remote_reset_of_the_last_active_global_admin_waits_for_another() -> T
         output(&promoted),
         "Set the global role of bob to admin. Cleared their 1 project role: a global admin is an admin of every project.\n"
     );
+    // Now another global admin, Bob, resets it.
     let reset = server
-        .post("/admin/v1/users/alice/reset-totp", &alice, &json!({}))
+        .post("/admin/v1/users/alice/reset-totp", &bob, &json!({}))
         .await?;
     assert_eq!(reset.status, 200, "{}", reset.body);
     server.stop().await
@@ -1564,5 +1576,100 @@ async fn a_users_email_is_set_and_cleared_over_the_admin_api_by_global_admins_on
             .any(|r| r.0 == "admin:users.email" && r.1 == "role_required"),
         "{audit:?}"
     );
+    server.stop().await
+}
+
+/// Whether `reply` refuses a change a person may not make to themselves
+/// (JD-148 AMD02-D-03).
+fn refused_for_self(reply: &Reply, what: &str) -> bool {
+    reply.status == 400
+        && reply.json["error"]["code"] == "invalid_argument"
+        && reply.json["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains(&format!("you cannot {what}; another admin must do it")))
+}
+
+#[tokio::test]
+async fn a_person_cannot_change_their_own_roles_state_or_authenticator_over_the_admin_api()
+-> TestResult<()> {
+    // Alice and Bob are both global admins, so no last-admin rule applies.
+    let (server, alice, bob) = start_roles(joedocs::store::GlobalRole::Admin, None).await?;
+    for (action, body, what) in [
+        (
+            "role",
+            json!({"role": "writer"}),
+            "change your own global role",
+        ),
+        ("disable", json!({}), "disable yourself"),
+        ("reset-totp", json!({}), "reset your own authenticator"),
+    ] {
+        let refused = server
+            .post(&format!("/admin/v1/users/alice/{action}"), &alice, &body)
+            .await?;
+        assert!(
+            refused_for_self(&refused, what),
+            "{action}: {}",
+            refused.body
+        );
+    }
+    // Nothing changed: Alice is still a global admin who can sign in.
+    let users = server.send("GET", "/admin/v1/users", &alice, "").await?;
+    let row = output(&users)
+        .lines()
+        .find(|l| l.starts_with("alice"))
+        .unwrap_or_default();
+    assert!(
+        row.contains("active") && row.split_whitespace().rev().nth(1) == Some("admin"),
+        "{row}"
+    );
+    // A project admin may not set their own project role.
+    let demoted = server
+        .post(
+            "/admin/v1/users/bob/role",
+            &alice,
+            &json!({"role": "writer"}),
+        )
+        .await?;
+    assert_eq!(demoted.status, 200, "{}", demoted.body);
+    let made = server
+        .post(
+            "/admin/v1/projects/joedocs/roles",
+            &alice,
+            &json!({"user": "bob", "role": "admin"}),
+        )
+        .await?;
+    assert_eq!(made.status, 200, "{}", made.body);
+    let refused = server
+        .post(
+            "/admin/v1/projects/joedocs/roles",
+            &bob,
+            &json!({"user": "bob", "role": null}),
+        )
+        .await?;
+    assert!(
+        refused_for_self(&refused, "change your own project role"),
+        "{}",
+        refused.body
+    );
+    // An admin token is not a person: it sets Bob's project role.
+    let token = format!(
+        "Authorization: Bearer {}\r\nJoeDocs-Session: {}\r\n",
+        server.token, server.token_session
+    );
+    let by_token = server
+        .post(
+            "/admin/v1/projects/joedocs/roles",
+            &token,
+            &json!({"user": "bob", "role": "reader"}),
+        )
+        .await?;
+    assert_eq!(by_token.status, 200, "{}", by_token.body);
+    // Another user's are allowed.
+    for action in ["reset-totp", "disable"] {
+        let done = server
+            .post(&format!("/admin/v1/users/bob/{action}"), &alice, &json!({}))
+            .await?;
+        assert_eq!(done.status, 200, "{action}: {}", done.body);
+    }
     server.stop().await
 }

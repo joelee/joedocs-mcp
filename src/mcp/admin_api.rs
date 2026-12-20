@@ -1425,6 +1425,10 @@ async fn projects_role(state: Arc<ApiState>, call: Call, name: String, body: Byt
     authorized(state, call, move |store, _, admin| {
         let body = body_json(&body)?;
         let user = field(&body, "user")?;
+        // Not one's own; an admin token is not a person (JD-148 AMD02-D-03).
+        admin
+            .refuse_self_change(&user, store::SelfChange::ProjectRole)
+            .map_err(|e| ApiError::from(&e))?;
         let role = match body.get("role") {
             Some(Value::Null) => None,
             Some(Value::String(role)) => Some(role.parse::<store::Role>().map_err(|message| {

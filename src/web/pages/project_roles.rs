@@ -10,7 +10,7 @@ use axum::response::Response;
 
 use super::super::{Session, WebError, WebRequest, redirect};
 use super::{link, refused_with_link};
-use crate::store::{self, Role, Store};
+use crate::store::{self, Role, SelfChange, Store};
 
 /// The section, for a project's admins who are signed-in users.
 pub(crate) struct RolesSection {
@@ -47,6 +47,9 @@ pub(crate) struct RoleRow {
     /// The form's choices, as `(value, label, selected)`: the global role
     /// (an empty value, which clears the project role), then each role.
     pub(crate) options: Vec<(&'static str, String, bool)>,
+    /// The viewer's own row: no form, as another admin sets it (JD-148
+    /// AMD02-D-03).
+    pub(crate) mine: bool,
 }
 
 /// The section of `project` as `session` sees it, without the inactive
@@ -95,6 +98,7 @@ pub(crate) fn section(
                 )
             }));
             RoleRow {
+                mine: session.admin.is_user(&listed.user),
                 state: line.state,
                 enrolled: line.enrolled,
                 last_login: line.last_login,
@@ -146,6 +150,11 @@ pub(crate) fn set(
         format!("Back to project {project}"),
     );
     let refused = |e: &store::Error| refused_with_link(e, &back.0, &back.1);
+    // Not one's own (JD-148 AMD02-D-03).
+    session
+        .admin
+        .refuse_self_change(user, SelfChange::ProjectRole)
+        .map_err(|e| refused(&e))?;
     let role = if text.is_empty() {
         None
     } else {

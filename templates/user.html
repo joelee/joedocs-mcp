@@ -26,6 +26,10 @@
   {% if !removed %}
   <article class="card" aria-labelledby="user-role-heading">
     <h2 id="user-role-heading">Global role</h2>
+    {% if user.you %}
+    <p class="role-text">{{ user.role }}</p>
+    <p class="hint">Another admin changes your global role.</p>
+    {% else %}
     <form method="post" action="/admin/users/{{ user.name }}/role" class="role-form">
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
       <label for="role-{{ user.name }}" class="visually-hidden">Global role of {{ user.name }}</label>
@@ -33,6 +37,7 @@
       <button type="submit" class="secondary" aria-label="Set the global role of {{ user.name }}">Set</button>
     </form>
     <p class="hint">Their role on every project, unless a project role is set. A global admin manages users, keys and the server; making someone one clears their project roles.</p>
+    {% endif %}
   </article>
   <article class="card" aria-labelledby="user-email-heading">
     <h2 id="user-email-heading">Email</h2>

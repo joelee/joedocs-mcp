@@ -25,7 +25,7 @@ use crate::auth::OsRandom;
 use crate::db::UserRow;
 use crate::password;
 use crate::store::{
-    ALL_PROJECTS, Admin, AdminRefusal, Error, GlobalRole, ProjectRow, Store, UserState,
+    ALL_PROJECTS, Admin, AdminRefusal, Error, GlobalRole, ProjectRow, SelfChange, Store, UserState,
 };
 use crate::web::themes::palette::Mode;
 
@@ -252,6 +252,17 @@ impl UserAction {
     /// Whether the last user who can sign in is protected from it.
     fn guarded(self) -> bool {
         matches!(self, Self::Disable | Self::ResetPassword | Self::ResetTotp)
+    }
+
+    /// The change to oneself it would be, refused for a person (JD-148
+    /// AMD02-D-03); `None` for the actions a person may take on
+    /// themselves.
+    fn self_change(self) -> Option<SelfChange> {
+        match self {
+            Self::Disable => Some(SelfChange::Disable),
+            Self::ResetTotp => Some(SelfChange::ResetTotp),
+            _ => None,
+        }
     }
 
     /// What a reset does, as the last-active-global-admin refusal says it
@@ -813,6 +824,7 @@ pub(crate) fn set_role(
     name: &str,
 ) -> Result<Response, WebError> {
     user_of(session)?;
+    self_guard(store, session, name, SelfChange::GlobalRole)?;
     let set = request
         .form("role")
         .unwrap_or("")
@@ -862,6 +874,9 @@ fn users_page(
 
 pub(super) fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
     let name = listed.row.name.clone();
+    // A person does not disable themselves or reset their own
+    // authenticator (JD-148 AMD02-D-03).
+    let you = name == me;
     let (state, locked) = match &listed.state {
         UserState::SetupPending { until } => (format!("waiting for setup until {until}"), false),
         UserState::SetupExpired => ("setup expired: reset the password".to_owned(), false),
@@ -875,16 +890,18 @@ pub(super) fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
     let inactive = removed || matches!(listed.state, UserState::Disabled | UserState::SetupExpired);
     let mut buttons = Vec::new();
     if !removed {
-        buttons.push(if disabled {
-            ("enable", "secondary", "Enable")
-        } else {
-            ("disable", "danger", "Disable")
-        });
+        if disabled {
+            buttons.push(("enable", "secondary", "Enable"));
+        } else if !you {
+            buttons.push(("disable", "danger", "Disable"));
+        }
         if locked {
             buttons.push(("unlock", "secondary", "Unlock"));
         }
         buttons.push(("reset-password", "secondary", "Reset password"));
-        buttons.push(("reset-totp", "danger", "Reset authenticator"));
+        if !you {
+            buttons.push(("reset-totp", "danger", "Reset authenticator"));
+        }
     }
     let mut actions = Vec::new();
     let mut add = |action: &'static str, heading: String, body: &str, label: String| {
@@ -897,7 +914,7 @@ pub(super) fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
             "They can sign in again; their old sessions and devices stay ended.",
             format!("Enable {name}"),
         );
-    } else {
+    } else if !you {
         add(
             "disable",
             format!("Disable {name}?"),
@@ -919,15 +936,17 @@ pub(super) fn line(listed: crate::store::UserListing, me: &str) -> UserLine {
         "A new one-time password is shown once; their authenticator is kept, and their sessions and devices end.",
         format!("Reset the password of {name}"),
     );
-    add(
-        "reset-totp",
-        format!("Reset the authenticator of {name}?"),
-        "Their authenticator is cleared and a new one-time password is shown once; they set up a new authenticator at the next sign-in, and their sessions and devices end.",
-        format!("Reset the authenticator of {name}"),
-    );
+    if !you {
+        add(
+            "reset-totp",
+            format!("Reset the authenticator of {name}?"),
+            "Their authenticator is cleared and a new one-time password is shown once; they set up a new authenticator at the next sign-in, and their sessions and devices end.",
+            format!("Reset the authenticator of {name}"),
+        );
+    }
     let role = listed.row.role;
     UserLine {
-        you: name == me,
+        you,
         role: role.as_str(),
         roles: if removed {
             Vec::new()
@@ -958,6 +977,9 @@ pub(crate) fn act(
     action: UserAction,
 ) -> Result<Response, WebError> {
     user_of(session)?;
+    if let Some(change) = action.self_change() {
+        self_guard(store, session, name, change)?;
+    }
     last_user_guard(store, session, name, action)?;
     let done = match action {
         UserAction::Disable => store
@@ -976,6 +998,20 @@ pub(crate) fn act(
     match done {
         Ok(message) => Ok(super::user::back_with(name, &message)),
         Err(error) => super::user::refused(store, session, name, &error, None),
+    }
+}
+
+/// Refuses `change` to the signed-in person themselves (JD-148
+/// AMD02-D-03), showing their User page with why; anyone else's passes.
+pub(super) fn self_guard(
+    store: &Store,
+    session: &Session,
+    name: &str,
+    change: SelfChange,
+) -> Result<(), WebError> {
+    match session.admin.refuse_self_change(name, change) {
+        Ok(()) => Ok(()),
+        Err(error) => super::user::refused(store, session, name, &error, None).map(|_| ()),
     }
 }
 
@@ -1089,11 +1125,17 @@ pub(crate) async fn reset(
         action.operation(),
         move |store, session, _| {
             server_admin(session)?;
+            if let Some(change) = action.self_change() {
+                self_guard(store, session, &checked, change)?;
+            }
             last_user_guard(store, session, &checked, action)
         },
         |()| crate::admin::prepare_password(&OsRandom),
         move |store, session, _, prepared| {
             server_admin(session)?;
+            if let Some(change) = action.self_change() {
+                self_guard(store, session, &name, change)?;
+            }
             last_user_guard(store, session, &name, action)?;
             let (password, hash) = prepared.map_err(|e| WebError::from_store(&e))?;
             let (reset, message, next) = if action == UserAction::ResetTotp {

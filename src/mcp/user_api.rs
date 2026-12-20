@@ -21,7 +21,7 @@ use super::{ApiError, ApiState, Call, Refused, UserRoute, authorized, refused, r
 use crate::auth::{DEVICE_PREFIX, OsRandom};
 use crate::cli::UserCommand;
 use crate::password::{self, Verified};
-use crate::store::{Admin, GlobalRole, SignInRequest, SignedIn, Store, UserSession};
+use crate::store::{Admin, GlobalRole, SelfChange, SignInRequest, SignedIn, Store, UserSession};
 
 /// The default name of a device that names none.
 const DEFAULT_DEVICE: &str = "device";
@@ -446,6 +446,12 @@ pub(super) async fn users(
             Ok(command) => command,
             Err(refusal) => return Ok((Some(who), Err(refusal))),
         };
+        // Not a change to oneself (JD-148 AMD02-D-03).
+        if let Some((name, change)) = self_change_of(&command)
+            && let Err(refused) = who.refuse_self_change(name, change)
+        {
+            return Ok((Some(who), Err(ApiError::from(&refused))));
+        }
         if let Some(name) = guarded(&command) {
             let last = store
                 .is_last_sign_in_user(name)
@@ -529,6 +535,17 @@ fn email(body: &[u8]) -> Result<Option<String>, ApiError> {
         Some(serde_json::Value::String(email)) => Ok(Some(email.clone())),
         Some(serde_json::Value::Null) => Ok(None),
         _ => Err(shape()),
+    }
+}
+
+/// The user a command changes, and how, when a person may not make that
+/// change to themselves (JD-148 AMD02-D-03).
+fn self_change_of(command: &UserCommand) -> Option<(&str, SelfChange)> {
+    match command {
+        UserCommand::Role { name, .. } => Some((name, SelfChange::GlobalRole)),
+        UserCommand::Disable { name } => Some((name, SelfChange::Disable)),
+        UserCommand::ResetTotp { name } => Some((name, SelfChange::ResetTotp)),
+        _ => None,
     }
 }
 

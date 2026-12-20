@@ -260,6 +260,34 @@ fn project_roles_are_listed_set_and_cleared() {
         .code(2);
 }
 
+/// The commands on the server are not a person, so the self-change rule
+/// of the web interface and the admin API does not apply to them: they
+/// still set any user's global and project role, disable them and reset
+/// their authenticator (JD-148 AMD02-D-03).
+#[test]
+fn the_local_commands_still_change_any_users_roles_state_and_authenticator() {
+    let root = initialised().unwrap();
+    stdout(root.path(), &["project", "add", "joedocs", "--key", "JD"]).unwrap();
+    stdout(root.path(), &["user", "create", "alice"]).unwrap();
+    stdout(root.path(), &["user", "create", "bob"]).unwrap();
+    for (args, said) in [
+        (
+            &["user", "role", "alice", "writer"][..],
+            "Set the global role of alice to writer.",
+        ),
+        (
+            &["project", "role", "joedocs", "alice", "admin"][..],
+            "Set the role of alice on joedocs to admin.",
+        ),
+        (&["user", "reset-totp", "alice"][..], "authenticator"),
+        (&["user", "disable", "alice"][..], "Disabled user alice"),
+    ] {
+        let out = stdout(root.path(), args).unwrap();
+        assert!(out.contains(said), "{args:?}: {out}");
+    }
+    assert!(list_row(root.path(), "alice").unwrap().contains("disabled"));
+}
+
 #[test]
 fn a_projects_keys_are_listed_and_the_others_named() {
     let root = initialised().unwrap();

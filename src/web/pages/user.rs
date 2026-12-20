@@ -10,7 +10,7 @@ use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, redirect, render};
 use super::users::{UserLine, line, user_of};
 use super::{Chrome, Section, link};
-use crate::store::{Error, GlobalRole, Role, Store};
+use crate::store::{Error, GlobalRole, Role, SelfChange, Store};
 
 /// The user's role on one project.
 pub(crate) struct ProjectLine {
@@ -201,6 +201,7 @@ pub(crate) fn set_project_role(
     name: &str,
 ) -> Result<Response, WebError> {
     user_of(session)?;
+    super::users::self_guard(store, session, name, SelfChange::ProjectRole)?;
     let project = request.form("project").unwrap_or("").trim().to_owned();
     let text = request.form("role").unwrap_or("").trim();
     let role = if text.is_empty() {
