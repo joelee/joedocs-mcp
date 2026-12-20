@@ -145,7 +145,7 @@
 │       ├── admin_files.rs  convert, move-file and restore-file (admin only)
 │       ├── revisions.rs    History pages and diffs
 │       ├── admin_tokens.rs Admin tokens, TOTP logins, lockout, sessions
-│       ├── principal.rs    Admin: who made an admin request (an admin token or a user)
+│       ├── principal.rs    Admin: who made an admin request (an admin token or a user), and the self-change rule (SelfChange)
 │       ├── marks.rs        A signed-in user's private marks on documents: stars (JD-84)
 │       ├── settings.rs     A signed-in user's project sets: read with defaults, the name and project rules (JD-100)
 │       ├── users.rs        User administration: create, list, disable, enable, unlock, resets, remove
