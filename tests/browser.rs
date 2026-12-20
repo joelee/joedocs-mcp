@@ -7623,12 +7623,45 @@ async fn firefox_a_first_diagram_asks_for_a_reload_instead_of_reloading() -> Tes
 /// grid or the stream's address (JD-148 AMD03-REQ-01).
 const BOARD_REQUEST_LOG: &str = "window.joedocsStreams = 0; window.joedocsGrids = 0; const Real = window.EventSource; window.EventSource = class extends Real { constructor(...args) { window.joedocsStreams += 1; super(...args); } }; const real = window.fetch; window.fetch = (...args) => { if (String(args[0]).includes('/admin/board')) window.joedocsGrids += 1; return real(...args); };";
 
+/// JD-148 AMD04-REQ-01: on a stopped Board the Pause button is disabled,
+/// and a click that still reaches it (`element.click()`, which a disabled
+/// button's handler receives in a script) changes nothing: the live
+/// indicator keeps the stop's `words` after Pause and after Resume, the
+/// button keeps its text and `aria-pressed`, and no stream or grid is
+/// fetched (counted by `BOARD_REQUEST_LOG`, installed after the stop).
+async fn pause_does_nothing_on_a_stopped_board(s: &Session, words: &str) -> TestResult<()> {
+    s.run(BOARD_REQUEST_LOG, &[]).await?;
+    let clicked = s
+        .run(
+            "const b = document.querySelector('[data-board-pause]'); const label = () => document.querySelector('[data-board-live]')?.textContent; const button = () => ({ text: b.textContent, pressed: b.getAttribute('aria-pressed') }); const before = button(); const disabled = b.disabled; b.click(); const afterPause = label(); b.click(); const afterResume = label(); return { disabled, before, afterPause, afterResume, after: button(), streams: window.joedocsStreams, grids: window.joedocsGrids };",
+            &[],
+        )
+        .await?;
+    // Longer than `admin.board_refresh_ms` (1 s), so a refresh the clicks
+    // queued would have been sent.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let later = s
+        .run(
+            "return { live: document.querySelector('[data-board-live]')?.textContent, streams: window.joedocsStreams, grids: window.joedocsGrids };",
+            &[],
+        )
+        .await?;
+    let button = json!({ "text": "Pause", "pressed": "false" });
+    ensure(
+        clicked
+            == json!({ "disabled": true, "before": button, "afterPause": words, "afterResume": words, "after": button, "streams": 0, "grids": 0 })
+            && later == json!({ "live": words, "streams": 0, "grids": 0 }),
+        || format!("Pause changed the stopped Board: {clicked}; then {later}"),
+    )
+}
+
 /// JD-148 AMD02-REQ-05: a Board whose refetch is refused with `400` (its
 /// address names a value the configuration no longer has; here the
 /// address is changed under the page) does not reload itself: it stops,
 /// shows a notice with a Reload button and says so, and the session's last
 /// use stays; the person's Reload reloads it. AMD03-REQ-01: until then it
-/// stays stopped, even when the tab is shown again or restored.
+/// stays stopped, even when the tab is shown again or restored, and
+/// AMD04-REQ-01: Pause and Resume leave it so.
 async fn a_refused_board_refetch_asks_for_a_reload_instead_of_reloading(
     page: &Page,
 ) -> TestResult<()> {
@@ -7692,6 +7725,8 @@ async fn a_refused_board_refetch_asks_for_a_reload_instead_of_reloading(
             == json!({ "streams": 0, "grids": 0, "live": "Stopped: reload", "notice": 1, "stayed": true }),
         || format!("the stopped Board did not stay stopped: {after}"),
     )?;
+    // JD-148 AMD04-REQ-01: Pause and Resume leave it stopped too.
+    pause_does_nothing_on_a_stopped_board(s, "Stopped: reload").await?;
     s.click(&s.find("[data-reload-notice] button[data-reload]").await?)
         .await?;
     s.wait_across_pages(
@@ -7726,6 +7761,57 @@ async fn firefox_a_refused_board_refetch_asks_for_a_reload_instead_of_reloading(
         Browser::Firefox,
         "board-refetch-reload",
         a_refused_board_refetch_asks_for_a_reload_instead_of_reloading,
+    )
+    .await
+}
+
+/// JD-148 AMD04-REQ-01: a Board whose session has ended (unused past the
+/// idle limit, so its next refetch goes to the sign-in page) stops with
+/// "Signed out: reload to sign in", and Pause and Resume leave it so.
+async fn a_signed_out_board_stays_stopped_through_pause(page: &Page) -> TestResult<()> {
+    page.goto("/admin/board").await?;
+    let s = &page.session;
+    s.wait_for(
+        "the Board's stream open",
+        "return document.querySelector('[data-board-live]')?.textContent === 'Live';",
+        WAIT,
+    )
+    .await?;
+    age_web_session(page, "-25 hours")?;
+    page.server
+        .new_document("Arrived after the idle limit", "A note.\n")
+        .await?;
+    let words = "Signed out: reload to sign in";
+    s.wait_for(
+        "the Board signed out",
+        &format!(
+            "return document.querySelector('[data-board-live]')?.textContent === {};",
+            json!(words)
+        ),
+        WAIT,
+    )
+    .await?;
+    pause_does_nothing_on_a_stopped_board(s, words).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_signed_out_board_stays_stopped_through_pause() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "board-signed-out-pause",
+        a_signed_out_board_stays_stopped_through_pause,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_signed_out_board_stays_stopped_through_pause() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "board-signed-out-pause",
+        a_signed_out_board_stays_stopped_through_pause,
     )
     .await
 }

@@ -104,21 +104,32 @@
     }
   };
 
-  const signedOut = () => {
+  // Stops for good, the part every stop shares (JD-148 AMD04-D-01): the
+  // stream closed, both timers cleared, Pause disabled (it keeps its text
+  // and `aria-pressed`, and its click does nothing while `ended`), and the
+  // stop's own words on the live indicator. Each stop then does its own
+  // part: a notice, the live region, focus.
+  const stop = (text) => {
     ended = true;
     close();
     clearTimeout(retryTimer);
-    live("offline", "Signed out: reload to sign in");
+    clearTimeout(timer);
+    const pause = document.querySelector("[data-board-pause]");
+    if (pause) {
+      pause.disabled = true;
+    }
+    live("offline", text);
+  };
+
+  const signedOut = () => {
+    stop("Signed out: reload to sign in");
   };
   const loginPage = (res) => res.redirected && new URL(res.url).pathname === "/admin/login";
 
   // Stops for good and shows a reload notice above the grid, its Reload
   // button taking focus when focus was lost (JD-148 AMD02-D-04).
   const reloadFor = (text) => {
-    ended = true;
-    close();
-    clearTimeout(retryTimer);
-    clearTimeout(timer);
+    stop("Stopped: reload");
     const notice = window.JoeDocs?.reloadNotice(text);
     if (notice && !board.querySelector("[data-reload-notice]")) {
       (grid() || board.firstElementChild)?.before(notice);
@@ -126,7 +137,6 @@
         notice.querySelector("[data-reload]")?.focus({ preventScroll: true });
       }
     }
-    live("offline", "Stopped: reload");
     say(text);
   };
 
@@ -138,16 +148,12 @@
     if (!html.includes("data-set-changed")) {
       return false;
     }
-    ended = true;
-    close();
-    clearTimeout(retryTimer);
-    clearTimeout(timer);
+    stop("Project set changed");
     const template = document.createElement("template");
     template.innerHTML = html.trim();
     const notice = template.content.querySelector("[data-set-changed]");
     grid()?.replaceWith(notice);
     previewBox()?.hidePopover?.();
-    live("offline", "Project set changed");
     const region = document.getElementById("live-region");
     if (region) {
       region.textContent = notice.querySelector("p")?.textContent || "";
@@ -759,6 +765,11 @@
     }
     const pause = target.closest("[data-board-pause]");
     if (pause) {
+      // A stopped Board keeps its stop's words: a click that still reaches
+      // the disabled button changes nothing (JD-148 AMD04-D-01).
+      if (ended) {
+        return;
+      }
       paused = !paused;
       pause.setAttribute("aria-pressed", String(paused));
       pause.textContent = paused ? "Resume" : "Pause";
