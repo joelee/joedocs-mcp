@@ -19,7 +19,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - **The Claude Code plugin carries no skills** (JD-153): it connects Claude Code to the server, whose skills it then uses. `just plugin-skills` now checks that the plugin holds only `.claude-plugin/plugin.json` and `.mcp.json`.
 - **The skills' text** (JD-153): each skill opens by saying that it comes from the JoeDocs server, that a local copy is out of date, and to use that server's tools for the whole run. Each names the tools by their own names (`get_document`), has no `allowed-tools` list, and needs JoeDocs 0.7.4. `joedocs-AGENTS.md` says the skills come from the server. Remove the old copies: see [upgrading](docs/upgrading.md#073-to-074).
 - **The planner may renumber a draft's IDs** (JD-153): while a plan is `draft` or `review` and its builder log has no execution entry, `joedocs-planner` may renumber its step, requirement and acceptance criterion IDs into build order, changing every reference in the same revision, recording old to new in the planning change log, and rewriting the draft's `builder/steps.md` rows to match. After approval the IDs stay fixed.
-- `rmcp` 3.15.0, with its `skill-digest` feature.
+- **Dependencies:**
+  - `rmcp` 3.15.0 at the least (was 3.12.0), with its `skill-digest` feature, for the Skills extension;
+  - recorded here because 0.7.3's notes were written before they merged: `v0.7.3` was built with Dependabot's updates of 2026-12-20, `rmcp` 3.13.0 to 3.15.0, `serde-saphyr` 3.0.0 to 3.1.0, `tar` 0.4.46 to 0.4.47, `tracing` 0.1.44 to 0.1.45 and `tracing-subscriber` 0.3.23 to 0.3.24 (PR #75), and `taiki-e/install-action` 2.91.1 to 2.91.2 in the workflows (PR #74). What a user may see: `rmcp` answers a request for a closed or unknown MCP session with `404`, so a client starts a new session, and under protocol `2026-07-28` keeps no session or `GET` stream and adds the `resultType` some replies lacked; `serde-saphyr` writes a front matter text whose first line starts with a tab as a block with an explicit indentation (`|2-`), which other YAML readers read as the same text.
 
 ### Fixed
 

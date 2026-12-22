@@ -25,7 +25,7 @@
       "_meta": {
         "io.modelcontextprotocol/serverInfo": {
           "name": "joedocs",
-          "version": "0.7.3"
+          "version": "<server-version>"
         }
       }
     }
