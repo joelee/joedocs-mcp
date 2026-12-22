@@ -780,8 +780,12 @@ fn the_research_coordinator_dispatches_through_get_skill_and_keeps_refusals() ->
         "**Otherwise,** start an isolated subagent (one that does not see this conversation) with the same hand-off brief",
         "fetch the named skill with `get_skill` from the same JoeDocs server and follow it",
         "**Do not dispatch** where your host offers the skill but refused to load it, where a policy blocked the skill or `get_skill`, or where your host has no isolated subagent",
-        "leave the ledger row as it is, set `research_state: blocked` and `attention: \"Blocked: <skill> could not be dispatched\"`, and tell the user why",
+        "set `research_state: blocked` and `attention: \"Blocked: <skill> could not be dispatched\"`, and tell the user why",
         "Never do a specialist's task yourself instead.",
+        // JD-153 AMD02 (AMD01-06-a): the row comes first even for a
+        // refused dispatch, and stays for a resume to reconcile.
+        "Add it before you decide how, or whether, you can dispatch the task, even when you already know the dispatch will be refused.",
+        "the row you added in step 1 stays `dispatched`, and a resume reconciles it (Resuming, step 3)",
     ] {
         assert!(text.contains(rule), "the coordinator does not say: {rule}");
     }
@@ -789,6 +793,7 @@ fn the_research_coordinator_dispatches_through_get_skill_and_keeps_refusals() ->
         "their names carry its prefix",
         "joedocs:joedocs-research",
         "with the Skill tool",
+        "leave the ledger row as it is",
     ] {
         assert!(!text.contains(gone), "the coordinator still says: {gone}");
     }

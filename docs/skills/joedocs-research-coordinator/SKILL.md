@@ -463,7 +463,9 @@ For every specialist task:
 
 1. **Ledger first.** Add to `coordinator/tasks` a row (Adding a row): next
    `T-NNN`, the skill, a one-line brief, inputs with revisions, expected
-   outputs, `dispatched`, the time (`date -u +%Y-%m-%dT%H:%M:%SZ`).
+   outputs, `dispatched`, the time (`date -u +%Y-%m-%dT%H:%M:%SZ`). Add it
+   before you decide how, or whether, you can dispatch the task, even when
+   you already know the dispatch will be refused.
 2. **Invoke** the specialist (`joedocs-research-scout`,
    `joedocs-research-writer` or `joedocs-research-critic`), passing the
    hand-off brief:
@@ -476,7 +478,8 @@ For every specialist task:
      it.
    - **Do not dispatch** where your host offers the skill but refused to
      load it, where a policy blocked the skill or `get_skill`, or where
-     your host has no isolated subagent: leave the ledger row as it is, set
+     your host has no isolated subagent: the row you added in step 1 stays
+     `dispatched`, and a resume reconciles it (Resuming, step 3); set
      `research_state: blocked` and
      `attention: "Blocked: <skill> could not be dispatched"`, and tell the
      user why. Never do a specialist's task yourself instead.
