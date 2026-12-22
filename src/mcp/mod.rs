@@ -15,6 +15,7 @@ mod admin_api;
 mod auth;
 mod comment_tools;
 mod errors;
+mod skills_extension;
 pub(crate) mod tools;
 
 use std::future::Future;
@@ -251,13 +252,15 @@ pub fn router(shared: &Arc<Shared>, options: &ServerOptions, ct: &CancellationTo
     let for_sessions = Arc::clone(shared);
     let skills = options.catalogue.clone();
     let instructions = tools::instructions(&skills);
+    let extension = options.skills.extension;
     let service = StreamableHttpService::new(
         move || {
             Ok(JoeDocsServer::new(
                 Arc::clone(&for_sessions),
                 skills.clone(),
                 Arc::clone(&instructions),
-            ))
+            )
+            .with_skills_extension(extension))
         },
         Arc::new(LocalSessionManager::default()),
         config,

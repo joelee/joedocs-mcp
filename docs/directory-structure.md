@@ -120,6 +120,7 @@
 │   │   ├── auth.rs         Bearer key middleware and Caller
 │   │   ├── tools.rs        Tool parameters, results and handlers
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
+│   │   ├── skills_extension.rs The MCP Skills extension (beta): skills/list, skills/get, the skill:// resources
 │   │   └── errors.rs       ToolError: codes and structured results
 │   ├── systemd.rs          joedocs systemd install|remove, ServiceManager
 │   ├── web/                The admin web interface under /admin/ (admin.web_ui)

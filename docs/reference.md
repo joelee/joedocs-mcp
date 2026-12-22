@@ -144,6 +144,16 @@ The server's instructions, which a client receives when it connects, end with a 
 
 The tools' descriptions tell an agent when to call them: before it plans, builds, reviews, files an issue, shapes an idea or does research with JoeDocs; to use the JoeDocs skills its host offers natively instead, where it has them; never to fetch a skill its host refused or a policy blocked; that a local copy of a JoeDocs skill is out of date; and to use this server's tools for the whole run.
 
+### Skills extension (beta)
+
+From 0.7.4 the server also serves the skills through the MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640), for hosts that load skills from a server. It follows the extension's **beta** specification, at [`modelcontextprotocol/ext-skills`](https://github.com/modelcontextprotocol/ext-skills) commit `1556add740cef9fb4322ee084f6ecaa4574fdece` (`specification/beta/skills.mdx`), and is **outside the stable interfaces**: it may change in any release as the specification does. The tools above are the stable way to fetch a skill.
+
+- **Declared** in the server's capabilities, with `resources`, while [`skills.extension`](configuration.md#keys) is `true` (the default). With `false` nothing is declared, `skills/list`, `skills/get`, `resources/list` and `resources/read` are refused as unknown methods (`-32601`), and `list_skills` and `get_skill` still serve.
+- **`skills/list`**: each skill, as `skill://<name>/SKILL.md`, with its front matter as written and its one file's `digest` and `size`, the same as `list_skills` gives. `joedocs-agents` is not a skill, so it is not offered: fetch it with `get_skill`.
+- **`skills/get`**: one skill's entry by its URI; an unknown URI is refused with invalid params (`-32602`).
+- **`resources/list`** and **`resources/read`**: each skill's `SKILL.md`, `text/markdown`, its exact text. An unknown URI is refused as resource not found (`-32002`).
+- **Caching:** under base protocol `2026-07-28` each reply carries `resultType: complete`, `ttlMs: 300000` (five minutes) and `cacheScope: public`; under older protocol versions rmcp leaves the three fields out.
+
 ### Writing
 
 Every change is one new revision and one git commit, except a comment's (`add_comment`, `edit_comment`), which is one commit and no revision. From 0.7.0 every front matter key a write sets or removes is checked against the [key list](#front-matter-keys) first; with `documents.front_matter_keys = "warn"` a write with a problem goes through and its result lists the problems in `warnings`. `update_document`, `edit_document` and `change_document_front_matter` refuse a call that would change nothing with `invalid_argument`, and write nothing. `rename_document` and `move_document` likewise refuse the current title or type, and `restore_document_version` refuses the latest revision. Restoring an earlier revision whose content equals the latest still writes a revision. `summary`, where accepted, becomes the commit message. `expected_revision` is the revision you last read: the change is refused with `conflict` if the document has moved on since. It is required by `update_document` and optional elsewhere.

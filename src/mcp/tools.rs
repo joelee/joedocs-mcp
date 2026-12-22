@@ -10,8 +10,9 @@ use std::sync::Arc;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, Implementation, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
+    CacheScope, CallToolResult, GetSkillRequestParams, GetSkillResult, Implementation,
+    ListResourcesResult, ListSkillsResult, ListToolsResult, PaginatedRequestParams,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ResultType, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, Json, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
@@ -21,7 +22,7 @@ use super::comment_tools::{
     AddCommentParams, AddedCommentOut, EditCommentParams, EditedCommentOut, ListCommentsOut,
     ListCommentsParams,
 };
-use super::{Caller, Shared, ToolError};
+use super::{Caller, Shared, ToolError, skills_extension};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
 use crate::store::{
@@ -78,6 +79,8 @@ pub struct JoeDocsServer {
     skills: crate::skills::Catalogue,
     /// [`INSTRUCTIONS`] and the skills section, built once at start.
     instructions: Arc<str>,
+    /// Whether the Skills extension (beta) is served (`skills.extension`).
+    extension: bool,
     tool_router: ToolRouter<Self>,
 }
 
@@ -1325,7 +1328,7 @@ fn sub_file(store: &Store, id: &str, file: Option<&str>) -> Result<Option<String
 
 impl JoeDocsServer {
     /// A server over the shared store, serving `skills`, with
-    /// `instructions` (from [`instructions`]).
+    /// `instructions` (from `tools::instructions`).
     #[must_use]
     pub fn new(
         shared: Arc<Shared>,
@@ -1336,8 +1339,17 @@ impl JoeDocsServer {
             shared,
             skills,
             instructions,
+            extension: true,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// The server with the Skills extension (beta) served or not
+    /// (`skills.extension`).
+    #[must_use]
+    pub fn with_skills_extension(mut self, extension: bool) -> Self {
+        self.extension = extension;
+        self
     }
 
     /// Runs a read-only operation.
@@ -2483,8 +2495,55 @@ impl ServerHandler for JoeDocsServer {
         }))
     }
 
+    // The Skills extension (beta). rmcp refuses `skills/list` and
+    // `skills/get` itself while `get_info` does not declare the extension;
+    // every `/mcp` request is authenticated before it reaches a hook.
+    fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListSkillsResult, ErrorData>> + Send + '_ {
+        std::future::ready(Ok(skills_extension::list(&self.skills)))
+    }
+
+    fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<GetSkillResult, ErrorData>> + Send + '_ {
+        std::future::ready(skills_extension::get(&self.skills, &request.uri))
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListResourcesResult, ErrorData>> + Send + '_ {
+        std::future::ready(if self.extension {
+            Ok(skills_extension::resources(&self.skills))
+        } else {
+            Err(ErrorData::method_not_found::<
+                rmcp::model::ListResourcesRequestMethod,
+            >())
+        })
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
+        std::future::ready(if self.extension {
+            skills_extension::read(&self.skills, &request.uri).map(Into::into)
+        } else {
+            Err(ErrorData::method_not_found::<
+                rmcp::model::ReadResourceRequestMethod,
+            >())
+        })
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(skills_extension::capabilities(self.extension))
             .with_server_info(Implementation::new("joedocs", env!("CARGO_PKG_VERSION")))
             .with_instructions(self.instructions.to_string())
     }

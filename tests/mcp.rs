@@ -3394,3 +3394,208 @@ async fn the_instructions_keep_their_text_and_list_the_skills() {
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
+
+// ---------------------------------------------- skills extension (beta)
+
+/// A captured reply from `tests/fixtures/skills-extension` (JD-153 STEP-02).
+fn fixture(path: &str) -> TestResult<Value> {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/skills-extension")
+            .join(path),
+    )?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+/// `value` with each leaf replaced by its JSON type, an array by the shape
+/// of its first item, and a skill's `frontmatter` by `frontmatter`, so a
+/// reply can be compared with a fixture serving other skills.
+fn shape(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| {
+                    let item = if key == "frontmatter" {
+                        json!("frontmatter")
+                    } else {
+                        shape(item)
+                    };
+                    (key.clone(), item)
+                })
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.first().map(shape).into_iter().collect()),
+        Value::String(_) => json!("string"),
+        Value::Number(_) => json!("number"),
+        Value::Bool(_) => json!("bool"),
+        Value::Null => json!("null"),
+    }
+}
+
+/// A client on base protocol `2026-07-28`: `server/discover`, then requests
+/// that carry their own metadata.
+async fn connect_discover(url: &str, token: &str) -> TestResult<Client> {
+    use rmcp::model::{ClientCapabilities, ClientConfig, Implementation, ProtocolVersion};
+    use rmcp::service::{ClientLifecycleMode, ClientServiceExt as _};
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let transport = StreamableHttpClientTransport::from_config(
+        StreamableHttpClientTransportConfig::with_uri(url.to_owned()).auth_header(token),
+    );
+    Ok(ClientConfig::new(
+        ClientCapabilities::default(),
+        Implementation::new("test-client", "1.0"),
+    )
+    .serve_with_lifecycle(
+        transport,
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
+    .await?)
+}
+
+fn skill_uri(name: &str) -> String {
+    format!("skill://{name}/SKILL.md")
+}
+
+#[tokio::test]
+async fn the_extension_serves_the_skills_as_the_fixtures_do() {
+    use rmcp::model::{GetSkillRequestParams, ReadResourceRequestParams};
+    let server = start().await.unwrap();
+    let url = format!("http://{}/mcp", server.addr);
+    let client = connect_discover(&url, &server.reader).await.unwrap();
+
+    let capabilities = serde_json::to_value(&client.peer_info().unwrap().capabilities).unwrap();
+    let discover = fixture("2026-07-28/server-discover.json").unwrap();
+    assert_eq!(capabilities, discover["reply"]["result"]["capabilities"]);
+
+    let listed = serde_json::to_value(client.list_skills(None).await.unwrap()).unwrap();
+    let expected = &fixture("2026-07-28/skills-list.json").unwrap()["reply"]["result"];
+    assert_eq!(shape(&listed), shape(expected), "{listed}");
+    for key in ["resultType", "ttlMs", "cacheScope"] {
+        assert_eq!(listed[key], expected[key], "{key}");
+    }
+    let skills = listed["skills"].as_array().unwrap();
+    let names: Vec<&str> = skills
+        .iter()
+        .map(|skill| skill["frontmatter"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 10, "{names:?}");
+    assert!(!names.contains(&"joedocs-agents"), "{names:?}");
+    let planner = skills
+        .iter()
+        .find(|skill| skill["frontmatter"]["name"] == "joedocs-planner")
+        .unwrap();
+    let text = skill_file("joedocs-planner").unwrap();
+    assert_eq!(planner["uri"], skill_uri("joedocs-planner"));
+    assert_eq!(
+        planner["resources"],
+        json!([{"uri": skill_uri("joedocs-planner"), "digest": sha256(&text), "size": text.len()}])
+    );
+    assert!(
+        planner["frontmatter"]["description"]
+            .as_str()
+            .unwrap()
+            .len()
+            > 20
+    );
+
+    let got = client
+        .get_skill(GetSkillRequestParams::new(skill_uri("joedocs-planner")))
+        .await
+        .unwrap();
+    let got = serde_json::to_value(got).unwrap();
+    let expected = &fixture("2026-07-28/skills-get.json").unwrap()["reply"]["result"];
+    assert_eq!(shape(&got), shape(expected), "{got}");
+    assert_eq!(&got["skill"], planner);
+    for key in ["resultType", "ttlMs", "cacheScope"] {
+        assert_eq!(got[key], expected[key], "{key}");
+    }
+
+    let read = client
+        .read_resource(ReadResourceRequestParams::new(skill_uri("joedocs-planner")))
+        .await
+        .unwrap();
+    let read = serde_json::to_value(read).unwrap();
+    let expected = &fixture("2026-07-28/resources-read.json").unwrap()["reply"]["result"];
+    assert_eq!(shape(&read), shape(expected), "{read}");
+    assert_eq!(read["contents"][0]["text"], text);
+    assert_eq!(read["contents"][0]["mimeType"], "text/markdown");
+    for key in ["resultType", "ttlMs", "cacheScope"] {
+        assert_eq!(read[key], expected[key], "{key}");
+    }
+
+    let resources = client.list_resources(None).await.unwrap();
+    let uris: Vec<&str> = resources.resources.iter().map(|r| r.uri.as_str()).collect();
+    assert_eq!(uris.len(), 10, "{uris:?}");
+    assert!(
+        uris.contains(&skill_uri("joedocs-builder").as_str()),
+        "{uris:?}"
+    );
+
+    // joedocs-agents is a bridge entry only, never offered as a skill.
+    assert!(
+        client
+            .get_skill(GetSkillRequestParams::new(skill_uri("joedocs-agents")))
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .read_resource(ReadResourceRequestParams::new(skill_uri("joedocs-agents")))
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .read_resource(ReadResourceRequestParams::new("skill://nope/SKILL.md"))
+            .await
+            .is_err()
+    );
+
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_initialize_session_gets_the_extension_too() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.reader).await.unwrap();
+    let capabilities = serde_json::to_value(&client.peer_info().unwrap().capabilities).unwrap();
+    let initialize = fixture("2025-11-25/initialize.json").unwrap();
+    assert_eq!(capabilities, initialize["reply"]["result"]["capabilities"]);
+    let listed = serde_json::to_value(client.list_skills(None).await.unwrap()).unwrap();
+    let expected = &fixture("2025-11-25/skills-list.json").unwrap()["reply"]["result"];
+    assert_eq!(shape(&listed), shape(expected), "{listed}");
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn with_the_extension_off_nothing_is_declared_and_the_tools_still_serve() {
+    use rmcp::model::{ClientRequest, Extensions, ListSkillsRequest, ListSkillsRequestMethod};
+    let mut options = ServerOptions::from_config(&Config::default());
+    options.skills.extension = false;
+    let server = start_with_options(|_| Ok(()), options).await.unwrap();
+    let url = format!("http://{}/mcp", server.addr);
+    let client = connect_discover(&url, &server.reader).await.unwrap();
+    let capabilities = serde_json::to_value(&client.peer_info().unwrap().capabilities).unwrap();
+    assert_eq!(capabilities, json!({"tools": {}}));
+
+    let refused = client
+        .send_request(ClientRequest::ListSkillsRequest(ListSkillsRequest {
+            method: ListSkillsRequestMethod,
+            params: None,
+            extensions: Extensions::default(),
+        }))
+        .await
+        .unwrap_err();
+    assert!(refused.to_string().contains("-32601"), "{refused}");
+
+    let listed = ok(&client, "list_skills", json!({})).await.unwrap();
+    assert_eq!(listed["skills"].as_array().unwrap().len(), 11);
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
