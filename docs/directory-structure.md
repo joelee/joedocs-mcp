@@ -55,7 +55,8 @@
 │   ├── plan.md             JoeDocs design decisions and phased plan
 │   ├── media/              Images for the README (the banner)
 │   └── skills/             Agent skills that use JoeDocs (one folder per skill, with SKILL.md),
-│                           and joedocs-AGENTS.md, instructions to copy into a project
+│                           and joedocs-AGENTS.md, instructions to copy into a project; in the
+│                           crate's package and the Docker build, for the skills the server serves
 ├── src/
 │   ├── main.rs             Thin binary wrapper
 │   ├── lib.rs              load, execute, Error, exit codes
@@ -193,6 +194,7 @@
     ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
+    ├── fixtures/skills-extension/  Captured replies of the MCP Skills extension and the get_skill bridge (README.md names the spec commit)
     ├── cli.rs              End-to-end tests of the binary
     ├── config_example.rs   config.example.toml matches the schema
     ├── history.rs          History, diff, restore, move, edit, append, archive, check
