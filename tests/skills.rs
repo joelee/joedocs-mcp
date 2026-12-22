@@ -751,12 +751,17 @@ fn the_planner_may_renumber_a_drafts_ids() -> TestResult<()> {
         "**Renumbering a draft.**",
         "renumber its step, requirement and acceptance criterion IDs into build order",
         "only while its status is `draft` or `review` and `builder/log.md` has no execution entry",
-        "every reference to a renumbered ID in the same revision",
         "a planning change log row that maps each old ID to its new one",
         "earlier change log rows keep the IDs they were written with",
         "one `update_document` of the main file, then one `write_document_files` of `builder/steps.md`",
         "After approval, IDs stay fixed",
         "only to renumber a draft's rows before any execution entry",
+        // JD-154 LOW-04: rule 3 names the exception, the same-revision
+        // rule covers the main file, and a failed second write is put right.
+        "Never reuse a requirement, step or criterion ID for a different meaning, except by renumbering a draft as Renumbering a draft says",
+        "every reference to a renumbered ID in the main file, in the same revision",
+        "If the `builder/steps.md` write fails, read it again and rewrite its rows to match the main file before any other change",
+        "never present the draft for approval while the two disagree",
     ] {
         assert!(text.contains(rule), "the planner does not say: {rule}");
     }
