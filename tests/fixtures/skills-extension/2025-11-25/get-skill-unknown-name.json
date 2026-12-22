@@ -1,0 +1,22 @@
+{
+  "method": "tools/call",
+  "params": {
+    "name": "get_skill",
+    "arguments": {
+      "name": "nope"
+    }
+  },
+  "reply": {
+    "jsonrpc": "2.0",
+    "id": 8,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "not_found: no skill named nope"
+        }
+      ],
+      "isError": true
+    }
+  }
+}

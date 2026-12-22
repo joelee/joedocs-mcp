@@ -1,0 +1,26 @@
+{
+  "method": "skills/get",
+  "params": {
+    "uri": "skill://spike-alpha/SKILL.md"
+  },
+  "reply": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "result": {
+      "skill": {
+        "uri": "skill://spike-alpha/SKILL.md",
+        "frontmatter": {
+          "name": "spike-alpha",
+          "description": "How to answer questions about the lantern stock of the Spike project in JoeDocs, how many lanterns there are and where they are kept. Use for any question about lanterns."
+        },
+        "resources": [
+          {
+            "uri": "skill://spike-alpha/SKILL.md",
+            "digest": "sha256:268f1456d72d04568b342bbb53780394a4242c5502ddc3973a265f0d97ceebf0",
+            "size": 648
+          }
+        ]
+      }
+    }
+  }
+}

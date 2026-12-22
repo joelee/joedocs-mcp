@@ -1,0 +1,33 @@
+{
+  "method": "server/discover",
+  "reply": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "resultType": "complete",
+      "supportedVersions": [
+        "2024-11-05",
+        "2025-03-26",
+        "2025-06-18",
+        "2025-11-25",
+        "2026-07-28"
+      ],
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {}
+        },
+        "resources": {},
+        "tools": {}
+      },
+      "instructions": "<instructions>",
+      "ttlMs": 0,
+      "cacheScope": "private",
+      "_meta": {
+        "io.modelcontextprotocol/serverInfo": {
+          "name": "joedocs",
+          "version": "0.7.3"
+        }
+      }
+    }
+  }
+}

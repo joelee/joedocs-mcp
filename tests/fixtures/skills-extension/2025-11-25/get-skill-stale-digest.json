@@ -1,0 +1,23 @@
+{
+  "method": "tools/call",
+  "params": {
+    "name": "get_skill",
+    "arguments": {
+      "name": "spike-alpha",
+      "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+    }
+  },
+  "reply": {
+    "jsonrpc": "2.0",
+    "id": 7,
+    "result": {
+      "content": [
+        {
+          "type": "text",
+          "text": "conflict: skill spike-alpha is now sha256:268f1456d72d04568b342bbb53780394a4242c5502ddc3973a265f0d97ceebf0"
+        }
+      ],
+      "isError": true
+    }
+  }
+}

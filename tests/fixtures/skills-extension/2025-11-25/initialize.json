@@ -1,0 +1,22 @@
+{
+  "method": "initialize",
+  "reply": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "protocolVersion": "2025-11-25",
+      "capabilities": {
+        "extensions": {
+          "io.modelcontextprotocol/skills": {}
+        },
+        "resources": {},
+        "tools": {}
+      },
+      "serverInfo": {
+        "name": "joedocs",
+        "version": "<server-version>"
+      },
+      "instructions": "<instructions>"
+    }
+  }
+}
