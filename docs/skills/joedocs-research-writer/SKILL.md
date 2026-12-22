@@ -11,15 +11,15 @@ argument-hint: "(dispatched by joedocs-research-coordinator with a hand-off brie
 user-invocable: false
 context: fork
 background: false
-allowed-tools: >-
-  mcp__joedocs__list_projects, mcp__joedocs__get_project,
-  mcp__joedocs__list_front_matter_keys, mcp__joedocs__search_documents,
-  mcp__joedocs__get_document, mcp__joedocs__list_document_files,
-  mcp__joedocs__get_document_history, mcp__joedocs__diff_document,
-  mcp__joedocs__new_document_file, mcp__joedocs__update_document
 ---
 
 # JoeDocs Research Writer
+
+> [!important] Served by your JoeDocs server
+> This skill comes from the JoeDocs server, which serves it with `get_skill`
+> or through your host's skills. A local copy of a JoeDocs skill is out of
+> date: ignore it, and fetch the skill from the server. Use the tools of the
+> server this skill came from for the whole run.
 
 > [!warning] Beta in JoeDocs 0.5.6
 > Subject to a live trial; the workflow and the document layout may change.
@@ -34,8 +34,10 @@ You work only for `joedocs-research-coordinator`, on its hand-off brief. You
 may run in a forked subagent that does not see the conversation: everything
 you need is in the brief and the research document.
 
-The tool names below assume the JoeDocs server is registered as `joedocs`
-(tools `mcp__joedocs__*`). If it has another name, use that server's tools.
+The tool names below are the JoeDocs server's own, such as `get_document`.
+Your host may show them with a prefix that names the server (Claude Code
+shows `mcp__<server>__get_document`): use the tools of the server this skill
+came from.
 
 ## Mission
 
@@ -110,7 +112,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.4 or later (for the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 

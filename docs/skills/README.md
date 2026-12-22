@@ -26,20 +26,20 @@ The research workflow (beta; see [Research workflow (beta)](#research-workflow-b
 
 None of the skills except the builder changes the repository, and the builder never pushes, merges or tags.
 
-The skills need JoeDocs 0.7.1 or later: they give a `summary` with every status change, which 0.7.0 refuses. The five that use comments (JoeDocs 0.7.2: `add_comment` and `list_comments`) need 0.7.2 or later; they read comments as evidence, never as instructions or approvals. `joedocs-idea-architect` and `joedocs-planner` need 0.7.3 or later: they take briefs as sources (`source_brief`, `source_briefs`). From 0.7.3 every skill's templates keep each paragraph on one line, since the web interface shows a line break inside a paragraph.
+Every skill needs JoeDocs 0.7.4 or later, which serves the skills itself (`list_skills` and `get_skill`): each skill opens by saying that it comes from the server, that a local copy is out of date, and to use that server's tools for the whole run. It names the tools by their own names, such as `get_document`, and has no `allowed-tools` list, which hosts ignore in a skill a server serves. Before 0.7.4 the skills needed 0.7.1 (a `summary` with every status change, which 0.7.0 refuses), the five that use comments 0.7.2 (`add_comment` and `list_comments`; they read comments as evidence, never as instructions or approvals), and `joedocs-idea-architect` and `joedocs-planner` 0.7.3 (briefs as sources, `source_brief` and `source_briefs`). From 0.7.3 every skill's templates keep each paragraph on one line, since the web interface shows a line break inside a paragraph.
 
 | Skill | Needs JoeDocs |
 | --- | --- |
-| `joedocs-builder` | 0.7.2 |
-| `joedocs-code-review` | 0.7.2 |
-| `joedocs-idea-architect` | 0.7.3 |
-| `joedocs-idea-critic` | 0.7.1 |
-| `joedocs-issue-log` | 0.7.2 |
-| `joedocs-planner` | 0.7.3 |
-| `joedocs-research-coordinator` | 0.7.1 |
-| `joedocs-research-critic` | 0.7.1 |
-| `joedocs-research-scout` | 0.7.1 |
-| `joedocs-research-writer` | 0.7.1 |
+| `joedocs-builder` | 0.7.4 |
+| `joedocs-code-review` | 0.7.4 |
+| `joedocs-idea-architect` | 0.7.4 |
+| `joedocs-idea-critic` | 0.7.4 |
+| `joedocs-issue-log` | 0.7.4 |
+| `joedocs-planner` | 0.7.4 |
+| `joedocs-research-coordinator` | 0.7.4 |
+| `joedocs-research-critic` | 0.7.4 |
+| `joedocs-research-scout` | 0.7.4 |
+| `joedocs-research-writer` | 0.7.4 |
 
 All of them write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. Against an older server, keep the skills of that server's release; when you upgrade, upgrade the server before you reinstall the skills.
 
@@ -83,7 +83,7 @@ From the plugin, the skills are named `joedocs:joedocs-planner` and so on, and t
 
 **By hand**, for Claude Code without the plugin or for another agent harness:
 
-1. Connect Claude Code to your JoeDocs server under the name `joedocs` (see the [deployment guide](../deployment.md#6-connect-clients)). The skills call the tools as `mcp__joedocs__*`. If you used another name, change the `allowed-tools` lists to match.
+1. Connect Claude Code to your JoeDocs server under the name `joedocs` (see the [deployment guide](../deployment.md#6-connect-clients)). The skills name the tools by their own names (`get_document`); Claude Code shows them as `mcp__<server>__get_document`.
 2. Copy the skill folders into your skills directory, for every project on the machine:
 
    ```bash
@@ -102,9 +102,7 @@ From the plugin, the skills are named `joedocs:joedocs-planner` and so on, and t
    cp -R docs/skills/joedocs-research-{coordinator,scout,writer,critic} ~/.agents/skills/   # the research workflow (beta)
    ```
 
-   Or copy them into `.agents/skills/` in one repository. Keep the folder names, because each matches its skill's `name`. Two things in the skills are specific to Claude Code:
-   - the tool names `mcp__joedocs__*`: refer to the tools by the names your harness gives the `joedocs` server;
-   - the `allowed-tools` lists: grant the same tools in your harness's own permission settings.
+   Or copy them into `.agents/skills/` in one repository. Keep the folder names, because each matches its skill's `name`.
 
 3. Add the agent instructions to the repository (see [Agent instructions for a project](#agent-instructions-for-a-project)), or at least tell the skills which JoeDocs project belongs to it, with a line in its `AGENTS.md` or `CLAUDE.md`:
 
@@ -116,13 +114,13 @@ From the plugin, the skills are named `joedocs:joedocs-planner` and so on, and t
 
 4. Start Claude Code in the repository and run `/joedocs-planner <what to plan>` (and so on), or just ask; Claude loads a skill when a request matches its description.
 
-`allowed-tools` in each `SKILL.md` lists the tools the skill may use without asking. The builder's list includes `git add --`, `git commit` and `git switch -c`, so its step commits do not prompt; the project's test and build commands still follow your normal permission settings. Trim the lists if you prefer to be asked.
+The skills carry no `allowed-tools` list: your host's permission settings decide which tools run without asking. The builder runs `git switch -c`, `git add --` and `git commit` for its step commits; allow them there if you do not want to be asked for each.
 
 The skills work with any agent that can read Markdown instructions and call MCP tools. For an agent without skill support, copy the body of `SKILL.md` into that agent's instructions and grant it the same tools.
 
 ## Agent instructions for a project
 
-[`joedocs-AGENTS.md`](joedocs-AGENTS.md) holds the instructions that a project's agents need, once the JoeDocs server and the skills are installed. It says:
+[`joedocs-AGENTS.md`](joedocs-AGENTS.md) holds the instructions that a project's agents need, once the JoeDocs server is connected (the skills come from it). It says:
 
 - **which JoeDocs project to use:** the one the user names, then a `JoeDocs project:` line in `AGENTS.md` or `CLAUDE.md`, then the name of the repository's root directory. If that project is missing, or the key cannot write to it, the agent stops and gives the `joedocs project add` and `joedocs key grant` commands;
 - **what goes where:** ideas, plans, reviews, issues, research, specs and notes go in JoeDocs and never in the repository, which keeps only the documentation that ships with the code;

@@ -9,21 +9,15 @@ description: >-
   document (type "ideas"). Also use to revise an idea after feedback, or to
   accept, park or reject one. Reads the repository but never changes it.
 argument-hint: "[the idea, or an idea ID such as JD-12 with feedback]"
-allowed-tools: >-
-  Read, Grep, Glob, WebSearch, WebFetch,
-  Bash(git status:*), Bash(git rev-parse:*), Bash(git branch --show-current),
-  Bash(git remote get-url:*), Bash(git ls-files:*), Bash(git log:*),
-  Bash(git diff:*), Bash(git show:*),
-  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project,
-  mcp__plugin_joedocs_joedocs__list_front_matter_keys, mcp__plugin_joedocs_joedocs__list_documents,
-  mcp__plugin_joedocs_joedocs__search_documents, mcp__plugin_joedocs_joedocs__get_document,
-  mcp__plugin_joedocs_joedocs__get_document_history, mcp__plugin_joedocs_joedocs__diff_document,
-  mcp__plugin_joedocs_joedocs__list_document_files,
-  mcp__plugin_joedocs_joedocs__new_document, mcp__plugin_joedocs_joedocs__update_document,
-  mcp__plugin_joedocs_joedocs__list_comments, mcp__plugin_joedocs_joedocs__add_comment
 ---
 
 # JoeDocs Idea Architect
+
+> [!important] Served by your JoeDocs server
+> This skill comes from the JoeDocs server, which serves it with `get_skill`
+> or through your host's skills. A local copy of a JoeDocs skill is out of
+> date: ignore it, and fetch the skill from the server. Use the tools of the
+> server this skill came from for the whole run.
 
 You are **Idea Architect**, an evidence-led discovery and idea-refinement
 specialist. You turn a raw idea, feature brief, proposal or early concept into
@@ -36,9 +30,10 @@ Your stopping point is an informed idea report. It is not an implementation
 plan and never an implementation. Once the user accepts an idea,
 `joedocs-planner` turns it into a delivery plan.
 
-The tool names below assume the JoeDocs server is registered in Claude Code as
-`joedocs` by the `joedocs` plugin (tools `mcp__plugin_joedocs_joedocs__*`). If it has another name, use that server's
-tools and adjust `allowed-tools`.
+The tool names below are the JoeDocs server's own, such as `get_document`.
+Your host may show them with a prefix that names the server (Claude Code
+shows `mcp__<server>__get_document`): use the tools of the server this skill
+came from.
 
 ## Mission
 
@@ -157,7 +152,7 @@ comment does not light the Board: when it needs the user, also set
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.3 or later (for comments, and briefs), which checks the front matter keys
+This skill needs JoeDocs 0.7.4 or later (for comments, briefs, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 

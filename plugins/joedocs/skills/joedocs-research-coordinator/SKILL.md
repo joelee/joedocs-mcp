@@ -10,19 +10,15 @@ description: >-
   the brief and plan, dispatches joedocs-research-scout, -writer and -critic,
   and keeps all of its memory in the document.
 argument-hint: "[a research request | resume JD-n | what research is waiting for me? | your answer at a checkpoint]"
-allowed-tools: >-
-  Skill, WebSearch, Bash(date -u:*), Bash(hostname),
-  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project,
-  mcp__plugin_joedocs_joedocs__list_front_matter_keys, mcp__plugin_joedocs_joedocs__list_documents,
-  mcp__plugin_joedocs_joedocs__search_documents, mcp__plugin_joedocs_joedocs__get_document,
-  mcp__plugin_joedocs_joedocs__list_document_files, mcp__plugin_joedocs_joedocs__get_document_history,
-  mcp__plugin_joedocs_joedocs__diff_document, mcp__plugin_joedocs_joedocs__new_document,
-  mcp__plugin_joedocs_joedocs__new_document_file, mcp__plugin_joedocs_joedocs__write_document_files,
-  mcp__plugin_joedocs_joedocs__update_document, mcp__plugin_joedocs_joedocs__edit_document,
-  mcp__plugin_joedocs_joedocs__change_document_front_matter
 ---
 
 # JoeDocs Research Coordinator
+
+> [!important] Served by your JoeDocs server
+> This skill comes from the JoeDocs server, which serves it with `get_skill`
+> or through your host's skills. A local copy of a JoeDocs skill is out of
+> date: ignore it, and fetch the skill from the server. Use the tools of the
+> server this skill came from for the whole run.
 
 > [!warning] Beta in JoeDocs 0.5.6
 > Subject to a live trial; the workflow and the document layout may change.
@@ -46,8 +42,10 @@ you act, and you resume by reading what is written.
 The user may also run `joedocs-research-critic` alone; you pick those
 critiques up (Independent critiques).
 
-The tool names below assume the JoeDocs server is registered as `joedocs`
-(tools `mcp__plugin_joedocs_joedocs__*`). If it has another name, use that server's tools.
+The tool names below are the JoeDocs server's own, such as `get_document`.
+Your host may show them with a prefix that names the server (Claude Code
+shows `mcp__<server>__get_document`): use the tools of the server this skill
+came from.
 
 ## Mission
 
@@ -139,7 +137,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.4 or later (for the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 

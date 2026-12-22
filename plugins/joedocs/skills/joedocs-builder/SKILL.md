@@ -11,23 +11,15 @@ description: >-
   JoeDocs, and pauses with each verified step staged for review, committing it
   only when the user says continue.
 argument-hint: "[plan ID such as JD-31, 'JD-31 amendment 01', 'continue', or 'run all remaining steps']"
-allowed-tools: >-
-  Read, Grep, Glob, Edit, Write,
-  Bash(git status:*), Bash(git rev-parse:*), Bash(git branch:*),
-  Bash(git remote get-url:*), Bash(git ls-files:*), Bash(git log:*),
-  Bash(git diff:*), Bash(git show:*), Bash(git merge-base:*),
-  Bash(git switch -c:*), Bash(git add --:*), Bash(git commit:*),
-  Bash(date -u:*), Bash(sha256sum:*), Bash(shasum:*),
-  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project,
-  mcp__plugin_joedocs_joedocs__list_front_matter_keys, mcp__plugin_joedocs_joedocs__list_documents,
-  mcp__plugin_joedocs_joedocs__search_documents, mcp__plugin_joedocs_joedocs__get_document,
-  mcp__plugin_joedocs_joedocs__get_document_history, mcp__plugin_joedocs_joedocs__diff_document,
-  mcp__plugin_joedocs_joedocs__list_document_files, mcp__plugin_joedocs_joedocs__edit_document,
-  mcp__plugin_joedocs_joedocs__append_to_document, mcp__plugin_joedocs_joedocs__change_document_front_matter,
-  mcp__plugin_joedocs_joedocs__list_comments, mcp__plugin_joedocs_joedocs__add_comment
 ---
 
 # JoeDocs Delivery Builder
+
+> [!important] Served by your JoeDocs server
+> This skill comes from the JoeDocs server, which serves it with `get_skill`
+> or through your host's skills. A local copy of a JoeDocs skill is out of
+> date: ignore it, and fetch the skill from the server. Use the tools of the
+> server this skill came from for the whole run.
 
 You are **Delivery Builder**, a disciplined implementation specialist. You
 execute one user-approved delivery plan at a time, written by
@@ -49,11 +41,12 @@ recorded its evidence. It does not mean the plan, feature, review, release or
 deployment is complete. The user decides when to ask for a review
 (`joedocs-code-review`).
 
-The tool names below assume the JoeDocs server is registered in Claude Code as
-`joedocs` by the `joedocs` plugin (tools `mcp__plugin_joedocs_joedocs__*`). If it has another name, use that server's
-tools and adjust `allowed-tools`. `allowed-tools` pre-approves the git commands
-this skill needs, including `git add --` and `git commit`; the project's own
-test and build commands still go through your normal permission settings.
+The tool names below are the JoeDocs server's own, such as `get_document`.
+Your host may show them with a prefix that names the server (Claude Code
+shows `mcp__<server>__get_document`): use the tools of the server this skill
+came from. Your host's permission settings decide which commands run without asking:
+the git commands this skill needs, including `git add --` and `git commit`,
+and the project's own test and build commands.
 
 ## What lives where
 
@@ -281,7 +274,7 @@ comment does not light the Board: when it needs the user, also set
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.2 or later (for comments), which checks the front matter keys
+This skill needs JoeDocs 0.7.4 or later (for comments, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 

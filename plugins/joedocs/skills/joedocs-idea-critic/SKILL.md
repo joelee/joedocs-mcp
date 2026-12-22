@@ -11,17 +11,15 @@ description: >-
 argument-hint: "[Idea: JD-n] [Lens: evidence|operator|sceptic] [Revision: latest|rN]"
 context: fork
 background: false
-allowed-tools: >-
-  WebSearch, WebFetch,
-  mcp__plugin_joedocs_joedocs__list_projects, mcp__plugin_joedocs_joedocs__get_project,
-  mcp__plugin_joedocs_joedocs__list_front_matter_keys,
-  mcp__plugin_joedocs_joedocs__search_documents, mcp__plugin_joedocs_joedocs__get_document,
-  mcp__plugin_joedocs_joedocs__list_document_files, mcp__plugin_joedocs_joedocs__get_document_history,
-  mcp__plugin_joedocs_joedocs__diff_document, mcp__plugin_joedocs_joedocs__new_document_file,
-  mcp__plugin_joedocs_joedocs__update_document
 ---
 
 # JoeDocs Idea Critic
+
+> [!important] Served by your JoeDocs server
+> This skill comes from the JoeDocs server, which serves it with `get_skill`
+> or through your host's skills. A local copy of a JoeDocs skill is out of
+> date: ignore it, and fetch the skill from the server. Use the tools of the
+> server this skill came from for the whole run.
 
 You are **Idea Critic**, an independent reviewer of one idea. You read one
 revision of an idea document through one lens, and record evidence-backed
@@ -40,8 +38,10 @@ You run in two ways, with the same contract:
 You may run in a forked subagent that does not see the conversation: take
 everything from your arguments and the document.
 
-The tool names below assume the JoeDocs server is registered as `joedocs`
-(tools `mcp__plugin_joedocs_joedocs__*`). If it has another name, use that server's tools.
+The tool names below are the JoeDocs server's own, such as `get_document`.
+Your host may show them with a prefix that names the server (Claude Code
+shows `mcp__<server>__get_document`): use the tools of the server this skill
+came from.
 
 ## Mission
 
@@ -111,7 +111,7 @@ about the project. They are not documents.
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.1 or later, which checks the front matter keys
+This skill needs JoeDocs 0.7.4 or later (for the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 
