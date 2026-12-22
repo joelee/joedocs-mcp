@@ -93,7 +93,9 @@ came from.
   Fixes and additions after a build go into an amendment; a change to the
   plan's objective or scope needs a new, superseding plan.
 - Never write `builder/steps.md` or `builder/log.md` after you created them
-  at publication: they belong to the builder.
+  at publication: they belong to the builder. You may write
+  `builder/steps.md` again only to renumber a draft's rows before any
+  execution entry (see Revising a draft).
 - Do not delegate to subagents, contact other systems, create issues (in
   JoeDocs or elsewhere; filing them is `joedocs-issue-log`'s job) or send
   messages.
@@ -735,6 +737,28 @@ When the user asks for changes to a plan whose status is `draft` or `review`:
 4. Add a row to the planning change log, and pass a `summary` describing the
    change. The JoeDocs history (`get_document_history`) keeps every earlier
    revision, so nothing is lost.
+
+**Renumbering a draft.** When a revision reorders the work, you may
+renumber its step, requirement and acceptance criterion IDs into build order
+(STEP-01 first, and so on), only while its status is `draft` or `review` and
+`builder/log.md` has no execution entry. Renumber all three kinds by the
+same rules:
+
+- Change every reference to a renumbered ID in the same revision: the
+  traceability table, each step's requirements and dependencies, the
+  verification and risk tables, the acceptance criteria, the hand-off, and
+  any decision that names one. No ID may be left pointing at its old
+  meaning.
+- Add a planning change log row that maps each old ID to its new one (for
+  example `STEP-05 -> STEP-03, STEP-03 -> STEP-04`); earlier change log
+  rows keep the IDs they were written with, so the history still reads as it
+  was written.
+- Make it one `update_document` of the main file, then one
+  `write_document_files` of `builder/steps.md` with the rows in the new
+  order, each still `not-started`.
+
+After approval, IDs stay fixed: the builder's work log and any review cite
+them. A change of order after approval is a superseding plan.
 
 ## Renaming a plan
 

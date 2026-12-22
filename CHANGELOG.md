@@ -18,6 +18,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **The Claude Code plugin carries no skills** (JD-153): it connects Claude Code to the server, whose skills it then uses. `just plugin-skills` now checks that the plugin holds only `.claude-plugin/plugin.json` and `.mcp.json`.
 - **The skills' text** (JD-153): each skill opens by saying that it comes from the JoeDocs server, that a local copy is out of date, and to use that server's tools for the whole run. Each names the tools by their own names (`get_document`), has no `allowed-tools` list, and needs JoeDocs 0.7.4. `joedocs-AGENTS.md` says the skills come from the server. Remove the old copies: see [upgrading](docs/upgrading.md#073-to-074).
+- **The planner may renumber a draft's IDs** (JD-153): while a plan is `draft` or `review` and its builder log has no execution entry, `joedocs-planner` may renumber its step, requirement and acceptance criterion IDs into build order, changing every reference in the same revision, recording old to new in the planning change log, and rewriting the draft's `builder/steps.md` rows to match. After approval the IDs stay fixed.
 - `rmcp` 3.15.0, with its `skill-digest` feature.
 
 ### Fixed

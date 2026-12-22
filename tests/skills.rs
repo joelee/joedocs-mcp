@@ -739,6 +739,30 @@ fn the_planner_ends_every_plan_with_a_documentation_sweep() -> TestResult<()> {
     Ok(())
 }
 
+/// JD-153 REQ-13 (D-09): before approval, and while the builder log has no
+/// execution entry, the planner may renumber a draft's step, requirement
+/// and acceptance criterion IDs into build order, updating every reference
+/// and recording the mapping; it may rewrite a draft's `builder/steps.md`
+/// rows to match; after approval the IDs stay fixed.
+#[test]
+fn the_planner_may_renumber_a_drafts_ids() -> TestResult<()> {
+    let text = collapse_whitespace(&skill("joedocs-planner")?);
+    for rule in [
+        "**Renumbering a draft.**",
+        "renumber its step, requirement and acceptance criterion IDs into build order",
+        "only while its status is `draft` or `review` and `builder/log.md` has no execution entry",
+        "every reference to a renumbered ID in the same revision",
+        "a planning change log row that maps each old ID to its new one",
+        "earlier change log rows keep the IDs they were written with",
+        "one `update_document` of the main file, then one `write_document_files` of `builder/steps.md`",
+        "After approval, IDs stay fixed",
+        "only to renumber a draft's rows before any execution entry",
+    ] {
+        assert!(text.contains(rule), "the planner does not say: {rule}");
+    }
+    Ok(())
+}
+
 /// A fence line's marker and info string, as `("```", "markdown")`.
 fn fence(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim();
