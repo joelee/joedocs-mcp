@@ -87,6 +87,17 @@ pub enum Kind {
     AgentsMd,
 }
 
+impl Kind {
+    /// `skill` or `agents-md`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::AgentsMd => "agents-md",
+        }
+    }
+}
+
 /// Where an entry comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -95,6 +106,17 @@ pub enum Origin {
     BuiltIn,
     /// The server admin's override directory, `skills.dir`.
     Override,
+}
+
+impl Origin {
+    /// `built-in` or `override`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "built-in",
+            Self::Override => "override",
+        }
+    }
 }
 
 /// One skill, or `joedocs-agents`.

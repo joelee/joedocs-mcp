@@ -73,6 +73,9 @@ pub struct ServerOptions {
     /// The `[skills]` keys, for the admin API's `check`, which reads the
     /// override directory again.
     pub skills: crate::skills::Settings,
+    /// The skills served: the built-in ones until `run` loads the override
+    /// directory's.
+    pub catalogue: crate::skills::Catalogue,
 }
 
 impl ServerOptions {
@@ -128,6 +131,10 @@ impl ServerOptions {
             config_warnings: crate::config::warning_lines(config),
             themes: crate::web::themes::Settings::of(&config.admin),
             skills: crate::skills::Settings::of(&config.skills),
+            // The built-in skills always load (a test checks them); an
+            // empty catalogue is the fallback the type needs.
+            catalogue: crate::skills::Catalogue::built_in()
+                .unwrap_or_else(|_| crate::skills::Catalogue::from_entries(Vec::new())),
         }
     }
 }
@@ -242,8 +249,14 @@ pub fn router(shared: &Arc<Shared>, options: &ServerOptions, ct: &CancellationTo
         .with_max_request_body_bytes(options.max_request_bytes)
         .with_cancellation_token(ct.child_token());
     let for_sessions = Arc::clone(shared);
+    let skills = options.catalogue.clone();
     let service = StreamableHttpService::new(
-        move || Ok(JoeDocsServer::new(Arc::clone(&for_sessions))),
+        move || {
+            Ok(JoeDocsServer::new(
+                Arc::clone(&for_sessions),
+                skills.clone(),
+            ))
+        },
         Arc::new(LocalSessionManager::default()),
         config,
     );
@@ -345,6 +358,7 @@ pub fn run(
             overrides.join(", ")
         );
     }
+    options.catalogue = skills;
     options.choose_diagrams(config, env, fs);
     let addr = options.bind;
     let failed = |source| crate::Error::Serve { addr, source };

@@ -54,6 +54,27 @@ impl ToolError {
         .with("project", project)
     }
 
+    /// No skill has this name (JD-153 D-07).
+    pub(super) fn skill_not_found(name: &str) -> Self {
+        Self::new(
+            "not_found",
+            format!("no skill named {name}; list_skills lists them"),
+        )
+        .with("skill", name)
+    }
+
+    /// The skill's digest is not the one the caller read (JD-153 D-07).
+    pub(super) fn skill_changed(name: &str, current: &str) -> Self {
+        Self::new(
+            "conflict",
+            format!(
+                "skill {name} is now {current}, not the digest given; fetch it again without digest"
+            ),
+        )
+        .with("skill", name)
+        .with("current_digest", current)
+    }
+
     /// The request has no authenticated caller (should not happen behind
     /// the middleware).
     pub(super) fn unauthenticated() -> Self {

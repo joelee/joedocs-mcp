@@ -75,6 +75,7 @@ conflicts only when that file changed after the revision you read.";
 #[derive(Clone)]
 pub struct JoeDocsServer {
     shared: Arc<Shared>,
+    skills: crate::skills::Catalogue,
     tool_router: ToolRouter<Self>,
 }
 
@@ -85,6 +86,20 @@ impl std::fmt::Debug for JoeDocsServer {
 }
 
 // ---------------------------------------------------------------- inputs
+
+/// `get_skill`'s arguments.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetSkillParams {
+    /// The skill's name, from `list_skills` or the server's instructions,
+    /// e.g. `joedocs-planner`; `joedocs-agents` for the instructions to
+    /// copy into a project's AGENTS.md.
+    pub name: String,
+    /// The digest you read before (`sha256:...`): the call is refused with
+    /// `conflict` and `current_digest` if the skill has changed since.
+    #[serde(default)]
+    pub digest: Option<String>,
+}
 
 /// No arguments.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -656,6 +671,51 @@ pub struct ArchiveDocumentParams {
 }
 
 // --------------------------------------------------------------- outputs
+
+/// One entry of `list_skills`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct SkillOut {
+    /// The name `get_skill` takes.
+    pub name: String,
+    /// When to use it, from its front matter.
+    pub description: String,
+    /// `skill`, or `agents-md` for `joedocs-agents`.
+    pub kind: String,
+    /// `built-in`, or `override` for one the server admin added or replaced.
+    pub origin: String,
+    /// The file's length in bytes.
+    pub size: u64,
+    /// `sha256:` and the hex SHA-256 of the file's bytes.
+    pub digest: String,
+}
+
+/// `list_skills`'s result.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct SkillsOut {
+    /// The `JoeDocs` release the built-in skills come from.
+    pub release: String,
+    /// Every skill, and `joedocs-agents`, by name.
+    pub skills: Vec<SkillOut>,
+}
+
+/// `get_skill`'s result.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct SkillContentOut {
+    /// The skill's name.
+    pub name: String,
+    /// `skill`, or `agents-md` for `joedocs-agents`.
+    pub kind: String,
+    /// `built-in` or `override`.
+    pub origin: String,
+    /// The `JoeDocs` release the built-in skills come from.
+    pub release: String,
+    /// The file's length in bytes.
+    pub size: u64,
+    /// `sha256:` and the hex SHA-256 of the file's bytes.
+    pub digest: String,
+    /// The file's exact text: follow it.
+    pub content: String,
+}
 
 /// A project this key can use.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -1252,11 +1312,12 @@ fn sub_file(store: &Store, id: &str, file: Option<&str>) -> Result<Option<String
 }
 
 impl JoeDocsServer {
-    /// A server over the shared store.
+    /// A server over the shared store, serving `skills`.
     #[must_use]
-    pub fn new(shared: Arc<Shared>) -> Self {
+    pub fn new(shared: Arc<Shared>, skills: crate::skills::Catalogue) -> Self {
         Self {
             shared,
+            skills,
             tool_router: Self::tool_router(),
         }
     }
@@ -1363,6 +1424,73 @@ fn comment_document(id: &str) -> Result<String, ToolError> {
 
 #[tool_router(router = tool_router)]
 impl JoeDocsServer {
+    #[tool(
+        description = "List the JoeDocs skills this server serves, with each one's description and digest: the skills of this JoeDocs release, any the server admin added or replaced, and joedocs-agents (the instructions to copy into a project's AGENTS.md). Call list_skills or get_skill before you plan, build, review, file an issue, shape an idea or do research with JoeDocs. Where your host already offers the JoeDocs skills natively, use those instead. A local copy of a JoeDocs skill is out of date: use the server's. Use this server's tools for the whole run.",
+        annotations(read_only_hint = true)
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "rmcp's tool macro passes the request context by value"
+    )]
+    fn list_skills(
+        &self,
+        Parameters(_): Parameters<NoParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<SkillsOut>, CallToolResult> {
+        identify(&ctx).map_err(ToolError::into_result)?;
+        let skills = self
+            .skills
+            .entries()
+            .iter()
+            .map(|entry| SkillOut {
+                name: entry.name.clone(),
+                description: entry.description.clone(),
+                kind: entry.kind.as_str().to_owned(),
+                origin: entry.origin.as_str().to_owned(),
+                size: entry.size,
+                digest: entry.digest.clone(),
+            })
+            .collect();
+        Ok(Json(SkillsOut {
+            release: self.skills.release().to_owned(),
+            skills,
+        }))
+    }
+
+    #[tool(
+        description = "Fetch a JoeDocs skill's exact text by name, from list_skills or the server's instructions, then follow it for the task. name joedocs-agents returns the instructions to copy into a project's AGENTS.md. Pass digest, the one you read before, to be sure the skill has not changed: a different one is refused with conflict and current_digest. Never fetch a skill your host refused to load or a policy blocked. Prefer a JoeDocs skill your host offers natively; a local copy of a JoeDocs skill is out of date. Use this server's tools for the whole run.",
+        annotations(read_only_hint = true)
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "rmcp's tool macro passes the request context by value"
+    )]
+    fn get_skill(
+        &self,
+        Parameters(params): Parameters<GetSkillParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<SkillContentOut>, CallToolResult> {
+        identify(&ctx).map_err(ToolError::into_result)?;
+        let entry = self
+            .skills
+            .get(&params.name)
+            .ok_or_else(|| ToolError::skill_not_found(&params.name).into_result())?;
+        if let Some(digest) = &params.digest
+            && *digest != entry.digest
+        {
+            return Err(ToolError::skill_changed(&entry.name, &entry.digest).into_result());
+        }
+        Ok(Json(SkillContentOut {
+            name: entry.name.clone(),
+            kind: entry.kind.as_str().to_owned(),
+            origin: entry.origin.as_str().to_owned(),
+            release: self.skills.release().to_owned(),
+            size: entry.size,
+            digest: entry.digest.clone(),
+            content: entry.content.to_string(),
+        }))
+    }
+
     #[tool(
         description = "List the projects this API key can use, with your permission on each and the allowed document types and statuses. Call this first.",
         annotations(read_only_hint = true)

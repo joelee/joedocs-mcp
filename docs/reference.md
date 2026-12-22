@@ -131,6 +131,17 @@ Every tool returns structured JSON. A tool takes only the parameters listed; an 
 | `get_document_history` | `document_id`, `limit` (1 to 1000, default 50), `start`, `file` (a file of a multi-file document) | Revisions newest first: number, action, author key, client, summary and time. With `file`, only the revisions that changed that file, following it back through its renames to its creation, each with `file`, its path then; an archived file's history can still be read. Naming the main file lists the revisions that changed it. |
 | `diff_document` | `document_id`, `from`, `to` (omit for the latest), `context` (0 to 100, default 3), `file` (a file of a multi-file document, by its path at `to`) | A unified diff of the whole file, front matter included, and `changed`. For a multi-file document, `files` lists the files covered and `diff` holds one diff per changed file, each headed `--- JD-1 revision N: <file>`; a file that exists at only one of the revisions shows as wholly added or removed. With `file`, only that file, followed through its renames between the two revisions. |
 
+### Skills
+
+From 0.7.4 the server serves the JoeDocs skills, so agents need nothing installed: the skills of the server's own release, compiled into the binary, with any the server admin replaced or added in [`skills.dir`](configuration.md#keys). The text never comes from the vault: a document named like a skill is never served. Both tools need only an API key, with any permission; neither changes anything or writes to the audit log. They are stable interfaces, and so are the built-in skills' names.
+
+| Tool | Parameters | Returns |
+| --- | --- | --- |
+| `list_skills` | none | `release` (the JoeDocs version the built-in skills come from) and `skills`, by name, each with `name`, `description` (from its front matter), `kind` (`skill`, or `agents-md` for `joedocs-agents`), `origin` (`built-in`, or `override` for one from `skills.dir`), `size` (bytes) and `digest` (`sha256:` and the hex SHA-256 of the file's bytes). |
+| `get_skill` | `name`, `digest` (optional: the digest you read before) | The skill's `name`, `kind`, `origin`, `release`, `size`, `digest` and `content`, the file's exact text. `joedocs-agents` is [`joedocs-AGENTS.md`](skills/joedocs-AGENTS.md), the instructions to copy into a project's `AGENTS.md`. Refused with `not_found` (with `skill`) for an unknown name, and with `conflict` (with `skill` and `current_digest`) when `digest` is given and differs, so a run can keep one version of a skill throughout. |
+
+The tools' descriptions tell an agent when to call them: before it plans, builds, reviews, files an issue, shapes an idea or does research with JoeDocs; to use the JoeDocs skills its host offers natively instead, where it has them; never to fetch a skill its host refused or a policy blocked; that a local copy of a JoeDocs skill is out of date; and to use this server's tools for the whole run.
+
 ### Writing
 
 Every change is one new revision and one git commit, except a comment's (`add_comment`, `edit_comment`), which is one commit and no revision. From 0.7.0 every front matter key a write sets or removes is checked against the [key list](#front-matter-keys) first; with `documents.front_matter_keys = "warn"` a write with a problem goes through and its result lists the problems in `warnings`. `update_document`, `edit_document` and `change_document_front_matter` refuse a call that would change nothing with `invalid_argument`, and write nothing. `rename_document` and `move_document` likewise refuse the current title or type, and `restore_document_version` refuses the latest revision. Restoring an earlier revision whose content equals the latest still writes a revision. `summary`, where accepted, becomes the commit message. `expected_revision` is the revision you last read: the change is refused with `conflict` if the document has moved on since. It is required by `update_document` and optional elsewhere.
@@ -164,10 +175,10 @@ A failed tool call is a result with `isError: true` and `structuredContent.error
 | Code | Meaning |
 | --- | --- |
 | `invalid_argument` | A parameter is wrong; `field` names it. A front matter key or value the [key list](#front-matter-keys) does not allow (0.7.0) gives `field: "front_matter"` and `key`, the first key at fault, and the message names every problem; when the key is an old name, `use` names the key to write instead. |
-| `not_found` | No such project, document or comment, or the key has no grant on it (the two look the same, so nothing leaks). |
+| `not_found` | No such project, document or comment, or the key has no grant on it (the two look the same, so nothing leaks). For `get_skill` (0.7.4), no skill has that name; `skill` names it. |
 | `archived` | The document is archived, or (0.7.2) the comment is removed. |
 | `already_exists` | The name or title is taken. |
-| `conflict` | `expected_revision` is stale; `current_revision` says what to read and merge. For a file of a multi-file document, `file` and `file_revision` say which file changed and when; for a project's own files (`update_project`), `project` names it. |
+| `conflict` | `expected_revision` is stale; `current_revision` says what to read and merge. For a file of a multi-file document, `file` and `file_revision` say which file changed and when; for a project's own files (`update_project`), `project` names it. For `get_skill` (0.7.4), the skill's `digest` is not the one given: `skill` names it and `current_digest` is its digest now. |
 | `integrity` | The file was changed outside JoeDocs, so JoeDocs refuses to overwrite it. `joedocs check` explains how to resolve it. |
 | `too_large` | The document is over `server.max_document_bytes`. |
 | `permission_denied` | The key can only read this project, or (0.7.2, `edit_comment`) the comment is another key's or user's. |
