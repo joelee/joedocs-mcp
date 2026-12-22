@@ -4,13 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.4] - Unreleased
+
 ### Added
 
 - **The server serves the agent skills** (JD-153): agents connected to it use the JoeDocs skills of its own release, with nothing to install.
   - **`list_skills`** and **`get_skill`**, two read-only MCP tools for any API key. `list_skills` gives the release and each skill's name, description, `kind` (`skill`, or `agents-md` for `joedocs-agents`), `origin` (`built-in` or `override`), size and `sha256:` digest. `get_skill` gives one skill's exact text. A `digest` that differs is refused with `conflict` and `current_digest`, and an unknown name with `not_found` and `skill`. `joedocs-agents` is `joedocs-AGENTS.md`, the instructions to copy into a project's `AGENTS.md`.
   - **The server's instructions end with a skills section,** in every session: when to fetch a skill, and one line per skill.
   - **The MCP Skills extension, beta** (`io.modelcontextprotocol/skills`, SEP-2640, at `modelcontextprotocol/ext-skills` commit `1556add`), for hosts that load a server's skills as their own: `skills/list`, `skills/get`, and `resources/list` and `resources/read` of `skill://<name>/SKILL.md`, with five-minute public caching under protocol `2026-07-28`. It is outside the stable interfaces. See [Skills extension (beta)](docs/reference.md#skills-extension-beta).
-- **`[skills]`** (JD-153): `skills.dir` (`JOEDOCS__SKILLS__DIR`, default empty) names a directory of the server admin's own skills, each `<dir>/<name>/SKILL.md`, which replace a built-in skill of the same name or add one. A directory or skill file that others may write, a link, a name that is not a skill name or is reserved, a file over 256 KiB or a description over 1024 bytes, or a directory inside the store stops `serve` (exit `78`) and is listed by `joedocs check`. `skills.extension` (`JOEDOCS__SKILLS__EXTENSION`, default `true`) serves the Skills extension. See [Skills](docs/deployment.md#skills).
+- **`[skills]`** (JD-153): `skills.dir` (`JOEDOCS__SKILLS__DIR`, default empty) names a directory of the server admin's own skills, each `<dir>/<name>/SKILL.md`, which replace a built-in skill of the same name or add one. A directory or skill file that others may write, a link, a name that is not a skill name or is reserved, a file over 256 KiB or a description over 1024 bytes, or a directory inside the store stops `serve` (exit `78`) and is listed by `joedocs check`, the admin API's `check` and the web interface's Maintenance check. `skills.extension` (`JOEDOCS__SKILLS__EXTENSION`, default `true`) serves the Skills extension. See [Skills](docs/deployment.md#skills).
 
 - **The Rust crates' licence notices** (JD-153): each release archive holds `licenses/rust-crates.html`, and the release images `/usr/share/doc/joedocs/licenses/rust-crates.html`, the licence of every crate compiled into `joedocs` for the release targets, with any `NOTICE` file a crate ships. The release workflow makes it with cargo-about (pinned at 0.9.2), which fails on a licence `about.toml` does not accept; `about.toml` is kept equal to `deny.toml`'s allow list, which a test checks. `just licence-notices` makes it locally.
 
@@ -872,7 +874,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/joelee/joedocs-mcp/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/joelee/joedocs-mcp/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/joelee/joedocs-mcp/compare/v0.7.0...v0.7.1

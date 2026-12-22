@@ -240,9 +240,8 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, fourteen have shipped, from 0.6.0 to 0.7.3. The latest three brought editing in the web interface, with a Markdown editor, a `briefs` type, reverting to an earlier revision, roles for people (global and per project: admin, writer, comment only, reader and no access) and sessions that end when unused (0.7.3), comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2), and a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, fifteen have shipped, from 0.6.0 to 0.7.4. The latest three brought the agent skills served by the server, so agents load the skills of its own release with nothing to install, through two MCP tools and the MCP Skills extension (beta), and the Rust crates' licence notices in every release (0.7.4), editing in the web interface, with a Markdown editor, a `briefs` type, reverting to an earlier revision, roles for people (global and per project: admin, writer, comment only, reader and no access) and sessions that end when unused (0.7.3), comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.7.4, skills over MCP:** a `get_skill` tool, so agents load the JoeDocs skills from the server, which keeps them in step with its release, rather than every agent updating its copies after each release.
 - **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
 - **0.8.x, many users:** pushing the history to a private remote after each commit, and removing admin tokens in favour of users.
@@ -251,6 +250,7 @@ Of the releases planned on the way to 1.0, fourteen have shipped, from 0.6.0 to 
 Not yet placed:
 
 - The research workflow skills out of beta (shipped as beta in 0.5.6), after a live trial.
+- Checking how Google Antigravity loads the skills the server serves (0.7.4's trial covered Claude Code, Codex and OpenCode).
 - More agent skills: decision records, a session journal and a gardener.
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).

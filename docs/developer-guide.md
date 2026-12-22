@@ -30,6 +30,7 @@ This installs `cargo-nextest`, `cargo-llvm-cov` and `cargo-deny`, normalises `Ca
 | `just deny` | Licences, bans and sources. |
 | `just plugin-skills` | Checks that `plugins/joedocs` holds only `.claude-plugin/plugin.json` and `.mcp.json`: from 0.7.4 the server serves the skills from `docs/skills`, so the plugin carries no copies (JD-153 D-02). Part of `just ci`. |
 | `just advisories` | RustSec advisories (`cargo deny check advisories`), then npm's for the vendored browser files' packages (`npm audit --package-lock-only`, which installs nothing): its own CI check, not part of `just ci`; an active advisory blocks a production release (see Releasing). |
+| `just licence-notices` | The Rust crates' licence notices, `dist/licenses/rust-crates.html`, with `cargo-about` (a release-time tool the release workflow runs; not part of `just ci`). See [Vendored browser files](#vendored-browser-files). |
 | `just actionlint` | Lint the GitHub Actions workflows (shellcheck and pyflakes integrations off). |
 | `just pre-commit` | The checks the git hook runs before each commit. |
 | `just secrets` | Scan git history for secrets: gitleaks' built-in rules plus a `.gitleaks.toml` rule for JoeDocs API keys (checked by `tests/secrets.rs`). |
