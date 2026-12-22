@@ -1457,7 +1457,7 @@ fn comment_document(id: &str) -> Result<String, ToolError> {
 #[tool_router(router = tool_router)]
 impl JoeDocsServer {
     #[tool(
-        description = "List the JoeDocs skills this server serves, with each one's description and digest: the skills of this JoeDocs release, any the server admin added or replaced, and joedocs-agents (the instructions to copy into a project's AGENTS.md). Call list_skills or get_skill before you plan, build, review, file an issue, shape an idea or do research with JoeDocs. Where your host already offers the JoeDocs skills natively, use those instead. A local copy of a JoeDocs skill is out of date: use the server's. Use this server's tools for the whole run.",
+        description = "List the JoeDocs skills this server serves, with each one's description and digest: the skills of this JoeDocs release, any the server admin added or replaced, and joedocs-agents (the instructions to copy into a project's AGENTS.md). Call list_skills or get_skill before you plan, build, review, file an issue, shape an idea or do research with JoeDocs. Where your host already offers the JoeDocs skills natively, use those instead. Never fetch a skill your host refused to load or a policy blocked. A local copy of a JoeDocs skill is out of date: use the server's. Use this server's tools for the whole run.",
         annotations(read_only_hint = true)
     )]
     #[expect(

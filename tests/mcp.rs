@@ -202,6 +202,17 @@ async fn tools_are_listed_with_schemas_and_hints() {
         .contains(&tool.name.as_ref());
         assert_eq!(read_only, Some(expected), "{}", tool.name);
     }
+    // JD-154 LOW-02: each skill tool carries the refusal rule on its own,
+    // for a host that shows only one of them.
+    for name in ["list_skills", "get_skill"] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let description = tool.description.as_deref().unwrap_or_default();
+        assert!(
+            description
+                .contains("Never fetch a skill your host refused to load or a policy blocked."),
+            "{name}: {description}"
+        );
+    }
 
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
