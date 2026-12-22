@@ -776,7 +776,10 @@ fn the_planner_may_renumber_a_drafts_ids() -> TestResult<()> {
 fn the_research_coordinator_dispatches_through_get_skill_and_keeps_refusals() -> TestResult<()> {
     let text = collapse_whitespace(&skill("joedocs-research-coordinator")?);
     for rule in [
-        "**Where your host offers it as a skill**",
+        // JD-153 AMD03 (JD-154 R2-LOW-04): the host's own route only
+        // where it runs the skill isolated.
+        "**Where your host offers it as a skill that it runs in its own subagent**",
+        "A host whose skills run inline, in this conversation, takes the next bullet.",
         "**Otherwise,** start an isolated subagent (one that does not see this conversation) with the same hand-off brief",
         "fetch the named skill with `get_skill` from the same JoeDocs server and follow it",
         "**Do not dispatch** where your host offers the skill but refused to load it, where a policy blocked the skill or `get_skill`, or where your host has no isolated subagent",
@@ -801,14 +804,20 @@ fn the_research_coordinator_dispatches_through_get_skill_and_keeps_refusals() ->
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/skills/README.md"),
     )?);
     for rule in [
+        "through the host's own skills where it runs them in a subagent of their own",
         "otherwise as an isolated subagent that fetches the skill with `get_skill` from the same server",
         "It does not dispatch where the host refused the skill, a policy blocked it or `get_skill`, or the host has no isolated subagent",
+        "In an agent whose skills run inline (opencode), the coordinator takes the isolated subagent and `get_skill` route",
     ] {
         assert!(
             guide.contains(rule),
             "the skills guide does not say: {rule}"
         );
     }
+    assert!(
+        !guide.contains("the skills run inline"),
+        "the skills guide still says the skills run inline"
+    );
     Ok(())
 }
 

@@ -469,9 +469,12 @@ For every specialist task:
 2. **Invoke** the specialist (`joedocs-research-scout`,
    `joedocs-research-writer` or `joedocs-research-critic`), passing the
    hand-off brief:
-   - **Where your host offers it as a skill** (Claude Code's Skill tool,
-     for one), invoke it by your host's own means, under the name your host
-     shows for it, with the brief as its arguments.
+   - **Where your host offers it as a skill that it runs in its own
+     subagent**, one that does not see this conversation (Claude Code's
+     Skill tool, with the skill's `context: fork`, for one), invoke it by
+     your host's own means, under the name your host shows for it, with the
+     brief as its arguments. A host whose skills run inline, in this
+     conversation, takes the next bullet.
    - **Otherwise,** start an isolated subagent (one that does not see this
      conversation) with the same hand-off brief, and tell it to fetch the
      named skill with `get_skill` from the same JoeDocs server and follow
