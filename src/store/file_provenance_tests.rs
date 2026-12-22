@@ -680,6 +680,79 @@ fn a_creating_key_id_a_client_wrote_before_0_7_4_is_never_the_servers() {
 }
 
 #[test]
+fn a_creating_key_id_of_another_kind_is_noted_until_its_next_change() {
+    // JD-154 R2-LOW-01, JD-153 AMD03-REQ-01: a number or a list a client
+    // wrote under `created_by_key` before 0.7.4 is noted too, though
+    // neither it nor the row's empty record is a string.
+    let mut fx = fixture();
+    reopen(&mut fx, FrontMatterKeys::Reject);
+    let made = fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    let mut paths = Vec::new();
+    for (name, value) in [("number", "42"), ("list", "\n- a\n- b")] {
+        fx.store
+            .create_file(&web(), &new_file(&made.id, name, json!({"x_note": "n"})))
+            .unwrap();
+        // Write it back as 0.7.3 left it, in the commit that wrote it.
+        let main = fx.store.get(&made.id, None).unwrap().document.path;
+        let path = format!("{}/{name}.md", main.rsplit_once('/').unwrap().0);
+        let old = as_0_7_3(&read(&fx, &path)).replacen(
+            "\nx_note:",
+            &format!("\ncreated_by_key: {value}\nx_note:"),
+            1,
+        );
+        assert!(old.contains("created_by_key:"), "{old}");
+        std::fs::write(fx.paths.home.join(&path), &old).unwrap();
+        let amended = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(fx.paths.git_dir())
+            .arg("--work-tree")
+            .arg(&fx.paths.home)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+            .args(["commit", "--quiet", "--amend", "--no-edit", "--", &path])
+            .status()
+            .unwrap();
+        assert!(amended.success());
+        fx.store.reindex().unwrap();
+        paths.push(name);
+    }
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0);
+    assert_eq!(
+        report.unrecorded_key_ids,
+        [
+            format!("{} file list", made.id),
+            format!("{} file number", made.id)
+        ]
+    );
+
+    // Each one's next change removes it, and with it the note.
+    let desktop = keyed("desktop", "codex", "k-desk");
+    for name in paths {
+        fx.clock.advance(60);
+        fx.store
+            .update_file(
+                &desktop,
+                &made.id,
+                name,
+                "Changed\n",
+                &Fields::new(),
+                None,
+                None,
+            )
+            .unwrap();
+        assert!(
+            file_keys(&fx, &made.id, name)
+                .get("created_by_key")
+                .is_none(),
+            "{name}"
+        );
+    }
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0);
+    assert!(report.unrecorded_key_ids.is_empty(), "{report:?}");
+}
+
+#[test]
 fn a_creating_key_id_the_server_recorded_survives_edits_restores_and_reindex() {
     // JD-153 AMD01-D-03: the commit that creates a file with a key names it
     // in a `JoeDocs-File-Created-Key` trailer, and `reindex` takes the ID

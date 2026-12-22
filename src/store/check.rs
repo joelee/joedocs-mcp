@@ -150,8 +150,9 @@ impl Store {
 }
 
 /// Whether the sub-file at `path` holds a `created_by_key` its row does not
-/// record (JD-153 AMD01-D-04). A file that cannot be read or parsed is
-/// left to the drift check.
+/// record (JD-153 AMD01-D-04): any value but a string equal to the row's,
+/// so a number, a boolean or a list is always noted (AMD03-REQ-01). A file
+/// that cannot be read or parsed is left to the drift check.
 fn unrecorded_key_id(path: &Path, file: &db::FileRow) -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
@@ -159,10 +160,9 @@ fn unrecorded_key_id(path: &Path, file: &db::FileRow) -> bool {
     let Ok(parsed) = crate::document::front_matter::parse(&text) else {
         return false;
     };
-    parsed
-        .fields
-        .get("created_by_key")
-        .is_some_and(|value| value.as_str() != file.created_by_key.as_deref())
+    parsed.fields.get("created_by_key").is_some_and(|value| {
+        value.as_str().is_none() || value.as_str() != file.created_by_key.as_deref()
+    })
 }
 
 /// Whether `path` (vault-relative) is a registered project's `INDEX.md`, a
