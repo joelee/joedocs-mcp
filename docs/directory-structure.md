@@ -65,6 +65,8 @@
 │   ├── env.rs              Env trait, ProcessEnv, MapEnv
 │   ├── fs.rs               FileSystem trait, RealFs, MemFs
 │   ├── secrets.rs          Secrets from the environment
+│   ├── skills/
+│   │   └── mod.rs          The skill catalogue: docs/skills compiled in, joedocs-agents, digests (JD-153)
 │   ├── config/
 │   │   ├── mod.rs          Schema, defaults, Source, ConfigError
 │   │   ├── resolve.rs      File selection, layering, override parsing

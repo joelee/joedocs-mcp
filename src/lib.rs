@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod password;
 pub mod search;
 pub mod secrets;
+pub mod skills;
 pub mod status;
 pub mod store;
 pub mod systemd;

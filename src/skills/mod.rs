@@ -1,0 +1,367 @@
+//! The skills the server serves over MCP (JD-153): every
+//! `docs/skills/<name>/SKILL.md`, compiled into the binary, and
+//! `docs/skills/joedocs-AGENTS.md` under the reserved name
+//! [`AGENTS_NAME`]. They are built once, when the server starts, into one
+//! [`Catalogue`]; nothing is read at request time, and nothing ever comes
+//! from the vault.
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use sha2::{Digest as _, Sha256};
+
+use crate::document::front_matter;
+
+/// The name `joedocs-AGENTS.md` is served under (JD-153 D-04). Overrides
+/// may not use it, nor any name starting with it.
+pub const AGENTS_NAME: &str = "joedocs-agents";
+
+/// What `list_skills` says `joedocs-agents` is: the file has no front
+/// matter of its own.
+const AGENTS_DESCRIPTION: &str = "Instructions to copy into a project's AGENTS.md or CLAUDE.md: \
+     which JoeDocs project belongs to the repository, what goes in JoeDocs, which skill handles \
+     which request, and how to use the JoeDocs tools safely.";
+
+/// The built-in skills, by folder name. A test checks the list against
+/// the folders of `docs/skills/`.
+const BUILT_IN: [(&str, &str); 10] = [
+    (
+        "joedocs-builder",
+        include_str!("../../docs/skills/joedocs-builder/SKILL.md"),
+    ),
+    (
+        "joedocs-code-review",
+        include_str!("../../docs/skills/joedocs-code-review/SKILL.md"),
+    ),
+    (
+        "joedocs-idea-architect",
+        include_str!("../../docs/skills/joedocs-idea-architect/SKILL.md"),
+    ),
+    (
+        "joedocs-idea-critic",
+        include_str!("../../docs/skills/joedocs-idea-critic/SKILL.md"),
+    ),
+    (
+        "joedocs-issue-log",
+        include_str!("../../docs/skills/joedocs-issue-log/SKILL.md"),
+    ),
+    (
+        "joedocs-planner",
+        include_str!("../../docs/skills/joedocs-planner/SKILL.md"),
+    ),
+    (
+        "joedocs-research-coordinator",
+        include_str!("../../docs/skills/joedocs-research-coordinator/SKILL.md"),
+    ),
+    (
+        "joedocs-research-critic",
+        include_str!("../../docs/skills/joedocs-research-critic/SKILL.md"),
+    ),
+    (
+        "joedocs-research-scout",
+        include_str!("../../docs/skills/joedocs-research-scout/SKILL.md"),
+    ),
+    (
+        "joedocs-research-writer",
+        include_str!("../../docs/skills/joedocs-research-writer/SKILL.md"),
+    ),
+];
+
+/// `docs/skills/joedocs-AGENTS.md`.
+const AGENTS_MD: &str = include_str!("../../docs/skills/joedocs-AGENTS.md");
+
+/// What an entry is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Kind {
+    /// A skill: a `SKILL.md` with `name` and `description` front matter.
+    Skill,
+    /// `joedocs-AGENTS.md`, instructions for a project's `AGENTS.md`.
+    AgentsMd,
+}
+
+/// Where an entry comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Origin {
+    /// Compiled into the binary.
+    BuiltIn,
+    /// The server admin's override directory, `skills.dir`.
+    Override,
+}
+
+/// One skill, or `joedocs-agents`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// The name it is fetched by.
+    pub name: String,
+    /// From the skill's front matter (a fixed text for `joedocs-agents`).
+    pub description: String,
+    /// A skill, or `joedocs-agents`.
+    pub kind: Kind,
+    /// Built in, or an override.
+    pub origin: Origin,
+    /// The file's exact text.
+    pub content: Arc<str>,
+    /// The file's length in bytes.
+    pub size: u64,
+    /// `sha256:` and the lower-case hex SHA-256 of the file's bytes.
+    pub digest: String,
+}
+
+impl Entry {
+    /// An entry for `content`, with its size and digest.
+    #[must_use]
+    pub fn new(name: &str, description: &str, kind: Kind, origin: Origin, content: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            kind,
+            origin,
+            content: Arc::from(content),
+            size: u64::try_from(content.len()).unwrap_or(u64::MAX),
+            digest: digest(content),
+        }
+    }
+}
+
+/// `sha256:` and the lower-case hex SHA-256 of `content`'s bytes.
+#[must_use]
+pub fn digest(content: &str) -> String {
+    format!(
+        "sha256:{}",
+        crate::auth::hex(&Sha256::digest(content.as_bytes()))
+    )
+}
+
+/// A skill's front matter `name` and `description`, both non-empty
+/// strings.
+///
+/// # Errors
+///
+/// A message when the file has no front matter, the YAML is invalid, or
+/// either key is missing, empty or not a string.
+pub fn front_matter_of(text: &str) -> Result<(String, String), String> {
+    let parsed = front_matter::parse(text).map_err(|e| e.0)?;
+    let text_of = |key: &str| {
+        parsed
+            .fields
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the front matter has no \"{key}\" text"))
+    };
+    Ok((text_of("name")?, text_of("description")?))
+}
+
+/// A built-in file does not hold what a skill needs. Only a broken build
+/// can cause it; a test keeps it from shipping.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("built-in skill {name}: {message}")]
+pub struct BuiltInError {
+    /// The folder's name.
+    pub name: String,
+    /// What is wrong.
+    pub message: String,
+}
+
+/// The skills the server serves, and the release they belong to. Cheap to
+/// clone: every clone shares one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Catalogue {
+    entries: Arc<[Entry]>,
+}
+
+impl Catalogue {
+    /// The built-in skills and `joedocs-agents`.
+    ///
+    /// # Errors
+    ///
+    /// [`BuiltInError`] when a built-in skill's front matter lacks `name`
+    /// or `description`, or its `name` is not its folder's.
+    pub fn built_in() -> Result<Self, BuiltInError> {
+        Ok(Self::from_entries(built_in_entries()?))
+    }
+
+    /// A catalogue of `entries`, sorted by name.
+    #[must_use]
+    pub fn from_entries(mut entries: Vec<Entry>) -> Self {
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Self {
+            entries: entries.into(),
+        }
+    }
+
+    /// The release the built-in skills come from: this binary's version.
+    #[must_use]
+    pub fn release(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    /// Every entry, by name.
+    #[must_use]
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    /// The entry named `name`.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Entry> {
+        self.entries
+            .binary_search_by(|entry| entry.name.as_str().cmp(name))
+            .ok()
+            .and_then(|index| self.entries.get(index))
+    }
+
+    /// The skills alone, without `joedocs-agents`.
+    pub fn skills(&self) -> impl Iterator<Item = &Entry> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Skill)
+    }
+}
+
+/// The built-in entries, unsorted.
+///
+/// # Errors
+///
+/// As [`Catalogue::built_in`].
+pub fn built_in_entries() -> Result<Vec<Entry>, BuiltInError> {
+    let mut entries = Vec::with_capacity(BUILT_IN.len() + 1);
+    for (folder, text) in BUILT_IN {
+        let fail = |message: String| BuiltInError {
+            name: folder.to_owned(),
+            message,
+        };
+        let (name, description) = front_matter_of(text).map_err(fail)?;
+        if name != folder {
+            return Err(fail(format!("its name is \"{name}\", not its folder's")));
+        }
+        entries.push(Entry::new(
+            &name,
+            &description,
+            Kind::Skill,
+            Origin::BuiltIn,
+            text,
+        ));
+    }
+    entries.push(Entry::new(
+        AGENTS_NAME,
+        AGENTS_DESCRIPTION,
+        Kind::AgentsMd,
+        Origin::BuiltIn,
+        AGENTS_MD,
+    ));
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    fn skills_dir() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/skills")
+    }
+
+    #[test]
+    fn the_catalogue_holds_every_skill_folder_and_joedocs_agents() {
+        let mut folders: Vec<String> = std::fs::read_dir(skills_dir())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.path().join("SKILL.md").is_file())
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        folders.push(AGENTS_NAME.to_owned());
+        folders.sort();
+        let catalogue = Catalogue::built_in().unwrap();
+        let names: Vec<&str> = catalogue
+            .entries()
+            .iter()
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, folders);
+    }
+
+    #[test]
+    fn each_skill_has_its_front_matter_name_and_description() {
+        let catalogue = Catalogue::built_in().unwrap();
+        for entry in catalogue.skills() {
+            let text =
+                std::fs::read_to_string(skills_dir().join(&entry.name).join("SKILL.md")).unwrap();
+            let (name, description) = front_matter_of(&text).unwrap();
+            assert_eq!(entry.name, name);
+            assert_eq!(entry.description, description);
+            assert!(!entry.description.contains('\n'), "{}", entry.name);
+            assert_eq!(entry.kind, Kind::Skill);
+            assert_eq!(entry.origin, Origin::BuiltIn);
+        }
+        assert_eq!(catalogue.skills().count(), BUILT_IN.len());
+    }
+
+    #[test]
+    fn a_digest_is_the_sha256_of_the_files_bytes_and_the_size_their_length() {
+        let catalogue = Catalogue::built_in().unwrap();
+        let planner = catalogue.get("joedocs-planner").unwrap();
+        let bytes = std::fs::read(skills_dir().join("joedocs-planner/SKILL.md")).unwrap();
+        assert_eq!(planner.content.as_bytes(), bytes.as_slice());
+        assert_eq!(planner.size, u64::try_from(bytes.len()).unwrap());
+        assert_eq!(
+            planner.digest,
+            format!("sha256:{}", crate::auth::hex(&Sha256::digest(&bytes)))
+        );
+        assert_eq!(
+            digest("abc"),
+            "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn joedocs_agents_is_the_agents_file_of_kind_agents_md() {
+        let catalogue = Catalogue::built_in().unwrap();
+        let agents = catalogue.get(AGENTS_NAME).unwrap();
+        let text = std::fs::read_to_string(skills_dir().join("joedocs-AGENTS.md")).unwrap();
+        assert_eq!(&*agents.content, text);
+        assert_eq!(agents.kind, Kind::AgentsMd);
+        assert_eq!(agents.origin, Origin::BuiltIn);
+        assert!(catalogue.skills().all(|entry| entry.name != AGENTS_NAME));
+        assert_eq!(
+            serde_json::to_value(Kind::AgentsMd).unwrap(),
+            serde_json::json!("agents-md")
+        );
+        assert_eq!(
+            serde_json::to_value(Origin::BuiltIn).unwrap(),
+            serde_json::json!("built-in")
+        );
+    }
+
+    #[test]
+    fn the_release_is_the_binarys_version() {
+        let catalogue = Catalogue::built_in().unwrap();
+        assert_eq!(catalogue.release(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn an_unknown_name_finds_nothing_and_clones_share_the_snapshot() {
+        let catalogue = Catalogue::built_in().unwrap();
+        assert!(catalogue.get("nope").is_none());
+        let clone = catalogue.clone();
+        assert!(Arc::ptr_eq(&catalogue.entries, &clone.entries));
+    }
+
+    #[test]
+    fn front_matter_needs_a_name_and_a_description() {
+        assert!(front_matter_of("# no front matter\n").is_err());
+        let err = front_matter_of("---\nname: x\n---\nbody\n").unwrap_err();
+        assert!(err.contains("\"description\""), "{err}");
+        let err = front_matter_of("---\nname: \"\"\ndescription: d\n---\n").unwrap_err();
+        assert!(err.contains("\"name\""), "{err}");
+        assert_eq!(
+            front_matter_of("---\nname: a\ndescription: >-\n  one\n  two\n---\n").unwrap(),
+            ("a".to_owned(), "one two".to_owned())
+        );
+    }
+}
