@@ -1222,6 +1222,15 @@ pub(crate) fn report_check(
             writeln!(out, "  {commit}")?;
         }
     }
+    if !report.unrecorded_key_ids.is_empty() {
+        writeln!(
+            out,
+            "Note: files whose `created_by_key` the server did not record (a client could write one before 0.7.4; JoeDocs removes it at the file's next change):"
+        )?;
+        for file in &report.unrecorded_key_ids {
+            writeln!(out, "  {file}")?;
+        }
+    }
     if report.problems() == 0 {
         writeln!(out, "No problems found.")?;
     }
@@ -2113,6 +2122,26 @@ pub(crate) fn write_table(
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn check_notes_files_with_an_unrecorded_creating_key_id_as_no_problem() {
+        // JD-153 AMD01-D-04.
+        let report = crate::store::CheckReport {
+            unrecorded_key_ids: vec!["JD-1 file notes".into()],
+            ..crate::store::CheckReport::default()
+        };
+        let paths = crate::store::Paths {
+            home: "/vault".into(),
+            state_dir: "/state".into(),
+        };
+        let mut out = Vec::new();
+        super::report_check(&report, &paths, &mut out).unwrap();
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Note: files whose `created_by_key` the server did not record (a client could write one before 0.7.4; JoeDocs removes it at the file's next change):\n  JD-1 file notes\nNo problems found.\n"
+        );
+        assert_eq!(report.problems(), 0);
+    }
 
     fn mode(path: &std::path::Path) -> u32 {
         std::fs::metadata(path).map_or(0, |m| m.permissions().mode() & 0o777)

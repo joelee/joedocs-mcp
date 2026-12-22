@@ -105,16 +105,6 @@ impl FileDraft {
         self.body == other.body && own(self) == own(other)
     }
 
-    /// Takes `current`'s `created_by_key`, so bringing back an earlier
-    /// text keeps the file's creation as it is now (JD-152).
-    pub(super) fn keep_creation_of(&mut self, current: &Self) {
-        stamp_key(
-            &mut self.extra,
-            "created_by_key",
-            current.extra.get("created_by_key").cloned(),
-        );
-    }
-
     /// Sets `set` (its variables filled for the write `vars`) and removes
     /// `remove` in the file's front matter.
     fn set(
@@ -207,8 +197,9 @@ pub(super) fn stamp_key(extra: &mut Fields, key: &str, value: Option<serde_json:
 /// The text of sub-file `file` of `row`, written by `actor` at `row`'s
 /// revision and `now`, with its size checked. The provenance keys follow
 /// the main file's (JD-152): a new `file` (no row yet) is created now by
-/// `actor`, with its key ID; an existing one keeps its creation, from its
-/// row and its `created_by_key`.
+/// `actor`, with its key ID; an existing one keeps its creation, all from
+/// its row. A `created_by_key` in `draft` the row does not hold is never
+/// kept: 0.7.3 let a client write one (JD-154 MED-01, JD-153 AMD01-D-03).
 pub(super) fn render(
     row: &DocumentRow,
     file: &FileRow,
@@ -222,9 +213,12 @@ pub(super) fn render(
     let key = actor
         .key_id()
         .map(|key| serde_json::Value::from(key.to_owned()));
-    if new {
-        stamp_key(&mut extra, "created_by_key", key.clone());
-    }
+    let created_key = if new {
+        key.clone()
+    } else {
+        file.created_by_key.clone().map(serde_json::Value::from)
+    };
+    stamp_key(&mut extra, "created_by_key", created_key);
     stamp_key(&mut extra, "updated_by_key", key);
     let (created, created_by) = if new {
         (now, actor.name())
@@ -267,6 +261,9 @@ pub(super) fn save(
     actor.client().clone_into(&mut file.client);
     file.content_sha256 = sha256(text.as_bytes());
     if file.id == 0 {
+        // Created now: the writer's key ID is the server's record of it
+        // (JD-153 AMD01-D-03), as [`render`] writes it.
+        file.created_by_key = actor.key_id().map(str::to_owned);
         file.id = db::insert_file(conn, file)?;
     } else {
         db::save_file(conn, file)?;
@@ -965,6 +962,7 @@ pub(super) fn new_row(row: &DocumentRow, path: &FilePath) -> FileRow {
         revision: 0,
         created_at: String::new(),
         created_by: String::new(),
+        created_by_key: None,
         updated_at: String::new(),
         updated_by: String::new(),
         client: String::new(),

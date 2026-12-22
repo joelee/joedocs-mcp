@@ -20,6 +20,9 @@ pub struct FileRow {
     pub created_at: String,
     /// Creating key name.
     pub created_by: String,
+    /// The creating API key's ID, as the server recorded it (JD-153
+    /// AMD01-D-03); none for a file a person created, or from before 0.7.4.
+    pub created_by_key: Option<String>,
     /// Time of the file's latest change.
     pub updated_at: String,
     /// Key name of the file's latest change.
@@ -93,7 +96,7 @@ pub struct RevisionFileRow {
 }
 
 const FILE_COLUMNS: &str = "id, document_id, path, revision, created_at, created_by, updated_at,
-    updated_by, client, content_sha256, archived_at, archived_by";
+    updated_by, client, content_sha256, archived_at, archived_by, created_by_key";
 
 fn file_from_row(row: &Row<'_>) -> rusqlite::Result<FileRow> {
     Ok(FileRow {
@@ -109,6 +112,7 @@ fn file_from_row(row: &Row<'_>) -> rusqlite::Result<FileRow> {
         content_sha256: row.get(9)?,
         archived_at: row.get(10)?,
         archived_by: row.get(11)?,
+        created_by_key: row.get(12)?,
     })
 }
 
@@ -121,8 +125,9 @@ fn file_from_row(row: &Row<'_>) -> rusqlite::Result<FileRow> {
 pub fn insert_file(conn: &Connection, file: &FileRow) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO document_files (document_id, path, revision, created_at, created_by,
-            updated_at, updated_by, client, content_sha256, archived_at, archived_by)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            updated_at, updated_by, client, content_sha256, archived_at, archived_by,
+            created_by_key)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             file.document_id,
             file.path,
@@ -135,6 +140,7 @@ pub fn insert_file(conn: &Connection, file: &FileRow) -> rusqlite::Result<i64> {
             file.content_sha256,
             file.archived_at,
             file.archived_by,
+            file.created_by_key,
         ],
     )?;
     Ok(conn.last_insert_rowid())
@@ -339,6 +345,7 @@ mod tests {
             revision,
             created_at: "t".into(),
             created_by: "laptop".into(),
+            created_by_key: None,
             updated_at: "t".into(),
             updated_by: "laptop".into(),
             client: "test".into(),

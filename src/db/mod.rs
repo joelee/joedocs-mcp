@@ -108,6 +108,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0015_comments.sql"),
     include_str!("migrations/0016_doc_links.sql"),
     include_str!("migrations/0017_roles.sql"),
+    include_str!("migrations/0018_file_created_key.sql"),
 ];
 
 /// The schema version this build expects.
@@ -642,7 +643,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 17);
+        assert_eq!(SCHEMA_VERSION, 18);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -857,6 +858,49 @@ mod tests {
     }
 
     #[test]
+    fn a_version_17_database_gains_file_creation_keys_left_empty() {
+        // JD-154 MED-01, JD-153 AMD01-D-03: no file from before 0.7.4 has a
+        // creating key ID the server recorded.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("joedocs.db");
+        let mut conn = Connection::open(&path).unwrap();
+        let tx = conn.transaction().unwrap();
+        for sql in &MIGRATIONS[..17] {
+            tx.execute_batch(sql).unwrap();
+        }
+        tx.pragma_update(None, "user_version", 17).unwrap();
+        tx.execute_batch(
+            "INSERT INTO projects (id, name, key, title, created_at)
+                 VALUES (1, 'joedocs', 'JD', 'JoeDocs', 't');
+             INSERT INTO documents (id, project_id, seq, type, title, path, status, revision,
+                 created_at, created_by, updated_at, updated_by, client, content_sha256)
+                 VALUES ('JD-1', 1, 1, 'plans', 'Plan', 'joedocs/plans/Plan/Plan.md',
+                 'approved', 3, 't', 'laptop', 'u', 'laptop', 'test', x'00');
+             INSERT INTO document_files (document_id, path, revision, created_at, created_by,
+                 updated_at, updated_by, client, content_sha256)
+                 VALUES ('JD-1', 'notes', 2, 't', 'laptop', 'u', 'laptop', 'test', x'00');",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+
+        let conn = open(&path).unwrap();
+        let version: usize = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!((version, SCHEMA_VERSION), (18, 18));
+        let files = live_files(&conn, "JD-1").unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            (
+                files[0].created_by.as_str(),
+                files[0].created_by_key.as_deref()
+            ),
+            ("laptop", None)
+        );
+    }
+
+    #[test]
     fn a_version_16_database_makes_every_user_a_global_admin_with_no_project_roles_or_email() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("joedocs.db");
@@ -881,7 +925,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!((version, SCHEMA_VERSION), (17, 17));
+        assert_eq!(version, SCHEMA_VERSION);
         let read = |conn: &Connection| -> Vec<(String, String, Option<String>, Option<String>)> {
             conn.prepare("SELECT name, role, email, email_validated_on FROM users ORDER BY name")
                 .unwrap()

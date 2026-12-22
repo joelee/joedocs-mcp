@@ -539,6 +539,282 @@ fn a_sub_file_without_the_keys_reads_reindexes_checks_and_gains_them() {
     assert_eq!(fx.store.check().unwrap().problems(), 0);
 }
 
+/// Documents whose sub-file text holds `created_by_key: forged-id`.
+fn forged(fx: &Fixture) -> Vec<Option<String>> {
+    let Value::Object(filters) = json!({"created_by_key": "forged-id"}) else {
+        unreachable!()
+    };
+    fx.store
+        .search(&SearchRequest {
+            projects: vec!["joedocs".into()],
+            doc_type: None,
+            doc_types: Vec::new(),
+            query: String::new(),
+            filters,
+            start: 1,
+            limit: 20,
+            document_id: None,
+        })
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|hit| hit.file)
+        .collect()
+}
+
+/// The creating key ID the index records for `file` of `id`.
+fn recorded_key(fx: &Fixture, id: &str, file: &str) -> Option<String> {
+    crate::db::live_files(&fx.store.conn, id)
+        .unwrap()
+        .into_iter()
+        .find(|f| f.path == file)
+        .unwrap()
+        .created_by_key
+}
+
+#[test]
+fn a_creating_key_id_a_client_wrote_before_0_7_4_is_never_the_servers() {
+    // JD-154 MED-01, JD-153 AMD01-REQ-01: 0.7.3 let a client write
+    // `created_by_key` in a sub-file, in every key mode. The server never
+    // recorded it, so it is not kept: its next change removes it.
+    let mut fx = fixture();
+    reopen(&mut fx, FrontMatterKeys::Reject);
+    let made = fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    let first = fx
+        .store
+        .create_file(&web(), &new_file(&made.id, "notes", json!({"x_note": "n"})))
+        .unwrap();
+    // Write it back as 0.7.3 left it, with the client's key ID, in the
+    // commit that wrote it.
+    let main = fx.store.get(&made.id, None).unwrap().document.path;
+    let path = format!("{}/notes.md", main.rsplit_once('/').unwrap().0);
+    let old = as_0_7_3(&read(&fx, &path)).replacen(
+        "\nx_note:",
+        "\ncreated_by_key: forged-id\nx_note:",
+        1,
+    );
+    assert!(old.contains("created_by_key: forged-id"), "{old}");
+    std::fs::write(fx.paths.home.join(&path), &old).unwrap();
+    let amended = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(fx.paths.git_dir())
+        .arg("--work-tree")
+        .arg(&fx.paths.home)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+        .args(["commit", "--quiet", "--amend", "--no-edit", "--", &path])
+        .status()
+        .unwrap();
+    assert!(amended.success());
+    fx.store.reindex().unwrap();
+    assert_eq!(recorded_key(&fx, &made.id, "notes"), None);
+    // Untouched, its text still holds it, and the check notes it (AMD01-D-04).
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0);
+    assert_eq!(
+        report.unrecorded_key_ids,
+        [format!("{} file notes", made.id)]
+    );
+    assert_eq!(forged(&fx), [Some("notes".into())]);
+
+    // Its next change removes it, with any key.
+    fx.clock.advance(60);
+    let desktop = keyed("desktop", "codex", "k-desk");
+    fx.store
+        .update_file(
+            &desktop,
+            &made.id,
+            "notes",
+            "Changed\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(
+        file_keys(&fx, &made.id, "notes")
+            .get("created_by_key")
+            .is_none()
+    );
+    assert_eq!(forged(&fx), [] as [Option<String>; 0]);
+
+    // Bringing back the text that held it does not bring it back.
+    fx.clock.advance(60);
+    fx.store
+        .restore_version(&desktop, &made.id, first.revision, None, None)
+        .unwrap();
+    assert!(
+        file_keys(&fx, &made.id, "notes")
+            .get("created_by_key")
+            .is_none()
+    );
+    fx.clock.advance(60);
+    fx.store
+        .update_file(
+            &desktop,
+            &made.id,
+            "notes",
+            "Again\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    fx.clock.advance(60);
+    fx.store
+        .restore_file(&desktop, &made.id, "notes", first.revision)
+        .unwrap();
+    assert!(
+        file_keys(&fx, &made.id, "notes")
+            .get("created_by_key")
+            .is_none()
+    );
+    assert_eq!(forged(&fx), [] as [Option<String>; 0]);
+
+    // Nor does rebuilding the index.
+    fx.store.reindex().unwrap();
+    assert_eq!(recorded_key(&fx, &made.id, "notes"), None);
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0);
+    assert!(report.unrecorded_key_ids.is_empty(), "{report:?}");
+    assert_eq!(forged(&fx), [] as [Option<String>; 0]);
+}
+
+#[test]
+fn a_creating_key_id_the_server_recorded_survives_edits_restores_and_reindex() {
+    // JD-153 AMD01-D-03: the commit that creates a file with a key names it
+    // in a `JoeDocs-File-Created-Key` trailer, and `reindex` takes the ID
+    // only from the file's text at that commit.
+    let mut fx = fixture();
+    let (id, created, first) = notes_by_laptop(&mut fx);
+    assert_eq!(recorded_key(&fx, &id, "notes").as_deref(), Some("k-lap"));
+    let log = fx.store.history.log().unwrap();
+    let creating = log
+        .iter()
+        .find(|c| c.trailer("JoeDocs-Revision") == Some(first.to_string().as_str()))
+        .unwrap();
+    assert_eq!(
+        creating.trailer("JoeDocs-File-Created-Key"),
+        Some("notes.md"),
+        "{:?}",
+        creating.trailers
+    );
+    // A file created without a key is not named.
+    fx.store
+        .create_file(&web(), &new_file(&id, "other", json!({})))
+        .unwrap();
+    let log = fx.store.history.log().unwrap();
+    let latest = log.iter().max_by_key(|c| c.at).unwrap();
+    assert_eq!(latest.trailer("JoeDocs-File"), Some("other.md"));
+    assert_eq!(latest.trailer("JoeDocs-File-Created-Key"), None);
+    assert_eq!(recorded_key(&fx, &id, "other"), None);
+
+    let desktop = keyed("desktop", "codex", "k-desk");
+    fx.clock.advance(60);
+    let at = now(&fx);
+    fx.store
+        .update_file(
+            &desktop,
+            &id,
+            "notes",
+            "Changed\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    by_desktop(&fx, &id, &created, "notes", &at);
+    fx.store.reindex().unwrap();
+    assert_eq!(recorded_key(&fx, &id, "notes").as_deref(), Some("k-lap"));
+    assert_eq!(recorded_key(&fx, &id, "other"), None);
+    fx.clock.advance(60);
+    let at = now(&fx);
+    fx.store
+        .restore_file(&desktop, &id, "notes", first)
+        .unwrap();
+    by_desktop(&fx, &id, &created, "notes", &at);
+    fx.clock.advance(60);
+    fx.store
+        .update_file(
+            &desktop,
+            &id,
+            "notes",
+            "Again\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    fx.clock.advance(60);
+    let at = now(&fx);
+    fx.store
+        .restore_version(&desktop, &id, first, None, None)
+        .unwrap();
+    by_desktop(&fx, &id, &created, "notes", &at);
+    // Renamed, then moved to another document, it keeps it too.
+    fx.store
+        .rename_file(&desktop, &id, "notes", "moved/notes", None)
+        .unwrap();
+    let other = fx.store.create(&actor(), new_doc("Other")).unwrap();
+    fx.store
+        .create_file(&web(), &new_file(&other.id, "seed", json!({})))
+        .unwrap();
+    fx.store
+        .move_file(
+            &Actor::new("admin", "cli"),
+            &id,
+            "moved/notes",
+            &other.id,
+            None,
+        )
+        .unwrap();
+    fx.store.reindex().unwrap();
+    assert_eq!(
+        recorded_key(&fx, &other.id, "moved/notes").as_deref(),
+        Some("k-lap")
+    );
+    assert_eq!(
+        file_keys(&fx, &other.id, "moved/notes")["created_by_key"],
+        json!("k-lap")
+    );
+    let report = fx.store.check().unwrap();
+    assert_eq!(report.problems(), 0);
+    assert!(report.unrecorded_key_ids.is_empty(), "{report:?}");
+}
+
+#[test]
+fn reindex_refuses_a_created_key_trailer_on_a_file_the_commit_does_not_add() {
+    let mut fx = fixture();
+    let made = fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fx.store
+        .create_file(&web(), &new_file(&made.id, "notes", json!({})))
+        .unwrap();
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(fx.paths.git_dir())
+            .arg("--work-tree")
+            .arg(&fx.paths.home)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let message = git(&["log", "-1", "--format=%B"]);
+    let forged = format!(
+        "{}\nJoeDocs-File-Created-Key: other.md\n",
+        message.trim_end_matches('\n')
+    );
+    git(&["commit", "--quiet", "--amend", "-m", &forged]);
+    let err = fx.store.reindex().unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("JoeDocs-File-Created-Key other.md names a file the commit does not add"),
+        "{err}"
+    );
+}
+
 #[test]
 fn clients_cannot_set_or_remove_a_sub_files_provenance_keys() {
     let mut fx = fixture();

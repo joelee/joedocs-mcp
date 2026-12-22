@@ -1403,6 +1403,16 @@ fn finish_with(
             let _ = writeln!(message, "{FILE_FROM_TRAILER}: {from}.md");
         }
     }
+    // Every sub-file a revision adds is a new row, which records the
+    // writer's key ID (`file_changes::save`).
+    if actor.key_id().is_some() {
+        for touch in files
+            .iter()
+            .filter(|t| !t.main && t.change == FileChange::Added)
+        {
+            let _ = writeln!(message, "{FILE_CREATED_KEY_TRAILER}: {}.md", touch.path);
+        }
+    }
     if stamped {
         let _ = writeln!(message, "{STATUS_CHANGED_TRAILER}: {}", row.id);
     }
@@ -1459,6 +1469,12 @@ pub(super) const STATUS_CHANGED_TRAILER: &str = "JoeDocs-Status-Changed";
 
 /// The trailer after a [`FILE_TRAILER`] giving a renamed file's old path.
 pub(super) const FILE_FROM_TRAILER: &str = "JoeDocs-File-From";
+
+/// The trailer naming each sub-file a commit creates with an API key:
+/// `JoeDocs-File-Created-Key: notes.md`. `reindex` takes a file's
+/// `created_by_key` only from its text at such a commit (JD-153
+/// AMD01-D-03).
+pub(super) const FILE_CREATED_KEY_TRAILER: &str = "JoeDocs-File-Created-Key";
 
 fn header(row: &DocumentRow) -> Header {
     Header {

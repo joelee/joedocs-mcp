@@ -478,7 +478,6 @@ fn plan_restore(
             ));
         }
         super::legacy_keys::refuse_file(row, &file.path, &current.extra)?;
-        draft.keep_creation_of(&current);
         let from = (file.path != path_then).then(|| file.path.clone());
         // Renamed back: nothing may be at that path, unless it is this very
         // file under another case on a case-insensitive filesystem.

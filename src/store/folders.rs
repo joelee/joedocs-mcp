@@ -387,7 +387,7 @@ fn restore_live(
     let mut removed = Vec::new();
     for mut file in live {
         let vault = vault_path(row, &file.path);
-        let Some((path, mut draft)) = wanted.remove(&file.path.to_lowercase()) else {
+        let Some((path, draft)) = wanted.remove(&file.path.to_lowercase()) else {
             archive_row(scope.conn, row, scope.actor, &mut file)?;
             pending.journal.remove(&home.join(&vault))?;
             pending.touch(file.path.clone(), FileChange::Removed, None);
@@ -400,7 +400,6 @@ fn restore_live(
         if path == file.path && current.same_as(&draft) {
             continue;
         }
-        draft.keep_creation_of(&current);
         super::legacy_keys::refuse_file(row, &file.path, &current.extra)?;
         let from = (path != file.path).then(|| std::mem::replace(&mut file.path, path));
         let rendered = render(

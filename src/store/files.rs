@@ -495,6 +495,7 @@ impl Store {
             revision: row.revision,
             created_at: now.clone(),
             created_by: actor.name().to_owned(),
+            created_by_key: actor.key_id().map(str::to_owned),
             updated_at: now.clone(),
             updated_by: actor.name().to_owned(),
             client: actor.client().to_owned(),
