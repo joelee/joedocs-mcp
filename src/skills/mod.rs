@@ -377,11 +377,14 @@ pub fn instructions_section(catalogue: &Catalogue) -> String {
     text
 }
 
-/// `text` cut to [`MAX_LISTED_DESCRIPTION`] characters, the last a `…`
-/// when it is cut.
+/// `text` on one line, each run of whitespace (line breaks included) one
+/// space, so a description cannot start list items of its own (JD-154
+/// LOW-01), then cut to [`MAX_LISTED_DESCRIPTION`] characters, the last a
+/// `…` when it is cut.
 fn cut(text: &str) -> String {
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if text.chars().count() <= MAX_LISTED_DESCRIPTION {
-        return text.to_owned();
+        return text;
     }
     let mut short: String = text.chars().take(MAX_LISTED_DESCRIPTION - 1).collect();
     short.push('…');
@@ -539,6 +542,31 @@ mod tests {
                 entry.name
             );
         }
+    }
+
+    #[test]
+    fn a_description_over_several_lines_is_one_line_in_the_instructions() {
+        // JD-154 LOW-01, JD-153 AMD01-REQ-04: a YAML block keeps its line
+        // breaks, which must not start list items of their own.
+        let text = "---\nname: my-skill\ndescription: |\n  Does one thing.\n  - and   another\n---\n# My skill\n";
+        let fs = crate::fs::MemFs::new()
+            .with_dir("/srv/skills")
+            .with_dir("/srv/skills/my-skill")
+            .with("/srv/skills/my-skill/SKILL.md", text);
+        let settings = Settings {
+            dir: "/srv/skills".into(),
+            extension: true,
+        };
+        let catalogue = Catalogue::load(&settings, &[], &fs).unwrap();
+        let section = instructions_section(&catalogue);
+        let lines: Vec<&str> = section
+            .lines()
+            .filter(|line| line.contains("one thing") || line.contains("another"))
+            .collect();
+        assert_eq!(lines, ["- my-skill: Does one thing. - and another"]);
+        let entry = catalogue.get("my-skill").unwrap();
+        assert_eq!(&*entry.content, text);
+        assert_eq!(entry.description, "Does one thing.\n- and   another");
     }
 
     #[test]
