@@ -52,6 +52,19 @@ pub trait FileSystem {
         Err(io::Error::new(io::ErrorKind::NotFound, "no directories"))
     }
 
+    /// Lists the entries of the directory `path`, sorted by name, as
+    /// [`read_dir`](Self::read_dir) does but without following a link: a
+    /// symbolic link is listed as itself, neither a file nor a folder, of
+    /// length 0, and its target is never looked up (JD-153 AMD03-REQ-03).
+    /// By default, [`read_dir`](Self::read_dir), for a store without links.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error from the underlying store.
+    fn read_dir_no_follow(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.read_dir(path)
+    }
+
     /// Returns `true` when `path` itself is a symbolic link (it is not
     /// followed). `false` by default.
     fn is_symlink(&self, path: &Path) -> bool {
@@ -91,8 +104,10 @@ pub trait FileSystem {
 pub struct DirEntry {
     /// The entry's name, with any bytes that are not UTF-8 replaced.
     pub name: String,
-    /// Whether it is a regular file, after following a symlink. A symlink
-    /// that leads nowhere counts as a file, so reading it reports the fault.
+    /// Whether it is a regular file. From [`FileSystem::read_dir`], after
+    /// following a symlink: a symlink that leads nowhere counts as a file,
+    /// so reading it reports the fault. From
+    /// [`FileSystem::read_dir_no_follow`], a symlink is never a file.
     pub is_file: bool,
     /// Its size in bytes, for a file (0 otherwise, or when unknown).
     pub len: u64,
@@ -132,6 +147,28 @@ impl FileSystem for RealFs {
                 Ok(meta) if meta.is_file() => (true, meta.len()),
                 Ok(_) => (false, 0),
                 Err(_) => (true, 0),
+            };
+            entries.push(DirEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_file,
+                len,
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    fn read_dir_no_follow(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            // Neither `file_type` nor `metadata` of a directory entry
+            // follows a link.
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let len = if is_file {
+                entry.metadata().map_or(0, |meta| meta.len())
+            } else {
+                0
             };
             entries.push(DirEntry {
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -396,6 +433,43 @@ mod tests {
         let defaults = MemFsWithoutDirs;
         assert!(!defaults.is_dir(dir.path()));
         assert!(defaults.read_dir(dir.path()).is_err());
+    }
+
+    #[test]
+    fn real_fs_lists_a_directory_without_following_symlinks() {
+        // JD-154 R2-LOW-03, JD-153 AMD03-REQ-03: a link is listed as
+        // itself, so its target is never looked up.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.css"), "12345").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("b.css"), dir.path().join("a.css")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("sub"), dir.path().join("d")).unwrap();
+        let entries = RealFs.read_dir_no_follow(dir.path()).unwrap();
+        let listed: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_file, e.len))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("a.css", false, 0),
+                ("b.css", true, 5),
+                ("d", false, 0),
+                ("sub", false, 0)
+            ]
+        );
+        assert!(
+            RealFs
+                .read_dir_no_follow(&dir.path().join("missing"))
+                .is_err()
+        );
+        // Elsewhere, a store with no links lists as `read_dir` does.
+        let fs = MemFs::new().with_dir("/t").with("/t/b.css", "12345");
+        assert_eq!(
+            fs.read_dir_no_follow(Path::new("/t")).unwrap(),
+            fs.read_dir(Path::new("/t")).unwrap()
+        );
+        assert!(MemFsWithoutDirs.read_dir_no_follow(dir.path()).is_err());
     }
 
     /// A store with only the trait's required methods.

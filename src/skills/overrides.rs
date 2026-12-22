@@ -89,7 +89,7 @@ pub(super) fn read(
     if in_store {
         return Vec::new();
     }
-    let listing = match fs.read_dir(dir) {
+    let listing = match fs.read_dir_no_follow(dir) {
         Ok(listing) => listing,
         Err(error) => {
             fault(dir, format!("cannot be read: {error}"));
@@ -211,7 +211,7 @@ fn check_below(
     fs: &dyn FileSystem,
     fault: &mut impl FnMut(&Path, String),
 ) {
-    let listing = match fs.read_dir(folder) {
+    let listing = match fs.read_dir_no_follow(folder) {
         Ok(listing) => listing,
         Err(error) => {
             fault(folder, format!("cannot be read: {error}"));
