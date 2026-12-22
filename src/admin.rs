@@ -1045,7 +1045,7 @@ pub fn check(
     start: &StartProblems,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    check_report(store, &store.check()?, config_warnings, start, out)
+    check_report(store.paths(), &store.check()?, config_warnings, start, out)
 }
 
 /// What stops the server starting, for `check`: one line each.
@@ -1094,7 +1094,7 @@ pub fn check_restored(
         )?;
     }
     check_report(
-        store,
+        store.paths(),
         &report,
         config_warnings,
         &StartProblems::default(),
@@ -1103,7 +1103,7 @@ pub fn check_restored(
 }
 
 fn check_report(
-    store: &Store,
+    paths: &Paths,
     report: &CheckReport,
     config_warnings: &[String],
     start: &StartProblems,
@@ -1130,7 +1130,11 @@ fn check_report(
     let problems =
         report.problems() + config_warnings.len() + start.themes.len() + start.skills.len();
     if report.problems() > 0 || problems == 0 {
-        report_check(report, store.paths(), out)?;
+        report_check(report, paths, out)?;
+    } else {
+        // A clean store's notes still belong beside the run's other
+        // problems (JD-154 R2-LOW-02).
+        report_notes(report, out)?;
     }
     match problems {
         0 => Ok(()),
@@ -1222,6 +1226,16 @@ pub(crate) fn report_check(
             writeln!(out, "  {commit}")?;
         }
     }
+    report_notes(report, out)?;
+    if report.problems() == 0 {
+        writeln!(out, "No problems found.")?;
+    }
+    Ok(())
+}
+
+/// The notes of [`report_check`], which are not problems: the files whose
+/// `created_by_key` the server did not record (JD-153 AMD01-D-04).
+fn report_notes(report: &CheckReport, out: &mut dyn Write) -> Result<(), Error> {
     if !report.unrecorded_key_ids.is_empty() {
         writeln!(
             out,
@@ -1230,9 +1244,6 @@ pub(crate) fn report_check(
         for file in &report.unrecorded_key_ids {
             writeln!(out, "  {file}")?;
         }
-    }
-    if report.problems() == 0 {
-        writeln!(out, "No problems found.")?;
     }
     Ok(())
 }
@@ -2141,6 +2152,36 @@ mod tests {
             "Note: files whose `created_by_key` the server did not record (a client could write one before 0.7.4; JoeDocs removes it at the file's next change):\n  JD-1 file notes\nNo problems found.\n"
         );
         assert_eq!(report.problems(), 0);
+    }
+
+    #[test]
+    fn check_notes_an_unrecorded_creating_key_id_beside_a_configuration_warning() {
+        // JD-154 R2-LOW-02, JD-153 AMD03-REQ-02: a clean store's notes
+        // are printed when the run has warnings too.
+        let report = crate::store::CheckReport {
+            unrecorded_key_ids: vec!["JD-1 file notes".into()],
+            ..crate::store::CheckReport::default()
+        };
+        let paths = crate::store::Paths {
+            home: "/vault".into(),
+            state_dir: "/state".into(),
+        };
+        let mut out = Vec::new();
+        let result = super::check_report(
+            &paths,
+            &report,
+            &["documents.index_file: is no longer used and is ignored".into()],
+            &super::StartProblems::default(),
+            &mut out,
+        );
+        assert!(
+            matches!(result, Err(super::Error::Problems(1))),
+            "{result:?}"
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "Configuration warnings (the server still starts):\n  documents.index_file: is no longer used and is ignored\nNote: files whose `created_by_key` the server did not record (a client could write one before 0.7.4; JoeDocs removes it at the file's next change):\n  JD-1 file notes\n"
+        );
     }
 
     fn mode(path: &std::path::Path) -> u32 {
