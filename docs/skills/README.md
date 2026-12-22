@@ -1,6 +1,6 @@
 # Agent skills for JoeDocs
 
-Ready-made [Claude Code skills](https://docs.claude.com/en/docs/claude-code/skills) that use JoeDocs as their document store. Each skill keeps its documents in JoeDocs instead of the repository, so they:
+Ready-made agent skills that use JoeDocs as their document store. From 0.7.4 the JoeDocs server serves them itself, the skills of its own release, so every agent connected to it can use them with nothing to install (see [Install](#install)). Each skill keeps its documents in JoeDocs instead of the repository, so they:
 
 - stay out of the code and its pull requests;
 - are shared by agents on every machine connected to the server;
@@ -41,7 +41,7 @@ Every skill needs JoeDocs 0.7.4 or later, which serves the skills itself (`list_
 | `joedocs-research-scout` | 0.7.4 |
 | `joedocs-research-writer` | 0.7.4 |
 
-All of them write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. Against an older server, keep the skills of that server's release; when you upgrade, upgrade the server before you reinstall the skills.
+All of them write only front matter keys on the built-in key list (`list_front_matter_keys` shows the list for a type), and every document they create is multi-file, as every document is since 0.7.0. The server serves the skills of its own release, so they always match it. A server older than 0.7.4 serves none: with one, use the copies in that release's `docs/skills`.
 
 JoeDocs 0.7.1 adds an optional status workflow (`[status_workflow]`, off by default): while it is on, every status change must follow the server's transitions and give a reason. The skills give a `summary` with every write that changes a status, and the default transitions allow every status change and starting status they make, so they work with the workflow on or off.
 
@@ -58,10 +58,12 @@ flowchart LR
 
 A typical run in Claude Code:
 
-1. `/joedocs-idea-architect Rate limiting for the public API` publishes idea `JD-12` as a draft. Answer its questions; it revises. When you are happy, say *"accept JD-12"*.
-2. `/joedocs-planner plan JD-12` publishes plan `JD-31` as a draft. Read it (in Obsidian, or ask for it), ask for changes, then say *"approve JD-31"*.
-3. `/joedocs-builder build JD-31` creates `feature/jd-31-rate-limiting-for-the-public-api`, implements `STEP-01`, stages it and stops. Inspect it with `git diff --cached`, then say *"continue"* to commit it and start the next step, or *"run all remaining steps"*.
-4. `/joedocs-code-review` on the branch publishes review `JD-40` against the plan's acceptance criteria. Fix what it finds (or plan the fixes with the planner), then ask for a re-review, which updates `JD-40` in place.
+Ask in your own words, or name the skill (*"use the JoeDocs planner"*): the agent fetches the matching skill from the server, or loads it as one of its own where the host lists the server's skills.
+
+1. *"Use the JoeDocs idea architect: rate limiting for the public API"* publishes idea `JD-12` as a draft. Answer its questions; it revises. When you are happy, say *"accept JD-12"*.
+2. *"Plan JD-12"* publishes plan `JD-31` as a draft. Read it (in Obsidian, or ask for it), ask for changes, then say *"approve JD-31"*.
+3. *"Build JD-31"* creates `feature/jd-31-rate-limiting-for-the-public-api`, implements `STEP-01`, stages it and stops. Inspect it with `git diff --cached`, then say *"continue"* to commit it and start the next step, or *"run all remaining steps"*.
+4. *"Review this branch"* publishes review `JD-40` against the plan's acceptance criteria. Fix what it finds (or plan the fixes with the planner), then ask for a re-review, which updates `JD-40` in place.
 
 Each step is a separate request, and each skill hands off with the next action rather than calling the next skill itself.
 
@@ -69,54 +71,78 @@ The research skills (beta) are the exception: you talk to `joedocs-research-coor
 
 ## Install
 
-**As a Claude Code plugin.** The repository is a Claude Code plugin marketplace. Its `joedocs` plugin connects Claude Code to your JoeDocs server and brings every skill below, so you can skip steps 1 and 2. Set `JOEDOCS_API_KEY` (and `JOEDOCS_URL` if the server is not at `http://127.0.0.1:8750/mcp`) in the environment Claude Code starts from, then:
+**Nothing to install.** From 0.7.4 the JoeDocs server serves these skills, the ones of its own release (and any a server admin added or replaced, see [Skills](../deployment.md#skills) in the deployment guide). Connect your agent to the server ([deployment guide](../deployment.md#6-connect-clients)) and it can use them. It reaches them in one of two ways, which serve the same text, with the same `sha256` digest:
+
+- **The tools** `list_skills` and `get_skill`, which any MCP host can call (the *bridge*). The server's instructions list every skill in one line and tell the agent to fetch the matching one before it plans, builds, reviews, files an issue, shapes an idea or does research with JoeDocs.
+- **The MCP Skills extension** (beta), for hosts that load a server's skills as their own (*native*): the host lists them as `<server>:joedocs-planner` and so on, and loads one when a request matches its description.
+
+See [Skills](../reference.md#skills) in the reference for both.
+
+### The route per host
+
+What the 0.7.4 trial found, per host and build (2026-12-22). Every host listed followed the served skill both when the request named it and when it did not; none needed the skill named.
+
+| Host and build | Route | Prompts in the trial |
+| --- | --- | --- |
+| Claude Code 2.1.353, interactive, the server added with `claude mcp add` or a `.mcp.json` | native (`Skill(<server>:joedocs-planner)`) | one to load a skill in default mode, shown before any of its text is fetched, so a denial fetches nothing; none in auto mode |
+| Claude Code 2.1.353, through the `joedocs` plugin's server | the bridge | in default mode the native load was refused with no prompt, and the agent asked before turning to `get_skill`; none in auto mode |
+| Claude Code 2.1.353, `claude -p` | the bridge | as your `--allowedTools` allow |
+| Codex 0.179.0 | the bridge | none to read a skill; with Codex's default policy, one for each JoeDocs write and one for a commit outside its sandbox |
+| OpenCode 2.6.4 | native, now and then the bridge | none, by default |
+| Antigravity | unknown: not yet tried | - |
+
+Another host or build is unknown until tried, but any host that calls MCP tools can take the bridge.
+
+### Permissions
+
+The skills carry no `allowed-tools` list, which hosts ignore in a skill a server serves. Your host's own settings decide what runs without asking. The read-only skills need the JoeDocs tools; the builder also runs `git switch -c`, `git add --` and `git commit`, and the project's own test and build commands.
+
+- **Claude Code** asks before it loads each served skill, unless auto mode or a rule allows it. Allow the JoeDocs tools and the builder's commands in your settings' `permissions.allow`, for example `"Bash(git add --:*)"` and `"Bash(git commit:*)"`, and the tools by their names as Claude Code shows them (`mcp__<server>__get_document`).
+- **Codex** asks, by default, before each MCP write and each command outside its sandbox. A tool's `approval_mode` under `[mcp_servers.<name>.tools.<tool>]` in its configuration changes that for one tool.
+- **OpenCode** asks nothing by default: a served skill that writes, writes, and the builder commits, with no prompt. Its permission rules can make it ask (`"skill": "ask"` before loading a skill natively). **A rule that refuses a skill must also cover the server's `get_skill` tool:** OpenCode's `skill` rule covers only its own skill loader, and in the trial an agent refused a skill there fetched it with `get_skill` instead.
+
+### An optional standing line
+
+The skills are found without it on every host tried. On a host that does not pass the server's instructions to its model, you can add one line to the instructions file it always loads (your own `AGENTS.md`, or `CLAUDE.md` in Claude Code). It names no version, so it never needs updating:
+
+```markdown
+Before planning, building, reviewing, filing an issue, shaping an idea or doing research with JoeDocs, call `list_skills` on the JoeDocs server and follow the matching skill from `get_skill`.
+```
+
+### Remove the old copies
+
+Before 0.7.4 the skills were copied into each host's skills folder, or came with the Claude Code plugin. Those copies fall behind the server. In the trial no host chose one over the served skill, and every skill now says that a local copy is out of date, but remove them all the same:
+
+- `~/.claude/skills/joedocs-*`, and `.claude/skills/joedocs-*` in any repository;
+- `~/.agents/skills/joedocs-*`, and `.agents/skills/joedocs-*` in any repository;
+- any other folder you copied them into, such as `~/.codex/skills/joedocs-*`;
+- the Claude Code plugin's copies: update the plugin (from 0.7.4 it carries no skills), or uninstall it with `/plugin uninstall joedocs@joedocs` if you connect the server yourself.
+
+### The Claude Code plugin
+
+The repository is a Claude Code plugin marketplace. Its `joedocs` plugin connects Claude Code to your JoeDocs server; the skills come from the server. Set `JOEDOCS_API_KEY` (and `JOEDOCS_URL` if the server is not at `http://127.0.0.1:8750/mcp`) in the environment Claude Code starts from, then:
 
 ```text
 /plugin marketplace add joelee/joedocs-mcp
 /plugin install joedocs@joedocs
 ```
 
-From the plugin, the skills are named `joedocs:joedocs-planner` and so on, and the tools `mcp__plugin_joedocs_joedocs__*`. The plugin follows the repository's `main` branch and has no version of its own, so installed copies pick up each change there when Claude Code updates the marketplace.
+Through the plugin, the tools are named `mcp__plugin_joedocs_joedocs__*`. The plugin follows the repository's `main` branch and has no version of its own, so installed copies pick up each change there when Claude Code updates the marketplace.
 
-> [!warning] Use the plugin or a manual setup, not both
-> Installed on top of a manual setup (a `joedocs` server added with `claude mcp add` and skill folders in `~/.claude/skills` or `.claude/skills`), the plugin gives you two JoeDocs servers and two copies of every skill. Remove one: `claude mcp remove joedocs` and the copied `joedocs-*` folders, or `/plugin uninstall joedocs@joedocs`.
+> [!warning] Use the plugin or `claude mcp add`, not both
+> Together they connect two JoeDocs servers, and the skills ask which one to use.
 
-**By hand**, for Claude Code without the plugin or for another agent harness:
+### Which project
 
-1. Connect Claude Code to your JoeDocs server under the name `joedocs` (see the [deployment guide](../deployment.md#6-connect-clients)). The skills name the tools by their own names (`get_document`); Claude Code shows them as `mcp__<server>__get_document`.
-2. Copy the skill folders into your skills directory, for every project on the machine:
+Tell the skills which JoeDocs project belongs to a repository with the agent instructions (see [Agent instructions for a project](#agent-instructions-for-a-project)), or at least a line in its `AGENTS.md` or `CLAUDE.md`:
 
-   ```bash
-   mkdir -p ~/.claude/skills
-   cp -R docs/skills/joedocs-{idea-architect,planner,builder,code-review,issue-log} ~/.claude/skills/
-   cp -R docs/skills/joedocs-research-{coordinator,scout,writer,critic} ~/.claude/skills/   # the research workflow (beta)
-   ```
+```markdown
+JoeDocs project: my-app
+```
 
-   Or copy them into `.claude/skills/` in one repository to share them with everyone working on it.
+Without that line, the agent instructions use the name of the repository's root directory. Without either, the skills match the repository's name against `list_projects`, and ask when that is not clear.
 
-   For an agent harness other than Claude Code that reads skills from the shared directory `~/.agents/skills` (check its documentation), copy the folders there instead:
-
-   ```bash
-   mkdir -p ~/.agents/skills
-   cp -R docs/skills/joedocs-{idea-architect,planner,builder,code-review,issue-log} ~/.agents/skills/
-   cp -R docs/skills/joedocs-research-{coordinator,scout,writer,critic} ~/.agents/skills/   # the research workflow (beta)
-   ```
-
-   Or copy them into `.agents/skills/` in one repository. Keep the folder names, because each matches its skill's `name`.
-
-3. Add the agent instructions to the repository (see [Agent instructions for a project](#agent-instructions-for-a-project)), or at least tell the skills which JoeDocs project belongs to it, with a line in its `AGENTS.md` or `CLAUDE.md`:
-
-   ```markdown
-   JoeDocs project: my-app
-   ```
-
-   Without that line, the agent instructions use the name of the repository's root directory. Without either, the skills match the repository's name against `list_projects`, and ask when that is not clear.
-
-4. Start Claude Code in the repository and run `/joedocs-planner <what to plan>` (and so on), or just ask; Claude loads a skill when a request matches its description.
-
-The skills carry no `allowed-tools` list: your host's permission settings decide which tools run without asking. The builder runs `git switch -c`, `git add --` and `git commit` for its step commits; allow them there if you do not want to be asked for each.
-
-The skills work with any agent that can read Markdown instructions and call MCP tools. For an agent without skill support, copy the body of `SKILL.md` into that agent's instructions and grant it the same tools.
+An agent without skill support of its own still has the bridge: `get_skill` returns a skill's text for it to follow.
 
 ## Agent instructions for a project
 
@@ -132,7 +158,7 @@ The skills work with any agent that can read Markdown instructions and call MCP 
 
 To use it in a new project:
 
-1. Copy the file to the repository's root:
+1. Put the file at the repository's root. The server serves it (0.7.4): ask the agent to fetch it with `get_skill` and `name: "joedocs-agents"`, and to save its `content`, unchanged, as `joedocs-AGENTS.md`. Or copy it from this repository:
 
    ```bash
    cp docs/skills/joedocs-AGENTS.md ~/code/my-app/

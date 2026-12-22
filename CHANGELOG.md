@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **The server serves the agent skills** (JD-153): agents connected to it use the JoeDocs skills of its own release, with nothing to install.
+  - **`list_skills`** and **`get_skill`**, two read-only MCP tools for any API key. `list_skills` gives the release and each skill's name, description, `kind` (`skill`, or `agents-md` for `joedocs-agents`), `origin` (`built-in` or `override`), size and `sha256:` digest. `get_skill` gives one skill's exact text. A `digest` that differs is refused with `conflict` and `current_digest`, and an unknown name with `not_found` and `skill`. `joedocs-agents` is `joedocs-AGENTS.md`, the instructions to copy into a project's `AGENTS.md`.
+  - **The server's instructions end with a skills section,** in every session: when to fetch a skill, and one line per skill.
+  - **The MCP Skills extension, beta** (`io.modelcontextprotocol/skills`, SEP-2640, at `modelcontextprotocol/ext-skills` commit `1556add`), for hosts that load a server's skills as their own: `skills/list`, `skills/get`, and `resources/list` and `resources/read` of `skill://<name>/SKILL.md`, with five-minute public caching under protocol `2026-07-28`. It is outside the stable interfaces. See [Skills extension (beta)](docs/reference.md#skills-extension-beta).
+- **`[skills]`** (JD-153): `skills.dir` (`JOEDOCS__SKILLS__DIR`, default empty) names a directory of the server admin's own skills, each `<dir>/<name>/SKILL.md`, which replace a built-in skill of the same name or add one. A directory or skill file that others may write, a link, a name that is not a skill name or is reserved, a file over 256 KiB or a description over 1024 bytes, or a directory inside the store stops `serve` (exit `78`) and is listed by `joedocs check`. `skills.extension` (`JOEDOCS__SKILLS__EXTENSION`, default `true`) serves the Skills extension. See [Skills](docs/deployment.md#skills).
+
+### Changed
+
+- **The Claude Code plugin carries no skills** (JD-153): it connects Claude Code to the server, whose skills it then uses. `just plugin-skills` now checks that the plugin holds only `.claude-plugin/plugin.json` and `.mcp.json`.
+- **The skills' text** (JD-153): each skill opens by saying that it comes from the JoeDocs server, that a local copy is out of date, and to use that server's tools for the whole run. Each names the tools by their own names (`get_document`), has no `allowed-tools` list, and needs JoeDocs 0.7.4. `joedocs-AGENTS.md` says the skills come from the server. Remove the old copies: see [upgrading](docs/upgrading.md#073-to-074).
+- `rmcp` 3.15.0, with its `skill-digest` feature.
+
+### Removed
+
+- **`scripts/sync-plugin-skills.sh`** (JD-153): the plugin's copies of the skills it regenerated are gone.
+
 ## [0.7.3] - 2026-12-20
 
 Editing and roles: signed-in users edit, create and revert documents in the browser with a Markdown editor, and write in a new `briefs` type; roles for people, global and per project (admin, writer, comment only, reader and no access), decide what each person sees and may do in the web interface and the admin API, while MCP keys and their grants are unchanged; sessions also end when unused; code blocks are highlighted; and a document ID can be typed without its dash. Migration 17, so going back to 0.7.2 needs the backup taken before the upgrade. Every existing user becomes a global admin. See [upgrading](docs/upgrading.md#072-to-073).

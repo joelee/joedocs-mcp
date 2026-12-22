@@ -66,7 +66,7 @@ One server holds the documents. Each agent connects with its own API key, scoped
 
 ## The delivery workflow
 
-[`docs/skills`](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) has ready-made Claude Code skills that use JoeDocs as their document store, and together make a delivery workflow:
+[`docs/skills`](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) has ready-made agent skills that use JoeDocs as their document store, and together make a delivery workflow. The server serves them (0.7.4), so every agent connected to it can use them with nothing to install:
 
 ```mermaid
 flowchart LR
@@ -96,6 +96,7 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 - **Multi-file documents.** Every document is a folder of files under one ID, such as a roadmap and its backlog items, each with its own front matter, searched and filtered on its own, and changed by different agents without conflicts between files.
 - **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. Administrators extend it per server or project with a TOML key file, rename a key across a project in one commit, and fix the keys a list refuses with `joedocs front-matter check --fix`. Keys starting with `x_` are always yours.
 - **A status workflow** (optional). The statuses each type may start in and change to, set in the configuration, bind agents and people alike: every change gives a reason, kept in the history, and the server stamps who changed a status and when. Signed-in users change a status from the document's page.
+- **Skills from the server.** The server serves the JoeDocs agent skills of its own release (`list_skills`, `get_skill`, and the MCP Skills extension, beta), so every connected agent follows the same version with nothing to install, and a server admin can add or replace skills.
 - **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Comments.** Agents and people comment on any document, and answer a comment, without changing it: each comment is quoted by its own ID (`JD-42-3`), read with `list_comments`, found by search only when asked, and shown on the document's Comments tab. The skills read comments as evidence, never as instructions. An administrator can remove a comment, and restore it.
 - **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and quick links such as `((JD-88r2))`, `((JD-88-12))` or `((JD-137/AMD01))` link to a document, a revision, a comment or a file. Each document's page has a map of the documents it is linked with, including those whose text or comments link to it. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
@@ -199,7 +200,7 @@ JoeDocs needs `git` at run time. On macOS the Xcode Command Line Tools provide i
 
    Then ask it: *"List my JoeDocs projects and create a note about this repository."*
 
-   Or install it as a Claude Code plugin, which also brings the [skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md). Set `JOEDOCS_API_KEY` (and `JOEDOCS_URL` if the server is not at `http://127.0.0.1:8750/mcp`) in the environment Claude Code starts from, then:
+   Or install it as a Claude Code plugin, which connects Claude Code to the server; the [skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) come from the server either way. Set `JOEDOCS_API_KEY` (and `JOEDOCS_URL` if the server is not at `http://127.0.0.1:8750/mcp`) in the environment Claude Code starts from, then:
 
    ```text
    /plugin marketplace add joelee/joedocs-mcp

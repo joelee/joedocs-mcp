@@ -149,7 +149,7 @@ To add a config key: add the field with a default to the schema in `src/config/m
 
 - the command line: commands, flags, exit codes, and output that scripts read (such as the token alone on the last line of `key create` and `key rotate`);
 - the configuration: keys, defaults, `JOEDOCS__SECTION__KEY` overrides, and the config file lookup;
-- the MCP tools: names, parameters, results and error codes;
+- the MCP tools: names, parameters, results and error codes, `list_skills` and `get_skill` among them, and the built-in skills' names (`joedocs-planner` and so on, and `joedocs-agents`). The MCP Skills extension (`skills/list`, `skills/get` and the `skill://<name>/SKILL.md` resources) follows its beta specification and is not a stable interface: it may change in any release;
 - the admin HTTP API (`/admin/v1/`): routes, headers, bodies, replies and error codes;
 - what is stored: the vault layout, front matter keys, history commit trailers, the database (changed only by new migrations), and the backup archive format (`manifest.json` `format`).
 

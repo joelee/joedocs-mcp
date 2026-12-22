@@ -106,6 +106,14 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.3 to 0.7.4
+
+- **The server serves the agent skills** (`list_skills` and `get_skill`, and the MCP Skills extension, beta): agents connected to it use the skills of its own release, with nothing to install. Reload each agent after the upgrade, so it reads the new tools and the server's instructions. See [Install](skills/README.md#install) in the skills guide, with the route each host takes.
+- **Remove the old copies** of the skills, recommended: `~/.claude/skills/joedocs-*`, `~/.agents/skills/joedocs-*`, the same folders inside any repository (`.claude/skills/joedocs-*`, `.agents/skills/joedocs-*`), and any other folder you copied them into. They fall behind the server. In the trial no host chose a copy over the served skill, and every skill now says a local copy is out of date, but a copy left in place is one more thing that can drift.
+- **The Claude Code plugin carries no skills now,** only the connection to your server (`.mcp.json`). Update it to drop its copies; the skills then come from the server.
+- **The skills need 0.7.4,** and changed only in how they are delivered: no `allowed-tools` list, the tools named by their own names (`get_document`), and an opening note that the skill comes from the server. Your host's settings now decide what runs without asking (see [Permissions](skills/README.md#permissions)).
+- **A new `[skills]` section,** for a server admin's own skills: `skills.dir` (empty by default: none) and `skills.extension` (default `true`, the Skills extension on). A `skills.dir` that cannot be read safely stops `serve` and is a problem for `joedocs check`. See [Skills](deployment.md#skills). 0.7.3 refuses to start with a key it does not know, so remove the section before going back.
+
 ### 0.7.2 to 0.7.3
 
 - **Take the backup in step 1 first.** 0.7.3 changes the database (migration 17, below), and going back to 0.7.2 means restoring that backup.
