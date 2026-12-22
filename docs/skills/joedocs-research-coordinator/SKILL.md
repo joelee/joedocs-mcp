@@ -402,8 +402,8 @@ file's `status: approved` and `checkpoint_profile` with
 
 `research_phase: gathering`. For each sub-question in the plan, one at a time:
 
-1. Add a ledger row (`dispatched`), then invoke `joedocs-research-scout`
-   with the Skill tool and its hand-off brief (Dispatching).
+1. Add a ledger row (`dispatched`), then dispatch `joedocs-research-scout`
+   with its hand-off brief (Dispatching).
 2. Read the hand-back, check the output (Resuming, step 3), close the row
    (`done`, or `lost` and dispatch again once), update the Sources and
    Notes rows of the Outputs table, and update `coordinator/state` (budget
@@ -464,12 +464,25 @@ For every specialist task:
 1. **Ledger first.** Add to `coordinator/tasks` a row (Adding a row): next
    `T-NNN`, the skill, a one-line brief, inputs with revisions, expected
    outputs, `dispatched`, the time (`date -u +%Y-%m-%dT%H:%M:%SZ`).
-2. **Invoke** the skill with the Skill tool (`joedocs-research-scout`,
-   `joedocs-research-writer` or `joedocs-research-critic`; installed from
-   the JoeDocs plugin, their names carry its prefix, as in
-   `joedocs:joedocs-research-scout`), passing the hand-off brief as its
-   arguments. Each runs in a forked subagent that does
-   not see this conversation, one at a time; the brief must hold everything:
+2. **Invoke** the specialist (`joedocs-research-scout`,
+   `joedocs-research-writer` or `joedocs-research-critic`), passing the
+   hand-off brief:
+   - **Where your host offers it as a skill** (Claude Code's Skill tool,
+     for one), invoke it by your host's own means, under the name your host
+     shows for it, with the brief as its arguments.
+   - **Otherwise,** start an isolated subagent (one that does not see this
+     conversation) with the same hand-off brief, and tell it to fetch the
+     named skill with `get_skill` from the same JoeDocs server and follow
+     it.
+   - **Do not dispatch** where your host offers the skill but refused to
+     load it, where a policy blocked the skill or `get_skill`, or where
+     your host has no isolated subagent: leave the ledger row as it is, set
+     `research_state: blocked` and
+     `attention: "Blocked: <skill> could not be dispatched"`, and tell the
+     user why. Never do a specialist's task yourself instead.
+
+   Each specialist runs in a subagent that does not see this conversation,
+   one at a time; the brief must hold everything:
 
    ```text
    Research: JD-n

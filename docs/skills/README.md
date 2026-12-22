@@ -142,7 +142,7 @@ JoeDocs project: my-app
 
 Without that line, the agent instructions use the name of the repository's root directory. Without either, the skills match the repository's name against `list_projects`, and ask when that is not clear.
 
-An agent without skill support of its own still has the bridge: `get_skill` returns a skill's text for it to follow.
+An agent without skill support of its own still has the bridge: `get_skill` returns a skill's text for it to follow. The research coordinator dispatches its specialists that way too, each in an isolated subagent (see [Research workflow](#research-workflow-beta)).
 
 ## Agent instructions for a project
 
@@ -350,7 +350,7 @@ The coordinator holds nothing that matters only in its session:
 
 ### Dispatch
 
-The coordinator invokes the scout, writer and critic through the Skill tool, one at a time. Each runs as a forked subagent (`context: fork`, `background: false`), which does not see the conversation, so the coordinator's **hand-off brief** carries everything: the research document ID, the task ID, the files and revisions to read, the files to write, and the limits. The specialist reads only from the document, writes only its own files (`complete: false` first, `complete: true` last), and hands back a short summary: files and revisions written, issues, anything to ask you. Running a task again is safe. In an agent without forked skills (opencode), the skills run inline.
+The coordinator dispatches the scout, writer and critic one at a time: through the host's own skills where it offers them (in Claude Code, the Skill tool, each in a forked subagent, `context: fork`, `background: false`), and otherwise as an isolated subagent that fetches the skill with `get_skill` from the same server. It does not dispatch where the host refused the skill, a policy blocked it or `get_skill`, or the host has no isolated subagent: it stops, blocked, and tells you why. A specialist does not see the conversation, so the coordinator's **hand-off brief** carries everything: the research document ID, the task ID, the files and revisions to read, the files to write, and the limits. The specialist reads only from the document, writes only its own files (`complete: false` first, `complete: true` last), and hands back a short summary: files and revisions written, issues, anything to ask you. Running a task again is safe. In an agent without forked skills (opencode), the skills run inline.
 
 ### The critic on its own
 

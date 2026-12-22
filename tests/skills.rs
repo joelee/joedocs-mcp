@@ -763,6 +763,45 @@ fn the_planner_may_renumber_a_drafts_ids() -> TestResult<()> {
     Ok(())
 }
 
+/// JD-154 MED-03, JD-153 AMD01-D-01: a host that reaches the specialists
+/// only through the bridge still dispatches them, each in an isolated
+/// subagent that fetches its skill with `get_skill`; a refused skill, a
+/// blocked `get_skill` or no isolated subagent stops the dispatch.
+#[test]
+fn the_research_coordinator_dispatches_through_get_skill_and_keeps_refusals() -> TestResult<()> {
+    let text = collapse_whitespace(&skill("joedocs-research-coordinator")?);
+    for rule in [
+        "**Where your host offers it as a skill**",
+        "**Otherwise,** start an isolated subagent (one that does not see this conversation) with the same hand-off brief",
+        "fetch the named skill with `get_skill` from the same JoeDocs server and follow it",
+        "**Do not dispatch** where your host offers the skill but refused to load it, where a policy blocked the skill or `get_skill`, or where your host has no isolated subagent",
+        "leave the ledger row as it is, set `research_state: blocked` and `attention: \"Blocked: <skill> could not be dispatched\"`, and tell the user why",
+        "Never do a specialist's task yourself instead.",
+    ] {
+        assert!(text.contains(rule), "the coordinator does not say: {rule}");
+    }
+    for gone in [
+        "their names carry its prefix",
+        "joedocs:joedocs-research",
+        "with the Skill tool",
+    ] {
+        assert!(!text.contains(gone), "the coordinator still says: {gone}");
+    }
+    let guide = collapse_whitespace(&std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/skills/README.md"),
+    )?);
+    for rule in [
+        "otherwise as an isolated subagent that fetches the skill with `get_skill` from the same server",
+        "It does not dispatch where the host refused the skill, a policy blocked it or `get_skill`, or the host has no isolated subagent",
+    ] {
+        assert!(
+            guide.contains(rule),
+            "the skills guide does not say: {rule}"
+        );
+    }
+    Ok(())
+}
+
 /// A fence line's marker and info string, as `("```", "markdown")`.
 fn fence(line: &str) -> Option<(&str, &str)> {
     let trimmed = line.trim();
