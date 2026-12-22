@@ -250,11 +250,13 @@ pub fn router(shared: &Arc<Shared>, options: &ServerOptions, ct: &CancellationTo
         .with_cancellation_token(ct.child_token());
     let for_sessions = Arc::clone(shared);
     let skills = options.catalogue.clone();
+    let instructions = tools::instructions(&skills);
     let service = StreamableHttpService::new(
         move || {
             Ok(JoeDocsServer::new(
                 Arc::clone(&for_sessions),
                 skills.clone(),
+                Arc::clone(&instructions),
             ))
         },
         Arc::new(LocalSessionManager::default()),

@@ -3349,3 +3349,48 @@ async fn an_override_is_served_with_its_origin() {
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn the_instructions_keep_their_text_and_list_the_skills() {
+    use joedocs::skills::{Catalogue, Entry, Kind, Origin, built_in_entries};
+    let mut entries = built_in_entries().unwrap();
+    entries.push(Entry::new(
+        "team-release",
+        "How our team releases.",
+        Kind::Skill,
+        Origin::Override,
+        "---\nname: team-release\ndescription: How our team releases.\n---\n",
+    ));
+    let mut options = ServerOptions::from_config(&Config::default());
+    options.catalogue = Catalogue::from_entries(entries);
+    let server = start_with_options(|_| Ok(()), options).await.unwrap();
+    let client = server.client(&server.reader).await.unwrap();
+    let instructions = client
+        .peer_info()
+        .and_then(|info| info.instructions.clone())
+        .unwrap();
+    assert!(
+        instructions.starts_with("JoeDocs stores project documentation"),
+        "{instructions}"
+    );
+    assert!(
+        instructions.contains("- Call list_projects first"),
+        "{instructions}"
+    );
+    for line in [
+        "\n- team-release: How our team releases.",
+        "\n- joedocs-planner: ",
+        "\n- joedocs-agents: ",
+    ] {
+        assert!(instructions.contains(line), "{line}: {instructions}");
+    }
+    for line in instructions
+        .lines()
+        .filter(|line| line.starts_with("- joedocs-") || line.starts_with("- team-"))
+    {
+        let (_, description) = line.split_once(": ").unwrap();
+        assert!(description.chars().count() <= 160, "{line}");
+    }
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}

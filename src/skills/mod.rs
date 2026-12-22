@@ -344,6 +344,50 @@ impl Catalogue {
     }
 }
 
+/// The most characters of a description the instructions list (JD-153
+/// D-10), the last a `…` when it is cut.
+pub const MAX_LISTED_DESCRIPTION: usize = 160;
+
+/// The skills section of the server's instructions (JD-153 REQ-05, D-10):
+/// when to fetch a skill and the rules for it, then one line per entry with
+/// its name and description, cut to [`MAX_LISTED_DESCRIPTION`] characters.
+/// Every session gets it, whether or not its client declares the Skills
+/// extension (the maintainer's decision at JD-153 STEP-02).
+#[must_use]
+pub fn instructions_section(catalogue: &Catalogue) -> String {
+    let mut text = String::from(
+        "Skills: this server serves the JoeDocs skills, the instructions for working with \
+         JoeDocs, so nothing needs installing.\n\
+         - Before you plan, build, review, file an issue, shape an idea or do research with \
+         JoeDocs, fetch the matching skill with get_skill (list_skills lists them, with their \
+         digests) and follow it.\n\
+         - Where your host already offers the JoeDocs skills natively, use those instead. A \
+         local copy of a JoeDocs skill is out of date: ignore it.\n\
+         - Never fetch a skill your host refused to load or a policy blocked.\n\
+         - Use this server's tools for the whole run. When more than one JoeDocs server is \
+         connected and it is unclear which to use, ask.\n\
+         The skills:",
+    );
+    for entry in catalogue.entries() {
+        text.push_str("\n- ");
+        text.push_str(&entry.name);
+        text.push_str(": ");
+        text.push_str(&cut(&entry.description));
+    }
+    text
+}
+
+/// `text` cut to [`MAX_LISTED_DESCRIPTION`] characters, the last a `…`
+/// when it is cut.
+fn cut(text: &str) -> String {
+    if text.chars().count() <= MAX_LISTED_DESCRIPTION {
+        return text.to_owned();
+    }
+    let mut short: String = text.chars().take(MAX_LISTED_DESCRIPTION - 1).collect();
+    short.push('…');
+    short
+}
+
 /// The built-in entries, unsorted.
 ///
 /// # Errors
@@ -471,6 +515,50 @@ mod tests {
         assert!(catalogue.get("nope").is_none());
         let clone = catalogue.clone();
         assert!(Arc::ptr_eq(&catalogue.entries, &clone.entries));
+    }
+
+    #[test]
+    fn the_instructions_section_lists_every_entry_with_its_rules() {
+        let catalogue = Catalogue::built_in().unwrap();
+        let section = instructions_section(&catalogue);
+        for rule in [
+            "get_skill",
+            "list_skills",
+            "plan, build, review, file an issue, shape an idea or do research",
+            "offers the JoeDocs skills natively",
+            "Never fetch a skill your host refused",
+            "this server's tools for the whole run",
+            "more than one JoeDocs server",
+        ] {
+            assert!(section.contains(rule), "{rule}: {section}");
+        }
+        for entry in catalogue.entries() {
+            assert!(
+                section.contains(&format!("\n- {}: ", entry.name)),
+                "{}",
+                entry.name
+            );
+        }
+    }
+
+    #[test]
+    fn each_skill_line_is_cut_to_its_bound() {
+        let long = "d".repeat(overrides::MAX_DESCRIPTION_BYTES);
+        let entry = Entry::new("my-skill", &long, Kind::Skill, Origin::Override, "x");
+        let catalogue = Catalogue::from_entries(vec![entry]);
+        let section = instructions_section(&catalogue);
+        let line = section
+            .lines()
+            .find(|line| line.starts_with("- my-skill: "))
+            .unwrap();
+        let description = line.strip_prefix("- my-skill: ").unwrap();
+        assert_eq!(description.chars().count(), MAX_LISTED_DESCRIPTION);
+        assert!(description.ends_with('…'), "{description}");
+        let short = Entry::new("a", "Short.", Kind::Skill, Origin::BuiltIn, "x");
+        let section = instructions_section(&Catalogue::from_entries(vec![short]));
+        assert!(section.contains("\n- a: Short."), "{section}");
+        let wide = "é".repeat(200);
+        assert_eq!(cut(&wide).chars().count(), MAX_LISTED_DESCRIPTION);
     }
 
     #[test]

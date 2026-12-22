@@ -140,6 +140,8 @@ From 0.7.4 the server serves the JoeDocs skills, so agents need nothing installe
 | `list_skills` | none | `release` (the JoeDocs version the built-in skills come from) and `skills`, by name, each with `name`, `description` (from its front matter), `kind` (`skill`, or `agents-md` for `joedocs-agents`), `origin` (`built-in`, or `override` for one from `skills.dir`), `size` (bytes) and `digest` (`sha256:` and the hex SHA-256 of the file's bytes). |
 | `get_skill` | `name`, `digest` (optional: the digest you read before) | The skill's `name`, `kind`, `origin`, `release`, `size`, `digest` and `content`, the file's exact text. `joedocs-agents` is [`joedocs-AGENTS.md`](skills/joedocs-AGENTS.md), the instructions to copy into a project's `AGENTS.md`. Refused with `not_found` (with `skill`) for an unknown name, and with `conflict` (with `skill` and `current_digest`) when `digest` is given and differs, so a run can keep one version of a skill throughout. |
 
+The server's instructions, which a client receives when it connects, end with a skills section (0.7.4), in every session: the same rules, then one line per skill and `joedocs-agents` with its name and description, cut to 160 characters (the last a `…`). An override's name appears there too.
+
 The tools' descriptions tell an agent when to call them: before it plans, builds, reviews, files an issue, shapes an idea or does research with JoeDocs; to use the JoeDocs skills its host offers natively instead, where it has them; never to fetch a skill its host refused or a policy blocked; that a local copy of a JoeDocs skill is out of date; and to use this server's tools for the whole run.
 
 ### Writing

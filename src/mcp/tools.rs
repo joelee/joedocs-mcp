@@ -76,7 +76,19 @@ conflicts only when that file changed after the revision you read.";
 pub struct JoeDocsServer {
     shared: Arc<Shared>,
     skills: crate::skills::Catalogue,
+    /// [`INSTRUCTIONS`] and the skills section, built once at start.
+    instructions: Arc<str>,
     tool_router: ToolRouter<Self>,
+}
+
+/// The instructions sent at initialisation: [`INSTRUCTIONS`], then the
+/// skills section built from `skills`.
+#[must_use]
+pub fn instructions(skills: &crate::skills::Catalogue) -> Arc<str> {
+    Arc::from(format!(
+        "{INSTRUCTIONS}\n\n{}",
+        crate::skills::instructions_section(skills)
+    ))
 }
 
 impl std::fmt::Debug for JoeDocsServer {
@@ -1312,12 +1324,18 @@ fn sub_file(store: &Store, id: &str, file: Option<&str>) -> Result<Option<String
 }
 
 impl JoeDocsServer {
-    /// A server over the shared store, serving `skills`.
+    /// A server over the shared store, serving `skills`, with
+    /// `instructions` (from [`instructions`]).
     #[must_use]
-    pub fn new(shared: Arc<Shared>, skills: crate::skills::Catalogue) -> Self {
+    pub fn new(
+        shared: Arc<Shared>,
+        skills: crate::skills::Catalogue,
+        instructions: Arc<str>,
+    ) -> Self {
         Self {
             shared,
             skills,
+            instructions,
             tool_router: Self::tool_router(),
         }
     }
@@ -2468,6 +2486,6 @@ impl ServerHandler for JoeDocsServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("joedocs", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(self.instructions.to_string())
     }
 }
