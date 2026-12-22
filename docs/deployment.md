@@ -322,6 +322,16 @@ The admin API can also serve pages for a browser under `/admin/`, each person se
 | Back up | Back up `state_dir` (the database holds the projects and keys; `history.git` holds every revision) and the vault. The document index can be rebuilt from `history.git` alone. `state_dir/cache/` (the PlantUML image cache) need not be backed up: `joedocs backup` leaves it out, and it fills again on its own. |
 | Read the files elsewhere | Copy the vault one way to another directory or machine on a schedule, for example `rsync -a --delete <home>/ <copy>/JoeDocs/`, and read it with any Markdown tool. Edit through JoeDocs, not in the vault: JoeDocs refuses to overwrite files changed behind its back (see [Keeping the vault to JoeDocs](#keeping-the-vault-to-joedocs)). |
 
+### Skills
+
+The server serves the JoeDocs skills to every connected agent (0.7.4), through `list_skills` and `get_skill`: the ones built into the binary, the same release as the server. A server admin can replace one or add their own in an override directory, `skills.dir` (see [configuration](configuration.md#keys)): each `<dir>/<name>/SKILL.md` replaces the built-in skill of that name, or adds a skill. Every agent that connects reads an override as instructions, so keep the directory like other configuration:
+
+- **Outside the store.** Not inside `storage.home` or `storage.state_dir`: `serve` refuses such a directory. `/etc/joedocs/skills` beside `/etc/joedocs/config.toml` is a good place.
+- **Owned by the server's admin, not the service account,** where you can: the service account needs only to read it. Users other than its owner must not be able to write it, or any skill folder or `SKILL.md` in it: `chmod -R go-w <dir>`.
+- **No symbolic links** anywhere in it.
+
+It is read at start: run `joedocs check` on the server as the service account, with the service's config file (it lists every fault that would stop `serve`), then restart the service.
+
 ### Keeping the vault to JoeDocs
 
 JoeDocs keeps every revision in its history and checks each vault file against it before it writes. A file changed by hand, by a sync tool or by another program stops every write to its document with `integrity` until `joedocs check` resolves it, and nothing is overwritten. Keep the vault writable by the server's own account alone:

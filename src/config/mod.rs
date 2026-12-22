@@ -46,6 +46,8 @@ pub struct Config {
     pub admin: AdminConfig,
     /// This machine as a client of a remote server (`[client]`).
     pub client: ClientConfig,
+    /// The skills served over MCP (`[skills]`, JD-153).
+    pub skills: SkillsConfig,
     /// The status workflow (`[status_workflow]`, JD-128).
     pub status_workflow: StatusWorkflowConfig,
 }
@@ -490,6 +492,28 @@ pub struct ClientConfig {
     /// The user `joedocs auth login` signs in as, and whose device
     /// credential remote commands use. Empty means none chosen.
     pub user: String,
+}
+
+/// The skills the server serves over MCP (`[skills]`, JD-153 D-05).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct SkillsConfig {
+    /// The server admin's override directory: an absolute path, or empty
+    /// for none. Each `<dir>/<name>/SKILL.md` in it replaces the built-in
+    /// skill of that name, or adds one.
+    pub dir: PathBuf,
+    /// Whether to serve the MCP Skills extension (beta). The tools
+    /// `list_skills` and `get_skill` work either way.
+    pub extension: bool,
+}
+
+impl Default for SkillsConfig {
+    fn default() -> Self {
+        Self {
+            dir: PathBuf::new(),
+            extension: true,
+        }
+    }
 }
 
 /// Where a configuration value came from.

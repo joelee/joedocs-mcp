@@ -42,7 +42,7 @@ pub(crate) fn page(store: &Store, session: &Session) -> Result<Response, WebErro
 }
 
 /// `POST /admin/maintenance/check`: the report the admin API's `check`
-/// gives, with the themes directory read again and the configuration
+/// gives, with the themes and skills directories read again and the configuration
 /// warnings.
 pub(crate) fn check(
     store: &Store,
@@ -50,13 +50,20 @@ pub(crate) fn check(
     session: &Session,
 ) -> Result<Response, WebError> {
     let options = &state.options;
-    let themes = crate::web::themes::problems(
-        &options.theme_settings,
-        state.config_file.as_deref(),
-        &crate::fs::RealFs,
-    );
+    let start = crate::admin::StartProblems {
+        themes: crate::web::themes::problems(
+            &options.theme_settings,
+            state.config_file.as_deref(),
+            &crate::fs::RealFs,
+        ),
+        skills: crate::skills::problems(
+            &options.skill_settings,
+            &crate::skills::protected(store.paths()),
+            &crate::fs::RealFs,
+        ),
+    };
     let mut text = Vec::new();
-    let problems = match crate::admin::check(store, &options.config_warnings, &themes, &mut text) {
+    let problems = match crate::admin::check(store, &options.config_warnings, &start, &mut text) {
         Ok(()) => 0,
         Err(crate::Error::Problems(count)) => count,
         Err(error) => return Err(WebError::from_crate(&error)),

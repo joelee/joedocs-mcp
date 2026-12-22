@@ -1042,10 +1042,19 @@ fn write_via(path: &Path, bytes: &[u8], temp: &Path) -> std::io::Result<()> {
 pub fn check(
     store: &Store,
     config_warnings: &[String],
-    theme_problems: &[String],
+    start: &StartProblems,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    check_report(store, &store.check()?, config_warnings, theme_problems, out)
+    check_report(store, &store.check()?, config_warnings, start, out)
+}
+
+/// What stops the server starting, for `check`: one line each.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartProblems {
+    /// The web interface's themes' ([`crate::web::themes::problems`]).
+    pub themes: Vec<String>,
+    /// The skills' ([`crate::skills::problems`]).
+    pub skills: Vec<String>,
 }
 
 /// [`check`] after `joedocs backup --restore`: single-file documents are
@@ -1084,19 +1093,31 @@ pub fn check_restored(
             "The backup has {keys} front matter {noun} the key list of 0.7.0 reports: run `joedocs check` to list {them}, and `joedocs front-matter rename` to fix old names."
         )?;
     }
-    check_report(store, &report, config_warnings, &[], out)
+    check_report(
+        store,
+        &report,
+        config_warnings,
+        &StartProblems::default(),
+        out,
+    )
 }
 
 fn check_report(
     store: &Store,
     report: &CheckReport,
     config_warnings: &[String],
-    theme_problems: &[String],
+    start: &StartProblems,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    if !theme_problems.is_empty() {
+    if !start.themes.is_empty() {
         writeln!(out, "Theme problems (the server does not start):")?;
-        for problem in theme_problems {
+        for problem in &start.themes {
+            writeln!(out, "  {problem}")?;
+        }
+    }
+    if !start.skills.is_empty() {
+        writeln!(out, "Skill problems (the server does not start):")?;
+        for problem in &start.skills {
             writeln!(out, "  {problem}")?;
         }
     }
@@ -1106,7 +1127,8 @@ fn check_report(
             writeln!(out, "  {warning}")?;
         }
     }
-    let problems = report.problems() + config_warnings.len() + theme_problems.len();
+    let problems =
+        report.problems() + config_warnings.len() + start.themes.len() + start.skills.len();
     if report.problems() > 0 || problems == 0 {
         report_check(report, store.paths(), out)?;
     }

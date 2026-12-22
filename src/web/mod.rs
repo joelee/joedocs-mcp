@@ -167,6 +167,8 @@ pub struct WebOptions {
     /// The theme keys, for Maintenance's check, which reads the themes
     /// directory again as the admin API's `check` does.
     pub theme_settings: themes::Settings,
+    /// The `[skills]` keys, for the maintenance page's check.
+    pub skill_settings: crate::skills::Settings,
     /// `ServerOptions::config_warnings`, for Maintenance's check.
     pub config_warnings: Vec<String>,
     /// `admin.web_current_key_names`: whether pages show a renamed key's

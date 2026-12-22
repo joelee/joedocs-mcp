@@ -1,16 +1,23 @@
 //! The skills the server serves over MCP (JD-153): every
-//! `docs/skills/<name>/SKILL.md`, compiled into the binary, and
+//! `docs/skills/<name>/SKILL.md`, compiled into the binary,
 //! `docs/skills/joedocs-AGENTS.md` under the reserved name
-//! [`AGENTS_NAME`]. They are built once, when the server starts, into one
+//! [`AGENTS_NAME`], and the server admin's overrides (`skills.dir`,
+//! [`overrides`]). They are read once, when the server starts, into one
 //! [`Catalogue`]; nothing is read at request time, and nothing ever comes
 //! from the vault.
 
+pub mod overrides;
+
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
+use crate::config::SkillsConfig;
 use crate::document::front_matter;
+use crate::fs::FileSystem;
+use crate::store::Paths;
 
 /// The name `joedocs-AGENTS.md` is served under (JD-153 D-04). Overrides
 /// may not use it, nor any name starting with it.
@@ -167,6 +174,57 @@ pub struct BuiltInError {
     pub message: String,
 }
 
+/// The `[skills]` settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settings {
+    /// `skills.dir`: the override directory, empty for none.
+    pub dir: PathBuf,
+    /// `skills.extension`: whether the MCP Skills extension (beta) is
+    /// served.
+    pub extension: bool,
+}
+
+impl Settings {
+    /// The settings of `config`.
+    #[must_use]
+    pub fn of(config: &SkillsConfig) -> Self {
+        Self {
+            dir: config.dir.clone(),
+            extension: config.extension,
+        }
+    }
+}
+
+/// Why the skills cannot be loaded: one line each, naming the path and the
+/// fault. The server does not start; `joedocs check` reports them as
+/// problems.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the skills cannot be loaded: {}", .0.join("; "))]
+pub struct Problems(pub Vec<String>);
+
+/// The directories an override directory may not be, nor be inside: the
+/// store's, each with its configuration key.
+#[must_use]
+pub fn protected(paths: &Paths) -> [(&'static str, &Path); 2] {
+    [
+        ("storage.home", paths.home.as_path()),
+        ("storage.state_dir", paths.state_dir.as_path()),
+    ]
+}
+
+/// What stops the skills loading, one line each; none when they load.
+#[must_use]
+pub fn problems(
+    settings: &Settings,
+    protected: &[(&str, &Path)],
+    fs: &dyn FileSystem,
+) -> Vec<String> {
+    Catalogue::load(settings, protected, fs)
+        .err()
+        .map(|problems| problems.0)
+        .unwrap_or_default()
+}
+
 /// The skills the server serves, and the release they belong to. Cheap to
 /// clone: every clone shares one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +241,47 @@ impl Catalogue {
     /// or `description`, or its `name` is not its folder's.
     pub fn built_in() -> Result<Self, BuiltInError> {
         Ok(Self::from_entries(built_in_entries()?))
+    }
+
+    /// The built-in skills and `joedocs-agents`, with the override
+    /// directory's skills (`settings.dir`, when set) replacing or added to
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// [`Problems`], every one found in the directory (see
+    /// [`overrides`]), and any [`BuiltInError`].
+    pub fn load(
+        settings: &Settings,
+        protected: &[(&str, &Path)],
+        fs: &dyn FileSystem,
+    ) -> Result<Self, Problems> {
+        let mut problems = Vec::new();
+        let mut entries = built_in_entries().unwrap_or_else(|error| {
+            problems.push(error.to_string());
+            Vec::new()
+        });
+        if !settings.dir.as_os_str().is_empty() {
+            for entry in overrides::read(&settings.dir, protected, fs, &mut problems) {
+                entries.retain(|built_in| built_in.name != entry.name);
+                entries.push(entry);
+            }
+        }
+        if problems.is_empty() {
+            Ok(Self::from_entries(entries))
+        } else {
+            Err(Problems(problems))
+        }
+    }
+
+    /// The names of the override directory's skills.
+    #[must_use]
+    pub fn overrides(&self) -> Vec<&str> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.origin == Origin::Override)
+            .map(|entry| entry.name.as_str())
+            .collect()
     }
 
     /// A catalogue of `entries`, sorted by name.

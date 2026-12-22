@@ -70,6 +70,9 @@ pub struct ServerOptions {
     /// The theme keys, for the admin API's `check`, which reads the themes
     /// directory again.
     pub themes: crate::web::themes::Settings,
+    /// The `[skills]` keys, for the admin API's `check`, which reads the
+    /// override directory again.
+    pub skills: crate::skills::Settings,
 }
 
 impl ServerOptions {
@@ -119,10 +122,12 @@ impl ServerOptions {
                     &crate::web::themes::Settings::of(&config.admin),
                 )),
                 theme_settings: crate::web::themes::Settings::of(&config.admin),
+                skill_settings: crate::skills::Settings::of(&config.skills),
                 config_warnings: crate::config::warning_lines(config),
             }),
             config_warnings: crate::config::warning_lines(config),
             themes: crate::web::themes::Settings::of(&config.admin),
+            skills: crate::skills::Settings::of(&config.skills),
         }
     }
 }
@@ -326,6 +331,19 @@ pub fn run(
     }
     if let Some(web) = &mut options.web {
         web.themes = std::sync::Arc::new(themes);
+    }
+    let skills = crate::skills::Catalogue::load(
+        &options.skills,
+        &crate::skills::protected(store.paths()),
+        fs,
+    )?;
+    let overrides = skills.overrides();
+    if !overrides.is_empty() {
+        tracing::info!(
+            "skills: {} from the override directory: {}",
+            overrides.len(),
+            overrides.join(", ")
+        );
     }
     options.choose_diagrams(config, env, fs);
     let addr = options.bind;

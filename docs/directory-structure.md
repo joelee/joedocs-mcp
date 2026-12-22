@@ -66,7 +66,8 @@
 │   ├── fs.rs               FileSystem trait, RealFs, MemFs
 │   ├── secrets.rs          Secrets from the environment
 │   ├── skills/
-│   │   └── mod.rs          The skill catalogue: docs/skills compiled in, joedocs-agents, digests (JD-153)
+│   │   ├── mod.rs          The skill catalogue: docs/skills compiled in, joedocs-agents, digests (JD-153)
+│   │   └── overrides.rs    skills.dir: the admin's override directory and its checks
 │   ├── config/
 │   │   ├── mod.rs          Schema, defaults, Source, ConfigError
 │   │   ├── resolve.rs      File selection, layering, override parsing

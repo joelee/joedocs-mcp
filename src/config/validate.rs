@@ -132,6 +132,7 @@ impl Config {
         absolute_or_empty("storage.home", &self.storage.home)?;
         absolute_or_empty("storage.state_dir", &self.storage.state_dir)?;
         absolute_or_empty("admin.web_themes_dir", &self.admin.web_themes_dir)?;
+        absolute_or_empty("skills.dir", &self.skills.dir)?;
 
         let docs = &self.documents;
         slug_list("documents.types", &docs.types)?;
@@ -906,6 +907,18 @@ mod tests {
         let mut config = Config::default();
         config.storage.home = PathBuf::from("/srv/joedocs");
         config.storage.state_dir = PathBuf::from("/var/lib/joedocs");
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn the_skills_directory_must_be_absolute_when_set() {
+        let v = violation(|c| c.skills.dir = PathBuf::from("skills"));
+        assert_eq!(
+            v,
+            Violation::new("skills.dir", "\"skills\" must be an absolute path")
+        );
+        let mut config = Config::default();
+        config.skills.dir = PathBuf::from("/etc/joedocs/skills");
         assert_eq!(config.validate(), Ok(()));
     }
 

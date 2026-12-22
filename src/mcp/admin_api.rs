@@ -68,6 +68,8 @@ struct ApiState {
     config_warnings: Vec<String>,
     /// The theme keys, for `check`.
     themes: crate::web::themes::Settings,
+    /// The `[skills]` keys, for `check`.
+    skills: crate::skills::Settings,
 }
 
 /// The routes, to be nested under `/admin/v1`.
@@ -97,6 +99,7 @@ pub(super) fn routes(
             .unwrap_or_default(),
         config_warnings: options.config_warnings.clone(),
         themes: options.themes.clone(),
+        skills: options.skills.clone(),
     });
     Router::new()
         .route("/", axum::routing::any(dispatch))
@@ -1972,14 +1975,21 @@ async fn document_command(
 
 async fn check(state: Arc<ApiState>, call: Call) -> Response {
     authorized(state, call, |store, state, _| {
-        // The themes directory is read again, so a file changed since the
-        // server started is found before the next restart.
-        let themes = crate::web::themes::problems(
-            &state.themes,
-            state.config_file.as_deref(),
-            &crate::fs::RealFs,
-        );
-        text(|out| crate::admin::check(store, &state.config_warnings, &themes, out))
+        // The themes and skills directories are read again, so a file
+        // changed since the server started is found before the next restart.
+        let start = crate::admin::StartProblems {
+            themes: crate::web::themes::problems(
+                &state.themes,
+                state.config_file.as_deref(),
+                &crate::fs::RealFs,
+            ),
+            skills: crate::skills::problems(
+                &state.skills,
+                &crate::skills::protected(store.paths()),
+                &crate::fs::RealFs,
+            ),
+        };
+        text(|out| crate::admin::check(store, &state.config_warnings, &start, out))
     })
     .await
 }
@@ -2221,6 +2231,7 @@ mod tests {
             diagrams: String::new(),
             config_warnings: Vec::new(),
             themes: crate::web::themes::Settings::of(&crate::config::AdminConfig::default()),
+            skills: crate::skills::Settings::of(&crate::config::SkillsConfig::default()),
         };
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1"));
@@ -2385,6 +2396,7 @@ mod tests {
             diagrams: String::new(),
             config_warnings: Vec::new(),
             themes: crate::web::themes::Settings::of(&crate::config::AdminConfig::default()),
+            skills: crate::skills::Settings::of(&crate::config::SkillsConfig::default()),
         });
         (dir, state, password.expose_secret().to_owned(), clock)
     }
