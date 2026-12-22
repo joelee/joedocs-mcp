@@ -14,7 +14,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 | Full local gate (same as CI) | `just ci` |
 | Lint only | `just lint` |
 | Lint the GitHub Actions workflows | `just actionlint` |
-| Check the bundled plugin skills are in sync | `just plugin-skills` |
+| Check the plugin holds only its manifest and `.mcp.json` (the skills come from the server) | `just plugin-skills` |
 | Tests only (nextest) | `just test` |
 | The page scripts in headless Chrome and Firefox (not part of `just ci`) | `just test-browser` |
 | Coverage (fails under 80% lines) | `just coverage` |

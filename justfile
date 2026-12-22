@@ -36,9 +36,20 @@ lint:
 actionlint:
     actionlint -shellcheck= -pyflakes=
 
-# Check plugins/joedocs/skills matches docs/skills (regenerate with scripts/sync-plugin-skills.sh)
+# Check the plugin holds only its manifest and .mcp.json: the skills come from the server (JD-153 D-02)
 plugin-skills:
-    scripts/sync-plugin-skills.sh --check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    allowed=(plugins/joedocs/.claude-plugin/plugin.json plugins/joedocs/.mcp.json)
+    for f in "${allowed[@]}"; do
+      [ -f "$f" ] || { echo "plugin-skills: $f is missing" >&2; exit 1; }
+    done
+    extra=$(find plugins/joedocs -mindepth 1 ! -type d ! -path "${allowed[0]}" ! -path "${allowed[1]}")
+    if [ -n "$extra" ]; then
+      echo "plugin-skills: plugins/joedocs holds only .claude-plugin/plugin.json and .mcp.json (the skills come from the server); remove:" >&2
+      echo "$extra" >&2
+      exit 1
+    fi
 
 # Run tests with nextest (set NEXTEST_PROFILE=ci in CI)
 test:
