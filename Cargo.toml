@@ -27,7 +27,7 @@ include = [
 
 # `cargo binstall joedocs` downloads the release archive for the host from
 # the GitHub release (each holds joedocs, LICENSE, README.md and licenses/, the
-# vendored files' and palettes' licence notices, at its root)
+# vendored files', palettes' and Rust crates' licence notices, at its root)
 # instead of compiling. Hosts without an archive build from source.
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ version }-{ target }{ archive-suffix }"

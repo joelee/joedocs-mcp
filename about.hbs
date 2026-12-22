@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>joedocs: the Rust crates' licences</title>
+<style>
+body { font-family: system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; }
+pre { white-space: pre-wrap; background: #f4f4f4; padding: 1rem; overflow-x: auto; }
+li.license { margin-bottom: 2rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>The Rust crates' licences</h1>
+<p>joedocs is built from these Rust crates, each under the licence shown. This page lists every crate compiled into joedocs for its release targets, made by cargo-about from Cargo.lock. JoeDocs' own licence is in LICENSE, and the browser files' and themes' licences are beside this file.</p>
+<h2>Overview</h2>
+<ul>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+<h2>Licences</h2>
+<ul>
+{{#each licenses}}
+<li class="license">
+<h3 id="{{id}}">{{name}}</h3>
+<p>Used by:</p>
+<ul>
+{{#each used_by}}
+<li><a href="{{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre>{{text}}</pre>
+</li>
+{{/each}}
+</ul>
+<!-- NOTICES -->
+</main>
+</body>
+</html>

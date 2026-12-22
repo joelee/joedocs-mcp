@@ -5,8 +5,10 @@
 # - `local`, the default (the last stage), builds joedocs from source.
 #   `docker compose build` and `just docker-test` use it; see
 #   docs/developer-guide.md ("Running with Docker").
-# - `release` copies a prebuilt static binary from dist/linux/<arch>/joedocs:
-#   the musl binaries of a GitHub release, as the release workflow does
+# - `release` copies a prebuilt static binary from dist/linux/<arch>/joedocs,
+#   and the Rust crates' licence notices from
+#   dist/licenses/rust-crates.html: the musl binaries and the notices of a
+#   GitHub release's archives, as the release workflow does
 #   (.github/workflows/release.yml, job `image`). For example:
 #   docker buildx build --target release --platform linux/amd64,linux/arm64 .
 
@@ -68,6 +70,8 @@ CMD ["serve"]
 FROM runtime AS release
 ARG TARGETARCH
 COPY --chmod=0755 dist/linux/${TARGETARCH}/joedocs /usr/local/bin/joedocs
+# The Rust crates' licence notices, from the release archive (JD-153 REQ-12).
+COPY dist/licenses/rust-crates.html /usr/share/doc/joedocs/licenses/
 
 # Built from source; the default target, so it stays last.
 FROM runtime AS local

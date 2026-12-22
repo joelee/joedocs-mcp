@@ -304,4 +304,4 @@ docker buildx imagetools inspect joeworks/joedocs:0.6.6      # the platforms and
 docker buildx imagetools inspect joeworks/joedocs:0.6.6 --format '{{json .SBOM}}' | head -c 300
 ```
 
-Docker Hub and GHCR hold the same image, with the same digest: compare the `Digest:` line of `docker buildx imagetools inspect` for both names. The binary inside is the one in the GitHub release's `joedocs-X.Y.Z-<arch>-unknown-linux-musl.tar.gz`, which has its own attestation ([deployment guide](deployment.md#1-install)). The image keeps JoeDocs' `LICENSE` and the licence notices of the third-party files built into the binary under `/usr/share/doc/joedocs/`.
+Docker Hub and GHCR hold the same image, with the same digest: compare the `Digest:` line of `docker buildx imagetools inspect` for both names. The binary inside is the one in the GitHub release's `joedocs-X.Y.Z-<arch>-unknown-linux-musl.tar.gz`, which has its own attestation ([deployment guide](deployment.md#1-install)). The image keeps JoeDocs' `LICENSE` and the licence notices of the third-party files built into the binary under `/usr/share/doc/joedocs/`, the Rust crates' in `licenses/rust-crates.html` (from 0.7.4).

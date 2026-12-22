@@ -25,12 +25,15 @@
 ├── package.json            The vendored browser files' npm packages at their exact versions, for Dependabot and npm audit: private, no scripts, nothing installed or built, not in the crate
 ├── package-lock.json       Their lockfile, which npm audit --package-lock-only reads
 ├── deny.toml               cargo-deny: advisories, licences, bans, sources
+├── about.toml              cargo-about: the licences it accepts (deny.toml's allow list) and the release targets
+├── about.hbs               The template of the Rust crates' licence notices, dist/licenses/rust-crates.html
 ├── justfile                Local and CI entry points
 ├── scripts/scratch-server.sh  just scratch-server: a throwaway server from the working tree, kept in .local/scratch (git-ignored)
 ├── scripts/board-drive.sh     just board-drive: a scripted run of agent writes against a scratch server, the Board's demo
 ├── scripts/board-drive-showcase.sh  just board-drive-showcase: the Board showcase on its own store, .local/showcase (git-ignored)
 ├── scripts/scratch-lib.sh     Shell functions the scratch scripts share (sourced)
 ├── scripts/docker-first-run-test.sh  just docker-first-run-test: the image's first run without Compose
+├── scripts/licence-notices.sh  just licence-notices and the release workflow: the Rust crates' licence notices with cargo-about, NOTICE files added
 ├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image: version, licence notices, health, banner (image, image-publish)
 ├── scripts/image-layers-match.sh  image-publish: the pushed amd64 layers are the smoke-tested ones
 ├── scripts/release.sh         just release vX.Y.Z: checks, signs and pushes the tag, watches the Release run, approves on the version typed back (--dry-run changes nothing)
@@ -203,6 +206,7 @@
     ├── history.rs          History, diff, restore, move, edit, append, archive, check
     ├── key_fix.rs          front-matter check and --fix: the dry run, the fix, skips, missing keys, all or nothing
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
+    ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames
     ├── relink.rs           A rename that rewrites the links to it: forms, scope, all or nothing

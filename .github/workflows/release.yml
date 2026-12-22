@@ -131,6 +131,8 @@ jobs:
     env:
       TARGET: ${{ matrix.target }}
       VERSION: ${{ needs.verify.outputs.version }}
+      # The licence notices' tool (JD-153 D-01), built with its own lockfile.
+      CARGO_ABOUT_VERSION: "0.9.2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -163,6 +165,15 @@ jobs:
             if readelf -dW "$bin" | grep -q NEEDED; then fail "$bin needs shared libraries: not static"; fi
           fi
 
+      # The Rust crates' licence notices (JD-153 REQ-12):
+      # dist/licenses/rust-crates.html, for every release target. cargo-about
+      # fails on a licence about.toml does not accept.
+      - name: Install cargo-about
+        run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION"
+
+      - name: Make the Rust crates' licence notices
+        run: scripts/licence-notices.sh
+
       - name: Package
         env:
           # No macOS extended attributes (._ files) in the archive.
@@ -173,9 +184,11 @@ jobs:
           mkdir -p "$stage" dist
           cp "target/$TARGET/release/joedocs" LICENSE README.md "$stage/"
           # The licence notices of what joedocs embeds: each vendored
-          # browser file's and theme palette's (JD-141 AMD02-D-04).
+          # browser file's and theme palette's (JD-141 AMD02-D-04), and the
+          # Rust crates' (JD-153 REQ-12).
           mkdir -p "$stage/licenses/themes"
           cp src/web/assets/vendor/*.LICENSE "$stage/licenses/"
+          cp dist/licenses/rust-crates.html "$stage/licenses/"
           cp src/web/themes/palettes/*.LICENSE "$stage/licenses/themes/"
           tar -czf "dist/$name.tar.gz" -C "$stage" joedocs LICENSE README.md licenses
 
@@ -452,6 +465,9 @@ jobs:
             tar -xzf "archives/joedocs-$VERSION-${pair#*:}-unknown-linux-musl.tar.gz" \
               -C "dist/linux/$arch" joedocs
           done
+          # The Rust crates' licence notices, as the archives carry them.
+          tar -xzf "archives/joedocs-$VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            -C dist licenses/rust-crates.html
 
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
@@ -542,6 +558,9 @@ jobs:
             mkdir -p "dist/linux/$arch"
             tar -xzf "archives/$archive" -C "dist/linux/$arch" joedocs
           done
+          # The Rust crates' licence notices, as the archives carry them.
+          tar -xzf "archives/joedocs-$VERSION-x86_64-unknown-linux-musl.tar.gz" \
+            -C dist licenses/rust-crates.html
 
       - name: Work out the tags
         id: tags

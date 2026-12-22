@@ -88,6 +88,10 @@ advisories:
     cargo deny check advisories
     npm audit --package-lock-only
 
+# The Rust crates' licence notices, dist/licenses/rust-crates.html, with cargo-about (a release-time tool, not part of `just ci`; the release workflow runs it)
+licence-notices:
+    scripts/licence-notices.sh
+
 # Scan full git history (CI needs a full-depth checkout)
 secrets:
     gitleaks git --redact .

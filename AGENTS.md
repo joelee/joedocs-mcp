@@ -20,6 +20,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 | Coverage (fails under 80% lines) | `just coverage` |
 | Secret scan of staged changes | `just secrets-staged` |
 | RustSec advisories, and npm's for the vendored browser files (its own CI check; blocks production releases) | `just advisories` |
+| The Rust crates' licence notices, `dist/licenses/rust-crates.html` (needs `cargo-about`; the release workflow runs it) | `just licence-notices` |
 | Pre-commit checks (what the git hook runs) | `just pre-commit` |
 | Check the MSRV builds (library profile) | `just msrv` |
 | Start the local Docker Compose stack (data in `.local/data`) | `just docker-up` |
@@ -35,6 +36,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 - `Cargo.lock` is committed. All CI commands use `--locked`.
 - Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
 - Optional, for `just test-browser`: `chromedriver`, `geckodriver`, Chrome or Chromium, and Firefox.
+- Optional, for `just licence-notices` (a release-time tool the release workflow runs): `cargo-about`, and `python3`.
 - Optional per project: `cargo-hack` (if the crate has Cargo features, to check the feature powerset), `cargo-semver-checks` (for published libraries), `insta` (snapshot tests for CLI output).
 
 ### MSRV policy
