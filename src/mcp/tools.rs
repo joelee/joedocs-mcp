@@ -482,8 +482,10 @@ pub struct NewDocumentFileParams {
     pub file: String,
     /// Markdown body, without front matter.
     pub content: String,
-    /// The file's own front matter: any keys but document, revision and
-    /// updated (status here is yours, not checked).
+    /// The file's own front matter: any keys but the server's (`document`,
+    /// `revision`, `updated`, `created`, `created_by`, `created_by_key`,
+    /// `updated_by`, `updated_by_key`, `client`); `status` here is yours,
+    /// not checked.
     /// String values may use `${api_key_name}`, `${client}` and `${now}`,
     /// which the server fills for this write (`$${` writes a literal `${`).
     #[serde(default)]

@@ -7121,8 +7121,7 @@ fn sub_file_writer_fixture(store: &mut Store, stage: u8) -> TestResult<()> {
         },
     )?;
     store.rename_key("desk-key", "desk-2")?;
-    let mut custom = joedocs::document::front_matter::Fields::new();
-    custom.insert("updated_by_key".into(), desk.key.id.clone().into());
+    let custom = joedocs::document::front_matter::Fields::new();
     store.create_file(
         &Actor::new("phone-key", "claude-code").with_key(phone.key.id.clone()),
         &NewFile {
@@ -7163,8 +7162,9 @@ fn sub_file_writer_fixture(store: &mut Store, stage: u8) -> TestResult<()> {
 
 /// With current key names on, the list pages credit a document's latest
 /// revision to the key that wrote it: a sub-file write never shows the
-/// main file's earlier writer, and a sub-file's own `updated_by_key` is
-/// never read as one (JD-108 amendment 01, AMD01-REQ-05, AMD01-AC-05).
+/// main file's earlier writer (JD-108 amendment 01, AMD01-REQ-05,
+/// AMD01-AC-05). A client can no longer set a sub-file's `updated_by_key`:
+/// the server writes it (JD-152).
 #[tokio::test]
 async fn a_sub_file_write_is_credited_to_its_own_writer() -> TestResult<()> {
     for (stage, writer) in [(1, "phone-key"), (2, "ci-bot"), (3, "ci-bot")] {

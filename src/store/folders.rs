@@ -350,9 +350,16 @@ pub(super) fn add_files(
 ) -> Result<(), Error> {
     let row = scope.row;
     for (path, draft) in files {
-        let text = render(row, &row.updated_at, &draft, scope.settings)?;
         let checked = FilePath::parse(&path, main_stem(row)).map_err(|_| integrity(row))?;
         let mut file = new_row(row, &checked);
+        let text = render(
+            row,
+            &file,
+            scope.actor,
+            &row.updated_at,
+            &draft,
+            scope.settings,
+        )?;
         row.updated_at.clone_into(&mut file.created_at);
         scope.actor.name().clone_into(&mut file.created_by);
         save(scope.conn, row, scope.actor, &mut file, &text)?;
@@ -380,7 +387,7 @@ fn restore_live(
     let mut removed = Vec::new();
     for mut file in live {
         let vault = vault_path(row, &file.path);
-        let Some((path, draft)) = wanted.remove(&file.path.to_lowercase()) else {
+        let Some((path, mut draft)) = wanted.remove(&file.path.to_lowercase()) else {
             archive_row(scope.conn, row, scope.actor, &mut file)?;
             pending.journal.remove(&home.join(&vault))?;
             pending.touch(file.path.clone(), FileChange::Removed, None);
@@ -390,12 +397,20 @@ fn restore_live(
         };
         let text = read_verified_file(home, row, &file)?;
         let current = FileDraft::of(&text).ok_or_else(|| integrity(row))?;
-        if path == file.path && current == draft {
+        if path == file.path && current.same_as(&draft) {
             continue;
         }
+        draft.keep_creation_of(&current);
         super::legacy_keys::refuse_file(row, &file.path, &current.extra)?;
         let from = (path != file.path).then(|| std::mem::replace(&mut file.path, path));
-        let rendered = render(row, &row.updated_at, &draft, scope.settings)?;
+        let rendered = render(
+            row,
+            &file,
+            scope.actor,
+            &row.updated_at,
+            &draft,
+            scope.settings,
+        )?;
         save(scope.conn, row, scope.actor, &mut file, &rendered)?;
         let new_vault = vault_path(row, &file.path);
         if from.is_some() {

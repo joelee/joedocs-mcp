@@ -91,6 +91,30 @@ impl FileDraft {
         })
     }
 
+    /// Whether `self` and `other` hold the same text and keys, leaving
+    /// out the key IDs, which only say who wrote the file (JD-152).
+    pub(super) fn same_as(&self, other: &Self) -> bool {
+        let own = |draft: &Self| -> Fields {
+            draft
+                .extra
+                .iter()
+                .filter(|(key, _)| !front_matter::KEY_IDS.contains(&key.as_str()))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        };
+        self.body == other.body && own(self) == own(other)
+    }
+
+    /// Takes `current`'s `created_by_key`, so bringing back an earlier
+    /// text keeps the file's creation as it is now (JD-152).
+    pub(super) fn keep_creation_of(&mut self, current: &Self) {
+        stamp_key(
+            &mut self.extra,
+            "created_by_key",
+            current.extra.get("created_by_key").cloned(),
+        );
+    }
+
     /// Sets `set` (its variables filled for the write `vars`) and removes
     /// `remove` in the file's front matter.
     fn set(
@@ -168,19 +192,55 @@ pub(super) fn verify_all(
     super::comments::verify_comments(conn, home, row)
 }
 
-/// Renders a sub-file at `row`'s revision and checks its size.
+/// Sets `key` in `extra` to `value`, or removes it when there is none.
+pub(super) fn stamp_key(extra: &mut Fields, key: &str, value: Option<serde_json::Value>) {
+    match value {
+        Some(value) => {
+            extra.insert(key.to_owned(), value);
+        }
+        None => {
+            extra.shift_remove(key);
+        }
+    }
+}
+
+/// The text of sub-file `file` of `row`, written by `actor` at `row`'s
+/// revision and `now`, with its size checked. The provenance keys follow
+/// the main file's (JD-152): a new `file` (no row yet) is created now by
+/// `actor`, with its key ID; an existing one keeps its creation, from its
+/// row and its `created_by_key`.
 pub(super) fn render(
     row: &DocumentRow,
+    file: &FileRow,
+    actor: &Actor,
     now: &str,
     draft: &FileDraft,
     settings: &Settings,
 ) -> Result<String, Error> {
+    let new = file.id == 0;
+    let mut extra = draft.extra.clone();
+    let key = actor
+        .key_id()
+        .map(|key| serde_json::Value::from(key.to_owned()));
+    if new {
+        stamp_key(&mut extra, "created_by_key", key.clone());
+    }
+    stamp_key(&mut extra, "updated_by_key", key);
+    let (created, created_by) = if new {
+        (now, actor.name())
+    } else {
+        (file.created_at.as_str(), file.created_by.as_str())
+    };
     let header = FileHeader {
         document: row.id.clone(),
         revision: row.revision,
         updated: now.to_owned(),
+        created: created.to_owned(),
+        created_by: created_by.to_owned(),
+        updated_by: actor.name().to_owned(),
+        client: actor.client().to_owned(),
     };
-    let text = front_matter::render_file(&header, &draft.extra, &draft.body)
+    let text = front_matter::render_file(&header, &extra, &draft.body)
         .map_err(|e| Error::invalid("front_matter", e.0))?;
     let size = text.len() as u64;
     if size > settings.max_document_bytes {
@@ -547,7 +607,7 @@ impl Store {
         }
 
         bump(&tx, &mut row, actor, &now)?;
-        let text = render(&row, &now, &draft, settings)?;
+        let text = render(&row, &file, actor, &now, &draft, settings)?;
         let fields = save(&tx, &row, actor, &mut file, &text)?;
         let new_vault = vault_path(&row, &file.path);
         let mut journal = Journal::default();
@@ -639,8 +699,8 @@ impl Store {
             let mut future = converted_row(&tx, &paths.home, &row)?;
             let planned = plan_writes(&paths.home, settings, &future, &[], request, &vars)?;
             future.revision += 2;
-            for (_, draft) in &planned {
-                render(&future, &now, draft, settings)?;
+            for (file, draft) in &planned {
+                render(&future, file, actor, &now, draft, settings)?;
             }
             drop(tx);
             convert_locked(conn, paths, settings, history.as_ref(), actor, at, &id)?;
@@ -654,7 +714,7 @@ impl Store {
         bump(&tx, &mut row, actor, &now)?;
         let mut rendered = Vec::with_capacity(planned.len());
         for (file, draft) in planned {
-            let text = render(&row, &now, &draft, settings)?;
+            let text = render(&row, &file, actor, &now, &draft, settings)?;
             rendered.push((file, text));
         }
         let mut journal = Journal::default();

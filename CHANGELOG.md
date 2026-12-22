@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - **The skills' text** (JD-153): each skill opens by saying that it comes from the JoeDocs server, that a local copy is out of date, and to use that server's tools for the whole run. Each names the tools by their own names (`get_document`), has no `allowed-tools` list, and needs JoeDocs 0.7.4. `joedocs-AGENTS.md` says the skills come from the server. Remove the old copies: see [upgrading](docs/upgrading.md#073-to-074).
 - `rmcp` 3.15.0, with its `skill-digest` feature.
 
+### Fixed
+
+- **Files of a document record who wrote them** (JD-152): each file of a multi-file document now carries the main file's provenance keys, `created`, `created_by`, `created_by_key`, `updated_by`, `updated_by_key` and `client`, written by the server after `document`, `revision` and `updated` on every write that creates or changes it (the file tools, `write_document_files`, renames, restores, `move-file`, `restore-file`, `archive restore`, key renames and fixes, and web edits), so `search_documents` filters on them find files. A file written before 0.7.4 gains them at its next change, its creation from the index; there is no upgrade commit. In files the keys are now the server's: a client cannot set or remove them, and a key file cannot list them for a file pattern. See [upgrading](docs/upgrading.md#073-to-074).
+
 ### Removed
 
 - **`scripts/sync-plugin-skills.sh`** (JD-153): the plugin's copies of the skills it regenerated are gone.

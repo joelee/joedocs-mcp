@@ -276,7 +276,7 @@ pub(super) fn write_for(
             bump(conn, &mut row, actor, now)?;
         }
         for (mut file, draft) in files {
-            let text = render(&row, now, &draft, settings).map_err(too_large)?;
+            let text = render(&row, &file, actor, now, &draft, settings).map_err(too_large)?;
             save(conn, &row, actor, &mut file, &text)?;
             let vault = vault_path(&row, &file.path);
             journal.write(&home.join(&vault), text.as_bytes())?;

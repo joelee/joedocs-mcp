@@ -1507,13 +1507,13 @@ fn diffs_cover_one_file_or_every_file_that_changed() {
     assert!(text.contains("+main later\n"), "{text}");
     assert!(
         text.contains(
-            "--- JD-1 revision 3: notes\n+++ JD-1 revision 7: notes (removed)\n@@ -1,6 +0,0 @@\n"
+            "--- JD-1 revision 3: notes\n+++ JD-1 revision 7: notes (removed)\n@@ -1,10 +0,0 @@\n"
         ),
         "{text}"
     );
     assert!(
         text.contains(
-            "--- JD-1 revision 3: n2 (added)\n+++ JD-1 revision 7: n2\n@@ -0,0 +1,10 @@\n"
+            "--- JD-1 revision 3: n2 (added)\n+++ JD-1 revision 7: n2\n@@ -0,0 +1,14 @@\n"
         ),
         "{text}"
     );

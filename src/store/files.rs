@@ -3,8 +3,8 @@
 //! A multi-file document is a folder `<project>/<type>/<stem>/`. Its main
 //! file `<stem>/<stem>.md` keeps the document's front matter and its
 //! `documents` row; every other file (a sub-file) has a `document_files`
-//! row and its own front matter (`document`, `revision`, `updated`, then
-//! the client's keys). Every change to any file raises the document's
+//! row and its own front matter (`document`, `revision`, `updated`, the
+//! provenance keys from 0.7.4, then the client's keys). Every change to any file raises the document's
 //! revision and is one history commit naming the files it changed in
 //! `JoeDocs-File` trailers.
 
@@ -36,7 +36,8 @@ pub struct NewFile {
     pub file: String,
     /// Markdown body, without front matter.
     pub content: String,
-    /// Front matter keys: any but `document`, `revision` and `updated`.
+    /// Front matter keys: any but the server's
+    /// ([`front_matter::FILE_SERVER_OWNED`] and [`front_matter::KEY_IDS`]).
     pub front_matter: Fields,
     /// The document revision the client last read, if it gives one.
     pub expected_revision: Option<u64>,
@@ -346,10 +347,22 @@ fn new_file_text(
     if let Some(guard) = vars.keys {
         guard.check(&row.doc_type, Some(path), &Fields::new(), &extra, true)?;
     }
+    // Created now by the writer, with its key ID, as a main file is
+    // (JD-152).
+    let key = vars
+        .actor
+        .key_id()
+        .map(|key| serde_json::Value::from(key.to_owned()));
+    super::file_changes::stamp_key(&mut extra, "created_by_key", key.clone());
+    super::file_changes::stamp_key(&mut extra, "updated_by_key", key);
     let header = FileHeader {
         document: row.id.clone(),
         revision,
         updated: vars.now.to_owned(),
+        created: vars.now.to_owned(),
+        created_by: vars.actor.name().to_owned(),
+        updated_by: vars.actor.name().to_owned(),
+        client: vars.actor.client().to_owned(),
     };
     let text = front_matter::render_file(&header, &extra, &request.content)
         .map_err(|e| Error::invalid("front_matter", e.0))?;
