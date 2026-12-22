@@ -17,7 +17,8 @@ pub const MAX_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_DESCRIPTION_BYTES: usize = 1024;
 /// The longest skill name, in bytes (SEP-2640).
 pub const MAX_NAME_BYTES: usize = 64;
-/// How deep the search for symbolic links goes below a skill's folder.
+/// How many levels below the directory are checked; an entry deeper than
+/// this refuses the set, as one that cannot be checked (JD-154 MED-02).
 const MAX_DEPTH: usize = 16;
 
 /// Whether `name` is a skill name: lower-case ASCII letters, digits and
@@ -43,7 +44,9 @@ pub fn is_reserved(name: &str) -> bool {
 /// Reads the override directory `dir`, adding a line to `problems` for
 /// every fault found. `protected` names the directories an override
 /// directory may not be, nor be inside, each with its configuration key.
-/// Entries whose names start with `.` are ignored.
+/// Every entry is checked, at every depth, hidden ones included, without
+/// following a link (JD-154 MED-02); only folders whose names do not start
+/// with `.` are read as skills.
 pub(super) fn read(
     dir: &Path,
     protected: &[(&str, &Path)],
@@ -93,18 +96,13 @@ pub(super) fn read(
             return Vec::new();
         }
     };
+    check_below(dir, 1, fs, &mut fault);
     let mut entries = Vec::new();
     for item in listing.iter().filter(|item| !item.name.starts_with('.')) {
         let folder = dir.join(&item.name);
-        if fs.is_symlink(&folder) {
-            fault(&folder, "is a symbolic link".to_owned());
+        if item.is_file || fs.is_symlink(&folder) {
             continue;
         }
-        if item.is_file {
-            continue;
-        }
-        writable(&folder, fs, &mut fault);
-        links_below(&folder, 1, fs, &mut fault);
         if let Some(entry) = skill(&folder, &item.name, fs, &mut fault) {
             entries.push(entry);
         }
@@ -137,14 +135,12 @@ fn skill(
         return None;
     }
     let file = folder.join("SKILL.md");
+    // A link or a mode others can write is reported by `check_below`.
     if fs.is_symlink(&file) {
         return None;
     }
     if !fs.is_file(&file) {
         fault(folder, "has no SKILL.md".to_owned());
-        return None;
-    }
-    if !writable(&file, fs, fault) {
         return None;
     }
     let text = match fs.read_to_string_limited(&file, MAX_FILE_BYTES) {
@@ -189,44 +185,57 @@ fn skill(
 }
 
 /// Reports `path` when users other than its owner can write it, or its
-/// permissions cannot be read; `true` when neither.
-fn writable(path: &Path, fs: &dyn FileSystem, fault: &mut impl FnMut(&Path, String)) -> bool {
+/// permissions cannot be read.
+fn writable(path: &Path, fs: &dyn FileSystem, fault: &mut impl FnMut(&Path, String)) {
     match fs.mode(path) {
-        Ok(mode) if mode & 0o022 != 0 => {
-            fault(
-                path,
-                format!("can be written by users other than its owner (mode {mode:o})"),
-            );
-            false
-        }
-        Ok(_) => true,
-        Err(error) => {
-            fault(
-                path,
-                format!("has permissions that cannot be read: {error}"),
-            );
-            false
-        }
+        Ok(mode) if mode & 0o022 != 0 => fault(
+            path,
+            format!("can be written by users other than its owner (mode {mode:o})"),
+        ),
+        Ok(_) => {}
+        Err(error) => fault(
+            path,
+            format!("has permissions that cannot be read: {error}"),
+        ),
     }
 }
 
-/// Reports every symbolic link below `folder`.
-fn links_below(
+/// Checks every entry of `folder`, `depth` levels below the override
+/// directory, and below it, hidden ones included, without following a
+/// link: a symbolic link, an entry users other than its owner can write, a
+/// folder that cannot be read, and a folder with entries deeper than
+/// [`MAX_DEPTH`] are reported (JD-154 MED-02).
+fn check_below(
     folder: &Path,
     depth: usize,
     fs: &dyn FileSystem,
     fault: &mut impl FnMut(&Path, String),
 ) {
-    let Ok(listing) = fs.read_dir(folder) else {
-        fault(folder, "cannot be read".to_owned());
-        return;
+    let listing = match fs.read_dir(folder) {
+        Ok(listing) => listing,
+        Err(error) => {
+            fault(folder, format!("cannot be read: {error}"));
+            return;
+        }
     };
-    for item in listing.iter().filter(|item| !item.name.starts_with('.')) {
+    if depth > MAX_DEPTH && !listing.is_empty() {
+        fault(
+            folder,
+            format!(
+                "is too deep to check: it has entries more than {MAX_DEPTH} levels below skills.dir"
+            ),
+        );
+        return;
+    }
+    for item in &listing {
         let path: PathBuf = folder.join(&item.name);
         if fs.is_symlink(&path) {
             fault(&path, "is a symbolic link".to_owned());
-        } else if !item.is_file && depth < MAX_DEPTH {
-            links_below(&path, depth + 1, fs, fault);
+            continue;
+        }
+        writable(&path, fs, fault);
+        if !item.is_file {
+            check_below(&path, depth + 1, fs, fault);
         }
     }
 }
@@ -356,6 +365,96 @@ mod tests {
         let file = format!("{DIR}/my-skill/SKILL.md");
         one_problem(&base().with_mode(&file, 0o646), &file, &message("646"));
         load(&base().with_mode(DIR, 0o700).with_mode(&file, 0o600)).unwrap();
+    }
+
+    #[test]
+    fn every_entry_at_every_depth_is_checked_hidden_ones_included() {
+        // JD-154 MED-02, JD-153 AMD01-REQ-02.
+        let message =
+            |mode: &str| format!("can be written by users other than its owner (mode {mode})");
+        // Hidden links, at the top and inside a skill.
+        let top = format!("{DIR}/.hidden");
+        one_problem(
+            &base().with(&top, "x").with_symlink(&top),
+            &top,
+            "is a symbolic link",
+        );
+        let inner = format!("{DIR}/my-skill/.link");
+        one_problem(
+            &base().with(&inner, "x").with_symlink(&inner),
+            &inner,
+            "is a symbolic link",
+        );
+        // A hidden file others can write.
+        let notes = format!("{DIR}/.notes");
+        one_problem(
+            &base().with(&notes, "x").with_mode(&notes, 0o666),
+            &notes,
+            &message("666"),
+        );
+        // A writable file at the top, which is not a skill.
+        let readme = format!("{DIR}/README.md");
+        one_problem(
+            &base().with(&readme, "x").with_mode(&readme, 0o664),
+            &readme,
+            &message("664"),
+        );
+        // A writable directory and file inside a skill.
+        let refs = format!("{DIR}/my-skill/refs");
+        one_problem(
+            &base().with_dir(&refs).with_mode(&refs, 0o775),
+            &refs,
+            &message("775"),
+        );
+        let note = format!("{refs}/a.md");
+        one_problem(
+            &base()
+                .with_dir(&refs)
+                .with(&note, "x")
+                .with_mode(&note, 0o664),
+            &note,
+            &message("664"),
+        );
+        // Inside a hidden directory too.
+        let git = format!("{DIR}/.git/hooks");
+        one_problem(
+            &base()
+                .with_dir(format!("{DIR}/.git"))
+                .with_dir(&git)
+                .with_mode(&git, 0o777),
+            &git,
+            &message("777"),
+        );
+    }
+
+    /// `base()` with `levels` nested folders `d1/d2/...` in `my-skill`, and
+    /// the path of the deepest.
+    fn nested(levels: usize) -> (MemFs, String) {
+        let mut fs = base();
+        let mut path = format!("{DIR}/my-skill");
+        for level in 1..=levels {
+            path = format!("{path}/d{level}");
+            fs = fs.with_dir(&path);
+        }
+        (fs, path)
+    }
+
+    #[test]
+    fn a_tree_too_deep_to_check_refuses_the_set() {
+        // `my-skill` is 1 level below the directory, so `d15` is the 16th
+        // and anything in it is too deep.
+        let (fs, deepest) = nested(14);
+        load(&fs.with(format!("{deepest}/notes.md"), "x")).unwrap();
+        load(&nested(15).0).unwrap();
+        let (fs, deepest) = nested(16);
+        let (_, parent) = nested(15);
+        let message = format!(
+            "is too deep to check: it has entries more than {MAX_DEPTH} levels below skills.dir"
+        );
+        one_problem(&fs, &parent, &message);
+        // A link down there is refused too, never passed over.
+        let link = format!("{deepest}/link");
+        one_problem(&fs.with(&link, "x").with_symlink(&link), &parent, &message);
     }
 
     #[test]

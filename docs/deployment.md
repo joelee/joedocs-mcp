@@ -327,8 +327,10 @@ The admin API can also serve pages for a browser under `/admin/`, each person se
 The server serves the JoeDocs skills to every connected agent (0.7.4), through `list_skills` and `get_skill`: the ones built into the binary, the same release as the server. A server admin can replace one or add their own in an override directory, `skills.dir` (see [configuration](configuration.md#keys)): each `<dir>/<name>/SKILL.md` replaces the built-in skill of that name, or adds a skill. Every agent that connects reads an override as instructions, so keep the directory like other configuration:
 
 - **Outside the store.** Not inside `storage.home` or `storage.state_dir`: `serve` refuses such a directory. `/etc/joedocs/skills` beside `/etc/joedocs/config.toml` is a good place.
-- **Owned by the server's admin, not the service account,** where you can: the service account needs only to read it. Users other than its owner must not be able to write it, or any skill folder or `SKILL.md` in it: `chmod -R go-w <dir>`.
-- **No symbolic links** anywhere in it.
+- **Owned by the server's admin, not the service account,** where you can: the service account needs only to read it. Users other than its owner must not be able to write it, or any folder or file in it: `chmod -R go-w <dir>`.
+- **No symbolic links** anywhere in it, and nothing more than 16 levels down.
+
+Every entry is checked, hidden ones (names starting with `.`, such as a `.git` folder) included: a fault anywhere refuses the whole set.
 
 It is read at start: run `joedocs check` on the server as the service account, with the service's config file (it lists every fault that would stop `serve`), then restart the service.
 

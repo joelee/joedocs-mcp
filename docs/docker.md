@@ -154,7 +154,7 @@ docker run ... \
   joeworks/joedocs:0.7.4
 ```
 
-The files must be readable by uid 10001, and neither the directory, a skill folder nor a `SKILL.md` may be writable by group or others (`chmod -R go-w ~/joedocs/skills`), with no symbolic links: otherwise the server does not start. They are read when the container starts, so check them as for themes above (`joedocs check`), then restart it. The [deployment guide](deployment.md#skills) has the rules, and `JOEDOCS__SKILLS__EXTENSION=false` turns off the MCP Skills extension (beta) while keeping the tools.
+The files must be readable by uid 10001, and neither the directory nor anything in it may be writable by group or others (`chmod -R go-w ~/joedocs/skills`), with no symbolic links, hidden entries included: otherwise the server does not start. They are read when the container starts, so check them as for themes above (`joedocs check`), then restart it. The [deployment guide](deployment.md#skills) has the rules, and `JOEDOCS__SKILLS__EXTENSION=false` turns off the MCP Skills extension (beta) while keeping the tools.
 
 ## 7. Ports, host names and HTTPS
 
