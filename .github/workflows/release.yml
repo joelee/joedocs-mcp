@@ -167,9 +167,10 @@ jobs:
 
       # The Rust crates' licence notices (JD-153 REQ-12):
       # dist/licenses/rust-crates.html, for every release target. cargo-about
-      # fails on a licence about.toml does not accept.
+      # fails on a licence about.toml does not accept. Its command needs the
+      # `cli` feature: without it, cargo install builds the library alone.
       - name: Install cargo-about
-        run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION"
+        run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
 
       - name: Make the Rust crates' licence notices
         run: scripts/licence-notices.sh

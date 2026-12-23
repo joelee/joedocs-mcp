@@ -2544,8 +2544,12 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
     ensure(out["shownAtResolve"] == json!(text), || {
         format!("the promise resolved before the text was whole: {out}")
     })?;
+    // `whole_at` is the first sample that showed the whole text, which can
+    // lag the moment it became whole by a dropped frame or two on a busy CI
+    // runner (Firefox: resolved at 1272 ms, first seen whole at 1295 ms);
+    // `shownAtResolve` above already proves it did not resolve early.
     ensure(
-        resolved >= whole_at - 20.0 && resolved <= whole_at + 200.0,
+        resolved >= whole_at - 50.0 && resolved <= whole_at + 200.0,
         || format!("the promise resolved at {resolved:.0} ms, the text whole at {whole_at:.0} ms"),
     )
 }
