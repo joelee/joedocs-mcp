@@ -74,3 +74,36 @@ fn the_template_keeps_the_notice_marker_once() -> TestResult<()> {
     assert_eq!(template.matches("<!-- NOTICES -->").count(), 1);
     Ok(())
 }
+
+/// cargo-about builds its `cargo-about` command only with its `cli`
+/// feature: installed without it, `cargo install` builds the library alone
+/// and installs nothing, and the release's licence notices step fails with
+/// "no such command: `about`" (the v0.7.4 tag's first release run). The
+/// release workflow and the developer guide install it the same way, at the
+/// version the workflow pins.
+#[test]
+fn cargo_about_is_installed_with_its_command() -> TestResult<()> {
+    let workflow = root_file(".github/workflows/release.yml")?;
+    let version = workflow
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("CARGO_ABOUT_VERSION: "))
+        .ok_or("no CARGO_ABOUT_VERSION in the release workflow")?
+        .trim_matches('"');
+    let installs: Vec<&str> = workflow
+        .lines()
+        .filter(|line| line.contains("cargo install") && line.contains("cargo-about"))
+        .collect();
+    assert_eq!(installs.len(), 1, "one cargo-about install: {installs:?}");
+    assert!(
+        installs[0].contains("--features cli"),
+        "the release workflow installs cargo-about without --features cli: {}",
+        installs[0]
+    );
+    let guide = root_file("docs/developer-guide.md")?;
+    let command = format!("cargo install --locked cargo-about --version {version} --features cli");
+    assert!(
+        guide.contains(&command),
+        "the developer guide does not give `{command}`"
+    );
+    Ok(())
+}
