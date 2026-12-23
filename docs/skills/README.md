@@ -111,7 +111,7 @@ Before planning, building, reviewing, filing an issue, shaping an idea or doing 
 
 ### Remove the old copies
 
-Before 0.7.4 the skills were copied into each host's skills folder, or came with the Claude Code plugin. Those copies fall behind the server. In the trial no host chose one over the served skill, and every skill now says that a local copy is out of date, but remove them all the same:
+Before 0.7.4 the skills were copied into each host's skills folder, or came with the Claude Code plugin. Those copies fall behind the server. [Moving your agents to the served skills](migrating.md) goes through the move client by client, with the permissions the copies gave themselves. In the trial no host chose one over the served skill, and every skill now says that a local copy is out of date, but remove them all the same:
 
 - `~/.claude/skills/joedocs-*`, and `.claude/skills/joedocs-*` in any repository;
 - `~/.agents/skills/joedocs-*`, and `.agents/skills/joedocs-*` in any repository;
