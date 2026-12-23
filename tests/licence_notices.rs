@@ -75,29 +75,51 @@ fn the_template_keeps_the_notice_marker_once() -> TestResult<()> {
     Ok(())
 }
 
-/// cargo-about builds its `cargo-about` command only with its `cli`
-/// feature: installed without it, `cargo install` builds the library alone
-/// and installs nothing, and the release's licence notices step fails with
-/// "no such command: `about`" (the v0.7.4 tag's first release run). The
-/// release workflow and the developer guide install it the same way, at the
-/// version the workflow pins.
-#[test]
-fn cargo_about_is_installed_with_its_command() -> TestResult<()> {
-    let workflow = root_file(".github/workflows/release.yml")?;
+/// The version of cargo-about a workflow pins, and checks it installs it
+/// once, with its command.
+fn cargo_about_install(name: &str) -> TestResult<String> {
+    let workflow = root_file(name)?;
     let version = workflow
         .lines()
         .find_map(|line| line.trim().strip_prefix("CARGO_ABOUT_VERSION: "))
-        .ok_or("no CARGO_ABOUT_VERSION in the release workflow")?
-        .trim_matches('"');
+        .ok_or_else(|| format!("no CARGO_ABOUT_VERSION in {name}"))?
+        .trim_matches('"')
+        .to_owned();
     let installs: Vec<&str> = workflow
         .lines()
         .filter(|line| line.contains("cargo install") && line.contains("cargo-about"))
         .collect();
-    assert_eq!(installs.len(), 1, "one cargo-about install: {installs:?}");
+    assert_eq!(
+        installs.len(),
+        1,
+        "one cargo-about install in {name}: {installs:?}"
+    );
     assert!(
         installs[0].contains("--features cli"),
-        "the release workflow installs cargo-about without --features cli: {}",
+        "{name} installs cargo-about without --features cli: {}",
         installs[0]
+    );
+    assert!(
+        workflow.contains("run: scripts/release-archive.sh"),
+        "{name} does not build with scripts/release-archive.sh"
+    );
+    Ok(version)
+}
+
+/// cargo-about builds its `cargo-about` command only with its `cli`
+/// feature: installed without it, `cargo install` builds the library alone
+/// and installs nothing, and the release's licence notices step fails with
+/// "no such command: `about`" (the v0.7.4 tag's first release run). The
+/// release workflow, the workflow that adds a macOS archive later and the
+/// developer guide install it the same way, at the version the release
+/// workflow pins, and both workflows build with the same script.
+#[test]
+fn cargo_about_is_installed_with_its_command() -> TestResult<()> {
+    let version = cargo_about_install(".github/workflows/release.yml")?;
+    assert_eq!(
+        cargo_about_install(".github/workflows/release-macos-archive.yml")?,
+        version,
+        "release-macos-archive.yml pins another cargo-about"
     );
     let guide = root_file("docs/developer-guide.md")?;
     let command = format!("cargo install --locked cargo-about --version {version} --features cli");

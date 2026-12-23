@@ -3,8 +3,9 @@
 ```text
 .
 ├── .github/
-│   ├── workflows/ci.yml    just ci on Linux and macOS, just docker-test and just docker-first-run-test
-│   ├── workflows/release.yml  Signed vX.Y.Z tag: checks, CI and binaries, approval, crates.io, tap, GitHub release with binaries, container images
+│   ├── workflows/ci.yml    just ci on Linux and macOS, just ci result (macOS may lack a runner), just docker-test and just docker-first-run-test
+│   ├── workflows/release.yml  Signed vX.Y.Z tag: checks, CI and binaries, the Release gate, approval, crates.io, tap, GitHub release with binaries, container images
+│   ├── workflows/release-macos-archive.yml  Run on a release's tag: builds the macOS archive a release went out without and adds it, after approval
 │   ├── workflows/advisories.yml  just advisories (RustSec and npm) on pushes to main, pull requests and daily
 │   └── dependabot.yml      Weekly action, crate, npm (the vendored browser files) and Docker base update proposals
 ├── AGENTS.md               Instructions for coding agents
@@ -36,6 +37,8 @@
 ├── scripts/licence-notices.sh  just licence-notices and the release workflow: the Rust crates' licence notices with cargo-about, NOTICE files added
 ├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image: version, licence notices, health, banner (image, image-publish)
 ├── scripts/image-layers-match.sh  image-publish: the pushed amd64 layers are the smoke-tested ones
+├── scripts/runner-gate.sh     just ci result and the Release gate: a run's named jobs passed, or got no runner where that is allowed (a warning)
+├── scripts/release-archive.sh  The release workflows: builds, checks and packages one target's archive
 ├── scripts/release.sh         just release vX.Y.Z: checks, signs and pushes the tag, watches the Release run, approves on the version typed back (--dry-run changes nothing)
 ├── .claude-plugin/marketplace.json  Claude Code plugin marketplace catalog (/plugin marketplace add)
 ├── plugins/joedocs/        The Claude Code plugin: .claude-plugin/plugin.json and .mcp.json only (the server serves the skills; just plugin-skills checks)
@@ -207,8 +210,9 @@
     ├── history.rs          History, diff, restore, move, edit, append, archive, check
     ├── key_fix.rs          front-matter check and --fix: the dry run, the fix, skips, missing keys, all or nothing
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
-    ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker
+    ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker; both release workflows install cargo-about with its command
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
+    ├── runner_gate.rs      scripts/runner-gate.sh: a job with no runner may pass with a warning, a job that ran and failed never does
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames
     ├── relink.rs           A rename that rewrites the links to it: forms, scope, all or nothing
     ├── search.rs           Search over a fixture vault

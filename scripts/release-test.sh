@@ -260,7 +260,7 @@ new_case no-runner-rerun
 answer ci.1 "100|completed|cancelled|1|$ci_url"
 answer ci.2 "100|completed|cancelled|1|$ci_url"
 answer ci.3 "100|completed|success|2|$ci_url"
-answer jobs-100 "true|just ci (macos-15)"
+answer jobs-100 "true|just ci (ubuntu-24.04)"
 run_release "$tag"
 check "a job no runner picked up is re-run once, then CI passes" \
     '[ $status = 0 ] && [ "$(calls "run rerun 100")" = 1 ] && grep -q "re-running the failed jobs (attempt 2 of 3)" "$case_dir/out" && tagged'
@@ -270,7 +270,7 @@ new_case never-a-runner
 answer ci.1 "100|completed|cancelled|1|$ci_url"
 answer ci.2 "100|completed|cancelled|2|$ci_url"
 answer ci.3 "100|completed|cancelled|3|$ci_url"
-answer jobs-100 "true|just ci (macos-15)"
+answer jobs-100 "true|just ci (ubuntu-24.04)"
 run_release "$tag"
 check "no runner on any attempt stops after 3 attempts" \
     '[ $status = 1 ] && [ "$(calls "run rerun 100")" = 2 ] && grep -q "after 3 attempts" "$case_dir/out" && ! tagged'
@@ -561,6 +561,58 @@ check "a stall at the last attempt offers nothing and cancels nothing" \
     '[ $status = 1 ] && [ "$(calls "run cancel")" = 0 ] && [ "$(calls "run rerun")" = 0 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "type cancel" "$case_dir/out" && grep -q "attempt 3 of 3" "$case_dir/out" && grep -q "gh run cancel 900 -R joelee/joedocs-mcp" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
 stall_limit=""
 answers=""
+
+# 32. main's CI: only macOS had no runner (its `just ci result` let it
+# through): no re-run; the release goes on with a warning, and the Release
+# run must pass macOS CI itself.
+new_case main-ci-macos-no-runner
+answer ci "100|completed|failure|1|$ci_url"
+answer jobs-100 "true|just ci (macos-15)"
+run_release "$tag"
+check "main's CI with only macOS lacking a runner goes on, with a warning" \
+    '[ $status = 0 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "no runner picked up just ci (macos-15) on CI for origin/main" "$case_dir/out" && tagged && grep -q "the Release run succeeded" "$case_dir/out"'
+
+# 33. The Release run: the macOS binary had no runner, and the Release gate
+# let it through: the run asks for the approvals, is approved twice, and
+# ends as a failure for that job alone. The release is out without the
+# macOS archive, with the command that adds it.
+new_case release-without-macos-archive
+answer ci "100|completed|success|1|$ci_url"
+answer state-900.1 "in_progress||1"
+answer jobs-900.1 "true|Binary (aarch64-apple-darwin)"
+answer state-900.2 "waiting||1"
+printf 'true|Binary (aarch64-apple-darwin)\npassed|Release gate\n' >"$FAKE/jobs-900.2"
+answer state-900.4 "completed|failure|1"
+answer pending 1234
+run_release "$tag"
+check "a release the gate let out without the macOS binary succeeds, with the command to add it" \
+    '[ $status = 0 ] && [ "$(calls "run rerun")" = 0 ] && [ "$(calls "X POST")" = 2 ] && grep -q "without the macOS archive" "$case_dir/out" && grep -q "gh workflow run release-macos-archive.yml -R joelee/joedocs-mcp --ref $tag" "$case_dir/out"'
+
+# 34. The Release run: macOS CI had no runner and the gate failed for it
+# (main's CI had not passed macOS): nothing is published, so the jobs are
+# re-run as for any job no runner picked up.
+new_case release-gate-failed-for-no-runner
+answer ci "100|completed|success|1|$ci_url"
+answer state-900.1 "completed|failure|1"
+printf 'true|CI / just ci (macos-15)\nfalse|Release gate\n' >"$FAKE/jobs-900.1"
+answer state-900.2 "completed|success|2"
+answer jobs-900.2 ""
+run_release "$tag"
+check "a gate that failed only for a job with no runner is re-run" \
+    '[ $status = 0 ] && [ "$(calls "run rerun 900")" = 1 ] && grep -q "the Release run succeeded" "$case_dir/out"'
+
+# 35. The gate passed, but a job it does not let through had no runner
+# before the approval: not taken for the macOS binary; re-run once the run
+# has ended.
+new_case release-other-job-no-runner
+answer ci "100|completed|success|1|$ci_url"
+answer state-900.1 "completed|failure|1"
+printf 'true|Container image (build and smoke test)\npassed|Release gate\n' >"$FAKE/jobs-900.1"
+answer state-900.2 "completed|success|2"
+answer jobs-900.2 ""
+run_release "$tag"
+check "the gate lets through only the macOS jobs" \
+    '[ $status = 0 ] && [ "$(calls "run rerun 900")" = 1 ] && ! grep -q "without the macOS archive" "$case_dir/out"'
 
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]

@@ -1,0 +1,166 @@
+# Adds the macOS (Apple silicon) archive to a release made without it. The
+# release workflow's gate lets a release out without that binary when GitHub
+# had no macOS arm64 runner for it (a job no hosted runner takes is
+# cancelled after about 15 minutes, with no step run); the release notes
+# then say the archive is to follow.
+#
+# Run it on the release's tag, when macOS runners are free:
+#
+#   gh workflow run release-macos-archive.yml --ref vX.Y.Z
+#
+# It runs this file and the code as they are at the tag, and the `release`
+# environment accepts only `v*` tags.
+#
+# 1. check: the tag is signed (GitHub reports it verified), on main, and
+#    matches Cargo.toml; its GitHub release has SHA256SUMS and no macOS
+#    archive yet.
+# 2. build: the archive on macOS, with scripts/release-archive.sh, as the
+#    release workflow builds its own.
+# 3. add, after approval in the `release` environment: checks the release's
+#    archives against its SHA256SUMS, adds the new archive's line (the others
+#    unchanged), makes a build-provenance attestation for the archive,
+#    uploads it and the new SHA256SUMS, and takes the note out of the
+#    release notes.
+name: Add the macOS archive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# The release workflow's group: never beside a release run.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  TARGET: aarch64-apple-darwin
+
+jobs:
+  check:
+    name: Check the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The ancestry check needs main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag is signed and on main; its release lacks the macOS archive
+        id: check
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [ "$REF_TYPE" = tag ] || fail "run it on the release's tag: gh workflow run release-macos-archive.yml --ref vX.Y.Z"
+          [[ $TAG =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]] || fail "$TAG is not a release tag (vX.Y.Z)"
+          version="${BASH_REMATCH[1]}"
+          cargo_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)"
+          [ "$cargo_version" = "$version" ] || fail "$TAG does not match Cargo.toml version $cargo_version"
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || fail "$TAG is not on main"
+          read -r type sha < <(gh api "repos/$REPO/git/ref/tags/$TAG" --jq '.object.type + " " + .object.sha')
+          [ "$type" = tag ] || fail "$TAG is a lightweight tag"
+          verified="$(gh api "repos/$REPO/git/tags/$sha" --jq '.verification.verified')"
+          [ "$verified" = true ] || fail "GitHub does not report a verified signature on $TAG"
+          assets="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')" \
+            || fail "$TAG has no GitHub release"
+          ! grep -qxF "joedocs-$version-$TARGET.tar.gz" <<<"$assets" \
+            || fail "the release already has joedocs-$version-$TARGET.tar.gz"
+          grep -qxF SHA256SUMS <<<"$assets" || fail "the release has no SHA256SUMS"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  # The release workflow's macOS binary job, from the same script. No cache.
+  build:
+    name: Binary (aarch64-apple-darwin)
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      # As in release.yml: the licence notices' tool (JD-153 D-01).
+      CARGO_ABOUT_VERSION: "0.9.2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain (rust-toolchain.toml) and the target
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+
+      # Its command needs the `cli` feature: without it, cargo install
+      # builds the library alone.
+      - name: Install cargo-about
+        run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
+
+      - name: Build and package
+        run: scripts/release-archive.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-aarch64-apple-darwin
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  add:
+    name: Add the archive to the release
+    needs: [check, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Changes a published release, so it waits for a reviewer.
+    environment: release
+    permissions:
+      contents: write
+      # For the build-provenance attestation.
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.check.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: binary-aarch64-apple-darwin
+          path: dist
+
+      - name: Check the release's archives, and add the new one to SHA256SUMS
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          archive="joedocs-$VERSION-$TARGET.tar.gz"
+          [ -f "dist/$archive" ] || fail "the build made no dist/$archive"
+          mkdir -p released
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern 'joedocs-*.tar.gz' --pattern SHA256SUMS --dir released
+          (cd released && shasum -a 256 --check SHA256SUMS) \
+            || fail "the release's archives do not match its SHA256SUMS"
+          cp released/joedocs-*.tar.gz dist/
+          (cd dist && shasum -a 256 joedocs-*.tar.gz > SHA256SUMS)
+          # Every earlier line stays as it was.
+          diff <(grep -vF "  $archive" dist/SHA256SUMS | sort) <(sort released/SHA256SUMS) \
+            || fail "the new SHA256SUMS changes the release's other lines"
+          cat dist/SHA256SUMS
+
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/joedocs-*-aarch64-apple-darwin.tar.gz
+
+      - name: Upload the archive and SHA256SUMS; take the note out of the release notes
+        run: |
+          archive="joedocs-$VERSION-$TARGET.tar.gz"
+          gh release upload "$TAG" "dist/$archive" --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" dist/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/notes.md"
+          grep -vF '<!-- macos-archive-missing -->' "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/notes-new.md" || true
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes-new.md"
+          echo "::notice::added $archive to $TAG"

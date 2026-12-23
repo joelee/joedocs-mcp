@@ -14,6 +14,14 @@
 #    packages. An active RustSec or npm advisory fails a production release
 #    here, so nothing is published; a pre-release goes on and lists the
 #    advisories in its notes. A check that could not run fails either way.
+# 4b. gate (after the above): everything must have passed, with two
+#    exceptions for GitHub's short supply of macOS arm64 runners (a job no
+#    runner takes is cancelled after about 15 minutes, with no step run).
+#    macOS CI may lack a runner here when main's CI passed it on the same
+#    commit; the macOS binary may lack one, and the release then goes out
+#    without its archive, saying so in its notes, for
+#    release-macos-archive.yml to add later. Each gives a warning. Every
+#    job below needs the gate; a dry run lets both through.
 # 5. Production: publish waits for approval in the `release` environment,
 #    publishes to crates.io with Trusted Publishing (no stored token), then
 #    asks the Homebrew tap to bump the formula.
@@ -111,6 +119,10 @@ jobs:
     name: CI
     needs: verify
     uses: ./.github/workflows/ci.yml
+    # ci.yml's `just ci result` reads the run's jobs.
+    permissions:
+      contents: read
+      actions: read
 
   # Release builds use no cache, so a poisoned cache cannot reach them.
   binaries:
@@ -151,47 +163,17 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends musl-tools
 
-      - name: Build
-        run: cargo build --release --locked --target "$TARGET"
-
-      - name: Check the binary
-        run: |
-          fail() { echo "::error::$*"; exit 1; }
-          bin="target/$TARGET/release/joedocs"
-          printed="$("$bin" --version)"
-          [ "$printed" = "joedocs $VERSION" ] || fail "$bin --version printed '$printed', not 'joedocs $VERSION'"
-          if [ "$RUNNER_OS" = Linux ]; then
-            if readelf -lW "$bin" | grep -q INTERP; then fail "$bin has a program interpreter: not static"; fi
-            if readelf -dW "$bin" | grep -q NEEDED; then fail "$bin needs shared libraries: not static"; fi
-          fi
-
-      # The Rust crates' licence notices (JD-153 REQ-12):
-      # dist/licenses/rust-crates.html, for every release target. cargo-about
-      # fails on a licence about.toml does not accept. Its command needs the
-      # `cli` feature: without it, cargo install builds the library alone.
+      # The licence notices' tool, for scripts/licence-notices.sh. Its
+      # command needs the `cli` feature: without it, cargo install builds the
+      # library alone.
       - name: Install cargo-about
         run: cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
 
-      - name: Make the Rust crates' licence notices
-        run: scripts/licence-notices.sh
-
-      - name: Package
-        env:
-          # No macOS extended attributes (._ files) in the archive.
-          COPYFILE_DISABLE: "1"
-        run: |
-          name="joedocs-$VERSION-$TARGET"
-          stage="$RUNNER_TEMP/$name"
-          mkdir -p "$stage" dist
-          cp "target/$TARGET/release/joedocs" LICENSE README.md "$stage/"
-          # The licence notices of what joedocs embeds: each vendored
-          # browser file's and theme palette's (JD-141 AMD02-D-04), and the
-          # Rust crates' (JD-153 REQ-12).
-          mkdir -p "$stage/licenses/themes"
-          cp src/web/assets/vendor/*.LICENSE "$stage/licenses/"
-          cp dist/licenses/rust-crates.html "$stage/licenses/"
-          cp src/web/themes/palettes/*.LICENSE "$stage/licenses/themes/"
-          tar -czf "dist/$name.tar.gz" -C "$stage" joedocs LICENSE README.md licenses
+      # Build, check (the version; on Linux, static), the Rust crates'
+      # licence notices (JD-153 REQ-12), and the archive. release-macos-archive.yml
+      # builds with the same script.
+      - name: Build and package
+        run: scripts/release-archive.sh
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -267,10 +249,72 @@ jobs:
             || fail "active advisories ($ids): no production release until they are clear (AGENTS.md, Security)"
           echo "::warning::pre-release with active advisories: $ids; it goes to GitHub only and lists them"
 
+  # Every job that publishes, and the dry-run publish, needs this gate.
+  gate:
+    name: Release gate
+    needs: [verify, ci, binaries, advisories]
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      macos_archive: ${{ steps.gate.outputs.macos_archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Everything passed, or macOS had no runner
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          jobs="$RUNNER_TEMP/jobs.json"
+          gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > "$jobs"
+          # macOS CI may lack a runner here only if main's CI passed it on
+          # this commit (a dry run publishes nothing, so it may there too).
+          macos_ci=--require
+          if [ "$EVENT" = workflow_dispatch ]; then
+            macos_ci=--may-lack-runner
+          else
+            runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=20" \
+              --jq '.workflow_runs[].id' || true)"
+            for id in $runs; do
+              passed="$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
+                --jq '.jobs[] | select(.name == "just ci (macos-15)" and .conclusion == "success") | .id' || true)"
+              if [ -n "$passed" ]; then
+                echo "macOS CI passed on $SHA in main's CI run $id"
+                macos_ci=--may-lack-runner
+                break
+              fi
+            done
+          fi
+          scripts/runner-gate.sh "$jobs" \
+            --require "Check the release" \
+            --require "just ci (ubuntu-24.04)" \
+            --require "just docker-test" \
+            --require "just test-browser" \
+            --require "RustSec and npm advisories" \
+            --require "Binary (x86_64-unknown-linux-musl)" \
+            --require "Binary (aarch64-unknown-linux-musl)" \
+            "$macos_ci" "just ci (macos-15)" \
+            --may-lack-runner "Binary (aarch64-apple-darwin)"
+          if grep -qxF "Binary (aarch64-apple-darwin)" "$GITHUB_OUTPUT"; then
+            echo "macos_archive=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos_archive=true" >> "$GITHUB_OUTPUT"
+          fi
+
   dry-run:
     name: Dry-run publish
-    if: github.event_name == 'workflow_dispatch'
-    needs: [verify, ci, binaries]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.gate.result == 'success' }}
+    needs: [verify, gate]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -287,10 +331,12 @@ jobs:
   publish:
     name: Publish to crates.io
     if: >-
+      !cancelled() &&
       github.event_name == 'push' &&
+      needs.gate.result == 'success' &&
       needs.verify.outputs.prerelease == 'false' &&
       needs.advisories.outputs.clear == 'true'
-    needs: [verify, ci, binaries, advisories]
+    needs: [verify, advisories, gate]
     runs-on: ubuntu-24.04
     # Waits for a reviewer; crates.io accepts Trusted Publishing only from
     # this workflow and environment.
@@ -352,8 +398,12 @@ jobs:
   # approval in the same environment as a production release.
   approve-prerelease:
     name: Approve the pre-release
-    if: github.event_name == 'push' && needs.verify.outputs.prerelease == 'true'
-    needs: [verify, ci, binaries, advisories]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      needs.gate.result == 'success' &&
+      needs.verify.outputs.prerelease == 'true'
+    needs: [verify, advisories, gate]
     runs-on: ubuntu-24.04
     environment: release
     steps:
@@ -372,7 +422,7 @@ jobs:
       always() &&
       (needs.publish.outputs.published == 'true' ||
        needs.approve-prerelease.result == 'success')
-    needs: [verify, binaries, advisories, publish, approve-prerelease]
+    needs: [verify, binaries, advisories, gate, publish, approve-prerelease]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -391,10 +441,16 @@ jobs:
           merge-multiple: true
           path: dist
 
+      # Three archives, or two when the gate let the macOS binary through
+      # without a runner.
       - name: Write SHA256SUMS
+        env:
+          MACOS_ARCHIVE: ${{ needs.gate.outputs.macos_archive }}
         run: |
+          expected=3
+          [ "$MACOS_ARCHIVE" = true ] || expected=2
           count="$(find dist -maxdepth 1 -name 'joedocs-*.tar.gz' | wc -l)"
-          [ "$count" -eq 3 ] || { echo "::error::expected 3 archives in dist, found $count"; exit 1; }
+          [ "$count" -eq "$expected" ] || { echo "::error::expected $expected archives in dist, found $count"; exit 1; }
           (cd dist && shasum -a 256 joedocs-*.tar.gz > SHA256SUMS)
           cat dist/SHA256SUMS
 
@@ -409,11 +465,20 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           PRERELEASE: ${{ needs.verify.outputs.prerelease }}
           IDS: ${{ needs.advisories.outputs.ids }}
+          MACOS_ARCHIVE: ${{ needs.gate.outputs.macos_archive }}
         run: |
           notes="$RUNNER_TEMP/notes.md"
           awk -v heading="## [$VERSION]" \
             'index($0, heading) == 1 { found = 1; next } /^## \[/ { found = 0 } found' \
             CHANGELOG.md > "$notes"
+          # release-macos-archive.yml removes this paragraph, by its marker,
+          # when it adds the archive.
+          if [ "$MACOS_ARCHIVE" != true ]; then
+            {
+              echo
+              echo "<!-- macos-archive-missing --> The macOS (Apple silicon) archive is not here yet: GitHub had no macOS runner to build it. It will be added, with \`SHA256SUMS\` updated. Meanwhile Homebrew and \`cargo binstall joedocs\` build it from source on a Mac."
+            } >> "$notes"
+          fi
           flags=()
           if [ "$PRERELEASE" = true ]; then
             {
@@ -441,6 +506,8 @@ jobs:
   # tag push and in a dry run alike. No registry, environment or secret.
   image:
     name: Container image (build and smoke test)
+    # The Linux binaries only: the macOS one may have had no runner.
+    if: ${{ !cancelled() && needs.verify.result == 'success' }}
     needs: [verify, binaries]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
