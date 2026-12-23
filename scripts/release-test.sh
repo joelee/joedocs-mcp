@@ -574,8 +574,7 @@ stall_limit=""
 answers=""
 
 # 32. main's CI: only macOS had no runner (its `just ci result` let it
-# through): no re-run; the release goes on with a warning, and the Release
-# run must pass macOS CI itself.
+# through): no re-run; the release goes on with a warning.
 new_case main-ci-macos-no-runner
 answer ci "100|completed|failure|1|$ci_url"
 answer jobs-100 "true|just ci (macos-15)"
@@ -599,13 +598,13 @@ run_release "$tag"
 check "a release the gate let out without the macOS binary succeeds, with the command to add it" \
     '[ $status = 0 ] && [ "$(calls "run rerun")" = 0 ] && [ "$(calls "X POST")" = 2 ] && grep -q "without the macOS archive" "$case_dir/out" && grep -q "gh workflow run release-macos-archive.yml -R joelee/joedocs-mcp --ref $tag" "$case_dir/out"'
 
-# 34. The Release run: macOS CI had no runner and the gate failed for it
-# (main's CI had not passed macOS): nothing is published, so the jobs are
-# re-run as for any job no runner picked up.
+# 34. The Release run: a Linux binary had no runner and the gate failed for
+# it: nothing is published, so the jobs are re-run as for any job no runner
+# picked up.
 new_case release-gate-failed-for-no-runner
 answer ci "100|completed|success|1|$ci_url"
 answer state-900.1 "completed|failure|1"
-printf 'true|CI / just ci (macos-15)\nfalse|Release gate\n' >"$FAKE/jobs-900.1"
+printf 'true|Binary (aarch64-unknown-linux-musl)\nfalse|Release gate\n' >"$FAKE/jobs-900.1"
 answer state-900.2 "completed|success|2"
 answer jobs-900.2 ""
 run_release "$tag"

@@ -344,10 +344,9 @@ if [ -n "$remote_main" ]; then
             break
         fi
         # macOS alone with no runner: ci.yml's `just ci result` let it
-        # through, and the Release run's gate then needs macOS CI to pass
-        # there instead.
+        # through, as the Release run's gate does (macOS is optional).
         if [ "$failed" = "true|just ci (macos-15)" ]; then
-            echo "release: warning: no runner picked up just ci (macos-15) on CI for origin/main's head $short ($ci_url); the Release run must pass macOS CI itself" >&2
+            echo "release: warning: no runner picked up just ci (macos-15) on CI for origin/main's head $short ($ci_url); macOS is optional, so the release goes on" >&2
             pass "CI succeeded on $remote_main, but for macOS, which had no runner"
             ci_passed=true
             break

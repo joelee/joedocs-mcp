@@ -14,14 +14,14 @@
 #    packages. An active RustSec or npm advisory fails a production release
 #    here, so nothing is published; a pre-release goes on and lists the
 #    advisories in its notes. A check that could not run fails either way.
-# 4b. gate (after the above): everything must have passed, with two
-#    exceptions for GitHub's short supply of macOS arm64 runners (a job no
-#    runner takes is cancelled after about 15 minutes, with no step run).
-#    macOS CI may lack a runner here when main's CI passed it on the same
-#    commit; the macOS binary may lack one, and the release then goes out
-#    without its archive, saying so in its notes, for
-#    release-macos-archive.yml to add later. Each gives a warning. Every
-#    job below needs the gate; a dry run lets both through.
+# 4b. gate (after the above): everything must have passed, but macOS is
+#    optional (the maintainer, 2026-12-23): GitHub's macOS arm64 runners are
+#    often short, and a job no runner takes is cancelled after about 15
+#    minutes, with no step run. macOS CI and the macOS binary may lack a
+#    runner, each with a warning; a macOS job that ran and failed still
+#    fails the gate. Without the binary the release goes out without its
+#    archive, saying so in its notes, for release-macos-archive.yml to add
+#    later. Every job below needs the gate.
 # 5. Production: publish waits for approval in the `release` environment,
 #    publishes to crates.io with Trusted Publishing (no stored token), then
 #    asks the Homebrew tap to bump the formula.
@@ -266,35 +266,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Everything passed, or macOS had no runner
+      - name: Everything passed, but macOS may have had no runner
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-          SHA: ${{ github.sha }}
-          EVENT: ${{ github.event_name }}
         run: |
           jobs="$RUNNER_TEMP/jobs.json"
           gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" > "$jobs"
-          # macOS CI may lack a runner here only if main's CI passed it on
-          # this commit (a dry run publishes nothing, so it may there too).
-          macos_ci=--require
-          if [ "$EVENT" = workflow_dispatch ]; then
-            macos_ci=--may-lack-runner
-          else
-            runs="$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&branch=main&event=push&per_page=20" \
-              --jq '.workflow_runs[].id' || true)"
-            for id in $runs; do
-              passed="$(gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" \
-                --jq '.jobs[] | select(.name == "just ci (macos-15)" and .conclusion == "success") | .id' || true)"
-              if [ -n "$passed" ]; then
-                echo "macOS CI passed on $SHA in main's CI run $id"
-                macos_ci=--may-lack-runner
-                break
-              fi
-            done
-          fi
           scripts/runner-gate.sh "$jobs" \
             --require "Check the release" \
             --require "just ci (ubuntu-24.04)" \
@@ -303,7 +283,7 @@ jobs:
             --require "RustSec and npm advisories" \
             --require "Binary (x86_64-unknown-linux-musl)" \
             --require "Binary (aarch64-unknown-linux-musl)" \
-            "$macos_ci" "just ci (macos-15)" \
+            --may-lack-runner "just ci (macos-15)" \
             --may-lack-runner "Binary (aarch64-apple-darwin)"
           if grep -qxF "Binary (aarch64-apple-darwin)" "$GITHUB_OUTPUT"; then
             echo "macos_archive=false" >> "$GITHUB_OUTPUT"

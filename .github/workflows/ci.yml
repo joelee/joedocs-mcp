@@ -106,8 +106,8 @@ jobs:
   # GitHub's macOS arm64 runners are often short: a job no hosted runner
   # takes is cancelled after about 15 minutes, with no step run. This passes
   # when Linux passed and macOS passed or got no runner, which gives a
-  # warning; a macOS job that ran and failed fails it. A release still needs
-  # macOS CI to pass on its commit (release.yml, Release gate).
+  # warning; a macOS job that ran and failed fails it. release.yml's Release
+  # gate treats macOS the same way.
   result:
     name: just ci result
     needs: ci
