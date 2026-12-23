@@ -227,7 +227,7 @@ To update one: set the new version in `package.json` (and `highlight.js` with `@
 
 | File | Version | Source | SHA-256 | Licence |
 | --- | --- | --- | --- | --- |
-| `htmx.min.js` | htmx 4.0.1 | `dist/htmx.min.js` from <https://registry.npmjs.org/htmx.org/-/htmx.org-4.0.1.tgz> (integrity `sha512-oF7JgXhDW9UXCy/k1ZYFUQgzu/rm19ORWPSPNL91vPluB2PB9+MV55tyQdH/w7o2EAbTYUG5SDW1R60mdkdqGg==`) | `a0abb04f2f45a1f89d1d4844023245537e5e6014c87b144553e0607b4cc32130` | 0BSD, `htmx.LICENSE` |
+| `htmx.min.js` | htmx 4.0.2 | `dist/htmx.min.js` from <https://registry.npmjs.org/htmx.org/-/htmx.org-4.0.2.tgz> (integrity `sha512-rt+yUQwgQXLhpMZQZmT97vP9wiThqfTyxsPy60WntlQHKyS0o4uBCbcdNWOTh6n5LCCPuI8WYSQedP1K7xaQlQ==`) | `fd25ba3fe5e44768756f23862a6daa4f928192199a121e825e882e719bc8aabd` | 0BSD, `htmx.LICENSE` |
 | `pele.global.js` | Pele 1.13.0 (Mermaid diagrams) | `dist/pele.global.js` from <https://registry.npmjs.org/pele/-/pele-1.13.0.tgz> (integrity `sha512-Ie8UKY9x00MsuR3jO6AzUwzK2Z6MIV3Tf4EDdITiuk8Uaz8K7g0R082WqsqNaSU8DdgkrRvZThzhit83mi/uiw==`) | `0b0a46c57a5a6971670c09f5ec4066705bd78505f90fd11adf6260325efa0910` | MIT, with the Lucide ISC notice, `pele.LICENSE` |
 | `highlight.min.js` | highlight.js 11.13.0, the common build (code highlighting; 36 languages) | `highlight.min.js` from <https://registry.npmjs.org/@highlightjs/cdn-assets/-/cdn-assets-11.13.0.tgz> (integrity `sha512-MLjGCvvXhQmBPuCFA0UWl7FGwL8mAsHASG6XJ2PdEq2ZGy/bVwEZRejnUIWzvfbtxUFR0ULNYU0jaw6pHjYJPg==`); advisories are filed against `highlight.js` 11.13.0, declared beside it | `06304a5de1d3fa5b5d4029e6036b083d061e9f023f27e1ee9cc03a504fa92aba` | BSD-3-Clause, `highlight.LICENSE` |
 
