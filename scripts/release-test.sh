@@ -41,7 +41,18 @@ set -euo pipefail
 echo "$*" >>"$FAKE/calls.log"
 all="$*"
 case "$1 $2" in
-    "run list") if [[ $all == *ci.yml* ]]; then key=ci; else key=relrun; fi ;;
+    "run list")
+        # With relrun-commit (a commit hash), a Release run lookup that does
+        # not ask for that commit is answered relrun-stale: an older run of
+        # the same tag name, from a tag deleted since.
+        if [[ $all == *ci.yml* ]]; then
+            key=ci
+        elif [ -f "$FAKE/relrun-commit" ] && [[ $all != *"--commit $(cat "$FAKE/relrun-commit")"* ]]; then
+            key=relrun-stale
+        else
+            key=relrun
+        fi
+        ;;
     "run view") if [[ $all == *--json* ]]; then key="state-$3"; else key=show; fi ;;
     "run rerun") key="rerun-$3" ;;
     "run cancel") key="cancel-$3" ;;
@@ -561,6 +572,20 @@ check "a stall at the last attempt offers nothing and cancels nothing" \
     '[ $status = 1 ] && [ "$(calls "run cancel")" = 0 ] && [ "$(calls "run rerun")" = 0 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "type cancel" "$case_dir/out" && grep -q "attempt 3 of 3" "$case_dir/out" && grep -q "gh run cancel 900 -R joelee/joedocs-mcp" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
 stall_limit=""
 answers=""
+
+# 31. A failed run left from an earlier push of the same tag name (the tag
+# deleted and pushed again on a new commit), which GitHub lists while the new
+# run is not there yet: the script watches the run for the tagged commit.
+new_case release-stale-run-of-the-tag
+answer ci "100|completed|success|1|$ci_url"
+git -C "$repo_dir" rev-parse HEAD >"$FAKE/relrun-commit"
+answer relrun-stale 800
+answer state-800 "completed|failure|1"
+answer relrun.1 ""
+answer relrun.2 900
+run_release "$tag"
+check "a run left from an earlier push of the tag is not watched" \
+    '[ $status = 0 ] && grep -q "watching https://github.com/joelee/joedocs-mcp/actions/runs/900" "$case_dir/out" && [ "$(calls "run view 800")" = 0 ] && grep -q "the Release run succeeded" "$case_dir/out"'
 
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]
