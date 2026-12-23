@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - A release no longer waits for a free macOS runner: when GitHub has none for the macOS (Apple silicon) build, the release goes out without that archive, its notes say so, and the archive is added later with an updated `SHA256SUMS`. Homebrew and `cargo binstall joedocs` build from source on a Mac meanwhile. The Linux archives, crates.io and the container images are unchanged. A release still needs macOS CI to have passed on its commit.
 
+### Fixed
+
+- `just release` watches the Release run of the commit it tagged. After a tag was deleted and pushed again on another commit, it took the tag name's newest run, which until GitHub listed the new one was the earlier, failed run, and stopped with that run's failures while the new run went on (0.7.4's second tag).
+
 ## [0.7.4] - 2026-12-23
 
 Skills over MCP: the server serves the agent skills of its own release, through `list_skills` and `get_skill` on every host and the MCP Skills extension (beta) on hosts that load a server's skills as their own, so agents need nothing installed; a server admin can add or replace skills with `skills.dir`. The Claude Code plugin now carries only the connection to the server, and the old copies of the skills should be removed (see [moving your agents to the served skills](docs/skills/migrating.md)). Also: the Rust crates' licence notices in every release, files of a document recording who wrote them (JD-152), and the planner renumbering a draft's IDs. Migration 18, so going back to 0.7.3 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#073-to-074).

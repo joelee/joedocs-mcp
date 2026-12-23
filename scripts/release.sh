@@ -422,11 +422,14 @@ pushed() {
     exit 1
 }
 
-# Find the Release run for the tag.
+# Find the Release run for the tag, by the tagged commit too: a tag deleted
+# and pushed again leaves its earlier runs under the same name, and until
+# GitHub lists the new run the newest of them would be watched instead (as
+# v0.7.4's first `just release` did).
 run_id=""
 for _ in $(seq 1 30); do
-    run_id=$(gh run list -R "$repo" --workflow release.yml --branch "$tag" --limit 1 \
-        --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+    run_id=$(gh run list -R "$repo" --workflow release.yml --branch "$tag" --commit "$remote_main" \
+        --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
     [ -n "$run_id" ] && break
     nap 10
 done
