@@ -15,6 +15,7 @@ mod admin_api;
 mod auth;
 mod comment_tools;
 mod errors;
+mod skills_extension;
 pub(crate) mod tools;
 
 use std::future::Future;
@@ -70,6 +71,12 @@ pub struct ServerOptions {
     /// The theme keys, for the admin API's `check`, which reads the themes
     /// directory again.
     pub themes: crate::web::themes::Settings,
+    /// The `[skills]` keys, for the admin API's `check`, which reads the
+    /// override directory again.
+    pub skills: crate::skills::Settings,
+    /// The skills served: the built-in ones until `run` loads the override
+    /// directory's.
+    pub catalogue: crate::skills::Catalogue,
 }
 
 impl ServerOptions {
@@ -119,10 +126,16 @@ impl ServerOptions {
                     &crate::web::themes::Settings::of(&config.admin),
                 )),
                 theme_settings: crate::web::themes::Settings::of(&config.admin),
+                skill_settings: crate::skills::Settings::of(&config.skills),
                 config_warnings: crate::config::warning_lines(config),
             }),
             config_warnings: crate::config::warning_lines(config),
             themes: crate::web::themes::Settings::of(&config.admin),
+            skills: crate::skills::Settings::of(&config.skills),
+            // The built-in skills always load (a test checks them); an
+            // empty catalogue is the fallback the type needs.
+            catalogue: crate::skills::Catalogue::built_in()
+                .unwrap_or_else(|_| crate::skills::Catalogue::from_entries(Vec::new())),
         }
     }
 }
@@ -237,8 +250,18 @@ pub fn router(shared: &Arc<Shared>, options: &ServerOptions, ct: &CancellationTo
         .with_max_request_body_bytes(options.max_request_bytes)
         .with_cancellation_token(ct.child_token());
     let for_sessions = Arc::clone(shared);
+    let skills = options.catalogue.clone();
+    let instructions = tools::instructions(&skills);
+    let extension = options.skills.extension;
     let service = StreamableHttpService::new(
-        move || Ok(JoeDocsServer::new(Arc::clone(&for_sessions))),
+        move || {
+            Ok(JoeDocsServer::new(
+                Arc::clone(&for_sessions),
+                skills.clone(),
+                Arc::clone(&instructions),
+            )
+            .with_skills_extension(extension))
+        },
         Arc::new(LocalSessionManager::default()),
         config,
     );
@@ -327,6 +350,20 @@ pub fn run(
     if let Some(web) = &mut options.web {
         web.themes = std::sync::Arc::new(themes);
     }
+    let skills = crate::skills::Catalogue::load(
+        &options.skills,
+        &crate::skills::protected(store.paths()),
+        fs,
+    )?;
+    let overrides = skills.overrides();
+    if !overrides.is_empty() {
+        tracing::info!(
+            "skills: {} from the override directory: {}",
+            overrides.len(),
+            overrides.join(", ")
+        );
+    }
+    options.catalogue = skills;
     options.choose_diagrams(config, env, fs);
     let addr = options.bind;
     let failed = |source| crate::Error::Serve { addr, source };

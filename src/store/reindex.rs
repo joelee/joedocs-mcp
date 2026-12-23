@@ -15,7 +15,10 @@ use indexmap::IndexMap;
 use super::admin_files::{TARGET_DOCUMENT, TARGET_FILE, TARGET_REVISION};
 use super::comments::{COMMENT_ACTION_TRAILER, COMMENT_TRAILER};
 use super::convert_all::{CONVERTED_PATH_TRAILER, CONVERTED_TRAILER};
-use super::documents::{Action, FILE_FROM_TRAILER, FILE_TRAILER, STATUS_CHANGED_TRAILER, sha256};
+use super::documents::{
+    Action, FILE_CREATED_KEY_TRAILER, FILE_FROM_TRAILER, FILE_TRAILER, STATUS_CHANGED_TRAILER,
+    sha256,
+};
 use super::key_fix::KEYS_FIXED_TRAILER;
 use super::key_rename::KEY_RENAMED_TRAILER;
 use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, relink_summary};
@@ -38,13 +41,14 @@ const TRAILER_PREFIX: &str = "JoeDocs-";
 
 /// The `JoeDocs-` trailers this version reads. No release has written
 /// another, so any other one comes from a newer release (JD-84 REQ-02).
-const KNOWN_TRAILERS: [&str; 18] = [
+const KNOWN_TRAILERS: [&str; 19] = [
     DOCUMENT,
     REVISION,
     ACTION,
     CLIENT,
     FILE_TRAILER,
     FILE_FROM_TRAILER,
+    FILE_CREATED_KEY_TRAILER,
     TARGET_DOCUMENT,
     TARGET_FILE,
     TARGET_REVISION,
@@ -145,6 +149,10 @@ struct ReplayFile {
     client: String,
     /// Commit and vault path of its latest content.
     content: (String, String),
+    /// Commit and vault path of its text when a commit that names it in a
+    /// `JoeDocs-File-Created-Key` trailer created it: its `created_by_key`
+    /// there is the server's record (JD-153 AMD01-D-03).
+    created_key: Option<(String, String)>,
     /// Time and key name, if archived.
     archived: Option<(String, String)>,
 }
@@ -348,6 +356,7 @@ fn replay(
         };
         &without_relinked
     };
+    refuse_created_key_without_file(commit)?;
     if commit.trailer(TARGET_DOCUMENT).is_some() {
         return replay_move(replays, commit, &id, revision, action);
     }
@@ -954,6 +963,56 @@ fn file_trailers(commit: &Logged) -> Result<Vec<(String, Option<String>)>, Error
     Ok(files)
 }
 
+/// The files `commit` names in `JoeDocs-File-Created-Key` trailers.
+fn created_key_trailers(commit: &Logged) -> Vec<&str> {
+    commit
+        .trailers
+        .iter()
+        .filter(|(key, _)| key == FILE_CREATED_KEY_TRAILER)
+        .map(|(_, value)| value.as_str())
+        .collect()
+}
+
+/// Refuses a `JoeDocs-File-Created-Key` trailer on a commit that adds no
+/// sub-file: a move, or a commit that names no file.
+fn refuse_created_key_without_file(commit: &Logged) -> Result<(), Error> {
+    if commit.trailer(FILE_CREATED_KEY_TRAILER).is_some()
+        && (commit.trailer(TARGET_DOCUMENT).is_some() || commit.trailer(FILE_TRAILER).is_none())
+    {
+        return Err(bad(
+            &commit.id,
+            format!("{FILE_CREATED_KEY_TRAILER} on a commit that adds no sub-file"),
+        ));
+    }
+    Ok(())
+}
+
+/// Marks each sub-file a `JoeDocs-File-Created-Key` trailer of the step's
+/// commit names with the commit and vault path its creating key ID is read
+/// from (JD-153 AMD01-D-03). A trailer on a file the commit does not add
+/// is refused.
+fn claim_created_keys(doc: &mut Replay, step: &Step<'_>, folder: &str) -> Result<(), Error> {
+    let commit = step.commit;
+    for file in created_key_trailers(commit) {
+        let rel = file.strip_suffix(".md").unwrap_or(file);
+        let added = doc.changes.iter().any(|c| {
+            c.revision == step.revision && !c.main && c.change == FileChange::Added && c.path == rel
+        });
+        let Some(replayed) = doc.files.get_mut(&rel.to_lowercase()).filter(|_| added) else {
+            return Err(unclaimed_created_key(&commit.id, file));
+        };
+        replayed.created_key = Some((commit.id.clone(), format!("{folder}/{file}")));
+    }
+    Ok(())
+}
+
+fn unclaimed_created_key(commit: &str, file: &str) -> Error {
+    bad(
+        commit,
+        format!("{FILE_CREATED_KEY_TRAILER} {file} names a file the commit does not add"),
+    )
+}
+
 /// Whether `path` is the main file of a multi-file document's folder:
 /// `<project>/<type>/<name>/<name>.md`.
 fn is_main_path(path: &str) -> bool {
@@ -1060,6 +1119,7 @@ fn replay_files(
             from_path: from_rel,
         });
     }
+    claim_created_keys(doc, step, folder)?;
     if let Some(old) = &old_folder {
         move_with_folder(doc, commit, old, folder, &mut named)?;
     }
@@ -1170,6 +1230,7 @@ fn replay_file(
                 updated_by: String::new(),
                 client: String::new(),
                 content: (String::new(), String::new()),
+                created_key: None,
                 archived: None,
             }
         }
@@ -1341,6 +1402,10 @@ fn rebuild_file(
         Some((at, by)) => (Some(at), Some(by)),
         None => (None, None),
     };
+    let created_by_key = match &file.created_key {
+        Some((commit, path)) => created_key_at(history, commit, path)?,
+        None => None,
+    };
     Ok(RebuiltFile {
         order: file.order,
         row: FileRow {
@@ -1350,6 +1415,7 @@ fn rebuild_file(
             revision: file.revision,
             created_at: file.created_at,
             created_by: file.created_by,
+            created_by_key,
             updated_at: file.updated_at,
             updated_by: file.updated_by,
             client: file.client,
@@ -1361,6 +1427,22 @@ fn rebuild_file(
     })
 }
 
+/// The `created_by_key` of the sub-file `path` as `commit` created it: the
+/// server's record of its creating key (JD-153 AMD01-D-03).
+fn created_key_at(
+    history: &dyn History,
+    commit: &str,
+    path: &str,
+) -> Result<Option<String>, Error> {
+    let bytes = history.show(commit, path)?;
+    let text = String::from_utf8(bytes).map_err(|_| bad(commit, format!("{path} is not UTF-8")))?;
+    let parsed = front_matter::parse(&text).map_err(|e| bad(commit, format!("{path}: {}", e.0)))?;
+    Ok(parsed
+        .fields
+        .get("created_by_key")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned))
+}
 /// Inserts a rebuilt document, its revisions and its search entries,
 /// recreating its project if needed.
 fn insert(tx: &Connection, document: Rebuilt, report: &mut Reindexed) -> Result<(), Error> {

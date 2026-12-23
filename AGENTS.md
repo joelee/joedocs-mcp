@@ -14,12 +14,13 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 | Full local gate (same as CI) | `just ci` |
 | Lint only | `just lint` |
 | Lint the GitHub Actions workflows | `just actionlint` |
-| Check the bundled plugin skills are in sync | `just plugin-skills` |
+| Check the plugin holds only its manifest and `.mcp.json` (the skills come from the server) | `just plugin-skills` |
 | Tests only (nextest) | `just test` |
 | The page scripts in headless Chrome and Firefox (not part of `just ci`) | `just test-browser` |
 | Coverage (fails under 80% lines) | `just coverage` |
 | Secret scan of staged changes | `just secrets-staged` |
 | RustSec advisories, and npm's for the vendored browser files (its own CI check; blocks production releases) | `just advisories` |
+| The Rust crates' licence notices, `dist/licenses/rust-crates.html` (needs `cargo-about`; the release workflow runs it) | `just licence-notices` |
 | Pre-commit checks (what the git hook runs) | `just pre-commit` |
 | Check the MSRV builds (library profile) | `just msrv` |
 | Start the local Docker Compose stack (data in `.local/data`) | `just docker-up` |
@@ -35,6 +36,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 - `Cargo.lock` is committed. All CI commands use `--locked`.
 - Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
 - Optional, for `just test-browser`: `chromedriver`, `geckodriver`, Chrome or Chromium, and Firefox.
+- Optional, for `just licence-notices` (a release-time tool the release workflow runs): `cargo-about`, and `python3`.
 - Optional per project: `cargo-hack` (if the crate has Cargo features, to check the feature powerset), `cargo-semver-checks` (for published libraries), `insta` (snapshot tests for CLI output).
 
 ### MSRV policy
@@ -149,7 +151,7 @@ To add a config key: add the field with a default to the schema in `src/config/m
 
 - the command line: commands, flags, exit codes, and output that scripts read (such as the token alone on the last line of `key create` and `key rotate`);
 - the configuration: keys, defaults, `JOEDOCS__SECTION__KEY` overrides, and the config file lookup;
-- the MCP tools: names, parameters, results and error codes;
+- the MCP tools: names, parameters, results and error codes, `list_skills` and `get_skill` among them, and the built-in skills' names (`joedocs-planner` and so on, and `joedocs-agents`). The MCP Skills extension (`skills/list`, `skills/get` and the `skill://<name>/SKILL.md` resources) follows its beta specification and is not a stable interface: it may change in any release;
 - the admin HTTP API (`/admin/v1/`): routes, headers, bodies, replies and error codes;
 - what is stored: the vault layout, front matter keys, history commit trailers, the database (changed only by new migrations), and the backup archive format (`manifest.json` `format`).
 

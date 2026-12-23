@@ -1,0 +1,15 @@
+# cargo-about's configuration (JD-153 REQ-12, D-01). `just licence-notices`
+# and the release workflow (scripts/licence-notices.sh) make
+# dist/licenses/rust-crates.html from it and about.hbs: the licence of every
+# crate compiled into joedocs for the release targets. cargo-about fails on
+# a licence not accepted here. A test (tests/licence_notices.rs) checks that
+# `accepted` equals deny.toml's [licenses] allow and that `targets` are the
+# release workflow's.
+accepted = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0"]
+targets = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

@@ -39,7 +39,7 @@ gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber 
   mkdir -p ~/.local/bin && install -m 0755 joedocs ~/.local/bin/
 ```
 
-Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed; `~/.local/bin` is created if it is missing and must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Install it wherever your service expects it: `joedocs systemd install` pins the binary's path in the unit, so put it on `PATH` first (here `~/.local/bin`) and run `systemd install` from there. The macOS binary is not notarised: if you downloaded it in a browser, run `xattr -d com.apple.quarantine joedocs` once (files fetched with `gh` or `curl` are not quarantined). Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it.
+Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed; `~/.local/bin` is created if it is missing and must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Install it wherever your service expects it: `joedocs systemd install` pins the binary's path in the unit, so put it on `PATH` first (here `~/.local/bin`) and run `systemd install` from there. The macOS binary is not notarised: if you downloaded it in a browser, run `xattr -d com.apple.quarantine joedocs` once (files fetched with `gh` or `curl` are not quarantined). Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it, and from 0.7.4 `licenses/rust-crates.html`, the licences of the Rust crates compiled into it.
 
 ## 2. Configure
 
@@ -177,9 +177,9 @@ claude mcp add --transport http --scope user joedocs https://docs.example.ts.net
 claude mcp get joedocs        # Connected
 ```
 
-In a session, `/mcp` should list nineteen JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
+In a session, `/mcp` should list twenty-seven JoeDocs tools. Ask *"List my JoeDocs projects"* to check the key's grants.
 
-Or install the **JoeDocs plugin for Claude Code**, which adds the server and the [skills](skills/README.md) together. It reads the URL from `JOEDOCS_URL` (default `http://127.0.0.1:8750/mcp`) and the key from `JOEDOCS_API_KEY`, so set both in the environment Claude Code starts from (see below for keeping the key out of files), then run `/plugin marketplace add joelee/joedocs-mcp` and `/plugin install joedocs@joedocs` in a session. Use the plugin or `claude mcp add`, not both: together they give two JoeDocs servers, and with skill folders copied by hand, two copies of every skill (see [the skills' Install section](skills/README.md#install)).
+Or install the **JoeDocs plugin for Claude Code**, which adds the server. Either way the [skills](skills/README.md) come from the server (0.7.4), with nothing to install. It reads the URL from `JOEDOCS_URL` (default `http://127.0.0.1:8750/mcp`) and the key from `JOEDOCS_API_KEY`, so set both in the environment Claude Code starts from (see below for keeping the key out of files), then run `/plugin marketplace add joelee/joedocs-mcp` and `/plugin install joedocs@joedocs` in a session. Use the plugin or `claude mcp add`, not both: together they give two JoeDocs servers (see [the skills' Install section](skills/README.md#install)).
 
 To create a key from the client machine without copying it by hand, run `key create` over SSH and capture the last line (non-interactive SSH may not have `~/.cargo/bin` on `PATH`, so give the full path):
 
@@ -321,6 +321,18 @@ The admin API can also serve pages for a browser under `/admin/`, each person se
 | Check consistency | `joedocs check` (exits `1` if it finds problems, and says how to fix each). `joedocs reindex` rebuilds the index from the history. |
 | Back up | Back up `state_dir` (the database holds the projects and keys; `history.git` holds every revision) and the vault. The document index can be rebuilt from `history.git` alone. `state_dir/cache/` (the PlantUML image cache) need not be backed up: `joedocs backup` leaves it out, and it fills again on its own. |
 | Read the files elsewhere | Copy the vault one way to another directory or machine on a schedule, for example `rsync -a --delete <home>/ <copy>/JoeDocs/`, and read it with any Markdown tool. Edit through JoeDocs, not in the vault: JoeDocs refuses to overwrite files changed behind its back (see [Keeping the vault to JoeDocs](#keeping-the-vault-to-joedocs)). |
+
+### Skills
+
+The server serves the JoeDocs skills to every connected agent (0.7.4), through `list_skills` and `get_skill`: the ones built into the binary, the same release as the server. A server admin can replace one or add their own in an override directory, `skills.dir` (see [configuration](configuration.md#keys)): each `<dir>/<name>/SKILL.md` replaces the built-in skill of that name, or adds a skill. Every agent that connects reads an override as instructions, so keep the directory like other configuration:
+
+- **Outside the store.** Not inside `storage.home` or `storage.state_dir`: `serve` refuses such a directory. `/etc/joedocs/skills` beside `/etc/joedocs/config.toml` is a good place.
+- **Owned by the server's admin, not the service account,** where you can: the service account needs only to read it. Users other than its owner must not be able to write it, or any folder or file in it: `chmod -R go-w <dir>`.
+- **No symbolic links** anywhere in it, and nothing more than 16 levels down.
+
+Every entry is checked, hidden ones (names starting with `.`, such as a `.git` folder) included: a fault anywhere refuses the whole set.
+
+It is read at start: run `joedocs check` on the server as the service account, with the service's config file (it lists every fault that would stop `serve`), then restart the service.
 
 ### Keeping the vault to JoeDocs
 

@@ -1,0 +1,39 @@
+{
+  "method": "skills/list",
+  "reply": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "skills": [
+        {
+          "uri": "skill://spike-alpha/SKILL.md",
+          "frontmatter": {
+            "name": "spike-alpha",
+            "description": "How to answer questions about the lantern stock of the Spike project in JoeDocs, how many lanterns there are and where they are kept. Use for any question about lanterns."
+          },
+          "resources": [
+            {
+              "uri": "skill://spike-alpha/SKILL.md",
+              "digest": "sha256:268f1456d72d04568b342bbb53780394a4242c5502ddc3973a265f0d97ceebf0",
+              "size": 648
+            }
+          ]
+        },
+        {
+          "uri": "skill://spike-beta/SKILL.md",
+          "frontmatter": {
+            "name": "spike-beta",
+            "description": "How to answer questions about the harbour rota of the Spike project in JoeDocs, who is on duty and when. Use for any question about the harbour rota."
+          },
+          "resources": [
+            {
+              "uri": "skill://spike-beta/SKILL.md",
+              "digest": "sha256:13a397ad57d5d9d1be0e1f1b9c5d904cf77468bd7782f2b667de24ae6578d836",
+              "size": 621
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

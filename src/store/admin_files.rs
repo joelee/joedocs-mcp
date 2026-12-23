@@ -274,7 +274,7 @@ impl Store {
 
         bump(&tx, &mut source, actor, &now)?;
         bump(&tx, &mut target, actor, &now)?;
-        let rendered = render(&target, &now, &draft, settings)?;
+        let rendered = render(&target, &moving, actor, &now, &draft, settings)?;
         let old_rel = std::mem::replace(&mut moving.path, new_path.as_str());
         target.id.clone_into(&mut moving.document_id);
         save(&tx, &target, actor, &mut moving, &rendered)?;
@@ -356,7 +356,7 @@ impl Store {
         let new_vault = vault_path(&row, &path_then);
 
         bump(&tx, &mut row, actor, &now)?;
-        let rendered = render(&row, &now, &draft, settings)?;
+        let rendered = render(&row, &target, actor, &now, &draft, settings)?;
         let old_vault = vault_path(&row, &target.path);
         path_then.clone_into(&mut target.path);
         save(&tx, &row, actor, &mut target, &rendered)?;
@@ -471,7 +471,7 @@ fn plan_restore(
     let (target, from, change) = if let Some(file) = current {
         let text = read_verified_file(home, row, &file)?;
         let current = FileDraft::of(&text).ok_or_else(|| integrity(row))?;
-        if file.path == path_then && current == draft {
+        if file.path == path_then && current.same_as(&draft) {
             return Err(Error::invalid(
                 "version",
                 format!("{path_then} is already as it was at revision {version}"),

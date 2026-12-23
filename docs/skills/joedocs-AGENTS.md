@@ -2,7 +2,7 @@
 
 This project keeps its working documents (ideas, plans, reviews, issues, research, specs and notes) in JoeDocs, a documentation server that agents reach over MCP. These instructions say which JoeDocs project belongs to this repository, what goes in JoeDocs rather than in the repository, which skill handles which request, and how to use the JoeDocs tools safely.
 
-They assume that the JoeDocs MCP server (0.7.2 or later, for comments) is connected under the name `joedocs` (tools `mcp__joedocs__*`), and that the JoeDocs skills are installed: `joedocs-idea-architect`, `joedocs-planner`, `joedocs-builder`, `joedocs-code-review` and `joedocs-issue-log`. Where this repository's own `AGENTS.md` or `CLAUDE.md` says something different, follow that instead.
+They assume that the JoeDocs MCP server (0.7.4 or later) is connected; its tools are named here by their own names, such as `get_document`, which your host may show with a prefix that names the server. The JoeDocs skills come from that server: `list_skills` lists them and `get_skill` fetches one, unless your host already offers them natively (`joedocs-idea-architect`, `joedocs-planner`, `joedocs-builder`, `joedocs-code-review`, `joedocs-issue-log` and the others). A local copy of a JoeDocs skill is out of date: ignore it. Use the tools of one JoeDocs server for the whole run, and ask when more than one is connected and it is unclear which. Where this repository's own `AGENTS.md` or `CLAUDE.md` says something different, follow that instead.
 
 ## 1. The JoeDocs project
 

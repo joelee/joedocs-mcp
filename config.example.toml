@@ -140,6 +140,21 @@ server = ""
 # never go in this file.
 user = ""
 
+[skills]
+# The skills the server serves over MCP (0.7.4): every built-in JoeDocs skill
+# and joedocs-agents, through the tools list_skills and get_skill.
+#
+# A directory of the server admin's own skills, e.g. "/etc/joedocs/skills":
+# each <dir>/<name>/SKILL.md replaces the built-in skill of that name, or adds
+# a skill. Keep it outside the vault and the state directory, owned by the
+# admin and not writable by other users; a symbolic link, a file others can
+# write, or a bad skill stops the server. Empty means none.
+dir = ""
+# Serve the MCP Skills extension (beta, outside the stable interfaces), so
+# hosts that support it offer the skills natively. false leaves it out; the
+# tools still work.
+extension = true
+
 [status_workflow]
 # Check every status change against the transitions below (0.7.1): a write
 # from MCP or the web interface that changes a document's status must follow

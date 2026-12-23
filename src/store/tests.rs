@@ -45,6 +45,9 @@ mod workflow;
 #[path = "provenance_tests.rs"]
 mod provenance;
 
+#[path = "file_provenance_tests.rs"]
+mod file_provenance;
+
 #[path = "comments_tests.rs"]
 mod comments;
 

@@ -48,6 +48,11 @@ pub struct CheckReport {
     /// server refuses to write over a change made by hand, so only its own
     /// account should write the vault.
     pub writable_by_others: Vec<String>,
+    /// Notes, not problems: live sub-files whose text holds a
+    /// `created_by_key` the server did not record, as `<ID> file <path>`.
+    /// 0.7.3 let a client write one; the file's next change removes it
+    /// (JD-153 AMD01-D-04).
+    pub unrecorded_key_ids: Vec<String>,
 }
 
 impl CheckReport {
@@ -83,6 +88,7 @@ impl Store {
             .filter_map(|commit| newer_history(commit).map(|why| format!("{}: {why}", commit.id)))
             .collect();
         let mut known = HashSet::new();
+        let mut unrecorded_key_ids = Vec::new();
         let mut single_file = Vec::new();
         let mut reserved_names = Vec::new();
         let reserved = |name: &str| name.starts_with(crate::document::RESERVED_MARK);
@@ -101,7 +107,11 @@ impl Store {
                     if file.path.split('/').any(reserved) {
                         reserved_names.push(format!("{} file {}", row.id, file.path));
                     }
-                    known.insert(super::files::vault_path(&row, &file.path));
+                    let vault = super::files::vault_path(&row, &file.path);
+                    if unrecorded_key_id(&self.paths.home.join(&vault), &file) {
+                        unrecorded_key_ids.push(format!("{} file {}", row.id, file.path));
+                    }
+                    known.insert(vault);
                 }
                 for (_, path) in super::comments::live_comments(&self.conn, &row)? {
                     known.insert(path);
@@ -134,8 +144,25 @@ impl Store {
             single_file,
             reserved_names,
             writable_by_others: writable_by_others(&self.paths.home)?,
+            unrecorded_key_ids,
         })
     }
+}
+
+/// Whether the sub-file at `path` holds a `created_by_key` its row does not
+/// record (JD-153 AMD01-D-04): any value but a string equal to the row's,
+/// so a number, a boolean or a list is always noted (AMD03-REQ-01). A file
+/// that cannot be read or parsed is left to the drift check.
+fn unrecorded_key_id(path: &Path, file: &db::FileRow) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(parsed) = crate::document::front_matter::parse(&text) else {
+        return false;
+    };
+    parsed.fields.get("created_by_key").is_some_and(|value| {
+        value.as_str().is_none() || value.as_str() != file.created_by_key.as_deref()
+    })
 }
 
 /// Whether `path` (vault-relative) is a registered project's `INDEX.md`, a

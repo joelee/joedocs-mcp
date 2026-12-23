@@ -1359,6 +1359,113 @@ fn a_theme_key_naming_no_theme_of_its_mode_stops_serve() {
 }
 
 #[test]
+fn a_skills_directory_others_can_write_is_a_check_problem_and_stops_serve() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    let skills = root.path().join("skills");
+    let folder = skills.join("my-skill");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: my-skill\ndescription: Mine.\n---\n# My skill\n",
+    )
+    .unwrap();
+    for (path, mode) in [(&skills, 0o755), (&folder, 0o755)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    std::fs::set_permissions(
+        folder.join("SKILL.md"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    cmd(root.path())
+        .env("JOEDOCS__SKILLS__DIR", &skills)
+        .arg("check")
+        .assert()
+        .success()
+        .stdout("No problems found.\n");
+
+    std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let fault = format!(
+        "skills.dir: \"{}\" can be written by users other than its owner (mode 777)",
+        skills.display()
+    );
+    cmd(root.path())
+        .env("JOEDOCS__SKILLS__DIR", &skills)
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with(format!(
+            "Skill problems (the server does not start):\n  {fault}\n"
+        )))
+        .stderr("error: check found 1 problems\n");
+    cmd(root.path())
+        .env("JOEDOCS__SERVER__BIND", free_address().unwrap())
+        .env("JOEDOCS__SKILLS__DIR", &skills)
+        .arg("serve")
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .code(78)
+        .stdout(predicate::str::contains("http://").not())
+        .stderr(predicate::str::contains(fault));
+    // A relative directory is a configuration error, naming the key.
+    cmd(root.path())
+        .env("JOEDOCS__SKILLS__DIR", "skills")
+        .arg("check")
+        .assert()
+        .code(78)
+        .stderr(predicate::str::contains("skills.dir"));
+}
+
+/// JD-154 MED-02: a link in a hidden entry of an otherwise valid
+/// directory refuses the set, for `check` and `serve` alike.
+#[test]
+fn a_hidden_link_in_the_skills_directory_is_a_check_problem_and_stops_serve() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    let skills = root.path().join("skills");
+    let folder = skills.join("my-skill");
+    std::fs::create_dir_all(skills.join(".cache")).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: my-skill\ndescription: Mine.\n---\n# My skill\n",
+    )
+    .unwrap();
+    for path in [&skills, &folder, &skills.join(".cache")] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::set_permissions(
+        folder.join("SKILL.md"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let link = skills.join(".cache/passwd");
+    std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+    let fault = format!("skills.dir: \"{}\" is a symbolic link", link.display());
+    cmd(root.path())
+        .env("JOEDOCS__SKILLS__DIR", &skills)
+        .arg("check")
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with(format!(
+            "Skill problems (the server does not start):\n  {fault}\n"
+        )))
+        .stderr("error: check found 1 problems\n");
+    cmd(root.path())
+        .env("JOEDOCS__SERVER__BIND", free_address().unwrap())
+        .env("JOEDOCS__SKILLS__DIR", &skills)
+        .arg("serve")
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .code(78)
+        .stdout(predicate::str::contains("http://").not())
+        .stderr(predicate::str::contains(fault));
+}
+
+#[test]
 fn get_prints_a_document_or_one_part_of_it() {
     use joedocs::store::{Actor, NewDocument};
     let root = TempDir::new().unwrap();

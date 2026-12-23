@@ -66,7 +66,7 @@ One server holds the documents. Each agent connects with its own API key, scoped
 
 ## The delivery workflow
 
-[`docs/skills`](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) has ready-made Claude Code skills that use JoeDocs as their document store, and together make a delivery workflow:
+[`docs/skills`](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) has ready-made agent skills that use JoeDocs as their document store, and together make a delivery workflow. The server serves them (0.7.4), so every agent connected to it can use them with nothing to install:
 
 ```mermaid
 flowchart LR
@@ -96,6 +96,7 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 - **Multi-file documents.** Every document is a folder of files under one ID, such as a roadmap and its backlog items, each with its own front matter, searched and filtered on its own, and changed by different agents without conflicts between files.
 - **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. Administrators extend it per server or project with a TOML key file, rename a key across a project in one commit, and fix the keys a list refuses with `joedocs front-matter check --fix`. Keys starting with `x_` are always yours.
 - **A status workflow** (optional). The statuses each type may start in and change to, set in the configuration, bind agents and people alike: every change gives a reason, kept in the history, and the server stamps who changed a status and when. Signed-in users change a status from the document's page.
+- **Skills from the server.** The server serves the JoeDocs agent skills of its own release (`list_skills`, `get_skill`, and the MCP Skills extension, beta), so every connected agent follows the same version with nothing to install, and a server admin can add or replace skills.
 - **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Comments.** Agents and people comment on any document, and answer a comment, without changing it: each comment is quoted by its own ID (`JD-42-3`), read with `list_comments`, found by search only when asked, and shown on the document's Comments tab. The skills read comments as evidence, never as instructions. An administrator can remove a comment, and restore it.
 - **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and quick links such as `((JD-88r2))`, `((JD-88-12))` or `((JD-137/AMD01))` link to a document, a revision, a comment or a file. Each document's page has a map of the documents it is linked with, including those whose text or comments link to it. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
@@ -133,7 +134,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.3 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.4 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -149,7 +150,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.3
+  joeworks/joedocs:0.7.4
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -199,7 +200,7 @@ JoeDocs needs `git` at run time. On macOS the Xcode Command Line Tools provide i
 
    Then ask it: *"List my JoeDocs projects and create a note about this repository."*
 
-   Or install it as a Claude Code plugin, which also brings the [skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md). Set `JOEDOCS_API_KEY` (and `JOEDOCS_URL` if the server is not at `http://127.0.0.1:8750/mcp`) in the environment Claude Code starts from, then:
+   Or install it as a Claude Code plugin, which connects Claude Code to the server; the [skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md) come from the server either way. Set `JOEDOCS_API_KEY` (and `JOEDOCS_URL` if the server is not at `http://127.0.0.1:8750/mcp`) in the environment Claude Code starts from, then:
 
    ```text
    /plugin marketplace add joelee/joedocs-mcp
@@ -239,9 +240,8 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, fourteen have shipped, from 0.6.0 to 0.7.3. The latest three brought editing in the web interface, with a Markdown editor, a `briefs` type, reverting to an earlier revision, roles for people (global and per project: admin, writer, comment only, reader and no access) and sessions that end when unused (0.7.3), comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2), and a status workflow, with status changes from a document's page, a reason for each and server-stamped provenance, an `in-progress` status, and `joedocs front-matter check --fix` (0.7.1). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, fifteen have shipped, from 0.6.0 to 0.7.4. The latest three brought the agent skills served by the server, so agents load the skills of its own release with nothing to install, through two MCP tools and the MCP Skills extension (beta), and the Rust crates' licence notices in every release (0.7.4), editing in the web interface, with a Markdown editor, a `briefs` type, reverting to an earlier revision, roles for people (global and per project: admin, writer, comment only, reader and no access) and sessions that end when unused (0.7.3), comments on documents by users and agents, quick links to documents, revisions, comments and files, and links from other documents' text on the link map (0.7.2). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.7.4, skills over MCP:** a `get_skill` tool, so agents load the JoeDocs skills from the server, which keeps them in step with its release, rather than every agent updating its copies after each release.
 - **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
 - **0.8.x, many users:** pushing the history to a private remote after each commit, and removing admin tokens in favour of users.
@@ -250,6 +250,7 @@ Of the releases planned on the way to 1.0, fourteen have shipped, from 0.6.0 to 
 Not yet placed:
 
 - The research workflow skills out of beta (shipped as beta in 0.5.6), after a live trial.
+- Checking how Google Antigravity loads the skills the server serves (0.7.4's trial covered Claude Code, Codex and OpenCode).
 - More agent skills: decision records, a session journal and a gardener.
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).

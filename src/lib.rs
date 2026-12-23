@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod password;
 pub mod search;
 pub mod secrets;
+pub mod skills;
 pub mod status;
 pub mod store;
 pub mod systemd;
@@ -119,6 +120,10 @@ pub enum Error {
     /// server does not start.
     #[error(transparent)]
     Themes(#[from] web::themes::Problems),
+    /// The skills cannot be loaded (`skills.dir` or a file in the override
+    /// directory), so the server does not start.
+    #[error(transparent)]
+    Skills(#[from] skills::Problems),
     /// The backup before converting single-file documents to multi-file
     /// (JD-124 D-05) could not be written, so nothing was converted.
     #[error(
@@ -147,7 +152,7 @@ impl Error {
     #[must_use]
     pub fn exit_code(&self) -> u8 {
         match self {
-            Self::Config(_) | Self::Themes(_) => EXIT_CONFIG,
+            Self::Config(_) | Self::Themes(_) | Self::Skills(_) => EXIT_CONFIG,
             Self::Client(error) => error.exit_code(),
             Self::Store(error) if error.is_user_error() => EXIT_DATA,
             Self::Backup(error) if error.is_user_error() => EXIT_DATA,
@@ -273,12 +278,7 @@ pub fn execute(
         Command::Document { command } => {
             admin::document(&mut open_store(loaded, ctx)?, command, out)?;
         }
-        Command::Check => admin::check(
-            &open_store(loaded, ctx)?,
-            &config::warning_lines(loaded.config()),
-            &theme_problems(loaded, ctx.fs),
-            out,
-        )?,
+        Command::Check => check(loaded, ctx, out)?,
         Command::Systemd { command } => systemd_command(command, loaded, ctx, out)?,
         Command::Project { command } => {
             admin::project(&mut open_store(loaded, ctx)?, command, out)?;
@@ -1471,6 +1471,21 @@ pub fn restore(
     let manifest = extracted.commit();
     admin::report_restore(&manifest, &paths, &configured, out)?;
     admin::check_restored(&store, &config::warning_lines(loaded.config()), out)
+}
+
+/// `joedocs check`, with what stops the server starting: the themes' and
+/// the skills' problems.
+fn check(loaded: &Loaded, ctx: &Context<'_>, out: &mut dyn Write) -> Result<(), Error> {
+    let store = open_store(loaded, ctx)?;
+    let start = admin::StartProblems {
+        themes: theme_problems(loaded, ctx.fs),
+        skills: skills::problems(
+            &skills::Settings::of(&loaded.config().skills),
+            &skills::protected(store.paths()),
+            ctx.fs,
+        ),
+    };
+    admin::check(&store, &config::warning_lines(loaded.config()), &start, out)
 }
 
 /// What stops the themes loading, one line each; none when they load.

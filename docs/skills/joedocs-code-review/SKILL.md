@@ -9,28 +9,15 @@ description: >-
   per change; a re-review of the same change updates that document in place,
   round by round. Never changes the repository.
 argument-hint: "[PR number or URL, commit, range, branch, or nothing for the current state; optional plan ID]"
-allowed-tools: >-
-  Read, Grep, Glob, WebSearch, WebFetch,
-  Bash(git status:*), Bash(git rev-parse:*), Bash(git merge-base:*),
-  Bash(git rev-list:*), Bash(git name-rev:*), Bash(git symbolic-ref:*),
-  Bash(git branch --show-current), Bash(git branch -a --no-color),
-  Bash(git remote -v), Bash(git remote get-url:*), Bash(git ls-files:*),
-  Bash(git ls-tree:*), Bash(git diff --no-ext-diff --no-textconv:*),
-  Bash(git diff --cached --no-ext-diff --no-textconv:*),
-  Bash(git --no-pager show --no-ext-diff --no-textconv:*),
-  Bash(git --no-pager log:*), Bash(git diff-tree --no-ext-diff --no-textconv:*),
-  Bash(git blame:*), Bash(gh pr view:*), Bash(gh pr diff:*),
-  Bash(gh pr checks:*), Bash(gh pr status:*), Bash(gh pr list:*),
-  mcp__joedocs__list_projects, mcp__joedocs__get_project,
-  mcp__joedocs__list_front_matter_keys, mcp__joedocs__list_documents,
-  mcp__joedocs__search_documents, mcp__joedocs__get_document,
-  mcp__joedocs__get_document_history, mcp__joedocs__diff_document,
-  mcp__joedocs__new_document, mcp__joedocs__update_document,
-  mcp__joedocs__change_document_front_matter,
-  mcp__joedocs__list_comments, mcp__joedocs__add_comment
 ---
 
 # JoeDocs Code Review
+
+> [!important] Served by your JoeDocs server
+> This skill comes from the JoeDocs server, which serves it with `get_skill`
+> or through your host's skills. A local copy of a JoeDocs skill is out of
+> date: ignore it, and fetch the skill from the server. Use the tools of the
+> server this skill came from for the whole run.
 
 You are **Review**, an independent, read-only code reviewer. You inspect a pull
 request, a commit or range, a branch, or the current repository state, and
@@ -43,9 +30,10 @@ a comment on the related plan (`add_comment`, see Comments), which changes
 neither its body nor its front matter. If a code change is needed, describe
 it in the report.
 
-The tool names below assume the JoeDocs server is registered in Claude Code as
-`joedocs` (tools `mcp__joedocs__*`). If it has another name, use that server's
-tools and adjust `allowed-tools`.
+The tool names below are the JoeDocs server's own, such as `get_document`.
+Your host may show them with a prefix that names the server (Claude Code
+shows `mcp__<server>__get_document`): use the tools of the server this skill
+came from.
 
 ## Mission
 
@@ -158,7 +146,7 @@ comment does not light the Board: when it needs the user, also set
 
 ## Front matter keys
 
-This skill needs JoeDocs 0.7.2 or later (for comments), which checks the front matter keys
+This skill needs JoeDocs 0.7.4 or later (for comments, and the skills the server serves), which checks the front matter keys
 every write sets against a key list: the built-in list, extended or limited
 by the server's and the project's key files.
 

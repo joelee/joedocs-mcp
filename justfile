@@ -36,9 +36,20 @@ lint:
 actionlint:
     actionlint -shellcheck= -pyflakes=
 
-# Check plugins/joedocs/skills matches docs/skills (regenerate with scripts/sync-plugin-skills.sh)
+# Check the plugin holds only its manifest and .mcp.json: the skills come from the server (JD-153 D-02)
 plugin-skills:
-    scripts/sync-plugin-skills.sh --check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    allowed=(plugins/joedocs/.claude-plugin/plugin.json plugins/joedocs/.mcp.json)
+    for f in "${allowed[@]}"; do
+      [ -f "$f" ] || { echo "plugin-skills: $f is missing" >&2; exit 1; }
+    done
+    extra=$(find plugins/joedocs -mindepth 1 ! -type d ! -path "${allowed[0]}" ! -path "${allowed[1]}")
+    if [ -n "$extra" ]; then
+      echo "plugin-skills: plugins/joedocs holds only .claude-plugin/plugin.json and .mcp.json (the skills come from the server); remove:" >&2
+      echo "$extra" >&2
+      exit 1
+    fi
 
 # Run tests with nextest (set NEXTEST_PROFILE=ci in CI)
 test:
@@ -76,6 +87,10 @@ deny:
 advisories:
     cargo deny check advisories
     npm audit --package-lock-only
+
+# The Rust crates' licence notices, dist/licenses/rust-crates.html, with cargo-about (a release-time tool, not part of `just ci`; the release workflow runs it)
+licence-notices:
+    scripts/licence-notices.sh
 
 # Scan full git history (CI needs a full-depth checkout)
 secrets:
@@ -153,7 +168,7 @@ docker-test port="18750":
     JOEDOCS_TEST_PHASE=after-restart cargo nextest run --locked --test deployment --run-ignored only
 
 # The image's first run without Compose, for the source build and the `release` target from a GitHub release archive (arg: that release's version), then remove what it made
-docker-first-run-test release="0.7.2":
+docker-first-run-test release="0.7.3":
     scripts/docker-first-run-test.sh {{release}}
 
 # Release vX.Y.Z from a merged main: check (waiting for CI on main last, re-running jobs no runner picked up), sign and push the tag, watch the Release run, and approve its two deployments on the version typed back once (args: --dry-run checks and prints the commands, changing nothing). Run it in your own terminal

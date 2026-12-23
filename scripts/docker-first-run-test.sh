@@ -22,7 +22,7 @@
 # GitHub. Everything it creates is labelled and removed on exit.
 set -euo pipefail
 
-release="${1:-0.7.2}"
+release="${1:-0.7.3}"
 repo="joelee/joedocs-mcp"
 run="jd-first-run-$$"
 work="$(mktemp -d)"
@@ -163,8 +163,9 @@ check_image "$local_image" "$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | 
 
 # The release target, from the release's archive for this machine's
 # architecture, checked against its SHA256SUMS. Its build context holds
-# only what the target copies: the binary, the entrypoint, and LICENSE and
-# the licence notices that the shared runtime stage copies.
+# only what the target copies: the binary, its Rust crates' licence
+# notices, the entrypoint, and LICENSE and the licence notices that the
+# shared runtime stage copies.
 arch="$(docker version -f '{{.Server.Arch}}')"
 case "$arch" in
     amd64) target=x86_64-unknown-linux-musl ;;
@@ -178,6 +179,14 @@ curl -fsSL -o "$work/SHA256SUMS" "$base/SHA256SUMS"
 (cd "$work" && grep " $archive\$" SHA256SUMS | shasum -a 256 --check --quiet) || fail "$archive does not match SHA256SUMS"
 mkdir -p "$work/context/dist/linux/$arch" "$work/context/docker"
 tar -xzf "$work/$archive" -C "$work/context/dist/linux/$arch" joedocs
+# The Rust crates' licence notices, which the archives carry from 0.7.4; an
+# older release's archive has none, so a stand-in takes its place.
+mkdir -p "$work/context/dist/licenses"
+if tar -tzf "$work/$archive" licenses/rust-crates.html >/dev/null 2>&1; then
+    tar -xzf "$work/$archive" -C "$work/context/dist" licenses/rust-crates.html
+else
+    echo "(no Rust crates' notices in the $release archive)" >"$work/context/dist/licenses/rust-crates.html"
+fi
 cp docker/entrypoint.sh "$work/context/docker/"
 mkdir -p "$work/context/src/web/assets/vendor" "$work/context/src/web/themes/palettes"
 cp LICENSE "$work/context/"

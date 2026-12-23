@@ -147,8 +147,9 @@ async fn the_key_can_write_its_project() {
     let tools = client.list_all_tools().await.unwrap();
     // 21 from 0.6.2, with get_project and update_project (JD-89); 22
     // from 0.7.0, with list_front_matter_keys (JD-124); 25 from 0.7.2,
-    // with add_comment, edit_comment and list_comments (JD-137).
-    assert_eq!(tools.len(), 25);
+    // with add_comment, edit_comment and list_comments (JD-137); 27 from
+    // 0.7.4, with list_skills and get_skill (JD-153).
+    assert_eq!(tools.len(), 27);
     let projects = ok(&client, "list_projects", json!({})).await.unwrap();
     let project = projects["projects"]
         .as_array()

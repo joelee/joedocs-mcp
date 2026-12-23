@@ -145,6 +145,17 @@ docker run ... \
 
 The files must be readable by uid 10001; the [themes guide](theme.md#5-adding-your-own-theme) has their format. They are read when the container starts: after changing them, run `docker exec joedocs joedocs check` (a bad file is reported there, and would stop the server), then `docker restart joedocs`. A changed environment variable reaches the container only when it is created again, so check a new `JOEDOCS__ADMIN__WEB_THEME_*` value with `docker run --rm`, the same volumes and the new `-e` values, then `joedocs check` (as in [§ 10](#10-commands)). `docker exec joedocs joedocs check` checks inside the running container: it reads the themes directory as it is now, but with the environment the container was created with, and a config file mounted on its own only as the container sees it (an editor that saves by replacing the file leaves the container the old copy until a restart). So after changing a `JOEDOCS__*` variable or the config file, check with `docker run --rm` as above. A `joedocs check` from a client machine asks the running server, which uses the settings it started with.
 
+**Skills** (0.7.4). The server serves the JoeDocs skills built into the image to every connected agent. To replace one or add your own, mount a directory of `<name>/SKILL.md` folders read-only and name it in `JOEDOCS__SKILLS__DIR`, outside the `/data` volumes:
+
+```bash
+docker run ... \
+  -v ~/joedocs/skills:/etc/joedocs/skills:ro \
+  -e JOEDOCS__SKILLS__DIR=/etc/joedocs/skills \
+  joeworks/joedocs:0.7.4
+```
+
+The files must be readable by uid 10001, and neither the directory nor anything in it may be writable by group or others (`chmod -R go-w ~/joedocs/skills`), with no symbolic links, hidden entries included: otherwise the server does not start. They are read when the container starts, so check them as for themes above (`joedocs check`), then restart it. The [deployment guide](deployment.md#skills) has the rules, and `JOEDOCS__SKILLS__EXTENSION=false` turns off the MCP Skills extension (beta) while keeping the tools.
+
 ## 7. Ports, host names and HTTPS
 
 JoeDocs speaks plain HTTP. Inside the container it listens on port 8750; `-p` decides where it appears on your machine:
@@ -218,7 +229,7 @@ claude mcp add --transport http --scope user joedocs http://127.0.0.1:8750/mcp \
 claude mcp get joedocs        # Connected
 ```
 
-From another machine, use the HTTPS address from [section 7](#7-ports-host-names-and-https) instead (`https://<machine>.<tailnet>.ts.net/mcp`). The [deployment guide](deployment.md#6-connect-clients) covers other clients, the JoeDocs plugin for Claude Code, and keeping the key out of files.
+From another machine, use the HTTPS address from [section 7](#7-ports-host-names-and-https) instead (`https://<machine>.<tailnet>.ts.net/mcp`). The agent then gets the JoeDocs skills from the server (0.7.4), with nothing to install ([the skills guide](skills/README.md#install)). The [deployment guide](deployment.md#6-connect-clients) covers other clients, the JoeDocs plugin for Claude Code, and keeping the key out of files.
 
 ## 10. Commands
 
@@ -304,4 +315,4 @@ docker buildx imagetools inspect joeworks/joedocs:0.6.6      # the platforms and
 docker buildx imagetools inspect joeworks/joedocs:0.6.6 --format '{{json .SBOM}}' | head -c 300
 ```
 
-Docker Hub and GHCR hold the same image, with the same digest: compare the `Digest:` line of `docker buildx imagetools inspect` for both names. The binary inside is the one in the GitHub release's `joedocs-X.Y.Z-<arch>-unknown-linux-musl.tar.gz`, which has its own attestation ([deployment guide](deployment.md#1-install)). The image keeps JoeDocs' `LICENSE` and the licence notices of the third-party files built into the binary under `/usr/share/doc/joedocs/`.
+Docker Hub and GHCR hold the same image, with the same digest: compare the `Digest:` line of `docker buildx imagetools inspect` for both names. The binary inside is the one in the GitHub release's `joedocs-X.Y.Z-<arch>-unknown-linux-musl.tar.gz`, which has its own attestation ([deployment guide](deployment.md#1-install)). The image keeps JoeDocs' `LICENSE` and the licence notices of the third-party files built into the binary under `/usr/share/doc/joedocs/`, the Rust crates' in `licenses/rust-crates.html` (from 0.7.4).

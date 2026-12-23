@@ -4,6 +4,38 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-23
+
+Skills over MCP: the server serves the agent skills of its own release, through `list_skills` and `get_skill` on every host and the MCP Skills extension (beta) on hosts that load a server's skills as their own, so agents need nothing installed; a server admin can add or replace skills with `skills.dir`. The Claude Code plugin now carries only the connection to the server, and the old copies of the skills should be removed (see [moving your agents to the served skills](docs/skills/migrating.md)). Also: the Rust crates' licence notices in every release, files of a document recording who wrote them (JD-152), and the planner renumbering a draft's IDs. Migration 18, so going back to 0.7.3 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#073-to-074).
+
+### Added
+
+- **The server serves the agent skills** (JD-153): agents connected to it use the JoeDocs skills of its own release, with nothing to install.
+  - **`list_skills`** and **`get_skill`**, two read-only MCP tools for any API key. `list_skills` gives the release and each skill's name, description, `kind` (`skill`, or `agents-md` for `joedocs-agents`), `origin` (`built-in` or `override`), size and `sha256:` digest. `get_skill` gives one skill's exact text. Both descriptions tell an agent never to fetch a skill its host refused to load or a policy blocked. A `digest` that differs is refused with `conflict` and `current_digest`, and an unknown name with `not_found` and `skill`. `joedocs-agents` is `joedocs-AGENTS.md`, the instructions to copy into a project's `AGENTS.md`.
+  - **The server's instructions end with a skills section,** in every session: when to fetch a skill, and one line per skill (a description over several lines is joined into one).
+  - **The MCP Skills extension, beta** (`io.modelcontextprotocol/skills`, SEP-2640, at `modelcontextprotocol/ext-skills` commit `1556add`), for hosts that load a server's skills as their own: `skills/list`, `skills/get`, and `resources/list` and `resources/read` of `skill://<name>/SKILL.md`, with five-minute public caching under protocol `2026-07-28`. It is outside the stable interfaces. See [Skills extension (beta)](docs/reference.md#skills-extension-beta).
+- **`[skills]`** (JD-153): `skills.dir` (`JOEDOCS__SKILLS__DIR`, default empty) names a directory of the server admin's own skills, each `<dir>/<name>/SKILL.md`, which replace a built-in skill of the same name or add one. Every entry of the directory is checked, at every depth and hidden names included, without following links: an entry that others may write, a link, a tree too deep to check (more than 16 levels), a name that is not a skill name or is reserved, a file over 256 KiB or a description over 1024 bytes, or a directory inside the store stops `serve` (exit `78`) and is listed by `joedocs check`, the admin API's `check` and the web interface's Maintenance check. `skills.extension` (`JOEDOCS__SKILLS__EXTENSION`, default `true`) serves the Skills extension. See [Skills](docs/deployment.md#skills).
+
+- **The Rust crates' licence notices** (JD-153): each release archive holds `licenses/rust-crates.html`, and the release images `/usr/share/doc/joedocs/licenses/rust-crates.html`, the licence of every crate compiled into `joedocs` for the release targets, with any `NOTICE` file a crate ships. The release workflow makes it with cargo-about (pinned at 0.9.2), which fails on a licence `about.toml` does not accept; `about.toml` is kept equal to `deny.toml`'s allow list, which a test checks. `just licence-notices` makes it locally.
+
+### Changed
+
+- **The Claude Code plugin carries no skills** (JD-153): it connects Claude Code to the server, whose skills it then uses. `just plugin-skills` now checks that the plugin holds only `.claude-plugin/plugin.json` and `.mcp.json`.
+- **The skills' text** (JD-153): each skill opens by saying that it comes from the JoeDocs server, that a local copy is out of date, and to use that server's tools for the whole run. Each names the tools by their own names (`get_document`), has no `allowed-tools` list, and needs JoeDocs 0.7.4. `joedocs-AGENTS.md` says the skills come from the server. Remove the old copies: see [upgrading](docs/upgrading.md#073-to-074), and [moving your agents to the served skills](docs/skills/migrating.md), client by client.
+- **The research coordinator dispatches through the server too** (JD-153): where the host does not run the scout, writer or critic as a skill in a subagent of its own (a host whose skills run inline, such as OpenCode, included), `joedocs-research-coordinator` starts an isolated subagent with the same hand-off brief, which fetches the skill with `get_skill` from the same server. Where the host refused the skill, a policy blocked it or `get_skill`, or the host has no isolated subagent, it does not dispatch: the task's ledger row, always added first, stays `dispatched` for a resume to reconcile, the research is blocked, with `attention`, and the user is told why.
+- **The planner may renumber a draft's IDs** (JD-153): while a plan is `draft` or `review` and its builder log has no execution entry, `joedocs-planner` may renumber its step, requirement and acceptance criterion IDs into build order, changing every reference in the same revision, recording old to new in the planning change log, and rewriting the draft's `builder/steps.md` rows to match (read again and rewritten, should that write fail, before the draft is presented). Its rule against reusing an ID names this one exception. After approval the IDs stay fixed.
+- **Dependencies:**
+  - `rmcp` 3.15.0 at the least (was 3.12.0), with its `skill-digest` feature, for the Skills extension;
+  - recorded here because 0.7.3's notes were written before they merged: `v0.7.3` was built with Dependabot's updates of 2026-12-20, `rmcp` 3.13.0 to 3.15.0, `serde-saphyr` 3.0.0 to 3.1.0, `tar` 0.4.46 to 0.4.47, `tracing` 0.1.44 to 0.1.45 and `tracing-subscriber` 0.3.23 to 0.3.24 (PR #75), and `taiki-e/install-action` 2.91.1 to 2.91.2 in the workflows (PR #74). What a user may see: `rmcp` answers a request for a closed or unknown MCP session with `404`, so a client starts a new session, and under protocol `2026-07-28` keeps no session or `GET` stream and adds the `resultType` some replies lacked; `serde-saphyr` writes a front matter text whose first line starts with a tab as a block with an explicit indentation (`|2-`), which other YAML readers read as the same text.
+
+### Fixed
+
+- **Files of a document record who wrote them** (JD-152): each file of a multi-file document now carries the main file's provenance keys, `created`, `created_by`, `created_by_key`, `updated_by`, `updated_by_key` and `client`, written by the server after `document`, `revision` and `updated` on every write that creates or changes it (the file tools, `write_document_files`, renames, restores, `move-file`, `restore-file`, `archive restore`, key renames and fixes, and web edits), so `search_documents` filters on them find files. A file written before 0.7.4 gains them at its next change, its creation from the index; there is no upgrade commit. A file's `created_by_key` is the one the server recorded when it created the file with an API key: migration 18 adds `document_files.created_by_key`, and the commit that creates such a file carries a `JoeDocs-File-Created-Key: <file path>` trailer, from which `reindex` fills it. A `created_by_key` a client wrote in a file before 0.7.4 is never taken for the server's: it is removed at the file's next change, and `joedocs check` notes the files that still hold one, whatever the kind of value, beside any configuration warnings. In files the keys are now the server's: a client cannot set or remove them, and a key file cannot list them for a file pattern. See [upgrading](docs/upgrading.md#073-to-074).
+
+### Removed
+
+- **`scripts/sync-plugin-skills.sh`** (JD-153): the plugin's copies of the skills it regenerated are gone.
+
 ## [0.7.3] - 2026-12-20
 
 Editing and roles: signed-in users edit, create and revert documents in the browser with a Markdown editor, and write in a new `briefs` type; roles for people, global and per project (admin, writer, comment only, reader and no access), decide what each person sees and may do in the web interface and the admin API, while MCP keys and their grants are unchanged; sessions also end when unused; code blocks are highlighted; and a document ID can be typed without its dash. Migration 17, so going back to 0.7.2 needs the backup taken before the upgrade. Every existing user becomes a global admin. See [upgrading](docs/upgrading.md#072-to-073).
@@ -845,7 +877,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...HEAD
+[0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/joelee/joedocs-mcp/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/joelee/joedocs-mcp/compare/v0.7.1...v0.7.2
 [0.7.1]: https://github.com/joelee/joedocs-mcp/compare/v0.7.0...v0.7.1

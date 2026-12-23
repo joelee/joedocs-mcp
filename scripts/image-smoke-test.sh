@@ -5,8 +5,9 @@
 # Usage: scripts/image-smoke-test.sh IMAGE VERSION
 #
 # Checks that the image's `joedocs --version` prints VERSION and that the
-# image holds the licence notices of what joedocs embeds (JoeDocs' own, and
-# each vendored browser file's and theme palette's in this checkout, under
+# image holds the licence notices of what joedocs embeds (JoeDocs' own, the
+# Rust crates', and each vendored browser file's and theme palette's in this
+# checkout, under
 # /usr/share/doc/joedocs/), then starts it with no volumes of its own and
 # checks that it becomes healthy within 60 s and prints the first-run banner
 # for `admin`. Everything it starts is
@@ -37,8 +38,9 @@ printed="$(docker run --rm "$image" joedocs --version)"
 [ "$printed" = "joedocs $version" ] || fail "the image's joedocs --version printed '$printed', not 'joedocs $version'"
 
 # The licence notices, as the release archives carry them (JD-141
-# AMD02-D-04): each must be there and not empty.
-notices=(LICENSE)
+# AMD02-D-04), the Rust crates' among them (JD-153 REQ-12): each must be
+# there and not empty.
+notices=(LICENSE licenses/rust-crates.html)
 for file in "$root"/src/web/assets/vendor/*.LICENSE; do
     notices+=("licenses/$(basename "$file")")
 done

@@ -10,7 +10,7 @@
     {
       "name": "joedocs",
       "source": "./plugins/joedocs",
-      "description": "JoeDocs MCP server and delivery-workflow skills: central multi-project documentation for agents"
+      "description": "Connects Claude Code to a JoeDocs MCP server, which serves the delivery-workflow skills: central multi-project documentation for agents"
     }
   ]
 }

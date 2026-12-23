@@ -33,11 +33,12 @@ pub const SERVER_OWNED: [&str; 14] = [
 ];
 
 /// The server-owned keys that hold the ID of the API key that created the
-/// document and that wrote its latest revision (JD-108). Unlike the other
-/// server keys they live in a document's front matter only, not in its
-/// database row, so they travel with its other keys ([`extras`]) and
-/// [`render`] puts each right after its name key. A document written with
-/// no API key has neither.
+/// document and that wrote its latest revision (JD-108), in a main file
+/// and, from 0.7.4, in a sub-file (JD-152). Unlike the other server keys
+/// they live in the file's front matter only, not in its database row, so
+/// they travel with its other keys ([`extras`], [`file_extras`]) and
+/// [`render`] and [`render_file`] put each right after its name key. A
+/// file written with no API key has neither.
 pub const KEY_IDS: [&str; 2] = ["created_by_key", "updated_by_key"];
 
 /// Keys clients may set but never remove.
@@ -279,9 +280,19 @@ pub fn apply(
     Ok(())
 }
 
-/// Keys only the server writes in a sub-file of a multi-file document, in
-/// the order they are serialised.
-pub const FILE_SERVER_OWNED: [&str; 3] = ["document", "revision", "updated"];
+/// Keys only the server writes in a sub-file of a multi-file document,
+/// besides [`KEY_IDS`]. `created`, `created_by`, `updated_by` and `client`
+/// are written from 0.7.4 (JD-152): a file written before has none until
+/// its next change.
+pub const FILE_SERVER_OWNED: [&str; 7] = [
+    "document",
+    "revision",
+    "updated",
+    "created",
+    "created_by",
+    "updated_by",
+    "client",
+];
 
 /// The server-owned keys of a sub-file, written first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,11 +303,21 @@ pub struct FileHeader {
     pub revision: u64,
     /// The time of that revision (RFC 3339).
     pub updated: String,
+    /// When the file was created (RFC 3339).
+    pub created: String,
+    /// The API key's or user's name that created it.
+    pub created_by: String,
+    /// The API key's or user's name that wrote its latest change.
+    pub updated_by: String,
+    /// The client that wrote its latest change.
+    pub client: String,
 }
 
-/// Serialises a sub-file: `---`, the [`FILE_SERVER_OWNED`] keys, `aliases`
-/// and `tags` if present, the other `extra` keys in their order (`status`
-/// among them: it is a custom key in sub-files), `---`, then `body`.
+/// Serialises a sub-file: `---`, the [`FILE_SERVER_OWNED`] keys (with
+/// `created_by_key` and `updated_by_key` from `extra`, each after its name
+/// key), `aliases` and `tags` if present, the other `extra` keys in their
+/// order (`status` among them: it is a custom key in sub-files), `---`,
+/// then `body`.
 ///
 /// # Errors
 ///
@@ -307,16 +328,29 @@ pub fn render_file(
     body: &str,
 ) -> Result<String, FrontMatterError> {
     let mut map = Fields::new();
-    map.insert("document".into(), header.document.clone().into());
-    map.insert("revision".into(), header.revision.into());
-    map.insert("updated".into(), header.updated.clone().into());
+    let mut put = |key: &str, value: Value| {
+        map.insert(key.to_owned(), value);
+    };
+    put("document", header.document.clone().into());
+    put("revision", header.revision.into());
+    put("updated", header.updated.clone().into());
+    put("created", header.created.clone().into());
+    put("created_by", header.created_by.clone().into());
+    if let Some(value) = extra.get("created_by_key") {
+        put("created_by_key", value.clone());
+    }
+    put("updated_by", header.updated_by.clone().into());
+    if let Some(value) = extra.get("updated_by_key") {
+        put("updated_by_key", value.clone());
+    }
+    put("client", header.client.clone().into());
     for key in ["aliases", "tags"] {
         if let Some(value) = extra.get(key) {
-            map.insert(key.to_owned(), value.clone());
+            put(key, value.clone());
         }
     }
     for (key, value) in extra {
-        if !FILE_SERVER_OWNED.contains(&key.as_str()) {
+        if !FILE_SERVER_OWNED.contains(&key.as_str()) && !KEY_IDS.contains(&key.as_str()) {
             map.insert(key.clone(), value.clone());
         }
     }
@@ -337,7 +371,7 @@ pub fn file_extras(fields: &Fields) -> Fields {
 }
 
 /// Applies a client's change to a sub-file's keys. Every key but
-/// [`FILE_SERVER_OWNED`] is custom (settable and removable); `tags` and
+/// [`FILE_SERVER_OWNED`] and [`KEY_IDS`] is custom (settable and removable); `tags` and
 /// `aliases` must still be lists of strings. Every rule is checked before
 /// anything changes, so on error nothing has changed.
 ///
@@ -352,7 +386,7 @@ pub fn apply_file(
     remove: &[String],
 ) -> Result<(), FrontMatterError> {
     let owned = |key: &str| {
-        if FILE_SERVER_OWNED.contains(&key) {
+        if FILE_SERVER_OWNED.contains(&key) || KEY_IDS.contains(&key) {
             fail(format!("\"{key}\" is owned by the server"))
         } else {
             Ok(())
@@ -692,6 +726,10 @@ mod tests {
             document: "JD-42".into(),
             revision: 7,
             updated: "2026-11-05T14:40:10Z".into(),
+            created: "2026-11-01T09:00:00Z".into(),
+            created_by: "laptop".into(),
+            updated_by: "desktop".into(),
+            client: "codex".into(),
         }
     }
 
@@ -703,20 +741,33 @@ mod tests {
             "document": "JD-1",
             "revision": 99,
             "aliases": ["Item"],
-            "owner": "joel"
+            "owner": "joel",
+            "updated_by_key": "k2",
+            "created_by": "forged",
+            "created_by_key": "k1"
         }));
         let text = render_file(&file_header(), &extra, "# Item\n").unwrap();
         assert_eq!(
             text,
             "---\ndocument: JD-42\nrevision: 7\nupdated: \"2026-11-05T14:40:10Z\"\n\
+             created: \"2026-11-01T09:00:00Z\"\ncreated_by: laptop\ncreated_by_key: k1\n\
+             updated_by: desktop\nupdated_by_key: k2\nclient: codex\n\
              aliases:\n- Item\ntags:\n- x\nowner: joel\nstatus: planned\n---\n# Item\n"
         );
         let parsed = parse(&text).unwrap();
         assert_eq!(parsed.body, "# Item\n");
         let kept = file_extras(&parsed.fields);
+        // The key IDs travel with the file's own keys, as a main file's do.
         assert_eq!(
             kept.keys().collect::<Vec<_>>(),
-            ["aliases", "tags", "owner", "status"]
+            [
+                "created_by_key",
+                "updated_by_key",
+                "aliases",
+                "tags",
+                "owner",
+                "status"
+            ]
         );
     }
 
@@ -737,7 +788,8 @@ mod tests {
         .unwrap();
         assert_eq!(extra, fields(json!({"id": "free here", "priority": 2})));
 
-        for key in ["document", "revision", "updated"] {
+        for key in FILE_SERVER_OWNED.iter().chain(&KEY_IDS) {
+            let key = *key;
             let err = apply_file(&mut extra, &fields(json!({key: "x"})), &[]).unwrap_err();
             assert!(err.0.contains("owned by the server"), "{key}: {}", err.0);
             let err = apply_file(&mut extra, &Fields::new(), &[key.into()]).unwrap_err();

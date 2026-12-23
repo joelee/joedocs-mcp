@@ -1,6 +1,6 @@
 //! Filesystem access behind a trait so config lookup (and the `PATH`
-//! lookup of the `PlantUML` command, and the themes directory) is
-//! unit-testable.
+//! lookup of the `PlantUML` command, the themes directory and the skills
+//! override directory) is unit-testable.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read as _};
@@ -51,6 +51,52 @@ pub trait FileSystem {
         let _ = path;
         Err(io::Error::new(io::ErrorKind::NotFound, "no directories"))
     }
+
+    /// Lists the entries of the directory `path`, sorted by name, as
+    /// [`read_dir`](Self::read_dir) does but without following a link: a
+    /// symbolic link is listed as itself, neither a file nor a folder, of
+    /// length 0, and its target is never looked up (JD-153 AMD03-REQ-03).
+    /// By default, [`read_dir`](Self::read_dir), for a store without links.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error from the underlying store.
+    fn read_dir_no_follow(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.read_dir(path)
+    }
+
+    /// Returns `true` when `path` itself is a symbolic link (it is not
+    /// followed). `false` by default.
+    fn is_symlink(&self, path: &Path) -> bool {
+        let _ = path;
+        false
+    }
+
+    /// The permission bits of `path` (after following symlinks), such as
+    /// `0o644`.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error from the underlying store; by default, the
+    /// store keeps no permissions.
+    fn mode(&self, path: &Path) -> io::Result<u32> {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no permissions are kept",
+        ))
+    }
+
+    /// `path` made absolute, with every symlink resolved. By default,
+    /// `path` as given.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O error from the underlying store, such as a path that
+    /// does not exist.
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        Ok(path.to_path_buf())
+    }
 }
 
 /// One entry of a directory, from [`FileSystem::read_dir`].
@@ -58,8 +104,10 @@ pub trait FileSystem {
 pub struct DirEntry {
     /// The entry's name, with any bytes that are not UTF-8 replaced.
     pub name: String,
-    /// Whether it is a regular file, after following a symlink. A symlink
-    /// that leads nowhere counts as a file, so reading it reports the fault.
+    /// Whether it is a regular file. From [`FileSystem::read_dir`], after
+    /// following a symlink: a symlink that leads nowhere counts as a file,
+    /// so reading it reports the fault. From
+    /// [`FileSystem::read_dir_no_follow`], a symlink is never a file.
     pub is_file: bool,
     /// Its size in bytes, for a file (0 otherwise, or when unknown).
     pub len: u64,
@@ -109,6 +157,41 @@ impl FileSystem for RealFs {
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
     }
+
+    fn read_dir_no_follow(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            // Neither `file_type` nor `metadata` of a directory entry
+            // follows a link.
+            let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
+            let len = if is_file {
+                entry.metadata().map_or(0, |meta| meta.len())
+            } else {
+                0
+            };
+            entries.push(DirEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                is_file,
+                len,
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    }
+
+    fn mode(&self, path: &Path) -> io::Result<u32> {
+        use std::os::unix::fs::PermissionsExt as _;
+        Ok(std::fs::metadata(path)?.permissions().mode() & 0o7777)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(path)
+    }
 }
 
 /// Reads `reader` as UTF-8 when it holds at most `limit` bytes, taking no
@@ -136,6 +219,8 @@ pub struct MemFs {
     files: BTreeMap<PathBuf, String>,
     executables: BTreeSet<PathBuf>,
     dirs: BTreeSet<PathBuf>,
+    symlinks: BTreeSet<PathBuf>,
+    modes: BTreeMap<PathBuf, u32>,
 }
 
 impl MemFs {
@@ -166,6 +251,22 @@ impl MemFs {
         let path = path.into();
         self.files.insert(path.clone(), String::new());
         self.executables.insert(path);
+        self
+    }
+
+    /// Returns the filesystem with `path` marked as a symbolic link. Add
+    /// the file or directory it leads to at the same path.
+    #[must_use]
+    pub fn with_symlink(mut self, path: impl Into<PathBuf>) -> Self {
+        self.symlinks.insert(path.into());
+        self
+    }
+
+    /// Returns the filesystem with `path`'s permission bits set to `mode`.
+    /// Without one, a directory is `0o755` and a file `0o644`.
+    #[must_use]
+    pub fn with_mode(mut self, path: impl Into<PathBuf>, mode: u32) -> Self {
+        self.modes.insert(path.into(), mode);
         self
     }
 }
@@ -230,6 +331,22 @@ impl FileSystem for MemFs {
         let mut entries: Vec<DirEntry> = files.chain(dirs).collect();
         entries.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
+    }
+
+    fn is_symlink(&self, path: &Path) -> bool {
+        self.symlinks.contains(path)
+    }
+
+    fn mode(&self, path: &Path) -> io::Result<u32> {
+        if let Some(mode) = self.modes.get(path) {
+            Ok(*mode)
+        } else if self.dirs.contains(path) {
+            Ok(0o755)
+        } else if self.files.contains_key(path) {
+            Ok(0o644)
+        } else {
+            Err(io::Error::new(io::ErrorKind::NotFound, "no such file"))
+        }
     }
 }
 
@@ -318,6 +435,43 @@ mod tests {
         assert!(defaults.read_dir(dir.path()).is_err());
     }
 
+    #[test]
+    fn real_fs_lists_a_directory_without_following_symlinks() {
+        // JD-154 R2-LOW-03, JD-153 AMD03-REQ-03: a link is listed as
+        // itself, so its target is never looked up.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.css"), "12345").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("b.css"), dir.path().join("a.css")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("sub"), dir.path().join("d")).unwrap();
+        let entries = RealFs.read_dir_no_follow(dir.path()).unwrap();
+        let listed: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.is_file, e.len))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("a.css", false, 0),
+                ("b.css", true, 5),
+                ("d", false, 0),
+                ("sub", false, 0)
+            ]
+        );
+        assert!(
+            RealFs
+                .read_dir_no_follow(&dir.path().join("missing"))
+                .is_err()
+        );
+        // Elsewhere, a store with no links lists as `read_dir` does.
+        let fs = MemFs::new().with_dir("/t").with("/t/b.css", "12345");
+        assert_eq!(
+            fs.read_dir_no_follow(Path::new("/t")).unwrap(),
+            fs.read_dir(Path::new("/t")).unwrap()
+        );
+        assert!(MemFsWithoutDirs.read_dir_no_follow(dir.path()).is_err());
+    }
+
     /// A store with only the trait's required methods.
     struct MemFsWithoutDirs;
 
@@ -383,6 +537,58 @@ mod tests {
             .read_to_string_limited(Path::new("/a.css"), 4)
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::FileTooLarge);
+    }
+
+    #[test]
+    fn mem_fs_keeps_links_and_modes() {
+        let fs = MemFs::new()
+            .with_dir("/d")
+            .with("/d/f", "x")
+            .with("/d/l", "x")
+            .with_symlink("/d/l")
+            .with_mode("/d/w", 0o666)
+            .with("/d/w", "x");
+        assert!(fs.is_symlink(Path::new("/d/l")));
+        assert!(!fs.is_symlink(Path::new("/d/f")));
+        assert_eq!(fs.mode(Path::new("/d")).unwrap(), 0o755);
+        assert_eq!(fs.mode(Path::new("/d/f")).unwrap(), 0o644);
+        assert_eq!(fs.mode(Path::new("/d/w")).unwrap(), 0o666);
+        assert!(fs.mode(Path::new("/nope")).is_err());
+        assert_eq!(
+            fs.canonicalize(Path::new("/d/f")).unwrap(),
+            PathBuf::from("/d/f")
+        );
+    }
+
+    #[test]
+    fn real_fs_knows_links_modes_and_canonical_paths() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("f");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.path().join("l");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(RealFs.is_symlink(&link));
+        assert!(!RealFs.is_symlink(&file));
+        assert!(!RealFs.is_symlink(&dir.path().join("missing")));
+        assert_eq!(RealFs.mode(&file).unwrap(), 0o640);
+        assert_eq!(
+            RealFs.canonicalize(&link).unwrap(),
+            std::fs::canonicalize(&file).unwrap()
+        );
+        assert!(RealFs.canonicalize(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn a_minimal_store_keeps_no_links_modes_or_canonical_forms() {
+        let fs = MemFsWithoutDirs;
+        assert!(!fs.is_symlink(Path::new("/x")));
+        assert_eq!(
+            fs.mode(Path::new("/x")).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(fs.canonicalize(Path::new("x")).unwrap(), PathBuf::from("x"));
     }
 
     #[test]

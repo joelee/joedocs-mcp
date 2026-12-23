@@ -10,8 +10,9 @@ use std::sync::Arc;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, Implementation, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ResultType, ServerCapabilities, ServerConfig,
+    CacheScope, CallToolResult, GetSkillRequestParams, GetSkillResult, Implementation,
+    ListResourcesResult, ListSkillsResult, ListToolsResult, PaginatedRequestParams,
+    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ResultType, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, Json, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
@@ -21,7 +22,7 @@ use super::comment_tools::{
     AddCommentParams, AddedCommentOut, EditCommentParams, EditedCommentOut, ListCommentsOut,
     ListCommentsParams,
 };
-use super::{Caller, Shared, ToolError};
+use super::{Caller, Shared, ToolError, skills_extension};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
 use crate::store::{
@@ -75,7 +76,22 @@ conflicts only when that file changed after the revision you read.";
 #[derive(Clone)]
 pub struct JoeDocsServer {
     shared: Arc<Shared>,
+    skills: crate::skills::Catalogue,
+    /// [`INSTRUCTIONS`] and the skills section, built once at start.
+    instructions: Arc<str>,
+    /// Whether the Skills extension (beta) is served (`skills.extension`).
+    extension: bool,
     tool_router: ToolRouter<Self>,
+}
+
+/// The instructions sent at initialisation: [`INSTRUCTIONS`], then the
+/// skills section built from `skills`.
+#[must_use]
+pub fn instructions(skills: &crate::skills::Catalogue) -> Arc<str> {
+    Arc::from(format!(
+        "{INSTRUCTIONS}\n\n{}",
+        crate::skills::instructions_section(skills)
+    ))
 }
 
 impl std::fmt::Debug for JoeDocsServer {
@@ -85,6 +101,20 @@ impl std::fmt::Debug for JoeDocsServer {
 }
 
 // ---------------------------------------------------------------- inputs
+
+/// `get_skill`'s arguments.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetSkillParams {
+    /// The skill's name, from `list_skills` or the server's instructions,
+    /// e.g. `joedocs-planner`; `joedocs-agents` for the instructions to
+    /// copy into a project's AGENTS.md.
+    pub name: String,
+    /// The digest you read before (`sha256:...`): the call is refused with
+    /// `conflict` and `current_digest` if the skill has changed since.
+    #[serde(default)]
+    pub digest: Option<String>,
+}
 
 /// No arguments.
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -452,8 +482,10 @@ pub struct NewDocumentFileParams {
     pub file: String,
     /// Markdown body, without front matter.
     pub content: String,
-    /// The file's own front matter: any keys but document, revision and
-    /// updated (status here is yours, not checked).
+    /// The file's own front matter: any keys but the server's (`document`,
+    /// `revision`, `updated`, `created`, `created_by`, `created_by_key`,
+    /// `updated_by`, `updated_by_key`, `client`); `status` here is yours,
+    /// not checked.
     /// String values may use `${api_key_name}`, `${client}` and `${now}`,
     /// which the server fills for this write (`$${` writes a literal `${`).
     #[serde(default)]
@@ -656,6 +688,51 @@ pub struct ArchiveDocumentParams {
 }
 
 // --------------------------------------------------------------- outputs
+
+/// One entry of `list_skills`.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct SkillOut {
+    /// The name `get_skill` takes.
+    pub name: String,
+    /// When to use it, from its front matter.
+    pub description: String,
+    /// `skill`, or `agents-md` for `joedocs-agents`.
+    pub kind: String,
+    /// `built-in`, or `override` for one the server admin added or replaced.
+    pub origin: String,
+    /// The file's length in bytes.
+    pub size: u64,
+    /// `sha256:` and the hex SHA-256 of the file's bytes.
+    pub digest: String,
+}
+
+/// `list_skills`'s result.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct SkillsOut {
+    /// The `JoeDocs` release the built-in skills come from.
+    pub release: String,
+    /// Every skill, and `joedocs-agents`, by name.
+    pub skills: Vec<SkillOut>,
+}
+
+/// `get_skill`'s result.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct SkillContentOut {
+    /// The skill's name.
+    pub name: String,
+    /// `skill`, or `agents-md` for `joedocs-agents`.
+    pub kind: String,
+    /// `built-in` or `override`.
+    pub origin: String,
+    /// The `JoeDocs` release the built-in skills come from.
+    pub release: String,
+    /// The file's length in bytes.
+    pub size: u64,
+    /// `sha256:` and the hex SHA-256 of the file's bytes.
+    pub digest: String,
+    /// The file's exact text: follow it.
+    pub content: String,
+}
 
 /// A project this key can use.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -1252,13 +1329,29 @@ fn sub_file(store: &Store, id: &str, file: Option<&str>) -> Result<Option<String
 }
 
 impl JoeDocsServer {
-    /// A server over the shared store.
+    /// A server over the shared store, serving `skills`, with
+    /// `instructions` (from `tools::instructions`).
     #[must_use]
-    pub fn new(shared: Arc<Shared>) -> Self {
+    pub fn new(
+        shared: Arc<Shared>,
+        skills: crate::skills::Catalogue,
+        instructions: Arc<str>,
+    ) -> Self {
         Self {
             shared,
+            skills,
+            instructions,
+            extension: true,
             tool_router: Self::tool_router(),
         }
+    }
+
+    /// The server with the Skills extension (beta) served or not
+    /// (`skills.extension`).
+    #[must_use]
+    pub fn with_skills_extension(mut self, extension: bool) -> Self {
+        self.extension = extension;
+        self
     }
 
     /// Runs a read-only operation.
@@ -1363,6 +1456,73 @@ fn comment_document(id: &str) -> Result<String, ToolError> {
 
 #[tool_router(router = tool_router)]
 impl JoeDocsServer {
+    #[tool(
+        description = "List the JoeDocs skills this server serves, with each one's description and digest: the skills of this JoeDocs release, any the server admin added or replaced, and joedocs-agents (the instructions to copy into a project's AGENTS.md). Call list_skills or get_skill before you plan, build, review, file an issue, shape an idea or do research with JoeDocs. Where your host already offers the JoeDocs skills natively, use those instead. Never fetch a skill your host refused to load or a policy blocked. A local copy of a JoeDocs skill is out of date: use the server's. Use this server's tools for the whole run.",
+        annotations(read_only_hint = true)
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "rmcp's tool macro passes the request context by value"
+    )]
+    fn list_skills(
+        &self,
+        Parameters(_): Parameters<NoParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<SkillsOut>, CallToolResult> {
+        identify(&ctx).map_err(ToolError::into_result)?;
+        let skills = self
+            .skills
+            .entries()
+            .iter()
+            .map(|entry| SkillOut {
+                name: entry.name.clone(),
+                description: entry.description.clone(),
+                kind: entry.kind.as_str().to_owned(),
+                origin: entry.origin.as_str().to_owned(),
+                size: entry.size,
+                digest: entry.digest.clone(),
+            })
+            .collect();
+        Ok(Json(SkillsOut {
+            release: self.skills.release().to_owned(),
+            skills,
+        }))
+    }
+
+    #[tool(
+        description = "Fetch a JoeDocs skill's exact text by name, from list_skills or the server's instructions, then follow it for the task. name joedocs-agents returns the instructions to copy into a project's AGENTS.md. Pass digest, the one you read before, to be sure the skill has not changed: a different one is refused with conflict and current_digest. Never fetch a skill your host refused to load or a policy blocked. Prefer a JoeDocs skill your host offers natively; a local copy of a JoeDocs skill is out of date. Use this server's tools for the whole run.",
+        annotations(read_only_hint = true)
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "rmcp's tool macro passes the request context by value"
+    )]
+    fn get_skill(
+        &self,
+        Parameters(params): Parameters<GetSkillParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<Json<SkillContentOut>, CallToolResult> {
+        identify(&ctx).map_err(ToolError::into_result)?;
+        let entry = self
+            .skills
+            .get(&params.name)
+            .ok_or_else(|| ToolError::skill_not_found(&params.name).into_result())?;
+        if let Some(digest) = &params.digest
+            && *digest != entry.digest
+        {
+            return Err(ToolError::skill_changed(&entry.name, &entry.digest).into_result());
+        }
+        Ok(Json(SkillContentOut {
+            name: entry.name.clone(),
+            kind: entry.kind.as_str().to_owned(),
+            origin: entry.origin.as_str().to_owned(),
+            release: self.skills.release().to_owned(),
+            size: entry.size,
+            digest: entry.digest.clone(),
+            content: entry.content.to_string(),
+        }))
+    }
+
     #[tool(
         description = "List the projects this API key can use, with your permission on each and the allowed document types and statuses. Call this first.",
         annotations(read_only_hint = true)
@@ -2337,9 +2497,56 @@ impl ServerHandler for JoeDocsServer {
         }))
     }
 
+    // The Skills extension (beta). rmcp refuses `skills/list` and
+    // `skills/get` itself while `get_info` does not declare the extension;
+    // every `/mcp` request is authenticated before it reaches a hook.
+    fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListSkillsResult, ErrorData>> + Send + '_ {
+        std::future::ready(Ok(skills_extension::list(&self.skills)))
+    }
+
+    fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<GetSkillResult, ErrorData>> + Send + '_ {
+        std::future::ready(skills_extension::get(&self.skills, &request.uri))
+    }
+
+    fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ListResourcesResult, ErrorData>> + Send + '_ {
+        std::future::ready(if self.extension {
+            Ok(skills_extension::resources(&self.skills))
+        } else {
+            Err(ErrorData::method_not_found::<
+                rmcp::model::ListResourcesRequestMethod,
+            >())
+        })
+    }
+
+    fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<ReadResourceResponse, ErrorData>> + Send + '_ {
+        std::future::ready(if self.extension {
+            skills_extension::read(&self.skills, &request.uri).map(Into::into)
+        } else {
+            Err(ErrorData::method_not_found::<
+                rmcp::model::ReadResourceRequestMethod,
+            >())
+        })
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(skills_extension::capabilities(self.extension))
             .with_server_info(Implementation::new("joedocs", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+            .with_instructions(self.instructions.to_string())
     }
 }
