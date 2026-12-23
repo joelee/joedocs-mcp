@@ -227,8 +227,38 @@ fi
 # jobs cannot be read.
 unsuccessful_jobs() {
     gh api "repos/$repo/actions/runs/$1/jobs?per_page=100" \
-        --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | "\((.steps | length) == 0 and (.runner_name // "") == "")|\(.name)"' \
+        --jq '.jobs[] | if .name == "Release gate" and .conclusion == "success" then "passed|\(.name)"
+            elif .conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" then "\((.steps | length) == 0 and (.runner_name // "") == "")|\(.name)"
+            else empty end' \
         2>/dev/null
+}
+# The Release run's jobs its gate (release.yml, Release gate) may let
+# through when no runner picked them up: GitHub's macOS arm64 runners are
+# often short.
+soft_release_jobs='Binary (aarch64-apple-darwin)
+CI / just ci (macos-15)'
+# Splits $1, the Release run's unsuccessful_jobs lines, into $failed and
+# $accepted. When the gate passed, the jobs it let through with no runner go
+# to $accepted. When it failed beside jobs no runner picked up, its failure
+# is theirs (a job it must see pass had none), so it is left out, and they
+# are re-run as any such job. Everything else stays in $failed.
+split_release_jobs() {
+    local line gate_passed=false no_runner=false
+    failed="" accepted=""
+    grep -qxF 'passed|Release gate' <<<"$1" && gate_passed=true
+    grep -q '^true|' <<<"$1" && no_runner=true
+    while IFS= read -r line; do
+        case $line in
+            "" | "passed|"*) continue ;;
+        esac
+        if $gate_passed && [[ $line == "true|"* ]] && grep -qxF "${line#true|}" <<<"$soft_release_jobs"; then
+            accepted+="${accepted:+$'\n'}$line"
+        elif ! $gate_passed && $no_runner && [ "$line" = "false|Release gate" ]; then
+            continue
+        else
+            failed+="${failed:+$'\n'}$line"
+        fi
+    done <<<"$1"
 }
 # Whether every line of $1 (from unsuccessful_jobs) is a job no runner
 # picked up; false when there are none.
@@ -253,6 +283,7 @@ ci_run() {
 # appear (5 minutes) and to finish (an hour per attempt), re-runs the jobs
 # no runner picked up (up to 3 attempts in all), and reads origin/main
 # again before tagging.
+ci_passed=false
 if [ -n "$remote_main" ]; then
     short=${remote_main:0:7}
     ci=$(ci_run)
@@ -305,10 +336,19 @@ if [ -n "$remote_main" ]; then
         fi
         if [ "$ci_conclusion" = success ]; then
             pass "CI succeeded on $remote_main"
+            ci_passed=true
             break
         fi
         if ! failed=$(unsuccessful_jobs "$ci_id"); then
             fail "CI" "CI on origin/main's head $short ended as \"${ci_conclusion:-no conclusion}\", and its jobs could not be read: $ci_url. Run \`just release $tag\` again when it passes."
+            break
+        fi
+        # macOS alone with no runner: ci.yml's `just ci result` let it
+        # through, as the Release run's gate does (macOS is optional).
+        if [ "$failed" = "true|just ci (macos-15)" ]; then
+            echo "release: warning: no runner picked up just ci (macos-15) on CI for origin/main's head $short ($ci_url); macOS is optional, so the release goes on" >&2
+            pass "CI succeeded on $remote_main, but for macOS, which had no runner"
+            ci_passed=true
             break
         fi
         if no_runner_only "$failed"; then
@@ -337,7 +377,7 @@ if [ -n "$remote_main" ]; then
     done
     # The tag goes on the commit CI checked: stop if main moved meanwhile,
     # on origin or in this checkout (the wait can be long).
-    if ! $dry && [ "$ci_conclusion" = success ]; then
+    if ! $dry && $ci_passed; then
         now_main=$(git ls-remote origin refs/heads/main | cut -f1)
         if [ "$now_main" != "$remote_main" ]; then
             fail "origin/main" "main moved to ${now_main:0:7} while waiting for CI on $short; run \`just release $tag\` again"
@@ -381,11 +421,14 @@ pushed() {
     exit 1
 }
 
-# Find the Release run for the tag.
+# Find the Release run for the tag, by the tagged commit too: a tag deleted
+# and pushed again leaves its earlier runs under the same name, and until
+# GitHub lists the new run the newest of them would be watched instead (as
+# v0.7.4's first `just release` did).
 run_id=""
 for _ in $(seq 1 30); do
-    run_id=$(gh run list -R "$repo" --workflow release.yml --branch "$tag" --limit 1 \
-        --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
+    run_id=$(gh run list -R "$repo" --workflow release.yml --branch "$tag" --commit "$remote_main" \
+        --event push --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
     [ -n "$run_id" ] && break
     nap 10
 done
@@ -401,7 +444,9 @@ echo "release: watching https://github.com/$repo/actions/runs/$run_id"
 # tab), nothing is published, so jobs no runner picked up are re-run (up to
 # 3 attempts in all) once the run has ended; after it, nothing is re-run
 # here. A job no runner picked up while the run waits for the approval
-# stops the watch: the run cannot end by itself. A status read that fails
+# stops the watch: the run cannot end by itself. The exception is a job the
+# Release gate let through with no runner (soft_release_jobs): the approvals
+# go ahead, and a run that ends with only those unsuccessful is released. A status read that fails
 # 5 times in a row stops it too.
 approvals=0
 expected=1
@@ -507,10 +552,11 @@ while true; do
         nap 20
         continue
     fi
-    if ! failed=$(unsuccessful_jobs "$run_id"); then
+    if ! jobs=$(unsuccessful_jobs "$run_id"); then
         read_failed "the run's jobs"
         continue
     fi
+    split_release_jobs "$jobs"
     if ! recorded=$(recorded_approvals) || ! [[ $recorded =~ ^[0-9]+$ ]]; then
         read_failed "the run's approvals"
         continue
@@ -611,6 +657,12 @@ while true; do
         fi
         pushed "the Release run" "a job failed or was cancelled"
     fi
+    # Ended with only the jobs the gate let through unsuccessful: the
+    # release is out without them.
+    if [ "$rel_status" = completed ] && [ -n "$accepted" ]; then
+        echo "release: warning: no runner picked up $(job_names "$accepted"); the Release gate let the release go on without them" >&2
+        break
+    fi
     case "$rel_status $rel_conclusion" in
         "completed success") break ;;
         completed*) gh run view "$run_id" -R "$repo" || true; pushed "the Release run" "it ended as \"$rel_conclusion\"" ;;
@@ -656,6 +708,8 @@ while true; do
     nap 20
 done
 pass "the Release run succeeded"
+macos_missing=false
+grep -qxF "true|Binary (aarch64-apple-darwin)" <<<"$accepted" && macos_missing=true
 
 # After: what was published.
 if curl -fsS -A "$agent" "$index_url" | grep -qF "\"vers\":\"$version\""; then
@@ -665,10 +719,12 @@ else
 fi
 assets=$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name')
 archives=$(echo "$assets" | grep -c "^joedocs-$version-.*\.tar\.gz$" || true)
-if [ "$archives" = 3 ] && echo "$assets" | grep -qx SHA256SUMS; then
-    pass "the GitHub release has three archives and SHA256SUMS"
+expected_archives=3
+$macos_missing && expected_archives=2
+if [ "$archives" = "$expected_archives" ] && echo "$assets" | grep -qx SHA256SUMS; then
+    pass "the GitHub release has $expected_archives archives and SHA256SUMS"
 else
-    echo "release: check: the GitHub release has $archives archives$(echo "$assets" | grep -qx SHA256SUMS || echo ' and no SHA256SUMS')" >&2
+    echo "release: check: the GitHub release has $archives archives (not $expected_archives)$(echo "$assets" | grep -qx SHA256SUMS || echo ' and no SHA256SUMS')" >&2
 fi
 if gh pr list -R "$tap" --state all --search "joedocs $version in:title" --json number --jq '.[0].number' | grep -q .; then
     pass "the tap has its joedocs $version pull request"
@@ -676,9 +732,12 @@ else
     echo "release: check: no joedocs $version pull request on $tap yet; its daily check bumps the formula" >&2
 fi
 
+echo
+echo "release: $tag is out. Still to do:"
+if $macos_missing; then
+    echo "  - it went out without the macOS archive (GitHub had no runner for it): when macOS runners are free, add it with gh workflow run release-macos-archive.yml -R $repo --ref $tag (it waits for your approval in the \"release\" environment);"
+fi
 cat <<EOF
-
-release: $tag is out. Still to do:
   - check the container images (docs/developer-guide.md, Container images);
   - archive the shipped backlog items, close the issues the release fixed, and sign off the plan.
 EOF
