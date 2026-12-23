@@ -134,7 +134,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.3 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.4 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -150,7 +150,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.3
+  joeworks/joedocs:0.7.4
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 

@@ -4,7 +4,9 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.7.4] - Unreleased
+## [0.7.4] - 2026-12-23
+
+Skills over MCP: the server serves the agent skills of its own release, through `list_skills` and `get_skill` on every host and the MCP Skills extension (beta) on hosts that load a server's skills as their own, so agents need nothing installed; a server admin can add or replace skills with `skills.dir`. The Claude Code plugin now carries only the connection to the server, and the old copies of the skills should be removed (see [moving your agents to the served skills](docs/skills/migrating.md)). Also: the Rust crates' licence notices in every release, files of a document recording who wrote them (JD-152), and the planner renumbering a draft's IDs. Migration 18, so going back to 0.7.3 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#073-to-074).
 
 ### Added
 
