@@ -1378,6 +1378,13 @@ async fn project_key_file_routes(server: &Server, auth: &str) -> TestResult<()> 
         .find(|l| l.starts_with("team "))
         .unwrap_or_default();
     assert!(team.contains("project") && team.contains("yes"), "{team}");
+    // Required of agents only (JD-156 AMD01-REQ-06).
+    let required = |key: &str| {
+        let row = output.lines().find(|l| l.starts_with(key));
+        row.and_then(|l| l.split_whitespace().nth(3)).unwrap_or("")
+    };
+    assert_eq!(required("planner_model "), "agents", "{output}");
+    assert_eq!(required("builder_model "), "no", "{output}");
     for (method, path, body, status) in [
         ("GET", "/admin/v1/front-matter/keys", "", 400),
         ("GET", "/admin/v1/front-matter/keys?type=nope", "", 400),

@@ -594,13 +594,7 @@ impl Store {
             None => None,
         };
         if let Some(guard) = &guard {
-            guard.check(
-                &row.doc_type,
-                Some(&file.path),
-                &before,
-                &draft.extra,
-                false,
-            )?;
+            guard.check(&row.doc_type, Some(&file.path), &before, &draft.extra, None)?;
         }
 
         bump(&tx, &mut row, actor, &now)?;
@@ -925,7 +919,7 @@ fn plan_writes(
                 Some(&file.path),
                 &before_keys,
                 &draft.extra,
-                file.id == 0,
+                (file.id == 0).then_some(vars.actor),
             )?;
         }
         entry.content.clone_into(&mut draft.body);

@@ -2278,7 +2278,8 @@ async fn the_built_mark_comes_with_the_live_refresh(page: &Page) -> TestResult<(
         .mcp(
             "new_document",
             json!({ "project": "demo", "type": "plans", "title": "Rollout plan",
-                    "content": "# Rollout\n", "status": "approved" }),
+                    "content": "# Rollout\n", "status": "approved",
+                    "front_matter": {"planner_model": "unknown"} }),
         )
         .await?;
     let id = created["document_id"]

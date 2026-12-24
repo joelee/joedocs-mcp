@@ -14284,6 +14284,23 @@ async fn ac10_succession_is_bold_front_matter_plain_and_mentions_dashed() -> Tes
     server.stop().await
 }
 
+/// The key naming the model that an agent must give when it creates a
+/// `doc_type` document, or its file at `path` (JD-156 AMD01-REQ-06).
+fn model_keys(doc_type: &str, path: Option<&str>) -> joedocs::document::front_matter::Fields {
+    let folder = path
+        .and_then(|p| p.split_once('/'))
+        .map(|(folder, _)| folder);
+    let key = match (doc_type, path.is_some(), folder) {
+        ("plans", false, _) | ("plans", _, Some("amendments")) => "planner_model",
+        ("research", false, _) => "coordinator_model",
+        ("research", _, Some("sources" | "notes" | "critiques" | "responses")) => "skill_model",
+        _ => return joedocs::document::front_matter::Fields::new(),
+    };
+    [(key.to_owned(), serde_json::json!("unknown"))]
+        .into_iter()
+        .collect()
+}
+
 /// JD-138 STEP-03: a hub (JD-1, a plan with `amendments/01-fixes`) that
 /// other documents link to in their text: by wiki link (JD-2), by a
 /// sub-file quick link in full and in short form (JD-3), to a file that is
@@ -14299,12 +14316,14 @@ fn incoming_fixture(store: &mut Store) -> TestResult<()> {
         title: title.into(),
         content: content.into(),
         multifile: true,
+        front_matter: model_keys(doc_type, None),
         ..NewDocument::default()
     };
     let file = |id: &str, path: &str, content: &str| NewFile {
         document_id: id.into(),
         file: path.into(),
         content: content.into(),
+        front_matter: model_keys(if id == "JD-1" { "plans" } else { "notes" }, Some(path)),
         ..NewFile::default()
     };
     store.create(&actor, new("plans", "Hub", "Body.\n"))?;
@@ -14504,12 +14523,14 @@ fn outside_fixture(store: &mut Store) -> TestResult<()> {
         title: title.into(),
         content: content.into(),
         multifile: true,
+        front_matter: model_keys("plans", None),
         ..NewDocument::default()
     };
     let file = |id: &str, path: &str, content: &str| NewFile {
         document_id: id.into(),
         file: path.into(),
         content: content.into(),
+        front_matter: model_keys("plans", Some(path)),
         ..NewFile::default()
     };
     store.create(
@@ -17594,6 +17615,7 @@ fn short_form_fixture(store: &mut Store) -> TestResult<()> {
                 title: title.into(),
                 content: format!("# {title}\n"),
                 multifile: true,
+                front_matter: model_keys(doc_type, None),
                 ..NewDocument::default()
             },
         )?;
@@ -17604,7 +17626,7 @@ fn short_form_fixture(store: &mut Store) -> TestResult<()> {
                     document_id: made.id.clone(),
                     file: (*file).into(),
                     content: format!("# {file}\n"),
-                    front_matter: joedocs::document::front_matter::Fields::new(),
+                    front_matter: model_keys(doc_type, Some(file)),
                     expected_revision: None,
                     summary: None,
                 },

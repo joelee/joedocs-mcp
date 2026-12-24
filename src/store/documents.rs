@@ -532,7 +532,7 @@ impl Store {
         )
         .map_err(|e| Error::invalid("front_matter", e.0))?;
         if let Some(guard) = vars.keys {
-            guard.check(&doc_type, None, &Fields::new(), &extra, true)?;
+            guard.check(&doc_type, None, &Fields::new(), &extra, Some(vars.actor))?;
         }
         super::workflow::check_start(&self.settings, &doc_type, &status)?;
         Ok((doc_type, status, title, extra))
@@ -1755,7 +1755,7 @@ fn edit_checked(
     };
     edit(draft, settings, &ctx)?;
     if let Some(guard) = keys {
-        guard.check(&draft.doc_type, None, &before, &draft.extra, false)?;
+        guard.check(&draft.doc_type, None, &before, &draft.extra, None)?;
     }
     super::workflow::check_change(settings, &doc_type, &status, &draft.status, reason)
 }

@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [0.7.5] - 2026-12-24
 
-The web interface, easier to use: a Skills page, an app on Android's home screen, unstarring from the Overview, how long ago each document that needs attention changed, a right panel that scrolls on its own, and Change status without the status workflow. The reference is now one file per section. No migration and no configuration change. See [upgrading](docs/upgrading.md#074-to-075).
+The web interface, easier to use: a Skills page, an app on Android's home screen, unstarring from the Overview, how long ago each document that needs attention changed, a right panel that scrolls on its own, and Change status without the status workflow. Agents now say which model they are when they create a document. The reference is now one file per section. No migration and no configuration change. See [upgrading](docs/upgrading.md#074-to-075).
 
 ### Added
 
@@ -17,6 +17,7 @@ The web interface, easier to use: a Skills page, an app on Android's home screen
 
 ### Changed
 
+- **Breaking: an agent must name its model when it creates a document** (JD-156). Over MCP, `new_document`, `new_document_file` and `write_document_files` refuse a new plan or amendment without `planner_model`, an idea without `architect_model`, a review without `reviewer_model`, a research document without `coordinator_model`, and a critique or a research source, note, critique or response without `skill_model`; a blank value counts as missing. The message gives the format, `agent_name version/effort` (`claude opus 5.5/high`), and says to enter `unknown` without the information. The web interface, the admin API and the command line are not asked, later changes are not refused, and `joedocs check` reports no existing document. `documents.front_matter_keys` decides as for every key problem (`reject`, `warn` or `off`), and a key file sets the new field `required_from_agents` to turn it off, or on for a key of your own. `list_front_matter_keys` returns the field, and `front-matter show` prints `agents` under `REQUIRED`.
 - **Change status works with the status workflow off** (JD-156): a document's Actions menu offers it to a signed-in user who may write there, with the statuses the document may go to from its current one: the transitions of `[status_workflow]`, the defaults or your own, which the edit page now follows too (it listed every status with the workflow off). A status with no entry there offers every other one. It asks for a reason, as with the workflow on. Over MCP nothing changes: with the workflow off an agent may set any status, and `summary` stays optional.
 - **A document's right panel scrolls on its own** (JD-156): on windows wider than 1000 px it stays under the top bar with its own scroll bar, so its top is always in reach in a long document.
 - **The reference is one file per section** (JD-156): `docs/reference/` holds `index.md` and a file each for the command line, the MCP tools, the admin API, roles, the web interface, search and documents. `docs/reference.md` stays as a short page with the old headings, each pointing to its new file.

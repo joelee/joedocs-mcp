@@ -314,7 +314,7 @@ async fn every_tool_round_trips() {
             "type": "plans",
             "title": "MCP plan",
             "content": "# Plan\n",
-            "front_matter": {"tags": ["mcp"], "x_owner": "joel"},
+            "front_matter": {"tags": ["mcp"], "x_owner": "joel", "planner_model": "unknown"},
             "summary": "first draft"
         }),
     )
@@ -397,7 +397,7 @@ async fn a_sub_file_cannot_set_the_approval_keys() {
         &client,
         "new_document",
         json!({"project": "joedocs", "type": "plans", "title": "Roadmap",
-               "content": "# Roadmap\n"}),
+               "content": "# Roadmap\n", "front_matter": {"planner_model": "unknown"}}),
     )
     .await
     .unwrap();
@@ -539,7 +539,7 @@ async fn names_starting_with_a_tilde_are_refused() {
         &client,
         "new_document",
         json!({"project": "joedocs", "type": "plans", "title": "Roadmap",
-               "content": "# Roadmap\n"}),
+               "content": "# Roadmap\n", "front_matter": {"planner_model": "unknown"}}),
     )
     .await
     .unwrap();
@@ -572,7 +572,7 @@ async fn names_starting_with_a_tilde_are_refused() {
             (
                 "new_document",
                 json!({"project": "joedocs", "type": "plans", "title": title,
-                       "content": "x\n"}),
+                       "content": "x\n", "front_matter": {"planner_model": "unknown"}}),
             ),
             (
                 "rename_document",
@@ -610,7 +610,8 @@ async fn multi_file_documents_round_trip() {
         &client,
         "new_document",
         json!({"project": "joedocs", "type": "plans", "title": "Roadmap",
-               "content": "# Roadmap\n", "multifile": true}),
+               "content": "# Roadmap\n", "multifile": true,
+               "front_matter": {"planner_model": "unknown"}}),
     )
     .await
     .unwrap();
@@ -1261,7 +1262,8 @@ async fn history_and_editing_tools_round_trip() {
     ok(
         &client,
         "new_document",
-        json!({"project": "joedocs", "type": "ideas", "title": "Issue", "content": "# Bug\n\nIt fails.\n"}),
+        json!({"project": "joedocs", "type": "ideas", "title": "Issue", "content": "# Bug\n\nIt fails.\n",
+               "front_matter": {"architect_model": "unknown"}}),
     )
     .await
     .unwrap();
@@ -1385,7 +1387,8 @@ async fn a_status_change_needs_no_summary_while_the_workflow_is_off() {
     ok(
         &client,
         "new_document",
-        json!({"project": "joedocs", "type": "plans", "title": "Plan", "content": "Text\n"}),
+        json!({"project": "joedocs", "type": "plans", "title": "Plan", "content": "Text\n",
+               "front_matter": {"planner_model": "unknown"}}),
     )
     .await
     .unwrap();
@@ -1487,7 +1490,8 @@ async fn multi_file_variables(client: &Client) -> TestResult<()> {
         client,
         "new_document",
         json!({"project": "joedocs", "type": "plans", "title": "Folder",
-               "content": "# Folder\n", "multifile": true}),
+               "content": "# Folder\n", "multifile": true,
+               "front_matter": {"planner_model": "unknown"}}),
     )
     .await?;
     let added = ok(
@@ -1994,16 +1998,18 @@ fn admin_output(root: &Path, args: &[&str]) -> TestResult<String> {
 async fn admin_json_matches_the_mcp_results() -> TestResult<()> {
     let server = start().await?;
     let client = server.client(&server.writer).await?;
-    for (title, doc_type, multifile) in [
-        ("One", "plans", false),
-        ("Two", "notes", true),
-        ("Three", "plans", false),
+    let planned = json!({"planner_model": "unknown"});
+    for (title, doc_type, multifile, front_matter) in [
+        ("One", "plans", false, &planned),
+        ("Two", "notes", true, &json!({})),
+        ("Three", "plans", false, &planned),
     ] {
         ok(
             &client,
             "new_document",
             json!({"project": "joedocs", "title": title, "type": doc_type,
-                   "content": "body", "multifile": multifile}),
+                   "content": "body", "multifile": multifile,
+                   "front_matter": front_matter}),
         )
         .await?;
     }
@@ -2531,12 +2537,200 @@ async fn front_matter_keys_off_the_list_are_refused_with_details() {
     let made = ok(
         &writer,
         "new_document",
-        new(json!({"x_colour": "red", "verdict": "approve"})),
+        new(json!({"x_colour": "red", "verdict": "approve", "reviewer_model": "unknown"})),
     )
     .await
     .unwrap();
     assert!(made.get("warnings").is_none(), "{made}");
     writer.cancel().await.unwrap();
+}
+
+/// The front matter refusal of a call with no usable model key.
+async fn refused_model(client: &Client, tool: &str, args: Value) -> TestResult<Value> {
+    let refused = error(client, tool, args).await?;
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert_eq!(refused["field"], "front_matter", "{refused}");
+    Ok(refused)
+}
+
+/// JD-156 AMD01-REQ-06: an agent names its model when it creates a plan;
+/// a missing or blank key is refused with what to write, and `unknown` is
+/// an answer. Later writes, to a document that lacks the key too, go on.
+#[tokio::test]
+async fn a_new_document_from_an_agent_names_its_model() {
+    let server = start_with(|store| {
+        store.create(
+            &Actor::new("Joe", "joedocs-web"),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                title: "By a person".into(),
+                content: "x".into(),
+                ..NewDocument::default()
+            },
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    let new = |doc_type: &str, title: &str, front_matter: Value| {
+        json!({"project": "joedocs", "type": doc_type, "title": title,
+               "content": "x\n", "front_matter": front_matter})
+    };
+    for (doc_type, key, front_matter) in [
+        ("plans", "planner_model", json!({})),
+        ("plans", "planner_model", json!({"planner_model": ""})),
+        ("plans", "planner_model", json!({"planner_model": "  "})),
+        ("ideas", "architect_model", json!({})),
+        ("reviews", "reviewer_model", json!({})),
+        ("research", "coordinator_model", json!({})),
+    ] {
+        let refused = refused_model(&writer, "new_document", new(doc_type, "P", front_matter))
+            .await
+            .unwrap();
+        assert_eq!(refused["key"], key, "{refused}");
+        let article = if doc_type == "ideas" { "an" } else { "a" };
+        assert!(
+            refused["message"].as_str().unwrap_or_default().contains(&format!(
+                "\"{key}\" is required for {article} {doc_type} document: name your model and effort, such as \"claude opus 5.5/high\", or enter \"unknown\" if you do not have the information"
+            )),
+            "{refused}"
+        );
+    }
+    let listed = ok(&writer, "list_documents", json!({"project": "joedocs"}))
+        .await
+        .unwrap();
+    assert_eq!(listed["total"], 1, "{listed}");
+    for (title, model) in [("One", "unknown"), ("Two", "claude opus 5.5/high")] {
+        let made = ok(
+            &writer,
+            "new_document",
+            new("plans", title, json!({"planner_model": model})),
+        )
+        .await
+        .unwrap();
+        assert_eq!(made["front_matter"]["planner_model"], model, "{made}");
+    }
+    // A type with no such key asks for none, and a document written before
+    // the rule is changed as before.
+    ok(&writer, "new_document", new("notes", "Note", json!({})))
+        .await
+        .unwrap();
+    ok(
+        &writer,
+        "update_document",
+        json!({"document_id": "JD-1", "content": "y\n", "expected_revision": 1,
+               "front_matter": {"steps_count": 2}}),
+    )
+    .await
+    .unwrap();
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// The same for the files of a document: a critique written with
+/// `new_document_file` or `write_document_files`, all of the latter or none.
+#[tokio::test]
+async fn a_new_file_from_an_agent_names_its_model() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    ok(
+        &writer,
+        "new_document",
+        json!({"project": "joedocs", "type": "ideas", "title": "Idea", "content": "x\n",
+               "front_matter": {"architect_model": "claude opus 5.5/high"}}),
+    )
+    .await
+    .unwrap();
+    let file = |file: &str, front_matter: Value| {
+        json!({"document_id": "JD-1", "file": file, "content": "x\n",
+               "expected_revision": 1, "front_matter": front_matter})
+    };
+    for front_matter in [json!({}), json!({"skill_model": " "})] {
+        let refused = refused_model(
+            &writer,
+            "new_document_file",
+            file("critique/sceptic", front_matter),
+        )
+        .await
+        .unwrap();
+        assert_eq!(refused["key"], "skill_model", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("for file critique/sceptic of an ideas document: name your model"),
+            "{refused}"
+        );
+    }
+    let files = |second: Value| {
+        json!({"document_id": "JD-1", "expected_revision": 1, "files": [
+            {"file": "critique/operator", "content": "x\n",
+             "front_matter": {"skill_model": "unknown"}},
+            {"file": "critique/evidence", "content": "x\n", "front_matter": second},
+        ]})
+    };
+    let refused = refused_model(&writer, "write_document_files", files(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(refused["key"], "skill_model", "{refused}");
+    let listed = ok(
+        &writer,
+        "list_document_files",
+        json!({"document_id": "JD-1"}),
+    )
+    .await
+    .unwrap();
+    assert!(!listed.to_string().contains("critique/"), "{listed}");
+    let made = ok(
+        &writer,
+        "write_document_files",
+        files(json!({"skill_model": "gpt 6.1 terra/low"})),
+    )
+    .await
+    .unwrap();
+    // Changing a file that has it, without sending it again, is fine.
+    ok(
+        &writer,
+        "write_document_files",
+        json!({"document_id": "JD-1", "expected_revision": made["revision"], "files": [
+            {"file": "critique/operator", "content": "y\n"}]}),
+    )
+    .await
+    .unwrap();
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// The rule can be turned off for a server or a project in its key file.
+#[tokio::test]
+async fn a_key_file_turns_the_model_rule_off() {
+    let server = start_with(|store| {
+        let file = "version = 1\n[types.plans.keys.planner_model]\nrequired_from_agents = false\n[types.notes.keys.team]\ndescription = \"The owning team\"\nrequired_from_agents = true\n";
+        store.write_key_file(
+            &Actor::new("admin", "test"),
+            KeyScope::Project("joedocs"),
+            file,
+            0,
+            None,
+        )?;
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    let new = |doc_type: &str| json!({"project": "joedocs", "type": doc_type, "title": "P", "content": "x\n"});
+    ok(&writer, "new_document", new("plans")).await.unwrap();
+    let refused = refused_model(&writer, "new_document", new("notes"))
+        .await
+        .unwrap();
+    assert_eq!(
+        refused["message"], "\"team\" is required from agents for a notes document",
+        "{refused}"
+    );
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
 }
 
 /// The key named `name` in a `list_front_matter_keys` result.
@@ -2591,6 +2785,15 @@ async fn list_front_matter_keys_shows_the_merged_list_with_layers() {
     assert_eq!(team["layer"], "project", "{listed}");
     assert_eq!(team["required"], true);
     assert_eq!(team["description"], "The owning team");
+    // JD-156 AMD01-REQ-06: what an agent must give, apart from `required`.
+    let model = listed_key(&listed, "planner_model");
+    assert_eq!(model["required_from_agents"], true, "{listed}");
+    assert_eq!(model["required"], false);
+    assert_eq!(team["required_from_agents"], false);
+    assert_eq!(
+        listed_key(&listed, "builder_model")["required_from_agents"],
+        false
+    );
     assert_eq!(listed_key(&listed, "sprint")["layer"], "project");
     for reserved in ["id", "revision", "updated_by_key"] {
         assert!(
@@ -2742,8 +2945,8 @@ async fn new_documents_are_multi_file_whatever_multifile_says() {
         ("Asked single", Some(false)),
         ("Asked multi", Some(true)),
     ] {
-        let mut args =
-            json!({"project": "joedocs", "type": "plans", "title": title, "content": "Body\n"});
+        let mut args = json!({"project": "joedocs", "type": "plans", "title": title, "content": "Body\n",
+                   "front_matter": {"planner_model": "unknown"}});
         if let Some(multifile) = multifile {
             args["multifile"] = json!(multifile);
         }
@@ -3041,7 +3244,7 @@ async fn comments_round_trip() {
         &client,
         "new_document",
         json!({"project": "joedocs", "type": "plans", "title": "Roadmap",
-               "content": "# Roadmap\n"}),
+               "content": "# Roadmap\n", "front_matter": {"planner_model": "unknown"}}),
     )
     .await
     .unwrap();
@@ -3089,7 +3292,8 @@ async fn title_terms_work_with_comments_included() {
         ok(
             &client,
             "new_document",
-            json!({"project": "joedocs", "type": "plans", "title": title, "content": body}),
+            json!({"project": "joedocs", "type": "plans", "title": title, "content": body,
+                   "front_matter": {"planner_model": "unknown"}}),
         )
         .await
         .unwrap();

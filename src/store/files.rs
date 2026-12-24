@@ -345,7 +345,13 @@ fn new_file_text(
     )
     .map_err(|e| Error::invalid("front_matter", e.0))?;
     if let Some(guard) = vars.keys {
-        guard.check(&row.doc_type, Some(path), &Fields::new(), &extra, true)?;
+        guard.check(
+            &row.doc_type,
+            Some(path),
+            &Fields::new(),
+            &extra,
+            Some(vars.actor),
+        )?;
     }
     // Created now by the writer, with its key ID, as a main file is
     // (JD-152).

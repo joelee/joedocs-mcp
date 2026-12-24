@@ -144,7 +144,7 @@ async fn create(
             "status": status,
             "title": title,
             "content": content,
-            "front_matter": with_issue_keys(doc_type, front_matter),
+            "front_matter": with_required_keys(doc_type, front_matter),
             "summary": "Sample data",
         }),
     )
@@ -157,27 +157,49 @@ async fn create(
     Ok((id, revision))
 }
 
-/// The keys version 0.7.0 requires on an issue, filled in where a sample
-/// issue gives none, so it passes the key list.
-fn with_issue_keys(doc_type: &str, mut front_matter: Value) -> Value {
-    if doc_type != "issues" {
-        return front_matter;
-    }
-    if !front_matter.is_object() {
-        front_matter = json!({});
-    }
-    if let Some(map) = front_matter.as_object_mut() {
-        for (key, value) in [
+/// The model a sample document names as its author's.
+const SAMPLE_MODEL: &str = "claude opus 5.5/high";
+
+/// The keys a new document of `doc_type` must have, filled in where a
+/// sample gives none, so it passes the key list: an issue's (0.7.0), and
+/// the model an agent names (0.7.5).
+fn with_required_keys(doc_type: &str, mut front_matter: Value) -> Value {
+    let required: &[(&str, &str)] = match doc_type {
+        "issues" => &[
             ("kind", "bug"),
             ("severity", "low"),
             ("repository", "example/sample"),
             ("found_in", "0.7.0"),
             ("reported_by", "user"),
-        ] {
-            map.entry(key).or_insert_with(|| json!(value));
+        ],
+        "plans" => &[("planner_model", SAMPLE_MODEL)],
+        "ideas" => &[("architect_model", SAMPLE_MODEL)],
+        "reviews" => &[("reviewer_model", SAMPLE_MODEL)],
+        "research" => &[("coordinator_model", SAMPLE_MODEL)],
+        _ => return front_matter,
+    };
+    if !front_matter.is_object() {
+        front_matter = json!({});
+    }
+    if let Some(map) = front_matter.as_object_mut() {
+        for (key, value) in required {
+            map.entry(*key).or_insert_with(|| json!(value));
         }
     }
     front_matter
+}
+
+/// The model a sample file of a `doc_type` document names as its author's,
+/// for the files an agent must name one on.
+fn with_file_model(doc_type: &str, file: &str) -> Value {
+    let folder = file.rsplit_once('/').map(|(folder, _)| folder);
+    match (doc_type, folder) {
+        ("plans", Some("amendments")) => json!({ "planner_model": SAMPLE_MODEL }),
+        ("research", Some("sources" | "notes" | "critiques" | "responses")) => {
+            json!({ "skill_model": SAMPLE_MODEL })
+        }
+        _ => json!({}),
+    }
 }
 
 /// Replaces `old` with `new` in a document and returns the new revision.
@@ -432,6 +454,7 @@ async fn research(client: &Client) -> Result<()> {
             "status": "draft",
             "title": "Research - Sample layout",
             "content": "# Research - Sample layout\n\nA sample research document: its files sit in folders, as the research workflow writes them.\n",
+            "front_matter": with_required_keys("research", json!({})),
             "summary": "Sample data",
         }),
     )
@@ -461,6 +484,7 @@ async fn research(client: &Client) -> Result<()> {
         json!({
             "file": file,
             "content": format!("# {file}\n\nA sample file.\n"),
+            "front_matter": with_file_model("research", file),
         })
     })
     .collect();
@@ -682,6 +706,7 @@ async fn links(client: &Client) -> Result<()> {
                 "# Delivery plan - Link map\n\nBuilt from [[Link map on the document page]]; see {long} and {wide} for the details, and {hub} for where it fits.\n"
             ),
             "front_matter": {
+                "planner_model": SAMPLE_MODEL,
                 "source_ideas": [idea],
                 "source_issues": [issue],
                 "related": [hub, outside, "docs/link-map.md"],
@@ -725,7 +750,7 @@ async fn plan_neighbours(client: &Client, plan: &str, issue: &str) -> Result<()>
         client,
         plan,
         "amendments/01-labels",
-        json!({"source_reviews": [review]}),
+        json!({"source_reviews": [review], "planner_model": SAMPLE_MODEL}),
     )
     .await?;
     linked(
@@ -842,12 +867,13 @@ async fn comments(client: &Client) -> Result<()> {
     say(&format!("comments on {id}"))
 }
 
-/// Adds a sub-file to `id` with `content`.
+/// Adds a sub-file to the plan `id` with `content`.
 async fn add_text_file(client: &Client, id: &str, file: &str, content: &str) -> Result<()> {
     call(
         client,
         "new_document_file",
-        json!({ "document_id": id, "file": file, "content": content, "summary": "Sample data" }),
+        json!({ "document_id": id, "file": file, "content": content, "front_matter": with_file_model("plans", file),
+                "summary": "Sample data" }),
     )
     .await?;
     Ok(())

@@ -1419,7 +1419,12 @@ pub fn front_matter_show(
                 name,
                 rule.layer.name().to_owned(),
                 rule.value.map_or("-", |v| v.name()).to_owned(),
-                if rule.required { "yes" } else { "no" }.to_owned(),
+                match (rule.required, rule.required_from_agents) {
+                    (true, _) => "yes",
+                    (false, true) => "agents",
+                    (false, false) => "no",
+                }
+                .to_owned(),
                 if rule.aliases.is_empty() {
                     "-".to_owned()
                 } else {

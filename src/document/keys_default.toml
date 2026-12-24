@@ -4,6 +4,9 @@
 # it, in the same format. Keys JoeDocs writes or validates itself (id, title,
 # status, tags, aliases and the rest) are not listed; keys starting with
 # `x_` are agents' and users' own and need no listing.
+#
+# `required_from_agents` keys must be given by an agent creating the document
+# or file over MCP, never by a person (JD-156).
 
 version = 1
 
@@ -44,12 +47,12 @@ steps_count = { description = "Steps in the body", value = "number" }
 acceptance_criteria_count = { description = "Acceptance criteria in the body", value = "number" }
 blocking_decisions = { description = "Open decisions that block building", value = "number" }
 build_ready = { description = "Whether the plan can be built", value = "boolean" }
-planner_model = { description = "The model that wrote the plan" }
+planner_model = { description = "The model that wrote the plan, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 reviews = { description = "Reviews of the build the user named", value = "ids" }
 signed_off_by = { description = "Who signed the plan off", aliases = ["closed_by"] }
 signed_off_via = { description = "How the sign-off was given" }
 implementation_status = { description = "Build progress (read by the Board)", values = ["not-started", "in-progress", "blocked", "waiting-for-user", "completed", "in-review", "fixing", "abandoned"] }
-builder_model = { description = "The model that built the plan" }
+builder_model = { description = "The model that built the plan, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told" }
 execution_branch = { description = "The branch the plan is built on" }
 current_step = { description = "The step being built (read by the Board)" }
 amendment = { description = "The amendment being or last built; the builder sets it (read by the Board)", value = "number" }
@@ -78,7 +81,7 @@ steps_count = { description = "Steps in the amendment", value = "number" }
 acceptance_criteria_count = { description = "Acceptance criteria in the amendment", value = "number" }
 blocking_decisions = { description = "Open decisions that block building", value = "number" }
 build_ready = { description = "Whether the amendment can be built", value = "boolean" }
-planner_model = { description = "The model that wrote the amendment" }
+planner_model = { description = "The model that wrote the amendment, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 
 [types.ideas.keys]
 attention = { description = "Why the user is needed now; lights the Board card. Remove it, never empty it" }
@@ -87,7 +90,7 @@ idea_kind = { description = "What the idea is" }
 maturity = { description = "How far along the idea is" }
 recommendation = { description = "The architect's recommendation", values = ["proceed-to-experiment", "revise", "park", "reject", "incomplete"] }
 fact_check_status = { description = "How far its claims were checked" }
-architect_model = { description = "The model that wrote the revision", aliases = ["model"] }
+architect_model = { description = "The model that wrote the revision, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", aliases = ["model"], required_from_agents = true }
 actionable_risks = { description = "Critical, major, medium and low findings", value = "number" }
 risks_critical = { description = "Critical findings", value = "number" }
 risks_major = { description = "Major findings", value = "number" }
@@ -104,7 +107,7 @@ source_brief = { description = "The brief the idea came from" }
 
 [types.ideas.files."critique/*".keys]
 skill = { description = "The skill that wrote the file" }
-skill_model = { description = "The model the skill ran as" }
+skill_model = { description = "The model the skill ran as, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 origin = { description = "Dispatched for a challenge round, or independent", values = ["coordinated", "independent"] }
 lens = { description = "The critic's lens", values = ["evidence", "operator", "sceptic"] }
 idea_revision = { description = "The idea revision critiqued", value = "number" }
@@ -159,7 +162,7 @@ issues_info = { description = "Info findings", value = "number" }
 blocking_issues = { description = "Critical and major findings", value = "number" }
 actionable_issues = { description = "Critical, major, medium and low findings", value = "number" }
 categories = { description = "Themes with findings", value = "list" }
-reviewer_model = { description = "The model that reviewed" }
+reviewer_model = { description = "The model that reviewed, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 triggered_by = { description = "user, or agent:<name>" }
 signed_off_by = { description = "Who closed the review", aliases = ["closed_by"] }
 
@@ -170,7 +173,7 @@ research_phase = { description = "The research phase", values = ["intake", "scop
 research_state = { description = "Whether the research is moving", values = ["working", "waiting-for-user", "blocked", "closed"] }
 next_checkpoint = { description = "The next checkpoint, CP1 to CP7, or none" }
 checkpoint_profile = { description = "How often the user is asked", values = ["strict", "standard", "light"] }
-coordinator_model = { description = "The model of the session that last held the lease" }
+coordinator_model = { description = "The model of the session that last held the lease, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 coordinator_lease_by = { description = "Who holds the lease" }
 coordinator_lease_at = { description = "When the lease was taken, a UTC time" }
 
@@ -179,7 +182,7 @@ short_form = { form = "S-{n}", file = "S-{n}-*" }
 
 [types.research.files."sources/*".keys]
 skill = { description = "The skill that wrote the file" }
-skill_model = { description = "The model the skill ran as" }
+skill_model = { description = "The model the skill ran as, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 task = { description = "The task, T-NNN" }
 source = { description = "The source's name" }
 url = { description = "The source's address, or a JoeDocs ID" }
@@ -197,14 +200,14 @@ short_form = { form = "RQ-{n}", file = "RQ-{n}" }
 
 [types.research.files."notes/*".keys]
 skill = { description = "The skill that wrote the file" }
-skill_model = { description = "The model the skill ran as" }
+skill_model = { description = "The model the skill ran as, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 task = { description = "The task, T-NNN" }
 tasks_complete = { description = "The tasks whose notes are in", value = "list" }
 complete = { description = "Whether the file is complete", value = "boolean" }
 
 [types.research.files."critiques/*".keys]
 skill = { description = "The skill that wrote the file" }
-skill_model = { description = "The model the skill ran as" }
+skill_model = { description = "The model the skill ran as, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 origin = { description = "Dispatched by the coordinator, or independent", values = ["coordinated", "independent"] }
 task = { description = "The task, T-NNN" }
 lens = { description = "The critic's lens" }
@@ -224,7 +227,7 @@ short_form = { form = "R{n}", file = "R{n}" }
 
 [types.research.files."responses/*".keys]
 skill = { description = "The skill that wrote the file" }
-skill_model = { description = "The model the skill ran as" }
+skill_model = { description = "The model the skill ran as, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told", required_from_agents = true }
 task = { description = "The task, T-NNN" }
 round = { description = "The critique round", value = "number" }
 critiques = { description = "The critique files this response answers", value = "list" }
@@ -239,7 +242,7 @@ short_form = { form = "AMD{n}", file = "{n}-*" }
 [types.research.files."*".keys]
 status = { description = "The file's status; approvals are the coordinator's" }
 skill = { description = "The skill that wrote the file" }
-skill_model = { description = "The model the skill ran as" }
+skill_model = { description = "The model the skill ran as, as agent_name version/effort, such as claude opus 5.5/high; unknown when it cannot be told" }
 task = { description = "The task, T-NNN" }
 brief_revision = { description = "The brief revision it follows", value = "number" }
 plan_revision = { description = "The plan revision it follows", value = "number" }

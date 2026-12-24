@@ -507,6 +507,36 @@ fn hand_edited_documents_report_unknown_and_missing_keys() {
     assert_eq!(super::legacy_problems(&report), report.drifted.len() + 3);
 }
 
+/// JD-156 AMD01-REQ-06: only a write with an API key is an agent's, so a
+/// person's document needs no model, and `joedocs check` reports none.
+#[test]
+fn only_an_agent_must_name_its_model() {
+    let mut fx = fixture();
+    let agent = actor().with_key("k1");
+    let (key, use_key, message) =
+        refused(fx.store.create(&agent, with("plans", "Plan", json!({}))));
+    assert_eq!((key.as_str(), use_key), ("planner_model", None));
+    assert!(message.contains("enter \"unknown\""), "{message}");
+    fx.store
+        .create(&actor(), with("plans", "Plan", json!({})))
+        .unwrap();
+    assert_eq!(fx.store.check().unwrap().key_problems, Vec::<String>::new());
+
+    reopen(&mut fx, FrontMatterKeys::Warn);
+    let made = fx
+        .store
+        .create(&agent, with("plans", "Warned", json!({})))
+        .unwrap();
+    assert_eq!(made.warnings.len(), 1, "{:?}", made.warnings);
+    assert!(made.warnings[0].contains("\"planner_model\" is required"));
+    reopen(&mut fx, FrontMatterKeys::Off);
+    let made = fx
+        .store
+        .create(&agent, with("plans", "Unchecked", json!({})))
+        .unwrap();
+    assert_eq!(made.warnings, Vec::<String>::new());
+}
+
 #[test]
 fn key_problems_are_not_reported_when_the_check_is_off() {
     let mut fx = fixture();
