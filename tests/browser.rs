@@ -7430,23 +7430,23 @@ async fn revert_from_an_earlier_revision(page: &Page) -> TestResult<()> {
 /// Opens `dialog`, sends its form with a reason of only spaces, and checks
 /// that nothing is sent: the dialog stays, says why, and has the focus in
 /// its reason. A letter typed then makes the form ready to send.
-async fn a_blank_reason_stays_in(page: &Page, dialog: &str) -> TestResult<()> {
+async fn a_blank_reason_stays_in(page: &Page, dialog: &str, field: &str) -> TestResult<()> {
     let s = &page.session;
     s.run(
         &format!(
-            "window.joedocsHere = true; document.querySelector('[commandfor=\"{dialog}-dialog\"][command=\"show-modal\"]').click();"
+            "window.joedocsHere = true; document.querySelector('[commandfor=\"{dialog}\"][command=\"show-modal\"]').click();"
         ),
         &[],
     )
     .await?;
-    if dialog == "status" {
+    if dialog == "status-dialog" {
         s.run(
             "document.getElementById('status-to').value = 'approved';",
             &[],
         )
         .await?;
     }
-    let reason = s.find(&format!("#{dialog}-reason")).await?;
+    let reason = s.find(&format!("#{field}")).await?;
     // Twice: the second is stopped as the first was.
     for spaces in ["   ", " "] {
         s.type_into(&reason, spaces).await?;
@@ -7454,9 +7454,9 @@ async fn a_blank_reason_stays_in(page: &Page, dialog: &str) -> TestResult<()> {
         s.wait_for(
             "the dialog to say that the reason is blank",
             &format!(
-                "const field = document.getElementById('{dialog}-reason');
+                "const field = document.getElementById('{field}');
                  const send = field?.form.querySelector('button[type=submit]');
-                 return field && window.joedocsHere === true && document.getElementById('{dialog}-dialog').open
+                 return field && window.joedocsHere === true && document.getElementById('{dialog}').open
                    && document.activeElement === field && field.validationMessage.includes('not only spaces')
                    && !send.disabled && !send.hasAttribute('aria-busy');"
             ),
@@ -7467,24 +7467,35 @@ async fn a_blank_reason_stays_in(page: &Page, dialog: &str) -> TestResult<()> {
     s.type_into(&reason, "Because").await?;
     s.wait_for(
         "a reason that can be sent",
-        &format!("return document.getElementById('{dialog}-reason').form.checkValidity();"),
+        &format!("return document.getElementById('{field}').form.checkValidity();"),
         WAIT,
     )
     .await?;
     Ok(())
 }
 
-/// A reason of only spaces is caught in the Revert, Change status and
-/// Archive dialogs (JD-157 LOW-04): the page stays, and with a real reason
-/// the same dialog goes through.
+/// A reason of only spaces is caught in the Remove comment, Revert, Change
+/// status and Archive dialogs (JD-157 LOW-04, JD-156 AMD02-REQ-05): the
+/// page stays, and with a real reason the same dialog goes through.
 async fn blank_reasons_stay_in_their_dialogs(page: &Page) -> TestResult<()> {
     let s = &page.session;
     let id = page.server.new_document("Reasons", "First.\n").await?;
     page.server.update_document(&id, 1, "Second.\n").await?;
+    add_comment(&page.server, &id, "Worth keeping").await?;
     sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}/comments"))
+        .await?;
+    a_blank_reason_stays_in(page, "remove-c1", "remove-c1-reason").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the removed comment's placeholder",
+        "return !!document.querySelector('#c1.comment-removed');",
+        WAIT,
+    )
+    .await?;
     page.goto(&format!("/admin/documents/{id}?version=1"))
         .await?;
-    a_blank_reason_stays_in(page, "revert").await?;
+    a_blank_reason_stays_in(page, "revert-dialog", "revert-reason").await?;
     page.goto(&format!("/admin/documents/{id}")).await?;
     s.wait_for(
         "revision 2, nothing reverted",
@@ -7492,7 +7503,7 @@ async fn blank_reasons_stay_in_their_dialogs(page: &Page) -> TestResult<()> {
         WAIT,
     )
     .await?;
-    a_blank_reason_stays_in(page, "status").await?;
+    a_blank_reason_stays_in(page, "status-dialog", "status-reason").await?;
     s.press(ENTER).await?;
     s.wait_across_pages(
         "the status chosen before the blank reason",
@@ -7500,7 +7511,7 @@ async fn blank_reasons_stay_in_their_dialogs(page: &Page) -> TestResult<()> {
         WAIT,
     )
     .await?;
-    a_blank_reason_stays_in(page, "archive").await?;
+    a_blank_reason_stays_in(page, "archive-dialog", "archive-reason").await?;
     s.press(ENTER).await?;
     s.wait_across_pages(
         "the Archive",
