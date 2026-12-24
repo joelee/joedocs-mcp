@@ -1376,6 +1376,31 @@ async fn server_filled_variables_work_wherever_front_matter_is_written() {
     server.stop().await.unwrap();
 }
 
+/// JD-156 REQ-04: the web interface's Change status needs a reason with the
+/// status workflow off; over MCP a `summary` stays optional.
+#[tokio::test]
+async fn a_status_change_needs_no_summary_while_the_workflow_is_off() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    ok(
+        &client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": "Plan", "content": "Text\n"}),
+    )
+    .await
+    .unwrap();
+    let changed = ok(
+        &client,
+        "change_document_front_matter",
+        json!({"document_id": "JD-1", "set": {"status": "done"}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(changed["front_matter"]["status"], "done", "{changed}");
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 /// Variables in `new_document`, `update_document` and
 /// `change_document_front_matter` on JD-1; refusals change nothing.
 async fn single_file_variables(client: &Client) -> TestResult<()> {

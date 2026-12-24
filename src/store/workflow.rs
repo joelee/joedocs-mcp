@@ -9,15 +9,17 @@ use super::{Error, Settings, Store};
 
 impl Store {
     /// The statuses a document of `doc_type` now in `status` may change
-    /// to, while the status workflow is on; empty while it is off, so
-    /// nothing offers a change (JD-128 D-05).
+    /// to: with the status workflow on, the ones it allows; off, every
+    /// status of the server but `status` itself (JD-156 D-11, D-12).
     #[must_use]
     pub fn status_choices(&self, doc_type: &str, status: &str) -> Vec<String> {
         let workflow = &self.settings.status_workflow;
         if workflow.enabled {
             workflow.next_for(doc_type, status).to_vec()
         } else {
-            Vec::new()
+            let mut statuses = self.settings.statuses.clone();
+            statuses.retain(|s| s != status);
+            statuses
         }
     }
 }

@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **Change status works with the status workflow off** (JD-156): a document's Actions menu offers it to a signed-in user who may write there, with every status but the current one. It asks for a reason, as with the workflow on. Over MCP nothing changes: `summary` stays optional while the workflow is off.
 - **A document's right panel scrolls on its own** (JD-156): on windows wider than 1000 px it stays under the top bar with its own scroll bar, so its top is always in reach in a long document.
 - **The reference is one file per section** (JD-156): `docs/reference/` holds `index.md` and a file each for the command line, the MCP tools, the admin API, roles, the web interface, search and documents. `docs/reference.md` stays as a short page with the old headings, each pointing to its new file.
 - The served `joedocs-planner` skill names a file of the new reference in an example, so its digest changes.

@@ -15277,14 +15277,29 @@ fn status_options(body: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn change_status_is_offered_to_a_signed_in_user_while_the_workflow_is_on() -> TestResult<()> {
-    // Off: no action, even for a user.
+async fn change_status_is_offered_to_a_signed_in_user() -> TestResult<()> {
+    // Off (JD-156 REQ-04): every status of the server but the current one.
     let (server, alice_initial, _) =
         start_with_two_users_configured(|_| {}, status_fixture).await?;
     let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert!(page.body.contains("Archive document"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("role=\"menuitem\" commandfor=\"status-dialog\""),
+        "{}",
+        page.body
+    );
+    let every: Vec<String> = Config::default()
+        .documents
+        .statuses
+        .into_iter()
+        .filter(|s| s != "draft")
+        .collect();
+    let dialog = segment(&page.body, "<dialog id=\"status-dialog\"", "</dialog>");
+    assert_eq!(status_options(dialog), every);
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
     assert!(!page.body.contains("status-dialog"), "{}", page.body);
     server.stop().await?;
 
@@ -15489,42 +15504,71 @@ async fn a_status_change_from_the_page_records_the_user_and_the_reason() -> Test
     server.stop().await
 }
 
-/// AMD01-REQ-04 (JD-129 MED-01): with the workflow off, a signed-in
-/// user's valid Change status post is refused as an action this server
-/// does not offer (`400 invalid_argument`, as the page's other refused
-/// actions), and nothing is written.
+/// JD-156 REQ-04: with the workflow off a signed-in user changes a status
+/// from the page too, to any status of the server, giving a reason.
 #[tokio::test]
-async fn a_status_change_is_refused_while_the_workflow_is_off() -> TestResult<()> {
+async fn a_status_change_with_the_workflow_off_needs_a_reason_and_a_known_status() -> TestResult<()>
+{
     let (server, alice_initial, _) =
         start_with_two_users_configured(|_| {}, status_fixture).await?;
     let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
-    let refused = server
+    let path = "/admin/documents/JD-1/status";
+    for (status, reason, says) in [
+        ("done", "", "needs a reason"),
+        ("done", " \t ", "needs a reason"),
+        ("no-such-status", "Try", "no-such-status"),
+        ("draft", "Again", "nothing would change"),
+    ] {
+        let refused = server
+            .post_form(
+                path,
+                &alice,
+                Some(&csrf),
+                &status_change(status, reason, "1"),
+            )
+            .await?;
+        assert_eq!(refused.status, 400, "{status}: {}", refused.body);
+        assert!(refused.body.contains(says), "{status}: {}", refused.body);
+        assert!(
+            refused.body.contains("href=\"/admin/documents/JD-1\""),
+            "{status}: {}",
+            refused.body
+        );
+    }
+    // The workflow would refuse this one: a draft plan straight to done.
+    let changed = server
         .post_form(
-            "/admin/documents/JD-1/status",
+            path,
             &alice,
             Some(&csrf),
-            &status_change("review", "Ready", "1"),
+            &status_change("done", "Built by hand", "1"),
         )
         .await?;
-    assert_eq!(refused.status, 400, "{}", refused.body);
-    assert!(
-        refused
-            .body
-            .contains("the status workflow is off on this server"),
-        "{}",
-        refused.body
-    );
-    assert!(
-        refused.body.contains("href=\"/admin/documents/JD-1\""),
-        "{}",
-        refused.body
-    );
+    assert_eq!(changed.status, 303, "{}", changed.body);
     let source = server
         .get("/admin/documents/JD-1?view=source", Some(&alice))
         .await?;
-    assert!(source.body.contains("status: draft"), "{}", source.body);
-    assert!(source.body.contains("revision: 1"), "nothing was written");
-    assert_eq!(status_outcomes(&server)?, ["invalid_argument"]);
+    assert!(source.body.contains("status: done"), "{}", source.body);
+    assert!(source.body.contains("revision: 2"), "{}", source.body);
+    assert!(
+        source.body.contains("status_changed_by: alice"),
+        "{}",
+        source.body
+    );
+    let history = server
+        .get("/admin/documents/JD-1/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Built by hand"), "{}", history.body);
+    assert_eq!(
+        status_outcomes(&server)?,
+        [
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "ok"
+        ]
+    );
     server.stop().await
 }
 

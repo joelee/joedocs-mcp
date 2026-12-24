@@ -101,7 +101,7 @@ A config file's tables are merged into the defaults key by key, so a file that s
 
 These stop the server at start-up, naming the key: a type under `status_workflow.types` that is not in `documents.types`; and, while the workflow is enabled, an empty `status_workflow.initial`, or a status named anywhere in the workflow that is not in `documents.statuses`. While it is off only the shape is checked. The defaults' entries a server cannot use are left out of these checks, since a file cannot remove them: a type's default table, when the server does not list the type, and a status's default entry, when the server does not list the status. So a server with its own types or statuses starts as before; to turn the workflow on there, change the entries that still name a status it does not list (with 0.7.0's statuses, `approved`'s, which names `in-progress`).
 
-While the workflow is on, every write that changes a main file's status follows these rules and needs a reason (its `summary`), and a new document must start in one of its type's starting statuses; the [reference](reference/mcp-tools.md#writing) lists the writes and their refusals. With it off nothing is checked.
+While the workflow is on, every write that changes a main file's status follows these rules and needs a reason (its `summary`), and a new document must start in one of its type's starting statuses; the [reference](reference/mcp-tools.md#writing) lists the writes and their refusals. With it off nothing is checked; the web interface's Change status then offers every status, and still asks for a reason (0.7.5).
 
 ### Configuration warnings
 

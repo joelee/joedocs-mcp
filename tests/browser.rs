@@ -1542,6 +1542,108 @@ async fn firefox_change_status_from_the_document_page() -> TestResult<()> {
     .await
 }
 
+// --- JD-156 STEP-05: Change status with the workflow off ----------------------
+
+/// With the status workflow off (the default), by keyboard alone: the
+/// Actions menu opens the dialog with every status but the current one,
+/// Escape cancels it with the focus back on the menu's button, and Enter in
+/// the reason saves the change.
+async fn change_status_with_the_workflow_off(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.run(
+        "document.getElementById('doc-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    // Down to Change status, however many items the menu has before it.
+    let open = async || -> TestResult<()> {
+        s.press(ENTER).await?;
+        s.wait_for(
+            "the Actions menu, its first item focused",
+            "return document.activeElement.getAttribute('role') === 'menuitem';",
+            WAIT,
+        )
+        .await?;
+        for _ in 0..12 {
+            let there = s
+                .run(
+                    "return document.activeElement.getAttribute('commandfor') === 'status-dialog';",
+                    &[],
+                )
+                .await?;
+            if there == json!(true) {
+                break;
+            }
+            s.press(ARROW_DOWN).await?;
+        }
+        s.press(ENTER).await?;
+        s.wait_for("the Change status dialog to open", STATUS_DIALOG_OPEN, WAIT)
+            .await?;
+        Ok(())
+    };
+    open().await?;
+    let offered = s
+        .run(
+            "return [...document.querySelectorAll('#status-to option')].map(o => o.value);",
+            &[],
+        )
+        .await?;
+    let every: Vec<String> = joedocs::config::Config::default()
+        .documents
+        .statuses
+        .into_iter()
+        .filter(|status| status != "draft")
+        .collect();
+    ensure(offered == json!(every), || {
+        format!("the dialog offered {offered}")
+    })?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the dialog, the focus back on Actions",
+        "return !document.getElementById('status-dialog').open && document.activeElement.id === 'doc-actions-button';",
+        WAIT,
+    )
+    .await?;
+    open().await?;
+    s.run("document.getElementById('status-to').value = 'done';", &[])
+        .await?;
+    let reason = s.find("#status-reason").await?;
+    s.type_into(&reason, "Built by hand").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the page after the change",
+        "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'done';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_change_status_with_the_workflow_off() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "change-status-off",
+        change_status_with_the_workflow_off,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_change_status_with_the_workflow_off() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "change-status-off",
+        change_status_with_the_workflow_off,
+    )
+    .await
+}
+
 // --- JD-156 STEP-02: unstarring on the Overview ------------------------------
 
 /// The IDs the Overview's Starred panel lists, in order.

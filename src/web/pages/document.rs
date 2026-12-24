@@ -1031,11 +1031,12 @@ pub(crate) fn archive(
 /// `POST /admin/documents/{id}/status` with `status`, `reason` and the
 /// `revision` shown (JD-128 D-05): a signed-in user's status change, as
 /// `change_document_front_matter` with a summary, so the status workflow's
-/// rules apply and the user is recorded in `status_changed_by` and the
-/// history. `403 user_required` for an admin token's session. Refused
-/// while the workflow is off (`400 invalid_argument`, AMD01-REQ-04), and a
-/// conflict when any file of the document changed since the revision shown
-/// (`409 conflict`, AMD01-REQ-05).
+/// rules apply while it is on and the user is recorded in
+/// `status_changed_by` and the history. A reason is needed with the
+/// workflow on or off (`400 invalid_argument`, JD-156 REQ-04), where MCP's
+/// summary is optional while it is off. `403 user_required` for an admin
+/// token's session, and a conflict when any file of the document changed
+/// since the revision shown (`409 conflict`, AMD01-REQ-05).
 pub(crate) fn change_status(
     store: &mut Store,
     request: &WebRequest,
@@ -1055,14 +1056,17 @@ pub(crate) fn change_status(
         )
     })?;
     let status = request.form("status").unwrap_or("").trim();
+    let reason = request.form("reason").unwrap_or("").trim();
+    if reason.is_empty() {
+        let refused = store::Error::invalid("reason", "a status change needs a reason");
+        return Err(refused_with_link(
+            &refused,
+            &back(id),
+            "Back to the document",
+        ));
+    }
     let changed = store
-        .change_status_as_shown(
-            &actor(session),
-            id,
-            status,
-            revision,
-            request.form("reason").unwrap_or(""),
-        )
+        .change_status_as_shown(&actor(session), id, status, revision, reason)
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
     Ok(super::super::redirect(&link(
         &back(&changed.id),

@@ -694,14 +694,14 @@ impl Store {
 
     /// The web interface's Change status (JD-128 D-05): sets the main
     /// file's `status`, with `reason` as the summary, as
-    /// [`Store::change_front_matter_with_summary`] does, but only while the
-    /// status workflow is on (AMD01-REQ-04), and only while the document is
+    /// [`Store::change_front_matter_with_summary`] does, with the status
+    /// workflow on or off (JD-156 REQ-04), but only while the document is
     /// still at `expected_revision`: a change to any of its files since
-    /// conflicts (AMD01-REQ-05), where MCP's rule is file-local.
+    /// conflicts (AMD01-REQ-05), where MCP's rule is file-local. The page
+    /// asks for the reason; here it is only recorded.
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] on `status` while the workflow is off,
     /// [`Error::Conflict`] when the document changed, and the errors of
     /// [`Store::change_front_matter_with_summary`].
     pub fn change_status_as_shown(
@@ -712,12 +712,6 @@ impl Store {
         expected_revision: u64,
         reason: &str,
     ) -> Result<Changed, Error> {
-        if !self.settings.status_workflow.enabled {
-            return Err(Error::invalid(
-                "status",
-                "the status workflow is off on this server ([status_workflow] enabled = false), so a status cannot be changed here",
-            ));
-        }
         let mut set = Fields::new();
         set.insert("status".to_owned(), status.into());
         let request = Revision {
