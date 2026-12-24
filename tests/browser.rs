@@ -1664,6 +1664,74 @@ async fn firefox_unstar_from_the_overview() -> TestResult<()> {
     in_browser(Browser::Firefox, "unstar", unstar_from_the_overview).await
 }
 
+// --- JD-156 STEP-03: Needs attention sorts by when -----------------------------
+
+/// The Updated column orders by time: as text, "1 h" and "20 min" would
+/// come before "2 d".
+async fn needs_attention_sorts_by_time(page: &Page) -> TestResult<()> {
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let db = server_db(page)?;
+    let mut ids = Vec::new();
+    for (title, before) in [
+        ("Hour", 3_700),
+        ("Days", 2 * 86_400 + 100),
+        ("Minutes", 1_230),
+    ] {
+        let id = page
+            .server
+            .new_document_with(json!({
+                "title": title, "content": "Text\n", "front_matter": { "attention": "Decide" }
+            }))
+            .await?;
+        let at = joedocs::clock::format_timestamp(jiff::Timestamp::from_second(now - before)?);
+        db.execute(
+            "UPDATE documents SET updated_at = ?1 WHERE id = ?2",
+            [&at, &id],
+        )?;
+        ids.push(id);
+    }
+    drop(db);
+    page.goto("/admin/").await?;
+    let rows = "return [...document.querySelectorAll('.ov-attention tbody tr')].map(r => r.cells[5].textContent.trim()).join();";
+    let sort = page
+        .session
+        .find(".ov-attention th:last-child .sort-button")
+        .await?;
+    for (order, want) in [
+        ("ascending", "2 d,1 h,20 min"),
+        ("descending", "20 min,1 h,2 d"),
+    ] {
+        page.session.click(&sort).await?;
+        let got = page.session.run(rows, &[]).await?;
+        ensure(got == json!(want), || {
+            format!("Updated, {order}: {got}, not {want}")
+        })?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_needs_attention_sorts_by_time() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "attention-sort",
+        needs_attention_sorts_by_time,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_needs_attention_sorts_by_time() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "attention-sort",
+        needs_attention_sorts_by_time,
+    )
+    .await
+}
+
 // --- JD-128 STEP-08: the built mark on the Board --------------------------------
 
 /// A script giving the mark on card `id` as `<accessible name>|<text>`,

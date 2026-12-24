@@ -16,6 +16,29 @@ use crate::db::AuditRow;
 use crate::status::{self, Health, StatusReport};
 use crate::store::{AuditRequest, DocumentInfo, RECENT_VIEWS, STARRED, Store, VIEWED};
 
+/// How long before `now` the timestamp `updated` was, in one short unit:
+/// "5 min", "3 h", "2 d", and weeks from 14 days on; "now" within a minute
+/// (JD-156 REQ-02).
+fn age(now: &str, updated: &str) -> String {
+    let seconds = |at: &str| {
+        at.parse::<jiff::Timestamp>()
+            .ok()
+            .map(jiff::Timestamp::as_second)
+    };
+    let (Some(now), Some(updated)) = (seconds(now), seconds(updated)) else {
+        return String::new();
+    };
+    let minutes = (now - updated) / 60;
+    let (hours, days) = (minutes / 60, minutes / (60 * 24));
+    match minutes {
+        ..=0 => "now".to_owned(),
+        1..60 => format!("{minutes} min"),
+        _ if days == 0 => format!("{hours} h"),
+        _ if days < 14 => format!("{days} d"),
+        _ => format!("{} w", days / 7),
+    }
+}
+
 /// How many audit entries the Overview shows.
 const RECENT: u64 = 10;
 
@@ -67,12 +90,19 @@ struct OverviewPage<'a> {
     last_change: Option<&'a str>,
     /// The listed documents' live comment counts, for 💬 (JD-138 D-11).
     comments: HashMap<String, u64>,
+    /// The server's time as the page is made, for the ages (JD-156 D-18).
+    now: String,
 }
 
 impl OverviewPage<'_> {
     /// How many live comments `id` has: 💬 beside its ID when any.
     fn comments(&self, id: &str) -> u64 {
         self.comments.get(id).copied().unwrap_or(0)
+    }
+
+    /// How long ago `updated` was, in short.
+    fn age(&self, updated: &str) -> String {
+        age(&self.now, updated)
     }
 }
 
@@ -201,6 +231,7 @@ pub(crate) fn page(
         .collect();
     let page = OverviewPage {
         comments: listed_comments(store, &attention, &starred, &viewed)?,
+        now: store.now(),
         notices,
         title: "Overview",
         assets: assets::urls(&session.look),
@@ -225,4 +256,37 @@ pub(crate) fn page(
         set,
     };
     Ok(render(StatusCode::OK, &page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_age_is_one_short_unit() {
+        const MINUTE: i64 = 60;
+        const HOUR: i64 = 60 * MINUTE;
+        const DAY: i64 = 24 * HOUR;
+        let now = 1_793_000_000;
+        let at = |seconds| {
+            crate::clock::format_timestamp(jiff::Timestamp::from_second(seconds).unwrap())
+        };
+        for (before, want) in [
+            (0, "now"),
+            (59, "now"),
+            (MINUTE, "1 min"),
+            (HOUR - 1, "59 min"),
+            (HOUR, "1 h"),
+            (DAY - 1, "23 h"),
+            (DAY, "1 d"),
+            (14 * DAY - 1, "13 d"),
+            (14 * DAY, "2 w"),
+            (365 * DAY, "52 w"),
+            // Another machine's clock may be ahead.
+            (-MINUTE, "now"),
+        ] {
+            assert_eq!(age(&at(now), &at(now - before)), want, "{before} s");
+        }
+        assert_eq!(age(&at(now), "not a time"), "");
+    }
 }

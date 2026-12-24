@@ -55,7 +55,7 @@
   </div>
   <div class="table-wrap">
     <table data-sortable>
-      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th><th scope="col" data-sort>Reason</th></tr></thead>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th><th scope="col" data-sort>Reason</th><th scope="col" data-sort>Updated</th></tr></thead>
       <tbody>
         {% for (doc, reason) in attention %}
         <tr>
@@ -64,10 +64,11 @@
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
           <td><span aria-hidden="true">&#9873;</span> {{ reason }}</td>
+          <td class="nowrap" data-sort-value="{{ doc.updated }}"><time datetime="{{ doc.updated }}" title="{{ doc.updated }}">{{ self.age(doc.updated) }}</time></td>
         </tr>
         {% endfor %}
       </tbody>
-      {% if attention_more %}<tfoot><tr><td colspan="5"><a href="{{ attention_href }}">View more…</a></td></tr></tfoot>{% endif %}
+      {% if attention_more %}<tfoot><tr><td colspan="6"><a href="{{ attention_href }}">View more…</a></td></tr></tfoot>{% endif %}
     </table>
   </div>
 </section>

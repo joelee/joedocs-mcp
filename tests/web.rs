@@ -10649,6 +10649,44 @@ async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn needs_attention_says_how_long_ago_each_was_updated() -> TestResult<()> {
+    // JD-156 REQ-02: the age by the server's clock, the full time in the
+    // element and on hover, and the sort by time.
+    let (server, alice_initial, _) = start_with_two_users_on(|store| lit_fixture(store, 6)).await?;
+    server.clock.advance(2 * 86_400 + 5);
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let panel = segment(
+        &page.body,
+        "aria-labelledby=\"attention-heading\"",
+        "</section>",
+    );
+    assert!(
+        panel.contains(
+            "<th scope=\"col\" data-sort>Reason</th><th scope=\"col\" data-sort>Updated</th></tr>"
+        ),
+        "{panel}"
+    );
+    let cells: Vec<&str> = panel
+        .split("<td class=\"nowrap\" data-sort-value=\"")
+        .skip(1)
+        .collect();
+    assert_eq!(cells.len(), 5, "{panel}");
+    for cell in cells {
+        let at = cell.split('"').next().unwrap_or_default();
+        assert_eq!(at.len(), "2026-10-26T07:33:20Z".len(), "{cell}");
+        assert!(
+            cell.starts_with(&format!(
+                "{at}\"><time datetime=\"{at}\" title=\"{at}\">2 d</time></td>"
+            )),
+            "{cell}"
+        );
+    }
+    assert!(panel.contains("<tfoot><tr><td colspan=\"6\">"), "{panel}");
+    server.stop().await
+}
+
+#[tokio::test]
 async fn the_overview_panels_are_colour_coded_and_paired() -> TestResult<()> {
     // Each panel has its class (yellow, blue, green borders in app.css),
     // and Starred and Recently viewed share a row (JD-88 AMD01-REQ-05,

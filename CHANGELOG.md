@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - **Unstar on the Overview** (JD-156): each row of the Starred panel ends with a ★ that asks "Unstar JD-n?" and unstars the document, so the next starred one moves up. Escape or a click elsewhere closes the question.
+- **Needs attention says how long ago each document was updated** (JD-156): a sortable Updated column (`5 min`, `3 h`, `2 d`, `4 w`) with the full time on hover.
 
 ### Changed
 
