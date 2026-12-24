@@ -1885,7 +1885,8 @@ async fn unstar_the_last_or_in_vain(page: &Page) -> TestResult<()> {
     page.goto("/admin/").await?;
     s.run(
         "window.joedocsHere = true;
-         document.querySelector('.confirm-pop form').setAttribute('hx-post', '/admin/documents/DEMO-999/star');",
+         const form = document.querySelector('.confirm-pop form');
+         form.setAttribute('hx-post', form.getAttribute('hx-post').replace(/DEMO-\\d+/, 'DEMO-999'));",
         &[],
     )
     .await?;
@@ -1912,6 +1913,91 @@ async fn unstar_the_last_or_in_vain(page: &Page) -> TestResult<()> {
     )
     .await?;
     Ok(())
+}
+
+/// An unstar on an Overview shown under another project set changes nothing
+/// (JD-156 AMD02-REQ-01): the reload notice takes the panels' place, is
+/// announced once and gets the focus on Reload; "Star removed" is not said.
+async fn unstar_under_another_set(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let mut ids = Vec::new();
+    for n in 1..=2 {
+        let title = format!("Kept {n}");
+        ids.push(page.server.new_document(&title, "Text\n").await?);
+    }
+    sign_in_as_a_user(page).await?;
+    star_and_view(s, &ids, &ids[..1]).await?;
+    page.goto("/admin/").await?;
+    // As another tab does: a new set with no projects, made the active one.
+    s.run(
+        "window.joedocsSet = '';
+         const csrf = document.querySelector('input[name=csrf]').value;
+         const post = (path, fields) => fetch(path, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, ...fields }) });
+         (async () => {
+           await post('/admin/account/sets', { name: 'Nothing' });
+           const account = await (await fetch('/admin/account')).text();
+           const set = account.match(/action=\"\\/admin\\/account\\/sets\\/(s[0-9a-f]+)\"/)[1];
+           await post('/admin/account/project-set', { set, back: '/admin/' });
+           window.joedocsSet = set;
+         })();",
+        &[],
+    )
+    .await?;
+    s.wait_for("the other set", "return window.joedocsSet !== '';", WAIT)
+        .await?;
+    // Everything said from here on.
+    s.run(
+        "window.joedocsSaid = [];
+         const region = document.getElementById('live-region');
+         new MutationObserver(() => { if (region.textContent) { window.joedocsSaid.push(region.textContent); } })
+           .observe(region, { childList: true, characterData: true, subtree: true });",
+        &[],
+    )
+    .await?;
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "the reload notice, focused and said once",
+        "return document.querySelector('.ov-pair') === null
+           && document.querySelector('main [data-set-changed]') !== null
+           && document.activeElement?.matches('[data-reload]')
+           && JSON.stringify(window.joedocsSaid) === JSON.stringify(['Your project set changed: reload to continue.']);",
+        WAIT,
+    )
+    .await?;
+    // Reload shows the set active now; under All Projects both stars are
+    // still there.
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the Overview under the other set",
+        "return document.readyState === 'complete' && window.joedocsSaid === undefined && document.querySelector('.ov-starred, [data-set-changed]') === null && document.querySelector('main').dataset.projectSet.startsWith('s');",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "window.joedocsAll = false;
+         const csrf = document.querySelector('input[name=csrf]').value;
+         fetch('/admin/account/project-set', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, set: 'all', back: '/admin/' }) })
+           .then(() => { window.joedocsAll = true; });",
+        &[],
+    )
+    .await?;
+    s.wait_for("All Projects", "return window.joedocsAll;", WAIT)
+        .await?;
+    page.goto("/admin/").await?;
+    let still = s.run(&format!("return {STARRED_IDS}.sort();"), &[]).await?;
+    ensure(still == json!(ids), || format!("starred: {still}"))
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar-set", unstar_under_another_set).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar-set", unstar_under_another_set).await
 }
 
 #[tokio::test]

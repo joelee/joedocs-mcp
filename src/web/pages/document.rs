@@ -965,6 +965,9 @@ fn star_toggle(store: &Store, session: &Session, id: &str, file: Option<&str>) -
 /// token's session). htmx gets the toggle back; a plain form goes back to
 /// the document. When `back` is [`BACK_TO_OVERVIEW`] (JD-156 D-16), htmx
 /// gets the Overview's two panels, and a plain form goes to the Overview.
+/// The panels belong to a page, so when that page was shown under another
+/// project set, htmx gets the reload notice and nothing is changed
+/// (AMD02-REQ-01).
 pub(crate) fn star(
     store: &Store,
     request: &WebRequest,
@@ -986,13 +989,17 @@ pub(crate) fn star(
             ));
         }
     };
+    // One fixed value, so the field cannot name any other address.
+    let from_overview = request.form("back") == Some(BACK_TO_OVERVIEW);
+    let in_place = request.is_htmx() && from_overview;
+    if in_place && super::view::check(request, session)? == super::view::SetCheck::Changed {
+        return Ok(super::view::changed());
+    }
     let canonical = store
         .set_mark(&user.id, id, crate::store::STARRED, on)
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
     let file = request.form("file").filter(|f| !f.is_empty());
-    // One fixed value, so the field cannot name any other address.
-    let from_overview = request.form("back") == Some(BACK_TO_OVERVIEW);
-    if request.is_htmx() && from_overview {
+    if in_place {
         return super::overview::panels(store, session);
     }
     if request.is_htmx() {

@@ -116,6 +116,8 @@ fn pad(docs: &[DocumentInfo]) -> usize {
 #[template(path = "overview_panels.html")]
 struct Panels<'a> {
     csrf: &'a str,
+    /// The set these panels are shown under, sent with an unstar.
+    set_token: Option<String>,
     /// The signed-in user's starred documents, most recently starred
     /// first, at most [`PANEL_ROWS`]; empty for an admin token's session
     /// (JD-83 Q-04). An empty panel is not shown.
@@ -155,6 +157,7 @@ impl<'a> Panels<'a> {
         let listed: Vec<DocumentInfo> = starred.iter().chain(&viewed).cloned().collect();
         Ok(Self {
             csrf: &session.csrf,
+            set_token: super::view::page_token(session),
             starred_pad: pad(&starred),
             viewed_pad: pad(&viewed),
             comments: super::comment_counts(store, &listed)?,

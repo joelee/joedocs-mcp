@@ -17,7 +17,7 @@
           <td class="star-cell">
             <button type="button" class="star-toggle star-on" popovertarget="unstar-{{ doc.id }}" aria-haspopup="dialog" aria-label="Unstar {{ doc.id }}" title="Unstar {{ doc.id }}"><span aria-hidden="true">★</span></button>
             <div class="confirm-pop" id="unstar-{{ doc.id }}" popover role="dialog" aria-labelledby="unstar-{{ doc.id }}-title" data-confirm-pop>
-              <form method="post" action="/admin/documents/{{ doc.id }}/star" hx-post="/admin/documents/{{ doc.id }}/star" hx-target="closest .ov-pair" hx-swap="outerHTML">
+              <form method="post" action="/admin/documents/{{ doc.id }}/star" hx-post="/admin/documents/{{ doc.id }}/star{% if let Some(set) = set_token %}?set={{ set }}{% endif %}" hx-target="closest .ov-pair" hx-swap="outerHTML">
                 <p id="unstar-{{ doc.id }}-title">Unstar {{ doc.id }}?</p>
                 <input type="hidden" name="csrf" value="{{ csrf }}">
                 <input type="hidden" name="starred" value="0">

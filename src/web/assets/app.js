@@ -1267,9 +1267,13 @@
       location.reload();
     }
   });
+  // The notice a swap of `target` brought, if any: inside it, or in its
+  // place on the Overview, whose two panels are replaced whole.
+  const setNotice = (target) =>
+    (target.matches(".ov-pair") ? document.getElementById("main") : target)?.querySelector("[data-set-changed]");
   document.addEventListener("htmx:after:swap", (event) => {
     const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
-    const notice = target instanceof Element ? target.querySelector("[data-set-changed]") : null;
+    const notice = target instanceof Element ? setNotice(target) : null;
     if (!notice) {
       return;
     }
@@ -2531,13 +2535,13 @@
       announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
       return;
     }
-    if (region.classList.contains("ov-pair")) {
-      unstarred(event.detail.ctx.response?.status >= 400);
-      return;
-    }
     // The reload notice in place of the content: its own handler above
     // announced it and placed focus, so nothing here may say otherwise.
-    if (region.querySelector("[data-set-changed]")) {
+    if (setNotice(region)) {
+      return;
+    }
+    if (region.classList.contains("ov-pair")) {
+      unstarred(event.detail.ctx.response?.status >= 400);
       return;
     }
     const lost = !document.activeElement || document.activeElement === document.body;

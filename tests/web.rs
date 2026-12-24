@@ -9913,7 +9913,7 @@ async fn unstarring_on_the_overview_returns_to_it() -> TestResult<()> {
                 "<div class=\"confirm-pop\" id=\"unstar-{id}\" popover role=\"dialog\" aria-labelledby=\"unstar-{id}-title\" data-confirm-pop>"
             ),
             format!(
-                "<form method=\"post\" action=\"/admin/documents/{id}/star\" hx-post=\"/admin/documents/{id}/star\" hx-target=\"closest .ov-pair\" hx-swap=\"outerHTML\">"
+                "<form method=\"post\" action=\"/admin/documents/{id}/star\" hx-post=\"/admin/documents/{id}/star?set=all\" hx-target=\"closest .ov-pair\" hx-swap=\"outerHTML\">"
             ),
             format!("<p id=\"unstar-{id}-title\">Unstar {id}?</p>"),
         ] {
@@ -9961,12 +9961,19 @@ async fn unstarring_on_the_overview_returns_to_it() -> TestResult<()> {
     server.stop().await
 }
 
-/// An unstar of `id` as the Overview's form sends it through htmx.
-async fn unstar_in_place(server: &Server, cookie: &str, csrf: &str, id: &str) -> TestResult<Reply> {
+/// An unstar of `id` as the Overview's form sends it through htmx, from a
+/// page shown under the set `set` names.
+async fn unstar_in_place(
+    server: &Server,
+    (cookie, csrf): (&str, &str),
+    id: &str,
+    set: Option<&str>,
+) -> TestResult<Reply> {
+    let set = set.map(|set| format!("?set={set}")).unwrap_or_default();
     server
         .send(
             "POST",
-            &format!("/admin/documents/{id}/star"),
+            &format!("/admin/documents/{id}/star{set}"),
             &format!(
                 "Cookie: {cookie}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\ncontent-type: application/x-www-form-urlencoded\r\n",
                 server.origin()
@@ -9994,7 +10001,7 @@ async fn an_htmx_unstar_on_the_overview_gets_only_the_two_panels() -> TestResult
     server.get("/admin/documents/JD-5", Some(&alice)).await?;
     let page = server.get("/admin/", Some(&alice)).await?;
     let before = panel_ids(&page.body, "ov-starred");
-    let reply = unstar_in_place(&server, &alice, &csrf, &before[0]).await?;
+    let reply = unstar_in_place(&server, (&alice, &csrf), &before[0], Some("all")).await?;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert!(
         reply.body.starts_with("<div class=\"ov-pair\">"),
@@ -10011,7 +10018,7 @@ async fn an_htmx_unstar_on_the_overview_gets_only_the_two_panels() -> TestResult
     assert!(page.body.contains(reply.body.trim_end()), "{}", page.body);
 
     // A refused unstar removes nothing.
-    let refused = unstar_in_place(&server, &alice, &csrf, "JD-99").await?;
+    let refused = unstar_in_place(&server, (&alice, &csrf), "JD-99", Some("all")).await?;
     assert_eq!(refused.status, 404, "{}", refused.body);
     let page = server.get("/admin/", Some(&alice)).await?;
     assert_eq!(panel_ids(&page.body, "ov-starred"), after);
@@ -10019,10 +10026,105 @@ async fn an_htmx_unstar_on_the_overview_gets_only_the_two_panels() -> TestResult
     // The last star takes its panel with it.
     let mut last = reply;
     for id in &after {
-        last = unstar_in_place(&server, &alice, &csrf, id).await?;
+        last = unstar_in_place(&server, (&alice, &csrf), id, Some("all")).await?;
     }
     assert!(!last.body.contains("ov-starred"), "{}", last.body);
     assert_eq!(panel_ids(&last.body, "ov-viewed"), ["JD-5"]);
+    server.stop().await
+}
+
+/// Every star of the overview fixture, whatever the set: the Overview's
+/// Starred panel under All Projects.
+async fn stars_under_all(server: &Server, cookie: &str, csrf: &str) -> TestResult<Vec<String>> {
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            cookie,
+            Some(csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    if to.status != 303 {
+        return Err(format!("{}: {}", to.status, to.body).into());
+    }
+    let page = server.get("/admin/", Some(cookie)).await?;
+    Ok(panel_ids(&page.body, "ov-starred"))
+}
+
+#[tokio::test]
+async fn an_unstar_gets_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    // JD-156 AMD02-REQ-01: nothing of either set, and the star stays.
+    let (server, initial) = start_overview_leak().await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let user = (cookie.as_str(), csrf.as_str());
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let sent = format!("hx-post=\"/admin/documents/AAI-2/star?set={token}\"");
+    assert!(page.body.contains(&sent), "{sent}: {}", page.body);
+
+    let notice = |what: &str, reply: &Reply| {
+        assert_eq!(reply.status, 200, "{what}: {}", reply.body);
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{what}: {}",
+            reply.body
+        );
+        for word in [IN_TITLE, OUT_TITLE, "AAI-", "ZZO-", "ov-pair"] {
+            assert!(!reply.body.contains(word), "{what}, {word}: {}", reply.body);
+        }
+    };
+    // A page from before the pages sent their set.
+    let bare = unstar_in_place(&server, user, "AAI-2", None).await?;
+    notice("no set", &bare);
+    // Another set is active now.
+    assert_eq!(
+        stars_under_all(&server, &cookie, &csrf).await?,
+        ["AAI-2", "ZZO-2"]
+    );
+    let switched = unstar_in_place(&server, user, "AAI-2", Some(&token)).await?;
+    notice("another set", &switched);
+    assert_eq!(
+        stars_under_all(&server, &cookie, &csrf).await?,
+        ["AAI-2", "ZZO-2"]
+    );
+    // The same set, with another project in it.
+    let id = token.split('.').next().ok_or("no set")?;
+    let back = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", id), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(back.status, 303, "{}", back.body);
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{id}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Both"),
+                ("project", IN_NAME),
+                ("project", OUT_NAME),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    let other_projects = unstar_in_place(&server, user, "AAI-2", Some(&token)).await?;
+    notice("other projects", &other_projects);
+
+    // After a reload it works, twice in a row: each reply carries the set.
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2", "ZZO-2"]);
+    let token = page_set(&page.body)?;
+    let first = unstar_in_place(&server, user, "AAI-2", Some(&token)).await?;
+    assert_eq!(panel_ids(&first.body, "ov-starred"), ["ZZO-2"]);
+    let sent = format!("hx-post=\"/admin/documents/ZZO-2/star?set={token}\"");
+    assert!(first.body.contains(&sent), "{sent}: {}", first.body);
+    let second = unstar_in_place(&server, user, "ZZO-2", Some(&token)).await?;
+    assert!(second.body.contains("ov-viewed"), "{}", second.body);
+    assert!(!second.body.contains("ov-starred"), "{}", second.body);
     server.stop().await
 }
 
@@ -10038,7 +10140,7 @@ async fn an_unstar_with_nothing_viewed_leaves_an_empty_hidden_pair() -> TestResu
             &[("starred", "1")],
         )
         .await?;
-    let reply = unstar_in_place(&server, &alice, &csrf, "JD-1").await?;
+    let reply = unstar_in_place(&server, (&alice, &csrf), "JD-1", Some("all")).await?;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert!(
         reply.body.starts_with("<div class=\"ov-pair\" hidden>"),
@@ -12730,7 +12832,13 @@ async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
     assert!(!page.body.contains("Last change"), "{}", page.body);
     assert!(page.body.contains("class=\"hash\""));
     // An unstar's reply keeps to the set too (JD-156 AMD01-REQ-06).
-    let panels = unstar_in_place(&server, &cookie, &csrf, "AAI-2").await?;
+    let panels = unstar_in_place(
+        &server,
+        (&cookie, &csrf),
+        "AAI-2",
+        Some(&page_set(&page.body)?),
+    )
+    .await?;
     assert_eq!(panels.status, 200, "{}", panels.body);
     assert_no_leak(&panels.body, "the unstar's reply")?;
     assert!(!panels.body.contains("ov-starred"), "{}", panels.body);
