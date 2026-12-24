@@ -6468,31 +6468,34 @@ async fn documents_are_archived_from_their_page_with_a_reason() -> TestResult<()
         }
     }
     // Refused: no reason, a blank one, no CSRF token, an unknown document.
-    for (path, fields, token) in [
-        ("/admin/documents/JD-2/archive", vec![], Some(csrf.as_str())),
+    for (path, fields, token, status) in [
+        (
+            "/admin/documents/JD-2/archive",
+            vec![],
+            Some(csrf.as_str()),
+            400,
+        ),
         (
             "/admin/documents/JD-2/archive",
             vec![("reason", "   ")],
             Some(csrf.as_str()),
+            400,
         ),
         (
             "/admin/documents/JD-2/archive",
             vec![("reason", "done")],
             None,
+            403,
         ),
         (
             "/admin/documents/JD-99/archive",
             vec![("reason", "done")],
             Some(csrf.as_str()),
+            404,
         ),
     ] {
         let reply = server.post_form(path, &cookie, token, &fields).await?;
-        assert!(
-            (400..500).contains(&reply.status),
-            "{path} {fields:?}: {} {}",
-            reply.status,
-            reply.body
-        );
+        assert_eq!(reply.status, status, "{path} {fields:?}: {}", reply.body);
     }
     let still = server
         .get("/admin/documents?project=joedocs", Some(&cookie))

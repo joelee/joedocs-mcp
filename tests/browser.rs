@@ -7169,6 +7169,112 @@ async fn revert_from_an_earlier_revision(page: &Page) -> TestResult<()> {
     )
 }
 
+/// Opens `dialog`, sends its form with a reason of only spaces, and checks
+/// that nothing is sent: the dialog stays, says why, and has the focus in
+/// its reason. A letter typed then makes the form ready to send.
+async fn a_blank_reason_stays_in(page: &Page, dialog: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        &format!(
+            "window.joedocsHere = true; document.querySelector('[commandfor=\"{dialog}-dialog\"][command=\"show-modal\"]').click();"
+        ),
+        &[],
+    )
+    .await?;
+    if dialog == "status" {
+        s.run(
+            "document.getElementById('status-to').value = 'approved';",
+            &[],
+        )
+        .await?;
+    }
+    let reason = s.find(&format!("#{dialog}-reason")).await?;
+    // Twice: the second is stopped as the first was.
+    for spaces in ["   ", " "] {
+        s.type_into(&reason, spaces).await?;
+        s.press(ENTER).await?;
+        s.wait_for(
+            "the dialog to say that the reason is blank",
+            &format!(
+                "const field = document.getElementById('{dialog}-reason');
+                 const send = field?.form.querySelector('button[type=submit]');
+                 return field && window.joedocsHere === true && document.getElementById('{dialog}-dialog').open
+                   && document.activeElement === field && field.validationMessage.includes('not only spaces')
+                   && !send.disabled && !send.hasAttribute('aria-busy');"
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    s.type_into(&reason, "Because").await?;
+    s.wait_for(
+        "a reason that can be sent",
+        &format!("return document.getElementById('{dialog}-reason').form.checkValidity();"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A reason of only spaces is caught in the Revert, Change status and
+/// Archive dialogs (JD-157 LOW-04): the page stays, and with a real reason
+/// the same dialog goes through.
+async fn blank_reasons_stay_in_their_dialogs(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let id = page.server.new_document("Reasons", "First.\n").await?;
+    page.server.update_document(&id, 1, "Second.\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}?version=1"))
+        .await?;
+    a_blank_reason_stays_in(page, "revert").await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.wait_for(
+        "revision 2, nothing reverted",
+        "return document.querySelector('[data-doc-page]').dataset.revision === '2';",
+        WAIT,
+    )
+    .await?;
+    a_blank_reason_stays_in(page, "status").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the status chosen before the blank reason",
+        "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'approved';",
+        WAIT,
+    )
+    .await?;
+    a_blank_reason_stays_in(page, "archive").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the Archive",
+        "return location.pathname === '/admin/archive' && location.search.includes('done=archived');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_blank_reasons_stay_in_their_dialogs() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "blank-reason",
+        blank_reasons_stay_in_their_dialogs,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_blank_reasons_stay_in_their_dialogs() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "blank-reason",
+        blank_reasons_stay_in_their_dialogs,
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_revert_from_an_earlier_revision() -> TestResult<()> {

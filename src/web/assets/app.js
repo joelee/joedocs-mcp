@@ -1720,6 +1720,28 @@
     form.querySelector("textarea")?.focus();
   });
 
+  // A field marked `data-needs-text` needs more than spaces, which
+  // `required` accepts (JD-157 LOW-04): the browser says the field's message
+  // beside it and gives it the focus, and nothing is sent. Typing takes the
+  // message away; the next send checks again.
+  document.addEventListener("submit", (event) => {
+    const form = event.target instanceof HTMLFormElement ? event.target : null;
+    if (!form || event.defaultPrevented) {
+      return;
+    }
+    const blank = [...form.querySelectorAll("[data-needs-text]")].find((field) => !field.value.trim());
+    if (blank) {
+      event.preventDefault();
+      blank.setCustomValidity(blank.dataset.needsText);
+      blank.reportValidity();
+    }
+  });
+  document.addEventListener("input", (event) => {
+    if (event.target instanceof HTMLInputElement && event.target.dataset.needsText) {
+      event.target.setCustomValidity("");
+    }
+  });
+
   // A form marked `data-busy` shows it is working: the button that sent it
   // is disabled and says so until the next page arrives. A submission that
   // only closes a dialog (`method="dialog"`) is not work, nor one a check

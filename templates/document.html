@@ -37,7 +37,7 @@
       <input type="hidden" name="version" value="{{ revert.version }}">
       <input type="hidden" name="revision" value="{{ revert.latest }}">
       <label for="revert-reason">Reason <span class="hint">kept in the history</span></label>
-      <input id="revert-reason" name="reason" required autocomplete="off" placeholder="The later change was a mistake">
+      <input id="revert-reason" name="reason" required data-needs-text="Give a reason, not only spaces." autocomplete="off" placeholder="The later change was a mistake">
       <div class="dialog-actions">
         <button type="button" class="secondary" commandfor="revert-dialog" command="close">Cancel</button>
         <button type="submit">Revert</button>
@@ -55,7 +55,7 @@
       <label for="status-to">New status</label>
       <select id="status-to" name="status" required>{% for status in menu.statuses %}<option value="{{ status }}">{{ status }}</option>{% endfor %}</select>
       <label for="status-reason">Reason <span class="hint">kept in the history</span></label>
-      <input id="status-reason" name="reason" required autocomplete="off" placeholder="Reviewed and ready to build">
+      <input id="status-reason" name="reason" required data-needs-text="Give a reason, not only spaces." autocomplete="off" placeholder="Reviewed and ready to build">
       <div class="dialog-actions">
         <button type="button" class="secondary" commandfor="status-dialog" command="close">Cancel</button>
         <button type="submit">Change status</button>
@@ -70,7 +70,7 @@
       <p>{{ facts.title }}{% if fetched.document.multifile %}, with all its files,{% endif %} leaves the documents and search of {{ fetched.document.project }}. Its history is kept, and it can be restored from the Archive page.</p>
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
       <label for="archive-reason">Reason <span class="hint">kept in the history</span></label>
-      <input id="archive-reason" name="reason" required autocomplete="off" placeholder="Superseded by JD-42">
+      <input id="archive-reason" name="reason" required data-needs-text="Give a reason, not only spaces." autocomplete="off" placeholder="Superseded by JD-42">
       <div class="dialog-actions">
         <button type="button" class="secondary" commandfor="archive-dialog" command="close">Cancel</button>
         <button type="submit" class="danger">Archive {{ fetched.document.id }}</button>
