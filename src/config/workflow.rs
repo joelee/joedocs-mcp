@@ -149,7 +149,7 @@ impl StatusWorkflowConfig {
     /// off, a status with no entry, or whose entry names none of
     /// `statuses`, offers every other one: a server with its own statuses
     /// could not change it otherwise (AMD01-D-03). An empty entry is no
-    /// move at all.
+    /// move at all, and so is one that names only `from` (AMD02-REQ-02).
     #[must_use]
     pub fn offered(&self, doc_type: &str, from: &str, statuses: &[String]) -> Vec<String> {
         if self.enabled {
@@ -158,7 +158,7 @@ impl StatusWorkflowConfig {
         let others = || statuses.iter().filter(|s| *s != from).cloned();
         match self.entry(doc_type, from) {
             Some(next) if next.is_empty() => Vec::new(),
-            Some(next) if others().any(|s| next.contains(&s)) => next
+            Some(next) if statuses.iter().any(|s| next.contains(s)) => next
                 .iter()
                 .filter(|s| *s != from && statuses.contains(s))
                 .cloned()
@@ -306,6 +306,19 @@ mod tests {
         assert_eq!(w.offered("plans", "draft", &statuses), ["open", "closed"]);
         w.transitions.insert("closed".to_owned(), Vec::new());
         assert_eq!(w.offered("plans", "closed", &statuses), [""; 0]);
+        // An entry that names only the status itself is no move (AMD02-REQ-02),
+        // whatever unknown names stand beside it; unknown names alone are
+        // still an entry this server cannot use.
+        for (entry, want) in [
+            (&["open"][..], &[][..]),
+            (&["open", "elsewhere"], &[]),
+            (&["open", "closed"], &["closed"]),
+            (&["elsewhere"], &["draft", "closed"]),
+        ] {
+            w.transitions.insert("open".to_owned(), list(entry));
+            assert_eq!(w.offered("plans", "open", &statuses), want, "{entry:?}");
+        }
+        w.transitions.remove("open");
         w.enabled = true;
         assert_eq!(w.offered("plans", "open", &statuses), [""; 0]);
     }

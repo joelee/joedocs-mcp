@@ -9676,11 +9676,20 @@ async fn start_with_two_users_configured(
     edit: impl FnOnce(&mut Config),
     fill: fn(&mut Store) -> TestResult<()>,
 ) -> TestResult<(Server, String, String)> {
+    start_with_users_named(["alice", "bob"], edit, fill).await
+}
+
+/// [`start_with_two_users_configured`], with users of these `names`.
+async fn start_with_users_named(
+    names: [&'static str; 2],
+    edit: impl FnOnce(&mut Config),
+    fill: fn(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String, String)> {
     let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(edit, move |store| {
         fill(store)?;
-        for name in ["alice", "bob"] {
+        for name in names {
             let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
             let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
             store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
@@ -16036,6 +16045,104 @@ async fn with_the_workflow_off_both_pages_offer_only_the_valid_moves() -> TestRe
         assert_eq!(late.status, 409, "{path}: {}", late.body);
     }
     server.stop().await
+}
+
+#[tokio::test]
+async fn a_status_that_lists_only_itself_has_no_move() -> TestResult<()> {
+    // JD-156 AMD02-REQ-02: `parked` names itself, `done` itself and a
+    // status this server does not have.
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| {
+            c.documents.editable_types = vec!["plans".into()];
+            let transitions = &mut c.status_workflow.transitions;
+            transitions.insert("parked".into(), vec!["parked".into()]);
+            transitions.insert("done".into(), vec!["done".into(), "elsewhere".into()]);
+        },
+        moved_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for (id, status) in [("JD-1", "parked"), ("JD-2", "done")] {
+        let page = server
+            .get(&format!("/admin/documents/{id}"), Some(&alice))
+            .await?;
+        assert!(!page.body.contains("status-dialog"), "{status}");
+        assert_eq!(edit_choices(&server, &alice, id).await?, [status]);
+        for (path, form) in [
+            ("status", status_change("draft", "Reopen", "1").to_vec()),
+            ("edit", edit_form("1", "Changed\n", "", "draft", "Reopen")),
+        ] {
+            let refused = server
+                .post_form(
+                    &format!("/admin/documents/{id}/{path}"),
+                    &alice,
+                    Some(&csrf),
+                    &form,
+                )
+                .await?;
+            assert_eq!(refused.status, 400, "{id} {path}: {}", refused.body);
+            let says = format!("from {status} it may go to: none");
+            assert!(refused.body.contains(&says), "{path}: {}", refused.body);
+        }
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_variable_is_never_filled_as_a_status() -> TestResult<()> {
+    // JD-156 AMD02-REQ-03: the write would fill `${api_key_name}` with the
+    // user's name, here a status the parked plan may not go to, and one it
+    // may.
+    for enabled in [false, true] {
+        let (server, first, second) = start_with_users_named(
+            ["approved", "review"],
+            move |c| {
+                c.documents.editable_types = vec!["plans".into()];
+                c.status_workflow.enabled = enabled;
+                c.status_workflow.initial =
+                    ["parked", "done", "superseded"].map(str::to_owned).to_vec();
+            },
+            moved_fixture,
+        )
+        .await?;
+        for (user, initial) in [("approved", first), ("review", second)] {
+            let (cookie, csrf, _) = signed_in_as(&server, user, &initial).await?;
+            for (path, form) in [
+                (
+                    "status",
+                    status_change("${api_key_name}", "Named so", "1").to_vec(),
+                ),
+                (
+                    "edit",
+                    edit_form("1", "Changed\n", "", "${api_key_name}", "Named so"),
+                ),
+            ] {
+                let refused = server
+                    .post_form(
+                        &format!("/admin/documents/JD-1/{path}"),
+                        &cookie,
+                        Some(&csrf),
+                        &form,
+                    )
+                    .await?;
+                assert_eq!(refused.status, 400, "{user} {path}: {}", refused.body);
+                assert!(
+                    refused.body.contains("${api_key_name}")
+                        && refused.body.contains("is not one of: draft, review, "),
+                    "{user} {path}: {}",
+                    refused.body
+                );
+            }
+            let source = server
+                .get("/admin/documents/JD-1?view=source", Some(&cookie))
+                .await?;
+            for kept in ["status: parked", "revision: 1", "Text"] {
+                assert!(source.body.contains(kept), "{kept}: {}", source.body);
+            }
+        }
+        server.stop().await?;
+    }
+    Ok(())
 }
 
 /// [`status_fixture`], then the sub-file `builder/log` added (revision 2)

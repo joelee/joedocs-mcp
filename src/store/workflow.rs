@@ -21,21 +21,21 @@ impl Store {
     }
 
     /// Checks a status posted from a page, going from `from` to `to`,
-    /// against what the page offered, while the workflow is off; while it is
-    /// on, the write itself checks. A status the server does not have is
-    /// left for the write to refuse.
+    /// against what the page offered, with the workflow on or off. It comes
+    /// before the write, which fills variables such as `${api_key_name}`
+    /// first: a status is taken only as it was offered (JD-156
+    /// AMD02-REQ-03).
     ///
     /// # Errors
     ///
-    /// [`Error::Invalid`] naming the statuses offered.
+    /// [`Error::Invalid`]: for a status the server does not have, as the
+    /// write refuses it, else naming the statuses offered.
     pub fn check_offered(&self, doc_type: &str, from: &str, to: &str) -> Result<(), Error> {
-        let settings = &self.settings;
-        if settings.status_workflow.enabled
-            || from == to
-            || !settings.statuses.iter().any(|s| s == to)
-        {
+        if from == to {
             return Ok(());
         }
+        crate::document::front_matter::check_status(&to.into(), &self.settings.statuses)
+            .map_err(|e| Error::invalid("front_matter", e.0))?;
         let offered = self.status_choices(doc_type, from);
         if offered.iter().any(|s| s == to) {
             return Ok(());
