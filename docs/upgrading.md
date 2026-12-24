@@ -106,6 +106,15 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.4 to 0.7.5
+
+- **No migration and no configuration change.** The database stays at version 18, so 0.7.4 can be installed again over the same store.
+- **Reload your agents** after the upgrade. The served `joedocs-planner` skill has a new digest (an example in it names a file of the new reference), and an agent that kept the old digest is told so when it fetches the skill with it.
+- **Change status shows with the status workflow off too.** A document's Actions menu now offers it to every signed-in user who may write there. It asks for a reason and offers every status but the current one. MCP is as before: a `summary` is needed only while the workflow is on.
+- **People see the Skills page,** everyone but a person with no access at all: the names, descriptions and texts of the skills your server serves, your own in `skills.dir` included. Agents could already read them with any API key. Only a global admin sees where they are on the server.
+- **The reference moved** to `docs/reference/`, one file per section. `docs/reference.md` still has the old headings, each pointing to its new file, so old links lead somewhere.
+- **Install the web interface as an app** on an Android phone, if you like: see [Installing it as an app](reference/admin-web-interface.md#installing-it-as-an-app). A proxy that sets its own `Content-Security-Policy` needs `manifest-src 'self'` in it.
+
 ### 0.7.3 to 0.7.4
 
 - **Take the backup in step 1 first.** 0.7.4 changes the database (migration 18, below) and writes a new kind of history commit, and going back to 0.7.3 means restoring that backup.

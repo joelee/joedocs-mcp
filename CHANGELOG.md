@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-24
+
+The web interface, easier to use: a Skills page, an app on Android's home screen, unstarring from the Overview, how long ago each document that needs attention changed, a right panel that scrolls on its own, and Change status without the status workflow. The reference is now one file per section. No migration and no configuration change. See [upgrading](docs/upgrading.md#074-to-075).
+
 ### Added
 
 - **Unstar on the Overview** (JD-156): each row of the Starred panel ends with a ★ that asks "Unstar JD-n?" and unstars the document, so the next starred one moves up. Escape or a click elsewhere closes the question.
@@ -898,7 +902,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/joelee/joedocs-mcp/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/joelee/joedocs-mcp/compare/v0.7.1...v0.7.2
