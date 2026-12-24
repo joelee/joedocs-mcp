@@ -18,6 +18,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - **The reference is one file per section** (JD-156): `docs/reference/` holds `index.md` and a file each for the command line, the MCP tools, the admin API, roles, the web interface, search and documents. `docs/reference.md` stays as a short page with the old headings, each pointing to its new file.
 - The served `joedocs-planner` skill names a file of the new reference in an example, so its digest changes.
 
+### Tests
+
+- The MCP Skills extension's replies are compared in full, field by field and as they are on the wire, under both protocol versions it serves (JD-156).
+
 ## [0.7.4] - 2026-12-23
 
 Skills over MCP: the server serves the agent skills of its own release, through `list_skills` and `get_skill` on every host and the MCP Skills extension (beta) on hosts that load a server's skills as their own, so agents need nothing installed; a server admin can add or replace skills with `skills.dir`. The Claude Code plugin now carries only the connection to the server, and the old copies of the skills should be removed (see [moving your agents to the served skills](docs/skills/migrating.md)). Also: the Rust crates' licence notices in every release, files of a document recording who wrote them (JD-152), and the planner renumbering a draft's IDs. Migration 18, so going back to 0.7.3 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#073-to-074).

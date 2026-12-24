@@ -3443,28 +3443,122 @@ fn fixture(path: &str) -> TestResult<Value> {
     Ok(serde_json::from_str(&text)?)
 }
 
-/// `value` with each leaf replaced by its JSON type, an array by the shape
-/// of its first item, and a skill's `frontmatter` by `frontmatter`, so a
-/// reply can be compared with a fixture serving other skills.
-fn shape(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, item)| {
-                    let item = if key == "frontmatter" {
-                        json!("frontmatter")
-                    } else {
-                        shape(item)
-                    };
-                    (key.clone(), item)
-                })
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.first().map(shape).into_iter().collect()),
-        Value::String(_) => json!("string"),
-        Value::Number(_) => json!("number"),
-        Value::Bool(_) => json!("bool"),
-        Value::Null => json!("null"),
+/// A server that serves the fixtures' two skills and no other.
+async fn start_with_fixture_skills() -> TestResult<Server> {
+    use joedocs::skills::{Catalogue, Entry, Kind, Origin};
+    let listed = fixture("2026-07-28/skills-list.json")?;
+    let mut entries = Vec::new();
+    for skill in ["spike-alpha", "spike-beta"] {
+        let description = listed["reply"]["result"]["skills"]
+            .as_array()
+            .and_then(|skills| skills.iter().find(|s| s["frontmatter"]["name"] == skill))
+            .and_then(|s| s["frontmatter"]["description"].as_str())
+            .ok_or("no description")?;
+        let text = fixture_skill(skill)?;
+        entries.push(Entry::new(
+            skill,
+            description,
+            Kind::Skill,
+            Origin::BuiltIn,
+            &text,
+        ));
+    }
+    let mut options = ServerOptions::from_config(&Config::default());
+    options.catalogue = Catalogue::from_entries(entries);
+    start_with_options(|_| Ok(()), options).await
+}
+
+/// The text of a skill the fixtures list.
+fn fixture_skill(name: &str) -> TestResult<String> {
+    Ok(std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/skills-extension/skills")
+            .join(format!("{name}.md")),
+    )?)
+}
+
+/// Raw requests under one base protocol, and their replies as they are on
+/// the wire: a client's own types could add a default or drop a field.
+struct Wire<'a> {
+    server: &'a Server,
+    protocol: &'static str,
+    /// The session of an older protocol; `2026-07-28` has none, and each
+    /// request says who sends it.
+    session: Option<String>,
+}
+
+impl<'a> Wire<'a> {
+    async fn open(server: &'a Server, protocol: &'static str) -> TestResult<Self> {
+        let mut wire = Self {
+            server,
+            protocol,
+            session: None,
+        };
+        if protocol != "2026-07-28" {
+            let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                "protocolVersion": protocol,
+                "capabilities": {},
+                "clientInfo": {"name": "raw", "version": "1"},
+            }});
+            let reply = wire.post("initialize", &hello).await?;
+            let session = reply.headers().get("mcp-session-id").ok_or("no session")?;
+            wire.session = Some(session.to_str()?.to_owned());
+            let agreed = Self::message(reply).await?;
+            assert_eq!(agreed["result"]["protocolVersion"], protocol, "{agreed}");
+            let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+            wire.post("notifications/initialized", &ready).await?;
+        }
+        Ok(wire)
+    }
+
+    async fn post(&self, method: &str, body: &Value) -> TestResult<reqwest::Response> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut request = reqwest::Client::new()
+            .post(format!("http://{}/mcp", self.server.addr))
+            .header("Authorization", format!("Bearer {}", self.server.reader))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", self.protocol);
+        if let Some(session) = &self.session {
+            request = request.header("Mcp-Session-Id", session);
+        }
+        if self.protocol == "2026-07-28" {
+            request = request.header("Mcp-Method", method);
+            if let Some(uri) = body["params"]["uri"].as_str() {
+                request = request.header("Mcp-Name", uri);
+            }
+        }
+        Ok(request.body(body.to_string()).send().await?)
+    }
+
+    /// The one JSON-RPC message of a reply, streamed or not.
+    async fn message(reply: reqwest::Response) -> TestResult<Value> {
+        let status = reply.status();
+        let text = reply.text().await?;
+        let message = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .map(str::trim)
+            .find(|data| !data.is_empty())
+            .unwrap_or(&text);
+        Ok(serde_json::from_str(message).map_err(|e| format!("{status}: {e}: {text}"))?)
+    }
+
+    /// The result of `method`.
+    async fn result(&self, method: &str, mut params: Value) -> TestResult<Value> {
+        if self.protocol == "2026-07-28" {
+            params["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion": self.protocol,
+                "io.modelcontextprotocol/clientInfo": {"name": "raw", "version": "1"},
+                "io.modelcontextprotocol/clientCapabilities": {},
+            });
+        }
+        let body = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params});
+        let message = Self::message(self.post(method, &body).await?).await?;
+        if message["id"] != 7 || message["result"].is_null() {
+            return Err(format!("{method}: {message}").into());
+        }
+        Ok(message["result"].clone())
     }
 }
 
@@ -3496,8 +3590,59 @@ fn skill_uri(name: &str) -> String {
     format!("skill://{name}/SKILL.md")
 }
 
+/// Every field of every reply, under both protocol versions (JD-156 REQ-09).
 #[tokio::test]
-async fn the_extension_serves_the_skills_as_the_fixtures_do() {
+async fn the_extension_answers_in_full_under_both_protocol_versions() {
+    let server = start_with_fixture_skills().await.unwrap();
+    for protocol in ["2025-11-25", "2026-07-28"] {
+        let result = |name: &str| {
+            fixture(&format!("{protocol}/{name}.json")).unwrap()["reply"]["result"].clone()
+        };
+        let wire = Wire::open(&server, protocol).await.unwrap();
+        let list = wire.result("skills/list", json!({})).await.unwrap();
+        let expected = result("skills-list");
+        assert_eq!(list, expected, "{protocol} skills/list");
+
+        for (i, name) in ["spike-alpha", "spike-beta"].iter().enumerate() {
+            // The captured replies are spike-alpha's; spike-beta's differ
+            // only in the skill, and in the file, they carry.
+            let params = json!({"uri": skill_uri(name)});
+            let mut expected_get = result("skills-get");
+            let mut expected_read = result("resources-read");
+            if i > 0 {
+                expected_get["skill"] = expected["skills"][i].clone();
+                expected_read["contents"][0]["uri"] = json!(skill_uri(name));
+                expected_read["contents"][0]["text"] = json!(fixture_skill(name).unwrap());
+            }
+            let got = wire.result("skills/get", params.clone()).await.unwrap();
+            assert_eq!(got, expected_get, "{protocol} skills/get {name}");
+            let read = wire.result("resources/read", params).await.unwrap();
+            assert_eq!(read, expected_read, "{protocol} resources/read {name}");
+        }
+    }
+    server.stop().await.unwrap();
+}
+
+/// The versions' replies differ only in the fields the older one lacks.
+#[test]
+fn the_extension_fixtures_of_the_two_versions_agree() {
+    for name in ["skills-list", "skills-get", "resources-read"] {
+        let old = fixture(&format!("2025-11-25/{name}.json")).unwrap();
+        let mut new = fixture(&format!("2026-07-28/{name}.json")).unwrap();
+        let new = new["reply"]["result"].as_object_mut().unwrap();
+        for (key, value) in [
+            ("resultType", json!("complete")),
+            ("ttlMs", json!(300_000)),
+            ("cacheScope", json!("public")),
+        ] {
+            assert_eq!(new.remove(key), Some(value), "{name} {key}");
+        }
+        assert_eq!(old["reply"]["result"], json!(new), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_extension_serves_the_built_in_skills() {
     use rmcp::model::{GetSkillRequestParams, ReadResourceRequestParams};
     let server = start().await.unwrap();
     let url = format!("http://{}/mcp", server.addr);
@@ -3508,11 +3653,6 @@ async fn the_extension_serves_the_skills_as_the_fixtures_do() {
     assert_eq!(capabilities, discover["reply"]["result"]["capabilities"]);
 
     let listed = serde_json::to_value(client.list_skills(None).await.unwrap()).unwrap();
-    let expected = &fixture("2026-07-28/skills-list.json").unwrap()["reply"]["result"];
-    assert_eq!(shape(&listed), shape(expected), "{listed}");
-    for key in ["resultType", "ttlMs", "cacheScope"] {
-        assert_eq!(listed[key], expected[key], "{key}");
-    }
     let skills = listed["skills"].as_array().unwrap();
     let names: Vec<&str> = skills
         .iter()
@@ -3543,25 +3683,15 @@ async fn the_extension_serves_the_skills_as_the_fixtures_do() {
         .await
         .unwrap();
     let got = serde_json::to_value(got).unwrap();
-    let expected = &fixture("2026-07-28/skills-get.json").unwrap()["reply"]["result"];
-    assert_eq!(shape(&got), shape(expected), "{got}");
     assert_eq!(&got["skill"], planner);
-    for key in ["resultType", "ttlMs", "cacheScope"] {
-        assert_eq!(got[key], expected[key], "{key}");
-    }
 
     let read = client
         .read_resource(ReadResourceRequestParams::new(skill_uri("joedocs-planner")))
         .await
         .unwrap();
     let read = serde_json::to_value(read).unwrap();
-    let expected = &fixture("2026-07-28/resources-read.json").unwrap()["reply"]["result"];
-    assert_eq!(shape(&read), shape(expected), "{read}");
     assert_eq!(read["contents"][0]["text"], text);
     assert_eq!(read["contents"][0]["mimeType"], "text/markdown");
-    for key in ["resultType", "ttlMs", "cacheScope"] {
-        assert_eq!(read[key], expected[key], "{key}");
-    }
 
     let resources = client.list_resources(None).await.unwrap();
     let uris: Vec<&str> = resources.resources.iter().map(|r| r.uri.as_str()).collect();
@@ -3602,9 +3732,8 @@ async fn an_initialize_session_gets_the_extension_too() {
     let capabilities = serde_json::to_value(&client.peer_info().unwrap().capabilities).unwrap();
     let initialize = fixture("2025-11-25/initialize.json").unwrap();
     assert_eq!(capabilities, initialize["reply"]["result"]["capabilities"]);
-    let listed = serde_json::to_value(client.list_skills(None).await.unwrap()).unwrap();
-    let expected = &fixture("2025-11-25/skills-list.json").unwrap()["reply"]["result"];
-    assert_eq!(shape(&listed), shape(expected), "{listed}");
+    let listed = client.list_skills(None).await.unwrap();
+    assert_eq!(listed.skills.len(), 10);
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }

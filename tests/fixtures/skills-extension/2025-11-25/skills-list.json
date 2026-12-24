@@ -23,13 +23,27 @@
           "uri": "skill://spike-beta/SKILL.md",
           "frontmatter": {
             "name": "spike-beta",
-            "description": "How to answer questions about the harbour rota of the Spike project in JoeDocs, who is on duty and when. Use for any question about the harbour rota."
+            "description": "How to answer questions about the harbour rota of the Spike project in JoeDocs, who is on duty and when. Use for any question about the harbour rota.",
+            "license": "Apache-2.0",
+            "allowed-tools": [
+              "get_document",
+              "search_documents"
+            ],
+            "priority": 2,
+            "user-invocable": true,
+            "metadata": {
+              "author": "Spike team",
+              "levels": [
+                1,
+                2
+              ]
+            }
           },
           "resources": [
             {
               "uri": "skill://spike-beta/SKILL.md",
-              "digest": "sha256:13a397ad57d5d9d1be0e1f1b9c5d904cf77468bd7782f2b667de24ae6578d836",
-              "size": 621
+              "digest": "sha256:f207f7f4e060aa22f6b2cc690d7d764b7388fb9c23a77634761a367d452b360d",
+              "size": 663
             }
           ]
         }
