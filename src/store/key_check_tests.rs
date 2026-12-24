@@ -575,8 +575,37 @@ fn only_an_agents_new_document_needs_its_model_as_text() {
         .unwrap();
     let keys = json!({"teams": [], "car_model": 3, "size_model": 2});
     fx.store
-        .create(&agent, with("notes", "Note", keys))
+        .create(&agent, with("notes", "Note", keys.clone()))
         .unwrap();
+    // Left out, such a key is not answered with a model's advice, which it
+    // would refuse (AMD03-REQ-01).
+    let without = |key: &str| {
+        let mut rest = keys.clone();
+        rest.as_object_mut().unwrap().remove(key);
+        rest
+    };
+    let says = |key: &str| format!("\"{key}\" is required from agents for a notes document");
+    for left_out in ["car_model", "size_model"] {
+        let (key, _, message) = refused(
+            fx.store
+                .create(&agent, with("notes", "Short", without(left_out))),
+        );
+        assert_eq!(key, left_out);
+        assert_eq!(message, says(left_out));
+    }
+    reopen(&mut fx, FrontMatterKeys::Warn);
+    for left_out in ["car_model", "size_model"] {
+        let made = fx
+            .store
+            .create(&agent, with("notes", left_out, without(left_out)))
+            .unwrap();
+        assert_eq!(made.warnings.len(), 1, "{:?}", made.warnings);
+        assert!(
+            made.warnings[0].contains(&says(left_out)),
+            "{:?}",
+            made.warnings
+        );
+    }
 }
 
 #[test]

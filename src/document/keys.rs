@@ -1113,10 +1113,10 @@ pub fn missing_from_agent(rules: &Rules, place: &str, given: &Fields) -> Vec<Key
                     .get(key.as_str())
                     .map_or(!rule.required, |value| blank(key, rule, value))
         })
-        .map(|(key, _)| KeyProblem {
+        .map(|(key, rule)| KeyProblem {
             key: key.clone(),
             use_key: None,
-            message: if key.ends_with("_model") {
+            message: if is_model_credit(key, rule) {
                 format!(
                     "\"{key}\" is required for {place}: name your model and effort, such as \"claude opus 5.5/high\", or enter \"unknown\" if you do not have the information"
                 )
