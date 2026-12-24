@@ -1265,7 +1265,7 @@ fn scalar(value: &Value) -> Option<String> {
 /// The keys the properties panel lists: custom keys for a main file (its
 /// server keys are shown as facts), every key but tags and aliases for a
 /// sub-file.
-fn properties(
+pub(crate) fn properties(
     fields: &front_matter::Fields,
     resolver: &dyn Resolver,
     sub_file: bool,

@@ -7401,6 +7401,7 @@ async fn a_reader_sees_neither_server_pages_nor_a_hidden_project(page: &Page) ->
             "/admin/board",
             "/admin/documents",
             "/admin/projects",
+            "/admin/skills",
             "/admin/archive"
         ]),
         || format!("the reader's menu: {menu}"),
@@ -8738,6 +8739,76 @@ async fn firefox_the_project_roles_section_filters_sorts_and_sets() -> TestResul
         Browser::Firefox,
         "project-roles",
         the_project_roles_section_filters_sorts_and_sets,
+    )
+    .await
+}
+
+// --- JD-156 STEP-06: the Skills page --------------------------------------------
+
+/// The side menu's Skills item leads to the list by keyboard, a skill's
+/// link opens its page with its text, and neither scrolls sideways in a
+/// narrow window.
+async fn the_skills_page_is_reached_and_read(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    page.goto("/admin/").await?;
+    // From Users, one Tab further is Skills: the menu's order.
+    s.run(
+        "document.querySelector('.sidenav a[href=\"/admin/users\"]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "the focus on Skills",
+        "return document.activeElement?.getAttribute('href') === '/admin/skills' && document.activeElement.textContent.trim() === 'Skills';",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the list, whole in the window",
+        "const wrap = document.querySelector('.table-wrap');
+         return location.pathname === '/admin/skills' && document.querySelectorAll('tr[data-skill]').length === 11
+           && wrap.scrollWidth <= wrap.clientWidth;",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("tr[data-skill=joedocs-planner] a").await?)
+        .await?;
+    s.wait_across_pages(
+        "the planner's page",
+        "return location.pathname === '/admin/skills/joedocs-planner' && document.querySelector('h1').textContent === 'joedocs-planner'
+           && document.querySelector('.markdown h2').textContent.includes('JoeDocs Delivery Planner')
+           && !document.querySelector('.markdown').textContent.includes('description:');",
+        WAIT,
+    )
+    .await?;
+    s.window_size(390, 900).await?;
+    for path in ["/admin/skills", "/admin/skills/joedocs-planner"] {
+        fits_narrow(page, path).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_skills_page_is_reached_and_read() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "skills",
+        the_skills_page_is_reached_and_read,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_skills_page_is_reached_and_read() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "skills",
+        the_skills_page_is_reached_and_read,
     )
     .await
 }

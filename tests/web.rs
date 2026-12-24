@@ -1145,12 +1145,13 @@ async fn web_requests_are_audited_with_the_web_client() -> TestResult<()> {
 // --- STEP-04: shell, design system and Overview -------------------------------
 
 /// The pages every signed-in page links to, with their navigation labels.
-const NAVIGATION: [(&str, &str); 8] = [
+const NAVIGATION: [(&str, &str); 9] = [
     ("/admin/", "Overview"),
     ("/admin/board", "Board"),
     ("/admin/documents", "Documents"),
     ("/admin/projects", "Projects"),
     ("/admin/keys", "API keys"),
+    ("/admin/skills", "Skills"),
     ("/admin/audit", "Audit"),
     ("/admin/archive", "Archive"),
     ("/admin/maintenance", "Maintenance"),
@@ -6864,6 +6865,7 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
         ("/admin/projects", "projects", "Projects"),
         ("/admin/keys", "api_keys", "API keys"),
         ("/admin/users", "users", "Users"),
+        ("/admin/skills", "skills", "Skills"),
         ("/admin/audit", "audit", "Audit"),
         ("/admin/archive", "archive", "Archive"),
         ("/admin/maintenance", "maintenance", "Maintenance"),
@@ -6873,7 +6875,7 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
         assert_eq!(page.status, 200, "{path}");
         let body = &page.body;
         assert_eq!(body.matches("<svg class=\"sprite\"").count(), 1, "{path}");
-        assert_eq!(body.matches("<symbol id=\"icon-").count(), 9, "{path}");
+        assert_eq!(body.matches("<symbol id=\"icon-").count(), 10, "{path}");
         let sprite = body.find("<svg class=\"sprite\"").ok_or("no sprite")?;
         let shell = body.find("<div class=\"shell\">").ok_or("no shell")?;
         assert!(sprite < shell, "{path}: the sprite comes first");
@@ -6944,6 +6946,7 @@ async fn each_menu_page_title_starts_with_its_icon() -> TestResult<()> {
         ("/admin/projects", "projects", "Projects"),
         ("/admin/keys", "api_keys", "API keys"),
         ("/admin/users", "users", "Users"),
+        ("/admin/skills", "skills", "Skills"),
         ("/admin/audit", "audit", "Audit"),
         ("/admin/archive", "archive", "Archive"),
         ("/admin/maintenance", "maintenance", "Maintenance"),
@@ -19788,6 +19791,8 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     (1, "GET", "/admin/documents/JD-1/history", &[], 200),
     (1, "GET", "/admin/documents/JD-3/comments", &[], 200),
     (1, "GET", "/admin/projects/joedocs", &[], 200),
+    (1, "GET", "/admin/skills", &[], 200),
+    (1, "GET", "/admin/skills/joedocs-planner", &[], 200),
     (
         1,
         "POST",
@@ -21635,5 +21640,327 @@ async fn a_persons_own_user_page_and_roles_row_have_no_forms_for_themselves() ->
         row("pam")
     );
     assert!(row("will").contains("<form"), "{}", row("will"));
+    server.stop().await
+}
+
+// --- JD-156 STEP-06: the Skills page ----------------------------------------
+
+/// The links of `body`'s side menu, in order.
+fn menu_links(body: &str) -> TestResult<Vec<String>> {
+    let nav = body
+        .split("<nav class=\"sidenav\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</nav>").next())
+        .ok_or("no navigation")?;
+    Ok(nav
+        .split("<a href=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The row of `name` on the Skills page.
+fn skill_row<'a>(body: &'a str, name: &str) -> TestResult<&'a str> {
+    Ok(body
+        .split(&format!("<tr data-skill=\"{name}\">"))
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .ok_or(format!("no row for {name}"))?)
+}
+
+/// `(server, folder)`: [`start_full`] with `setup`, serving a skills folder
+/// that overrides `joedocs-planner` and adds `team-notes`.
+async fn start_with_skills(
+    setup: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, TempDir)> {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = TempDir::new()?;
+    for (name, text) in [
+        (
+            "joedocs-planner",
+            "---\nname: joedocs-planner\ndescription: Our own planner.\nlicense: MIT\n---\n\n# Our planner\n\nSee ((JD-1)) and [[Alpha plan]].\n",
+        ),
+        (
+            "team-notes",
+            "---\nname: team-notes\ndescription: How <we> take notes.\n---\n\n# Team notes\n",
+        ),
+    ] {
+        let dir = folder.path().join(name);
+        std::fs::create_dir(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+        let file = dir.join("SKILL.md");
+        std::fs::write(&file, text)?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+    }
+    let dir = folder.path().to_path_buf();
+    let settings = joedocs::skills::Settings {
+        dir: dir.clone(),
+        extension: true,
+    };
+    let catalogue = joedocs::skills::Catalogue::load(&settings, &[], &joedocs::fs::RealFs)?;
+    let server = start_options(
+        move |c| c.skills.dir = dir,
+        move |options| options.catalogue = catalogue,
+        setup,
+    )
+    .await?;
+    Ok((server, folder))
+}
+
+#[tokio::test]
+async fn the_menu_offers_skills_between_users_and_audit_to_every_role() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let mut cookies: Vec<(&str, String)> = ROLE_PEOPLE
+        .iter()
+        .zip(&people)
+        .map(|((name, _), (cookie, _))| (*name, cookie.clone()))
+        .collect();
+    cookies.push(("the admin token", server.login().await?));
+    for (who, cookie) in cookies {
+        let page = server.get("/admin/", Some(&cookie)).await?;
+        let links = menu_links(&page.body)?;
+        let at = links
+            .iter()
+            .position(|l| l == "/admin/skills")
+            .ok_or(format!("{who}: no Skills in {links:?}"))?;
+        if who == "gina" || who == "the admin token" {
+            assert_eq!(links[at - 1], "/admin/users", "{who}");
+            assert_eq!(links[at + 1], "/admin/audit", "{who}");
+        } else {
+            assert_eq!(links[at - 1], "/admin/projects", "{who}");
+            assert_eq!(links[at + 1], "/admin/archive", "{who}");
+        }
+        let skills = server.get("/admin/skills", Some(&cookie)).await?;
+        assert_eq!(skills.status, 200, "{who}: {}", skills.body);
+        assert_eq!(html_problems(&skills.body), Vec::<String>::new(), "{who}");
+        assert!(
+            skills
+                .body
+                .contains("<a href=\"/admin/skills\" aria-current=\"page\">"),
+            "{who}"
+        );
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_person_with_no_access_anywhere_is_not_offered_the_skills() -> TestResult<()> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            fixture(store)?;
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user_as(
+                "nora",
+                joedocs::store::GlobalRole::NoAccess,
+                &hash,
+                &joedocs::auth::OsRandom,
+            )?;
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let (cookie, _, _) = signed_in_as(&server, "nora", &password).await?;
+    let home = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(home.status, 200, "{}", home.body);
+    assert!(!menu_links(&home.body)?.contains(&"/admin/skills".to_owned()));
+    for path in ["/admin/skills", "/admin/skills/joedocs-planner"] {
+        let reply = server.get(path, Some(&cookie)).await?;
+        assert!(refused_for_role(&reply), "{path}: {}", reply.status);
+        assert!(!reply.body.contains("Delivery Planner"), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_skills_page_lists_every_skill_the_server_serves() -> TestResult<()> {
+    // No project at all: the page does not depend on one.
+    let server = start_with(|_| {}).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/skills", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let catalogue = joedocs::skills::Catalogue::built_in()?;
+    assert_eq!(
+        page.body.matches("<tr data-skill=").count(),
+        catalogue.entries().len()
+    );
+    assert!(catalogue.get("joedocs-agents").is_some());
+    for entry in catalogue.entries() {
+        let row = skill_row(&page.body, &entry.name)?;
+        for part in [
+            format!("<a href=\"/admin/skills/{0}\">{0}</a>", entry.name),
+            format!(">{}<", entry.kind.as_str()),
+            ">built-in<".to_owned(),
+            format!(">{}<", catalogue.release()),
+            format!(">{}<", entry.size),
+            entry.digest.clone(),
+        ] {
+            assert!(row.contains(&part), "{}: {part} in {row}", entry.name);
+        }
+        let start: String = entry
+            .description
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || " .,-".contains(*c))
+            .collect();
+        assert!(start.len() > 10, "{}: {start}", entry.name);
+        assert!(row.contains(&start), "{}: {start} in {row}", entry.name);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_skills_page_marks_an_override_and_an_added_skill() -> TestResult<()> {
+    let (server, folder) = start_with_skills(fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/skills", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let from = "from the server's skills folder";
+    let planner = skill_row(&page.body, "joedocs-planner")?.replace("&#39;", "'");
+    for part in ["overrides the built-in", from, "Our own planner."] {
+        assert!(planner.contains(part), "{part} in {planner}");
+    }
+    let added = skill_row(&page.body, "team-notes")?.replace("&#39;", "'");
+    for part in [">added<", from, "How &#60;we&#62; take notes."] {
+        assert!(added.contains(part), "{part} in {added}");
+    }
+    assert!(!added.contains("overrides the built-in"), "{added}");
+    let builder = skill_row(&page.body, "joedocs-builder")?;
+    assert!(!builder.contains("overrides"), "{builder}");
+
+    // The override's text is what is shown, its front matter as properties
+    // and its links to documents resolving to nothing (D-17).
+    let page = server
+        .get("/admin/skills/joedocs-planner", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    for part in [
+        "Our planner</h2>",
+        "<dt>license</dt>",
+        "overrides the built-in",
+    ] {
+        assert!(page.body.contains(part), "{part} in {}", page.body);
+    }
+    assert!(
+        !page.body.contains("href=\"/admin/documents/JD-1"),
+        "{}",
+        page.body
+    );
+    let text = page
+        .body
+        .split("<div class=\"markdown\"")
+        .nth(1)
+        .ok_or("no text")?;
+    assert!(!text.contains("license: MIT"), "{text}");
+    drop(folder);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn only_a_global_admin_sees_where_a_skill_is_on_disk() -> TestResult<()> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let (server, folder) = start_with_skills(move |store| {
+        fixture(store)?;
+        let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+        let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+        store.create_user_as(
+            "will",
+            joedocs::store::GlobalRole::Writer,
+            &hash,
+            &joedocs::auth::OsRandom,
+        )?;
+        if let Ok(mut slot) = keep.lock() {
+            password.expose_secret().clone_into(&mut slot);
+        }
+        Ok(())
+    })
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let (writer, _, _) = signed_in_as(&server, "will", &password).await?;
+    let admin = server.login().await?;
+    let root = folder.path().display().to_string();
+    for name in ["joedocs-planner", "team-notes"] {
+        let path = format!("/admin/skills/{name}");
+        let shown = server.get(&path, Some(&admin)).await?;
+        assert!(
+            shown.body.contains(&format!("{root}/{name}/SKILL.md")),
+            "{name}: {}",
+            shown.body
+        );
+        let hidden = server.get(&path, Some(&writer)).await?;
+        assert_eq!(hidden.status, 200, "{name}: {}", hidden.body);
+        assert!(hidden.body.contains("SKILL.md"), "{name}");
+        assert!(!hidden.body.contains(&root), "{name}: {}", hidden.body);
+    }
+    let list = server.get("/admin/skills", Some(&writer)).await?;
+    assert!(!list.body.contains(&root), "{}", list.body);
+    // A built-in skill has no file on disk to name.
+    let built_in = server
+        .get("/admin/skills/joedocs-builder", Some(&admin))
+        .await?;
+    assert!(!built_in.body.contains(&root), "{}", built_in.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_skills_page_shows_its_text_and_writes_nothing() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let rows = server.audit()?.len();
+    let catalogue = joedocs::skills::Catalogue::built_in()?;
+    for entry in catalogue.entries() {
+        let path = format!("/admin/skills/{}", entry.name);
+        let page = server.get(&path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_eq!(html_problems(&page.body), Vec::<String>::new(), "{path}");
+        assert!(page.body.contains(&entry.digest), "{path}");
+        assert!(!page.body.contains("title-icon"), "{path}");
+        let content = page
+            .body
+            .split("<main")
+            .nth(1)
+            .and_then(|rest| rest.split("</main>").next())
+            .ok_or("no main")?;
+        assert!(!content.contains("<form"), "{path}");
+    }
+    let planner = server
+        .get("/admin/skills/joedocs-planner", Some(&cookie))
+        .await?;
+    for part in [
+        "<a href=\"/admin/skills\">Skills</a>",
+        "JoeDocs Delivery Planner</h2>",
+        "<code>SKILL.md</code>",
+        "<h1>joedocs-planner</h1>",
+        "<p class=\"lede\">Evidence-led delivery planner",
+    ] {
+        assert!(planner.body.contains(part), "{part}: {}", planner.body);
+    }
+    server.get("/admin/skills", Some(&cookie)).await?;
+    for path in ["/admin/skills/nope", "/admin/skills/joedocs-planner/x"] {
+        let missing = server.get(path, Some(&cookie)).await?;
+        assert_eq!(missing.status, 404, "{path}: {}", missing.body);
+    }
+    // Neither a page nor an unknown skill's name is logged; the last path
+    // is no Skills page, and is logged as any unknown address.
+    let audit = server.audit()?;
+    let tools: Vec<&str> = audit[rows..].iter().map(|(t, _, _)| t.as_str()).collect();
+    assert_eq!(tools, ["admin:web.unknown"]);
+    // A request without a session is refused, and logged, as on any page.
+    let refused = server.get("/admin/skills", None).await?;
+    assert_ne!(refused.status, 200);
+    let csrf = server.csrf(&cookie).await?;
+    let posted = server
+        .post_form("/admin/skills", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(posted.status, 404, "{}", posted.body);
     server.stop().await
 }

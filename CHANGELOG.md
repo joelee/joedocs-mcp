@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **Unstar on the Overview** (JD-156): each row of the Starred panel ends with a ★ that asks "Unstar JD-n?" and unstars the document, so the next starred one moves up. Escape or a click elsewhere closes the question.
 - **Needs attention says how long ago each document was updated** (JD-156): a sortable Updated column (`5 min`, `3 h`, `2 d`, `4 w`) with the full time on hover.
+- **A Skills page** (JD-156), between Users and Audit in the menu, for every signed-in user: the skills the server serves over MCP, each with its source (built-in, overriding a built-in, or added), version, size and digest, and a page with its text. It is read-only, and only a global admin sees where an override is on the server.
 
 ### Changed
 

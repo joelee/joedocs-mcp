@@ -78,6 +78,8 @@ The research skills (beta) are the exception: you talk to `joedocs-research-coor
 
 See [Skills](../reference/mcp-tools.md#skills) in the reference for both.
 
+To see what a server serves, open **Skills** in its web interface (`/admin/skills`, 0.7.5): every skill with its source, version and digest, and each one's text ([reference](../reference/admin-web-interface.md#skills)). An agent sees the same with `list_skills` and `get_skill`.
+
 ### The route per host
 
 What the 0.7.4 trial found, per host and build (2026-12-22). Every host listed followed the served skill both when the request named it and when it did not; none needed the skill named.

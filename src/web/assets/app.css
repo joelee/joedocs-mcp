@@ -645,6 +645,10 @@ pre.report-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .hit .hit-meta { margin-top: var(--space-1); }
 .hit .snippet { margin-top: var(--space-2); overflow-wrap: anywhere; }
 code.nowrap, .nowrap { white-space: nowrap; }
+/* The Skills page (JD-156): the digest sits under the description, so the
+   table fits a laptop's window; on a narrow one it scrolls in its box. */
+.skill-about { min-width: 20rem; }
+.skill-digest { margin: var(--space-1) 0 0; overflow-wrap: anywhere; font-size: var(--text-sm); }
 .crumbs { color: var(--muted); font-size: var(--text-sm); margin-bottom: var(--space-1); }
 .doc-meta { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
 

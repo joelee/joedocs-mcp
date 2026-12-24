@@ -34,6 +34,8 @@
 //! | `POST /admin/account/sets` | `admin:me.sets.create`, only when refused |
 //! | `POST /admin/account/sets/{id}` | `admin:me.sets.update`, only when refused |
 //! | `POST /admin/account/sets/{id}/delete` | `admin:me.sets.delete`, only when refused |
+//! | `GET /admin/skills` | `admin:web.skills`, never for a page shown or a name not found |
+//! | `GET /admin/skills/{name}` | as above |
 //! | `GET /admin/users` | `admin:users.list` |
 //! | `POST /admin/users` | `admin:users.create` |
 //! | `GET /admin/users/{name}` | `admin:users.list` |
@@ -225,6 +227,8 @@ pub(crate) struct WebState {
     /// `ServerOptions::max_request_bytes`, MCP's limit: the request body
     /// limit of the routes that carry a whole document (JD-141 D-04).
     content_limit: usize,
+    /// The skills the server serves: the snapshot MCP serves too.
+    skills: crate::skills::Catalogue,
     /// `themes.css`, made from `options.themes` at start.
     stylesheet: assets::Generated,
 }
@@ -275,6 +279,7 @@ pub(crate) fn routes(
         ),
         diagram_slots: Arc::new(tokio::sync::Semaphore::new(plantuml::DRAW_SLOTS)),
         content_limit: server.max_request_bytes,
+        skills: server.catalogue.clone(),
         stylesheet: assets::Generated::new("themes.css", web.themes.stylesheet()),
     });
     Router::new()
@@ -434,6 +439,10 @@ pub(crate) enum Route {
     KeysReactivate(String),
     Key(String),
     KeysRename(String),
+    /// `GET /admin/skills` (JD-156 REQ-05).
+    Skills,
+    /// `GET /admin/skills/{name}`.
+    Skill(String),
     Audit,
     ArchiveList,
     ArchiveRestore(String),
@@ -461,6 +470,9 @@ pub(crate) enum Route {
 enum Need {
     /// No more than its access: the public, sign-in and setup routes.
     Nothing,
+    /// Any role but `no_access`, globally or on a project: the Skills page
+    /// (JD-156 REQ-05).
+    Access,
     /// A capability not tied to one project: anywhere for a project's
     /// capability, or the global role's.
     Anywhere(Capability),
@@ -564,6 +576,8 @@ impl Route {
             ("/admin/keys", _) if get => Self::KeysList,
             ("/admin/keys", _) if post => Self::KeysCreate,
             (_, ["keys", name]) if get && !name.is_empty() => Self::Key(percent_decode(name)),
+            ("/admin/skills", _) if get => Self::Skills,
+            (_, ["skills", name]) if get && !name.is_empty() => Self::Skill(percent_decode(name)),
             ("/admin/audit", _) if get => Self::Audit,
             ("/admin/archive", _) if get => Self::ArchiveList,
             ("/admin/maintenance", _) if get => Self::Maintenance,
@@ -700,6 +714,7 @@ impl Route {
             | Self::ProjectsList
             | Self::ArchiveList
             | Self::Diagram(_) => Need::Anywhere(Account),
+            Self::Skills | Self::Skill(_) => Need::Access,
             Self::UsersList
             | Self::UsersCreate
             | Self::UserAction(..)
@@ -917,6 +932,7 @@ impl Route {
             Self::KeysReactivate(_) => "admin:keys.reactivate",
             Self::Key(_) => "admin:keys.get",
             Self::KeysRename(_) => "admin:keys.rename",
+            Self::Skills | Self::Skill(_) => "admin:web.skills",
             Self::Audit => "admin:audit.list",
             Self::ArchiveList => "admin:archive.list",
             Self::ArchiveRestore(_) => "admin:archive.restore",
@@ -974,6 +990,16 @@ impl Route {
                 | Self::SetUpdate(_)
                 | Self::SetDelete(_)
         )
+    }
+
+    /// Whether a request that ended with `outcome` gets an audit row. The
+    /// Skills page writes nothing (JD-156 REQ-05): only a request refused
+    /// before it is logged.
+    fn audits(&self, outcome: &str) -> bool {
+        match self {
+            Self::Skills | Self::Skill(_) => !matches!(outcome, "ok" | "not_found"),
+            _ => !(self.audited_only_when_refused() && outcome == "ok"),
+        }
     }
 
     fn access(&self) -> Access {
@@ -1419,7 +1445,7 @@ async fn run(
         // written there. A refused request still is, naming no document
         // (JD-84 D-04, narrowed by amendment 01 D-A01). A user's project
         // sets are the same (JD-100 D-14).
-        if !(route.audited_only_when_refused() && outcome == "ok") {
+        if route.audits(outcome) {
             write_audit_on(
                 &store,
                 who.as_ref(),
@@ -1660,6 +1686,8 @@ pub(crate) fn checked_route(
     let stored = |e: store::Error| WebError::from_store(&e);
     let (project, capability) = match route.need() {
         Need::Nothing => return Ok(()),
+        Need::Access if session.roles.has_access() => return Ok(()),
+        Need::Access => return Err(role_required(Capability::Read, None)),
         Need::Anywhere(capability) => {
             return if session.roles.allows_anywhere(capability) {
                 Ok(())
