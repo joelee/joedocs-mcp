@@ -161,6 +161,15 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+- **Always say which model you are.** `reviewer_model` goes on every review
+  you create, and JoeDocs 0.7.5 refuses one without it. Set it again with
+  each re-review round, to the model that reviews it. Write it as
+  `agent_name version/effort`, such as `claude opus 5.5/high` or
+  `gpt 6.1 terra/low`: the model you run as, from your system prompt or your
+  host, then its reasoning effort. A host may tell you the effort, as Claude
+  Code does in the environment variable `CLAUDE_EFFORT`. Never guess: write
+  `claude opus 5.5/unknown` when you cannot tell the effort, and `unknown`
+  when you cannot tell the model.
 
 ## Status changes
 
@@ -455,7 +464,7 @@ actionable_issues: 0            # critical + major + medium + low
 categories: [security, tests]   # themes with findings in any round; leave out when none
 web_research_used: false
 confidence: high                # high | medium | low
-reviewer_model: <model id>      # leave out when unknown
+reviewer_model: claude opus 5.5/high  # agent_name version/effort; always given
 triggered_by: user              # user | agent:<name>
 sources: [https://cwe.mitre.org/data/definitions/613.html]  # leave out when none
 ```
@@ -657,8 +666,8 @@ attention key), because `update_document` cannot remove a key.
 
   Get the time with `date -u +%Y-%m-%dT%H:%M:%SZ`; never estimate it.
 - **Front matter, in the same call:** `review_kind: re-review`,
-  `review_round: <n>`, `verdict`, `review_complete`, `confidence`, the target
-  keys (`head_commit` or `commit`, `scope`, `review_mode`, `files_*`,
+  `review_round: <n>`, `reviewer_model`, `verdict`, `review_complete`,
+  `confidence`, the target keys (`head_commit` or `commit`, `scope`, `review_mode`, `files_*`,
   `diff_*`), the open counts (`issues_*`, `blocking_issues`,
   `actionable_issues`), any new themes in `categories`, and `status`:
   `review` while any finding is open (or the round is `incomplete`), `done`

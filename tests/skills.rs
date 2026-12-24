@@ -426,6 +426,119 @@ fn every_skill_is_listed_and_needs_its_joedocs_version() -> TestResult<()> {
     Ok(())
 }
 
+/// The key each skill credits its model with (JD-156 AMD01-REQ-09).
+/// `joedocs-issue-log` writes none.
+const MODEL_KEYS: &[(&str, &str)] = &[
+    ("joedocs-builder", "builder_model"),
+    ("joedocs-code-review", "reviewer_model"),
+    ("joedocs-idea-architect", "architect_model"),
+    ("joedocs-idea-critic", "skill_model"),
+    ("joedocs-planner", "planner_model"),
+    ("joedocs-research-coordinator", "coordinator_model"),
+    ("joedocs-research-critic", "skill_model"),
+    ("joedocs-research-scout", "skill_model"),
+    ("joedocs-research-writer", "skill_model"),
+];
+
+/// Whether `value` is a model as the skills write one: `unknown`, or
+/// `agent_name version/effort`.
+fn is_model(value: &str) -> bool {
+    let fits = |(agent, effort): (&str, &str)| {
+        let words: Vec<&str> = agent.split(' ').collect();
+        words.len() > 1
+            && words.iter().all(|word| !word.is_empty())
+            && agent.contains(|c: char| c.is_ascii_digit())
+            && !effort.is_empty()
+            && effort.chars().all(|c| c.is_ascii_lowercase())
+    };
+    value == "unknown" || value.split_once('/').is_some_and(fits)
+}
+
+/// The values `text` gives a model key, in front matter examples
+/// (`skill_model: value  # comment`) and inline objects
+/// (`"skill_model": "value"`).
+fn model_values(text: &str) -> Vec<String> {
+    let mut values = Vec::new();
+    for line in text.lines() {
+        if let Some((key, value, _)) = example_line(line)
+            && key.ends_with("_model")
+        {
+            values.push(value.to_owned());
+        }
+    }
+    let flat = collapse_whitespace(text);
+    for (at, marker) in flat.match_indices("_model\": \"") {
+        let rest = &flat[at + marker.len()..];
+        values.extend(rest.split('"').next().map(str::to_owned));
+    }
+    values
+}
+
+#[test]
+fn every_skill_always_credits_its_model() -> TestResult<()> {
+    let mut problems = Vec::new();
+    for (name, key) in MODEL_KEYS {
+        let text = skill(name)?;
+        let section = text
+            .split("\n## ")
+            .find(|part| part.starts_with("Front matter keys\n"))
+            .map(collapse_whitespace)
+            .unwrap_or_default();
+        for expected in [
+            "**Always say which model you are.**",
+            &format!("`{key}`"),
+            "`agent_name version/effort`",
+            "`claude opus 5.5/high`",
+            "`claude opus 5.5/unknown`",
+            "`CLAUDE_EFFORT`",
+            "Never guess",
+            "and `unknown` when you cannot tell the model",
+        ] {
+            if !section.contains(expected) {
+                problems.push(format!("{name}: Front matter keys does not say {expected}"));
+            }
+        }
+        for value in model_values(&text) {
+            if !is_model(&value) {
+                problems.push(format!("{name}: {value} is not agent_name version/effort"));
+            }
+        }
+        // Never optional: not beside the key in an example, and not in a
+        // sentence of the prose that names it.
+        let mut prose = String::new();
+        let mut in_block = false;
+        for line in text.lines() {
+            if line.trim_start().starts_with("```") {
+                in_block = !in_block;
+            } else if in_block {
+                if line.contains("_model") && line.contains("leave out") {
+                    problems.push(format!("{name}: {line}"));
+                }
+            } else {
+                prose.push_str(line);
+                prose.push(' ');
+            }
+        }
+        for sentence in collapse_whitespace(&prose).split(". ") {
+            let optional = [
+                "leave the key out",
+                "left out",
+                "when known",
+                "leave it as it is",
+            ];
+            if sentence.contains("_model`") && optional.iter().any(|o| sentence.contains(o)) {
+                problems.push(format!("{name}: {sentence}"));
+            }
+        }
+    }
+    let readme = fs::read_to_string(skills_dir().join("README.md"))?;
+    if !readme.contains("`agent_name version/effort`") || readme.contains("left out when unknown") {
+        problems.push("README.md does not say the model is always given".to_owned());
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    Ok(())
+}
+
 /// The server version each skill needs: 0.7.4 for every skill, which the
 /// server serves (JD-153 REQ-08). Before it, the skills that used comments
 /// needed 0.7.2 (JD-137 D-18), the idea architect and the planner 0.7.3

@@ -184,6 +184,16 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+- **Always say which model you are.** `planner_model` goes on every plan and
+  every amendment you create, and JoeDocs 0.7.5 refuses one without it. Set
+  it again with each revision of a draft, to the model that revises it;
+  after approval it stays as approved. Write it as
+  `agent_name version/effort`, such as `claude opus 5.5/high` or
+  `gpt 6.1 terra/low`: the model you run as, from your system prompt or your
+  host, then its reasoning effort. A host may tell you the effort, as Claude
+  Code does in the environment variable `CLAUDE_EFFORT`. Never guess: write
+  `claude opus 5.5/unknown` when you cannot tell the effort, and `unknown`
+  when you cannot tell the model.
 
 ## Status changes
 
@@ -520,7 +530,7 @@ blocking_decisions: 0
 build_ready: false
 web_research_used: false
 confidence: high                # high | medium | low
-planner_model: <model id>       # leave out when unknown
+planner_model: claude opus 5.5/high  # agent_name version/effort; always given
 implementation_status: not-started
 attention: "Waiting for your approval"  # while a draft waits; see The attention key
 ```
@@ -732,7 +742,8 @@ When the user asks for changes to a plan whose status is `draft` or `review`:
 2. Change only what the user asked for, plus newly verified facts. Prefer
    `edit_document` for local changes; use `update_document` for a large
    rewrite. Recount and update the count keys with
-   `change_document_front_matter` when they change.
+   `change_document_front_matter` when they change, and set `planner_model`
+   when another model wrote the draft.
 3. Never reuse a requirement, step or criterion ID for a different meaning,
    except by renumbering a draft as Renumbering a draft says.
 4. Add a row to the planning change log, and pass a `summary` describing the
@@ -917,7 +928,7 @@ steps_count: 2
 acceptance_criteria_count: 2
 blocking_decisions: 0
 build_ready: false
-planner_model: <model id>       # leave out when unknown
+planner_model: claude opus 5.5/high  # agent_name version/effort; always given
 ```
 
 ```markdown
@@ -998,8 +1009,8 @@ documented behaviour or table wrong too.
 
 **Revising.** While it is `draft` or `review`, change it on the user's word
 with `edit_document` or `update_document` and `file`, set
-`status: review` (with `summary: "Revise amendment NN: <what changed>"`),
-and add a change log row.
+`status: review` and `planner_model` (with
+`summary: "Revise amendment NN: <what changed>"`), and add a change log row.
 
 **Rejecting.** On the user's word, `change_document_front_matter` with
 `file`, `set: {"status": "rejected"}` and

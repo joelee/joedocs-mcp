@@ -289,6 +289,14 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+- **Always say which model you are.** Set `builder_model` whenever you start
+  the build of a plan or an amendment, and again when you resume one, to the
+  model that builds now. Write it as `agent_name version/effort`, such as
+  `claude opus 5.5/high` or `gpt 6.1 terra/low`: the model you run as, from
+  your system prompt or your host, then its reasoning effort. A host may
+  tell you the effort, as Claude Code does in the environment variable
+  `CLAUDE_EFFORT`. Never guess: write `claude opus 5.5/unknown` when you
+  cannot tell the effort, and `unknown` when you cannot tell the model.
 
 ## Status changes
 
@@ -519,9 +527,9 @@ the result is empty or unclear.
 3. With `change_document_front_matter`, set `implementation_status:
    in-progress`, `execution_branch`, `current_step: STEP-01` (or the first
    ready step), `execution_started_at`, `execution_updated_at`, and
-   `builder_model` when known; on a server with `in-progress`, also
-   `status: in-progress`, with `summary: "Start the build"` (The plan's
-   status).
+   `builder_model` (always: see Front matter keys); on a server with
+   `in-progress`, also `status: in-progress`, with `summary: "Start the
+   build"` (The plan's status).
 4. Add a start event to the execution log.
 
 **Resume**, a plan's or an amendment's, once its validation passes (with
@@ -538,6 +546,10 @@ the other state's gate, nor the New execution or first-start steps:
    verified, staged work and the checkpoint gate passes. Commit it only on an
    explicit continue.
 
+In either state, first set `builder_model` with
+`change_document_front_matter` when the plan names another model than the one
+you run as.
+
 Any other state (unstaged, partly staged, untracked, mixed steps, unexplained)
 is invalid: stop without touching it. A requested starting step is allowed only
 when every dependency and earlier required step is recorded complete.
@@ -553,7 +565,7 @@ branch: the plan's build is already on it.
    `not-started` row per `AMDNN-` step.
 3. With `change_document_front_matter`, set `implementation_status: fixing`,
    `current_step: AMDNN-01` (or the first ready step),
-   `execution_updated_at` and `amendment: N`, and remove
+   `execution_updated_at`, `builder_model` and `amendment: N`, and remove
    `execution_completed_at`; on a server with `in-progress`, also
    `status: in-progress`, with `summary: "Start amendment NN"` (The plan's
    status).
@@ -565,7 +577,7 @@ same two ways as a plan (Resume, above), once its resume validation
 (Validation of the approved plan) passes. Steps 1 to 4 run only at its first
 start: on a resume, never run their clean gate (a staged checkpoint is not
 clean), baseline freshness, the `builder/steps.md` section, the front matter
-or the start event again.
+(but for `builder_model`, as Resume says) or the start event again.
 
 ## Step transaction
 

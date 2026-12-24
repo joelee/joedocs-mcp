@@ -18787,6 +18787,28 @@ async fn a_taken_title_creates_a_second_document() -> TestResult<()> {
     server.stop().await
 }
 
+/// JD-156 AMD01-REQ-08: only agents name a model, so a plan a person
+/// creates in the web interface needs none.
+#[tokio::test]
+async fn a_person_creates_a_plan_without_naming_a_model() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| c.documents.editable_types = vec!["plans".into()],
+        moved_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let created = server
+        .post_form(
+            "/admin/documents",
+            &alice,
+            Some(&csrf),
+            &new_form("joedocs", "plans", "Written by hand", "draft", "Text.\n"),
+        )
+        .await?;
+    assert_eq!(created.status, 303, "{}", created.body);
+    server.stop().await
+}
+
 /// JD-141 amendment 01 D-08: every page with the editor has the Markdown
 /// help button after Full screen, More's item, and one help dialog, with
 /// every example and key.
