@@ -1541,6 +1541,129 @@ async fn firefox_change_status_from_the_document_page() -> TestResult<()> {
     .await
 }
 
+// --- JD-156 STEP-02: unstarring on the Overview ------------------------------
+
+/// The IDs the Overview's Starred panel lists, in order.
+const STARRED_IDS: &str = "[...document.querySelectorAll('.ov-starred tbody:not(.ov-filler) tr')].map(r => r.cells[0].textContent.trim())";
+
+/// Six starred documents: the star opens "Unstar DEMO-n?" with focus on
+/// its button; Escape and a click elsewhere close it with nothing changed
+/// and focus back on the star; confirming it unstars the document and
+/// brings the sixth up.
+async fn unstar_from_the_overview(page: &Page) -> TestResult<()> {
+    let mut ids = Vec::new();
+    for n in 1..=6 {
+        ids.push(
+            page.server
+                .new_document(&format!("Starred {n}"), "Text\n")
+                .await?,
+        );
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    s.run(
+        "window.joedocsStarred = false;
+         const csrf = document.querySelector('input[name=csrf]').value;
+         (async () => {
+           for (const id of arguments[0]) {
+             await fetch(`/admin/documents/${id}/star`, { method: 'POST', body: new URLSearchParams({ csrf, starred: '1' }) });
+           }
+           window.joedocsStarred = true;
+         })();",
+        &[json!(ids)],
+    )
+    .await?;
+    s.wait_for("the stars", "return window.joedocsStarred;", WAIT)
+        .await?;
+    page.goto("/admin/").await?;
+    let before = s.run(&format!("return {STARRED_IDS};"), &[]).await?;
+    let listed = before.as_array().ok_or("no starred rows")?.clone();
+    ensure(listed.len() == 5, || format!("starred: {before}"))?;
+    let id = listed[0].as_str().ok_or("no ID")?.to_owned();
+    let star = s.find(&format!("[popovertarget=\"unstar-{id}\"]")).await?;
+    let open = format!(
+        "const pop = document.getElementById('unstar-{id}');
+         return pop.matches(':popover-open') && pop.contains(document.activeElement) && document.activeElement.textContent.trim() === 'Unstar';"
+    );
+    let closed = format!(
+        "return !document.getElementById('unstar-{id}').matches(':popover-open') && document.activeElement.getAttribute('popovertarget') === 'unstar-{id}';"
+    );
+    s.pointer_click(&star).await?;
+    s.wait_for("the question, its button focused", &open, WAIT)
+        .await?;
+    s.wait_for(
+        "the question beside its star",
+        &format!(
+            "const p = document.getElementById('unstar-{id}').getBoundingClientRect();
+             const b = document.querySelector('[popovertarget=\"unstar-{id}\"]').getBoundingClientRect();
+             return p.left >= 0 && p.right <= innerWidth && Math.min(Math.abs(p.top - b.bottom), Math.abs(b.top - p.bottom)) < 12;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ESCAPE).await?;
+    s.wait_for("Escape to close the question", &closed, WAIT)
+        .await?;
+    // By keyboard, then closed by a click on the page's heading.
+    s.press(ENTER).await?;
+    s.wait_for("Enter to open the question", &open, WAIT)
+        .await?;
+    s.pointer_click(&s.find("main h1").await?).await?;
+    s.wait_for("a click elsewhere to close the question", &closed, WAIT)
+        .await?;
+    let after = s.run(&format!("return {STARRED_IDS};"), &[]).await?;
+    ensure(after == before, || format!("{before} became {after}"))?;
+
+    s.press(ENTER).await?;
+    s.wait_for("the question again", &open, WAIT).await?;
+    s.press(ENTER).await?;
+    let sixth = ids
+        .iter()
+        .find(|id| !listed.contains(&json!(id)))
+        .ok_or("no sixth document")?;
+    let mut want = listed[1..].to_vec();
+    want.push(json!(sixth));
+    s.wait_across_pages(
+        "the Overview without the document, the sixth moved up",
+        &format!(
+            "return location.pathname === '/admin/' && document.readyState === 'complete' && JSON.stringify({STARRED_IDS}) === JSON.stringify({}) && !document.querySelector('.ov-starred tfoot');",
+            json!(want)
+        ),
+        WAIT,
+    )
+    .await?;
+
+    // On a phone's width it is a sheet at the window's foot, and nothing
+    // scrolls sideways.
+    s.window_size(390, 800).await?;
+    page.goto("/admin/").await?;
+    let star = s.find(".ov-starred [popovertarget]").await?;
+    s.click(&star).await?;
+    s.wait_for(
+        "the question as a sheet",
+        "const pop = document.querySelector('.confirm-pop:popover-open');
+         if (!pop) { return false; }
+         const r = pop.getBoundingClientRect();
+         return Math.abs(r.left) < 1 && Math.abs(r.right - document.documentElement.clientWidth) < 1 && Math.abs(r.bottom - innerHeight) < 1
+           && document.documentElement.scrollWidth <= document.documentElement.clientWidth;",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_from_the_overview() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar", unstar_from_the_overview).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_from_the_overview() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar", unstar_from_the_overview).await
+}
+
 // --- JD-128 STEP-08: the built mark on the Board --------------------------------
 
 /// A script giving the mark on card `id` as `<accessible name>|<text>`,

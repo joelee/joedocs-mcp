@@ -593,7 +593,19 @@ pre.token { background: var(--surface); white-space: pre-wrap; overflow-wrap: an
 .star-form { margin: 0; }
 .star-toggle { background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); font-size: 1.5rem; line-height: 1; padding: var(--space-1); min-width: 2.25rem; min-height: 2.25rem; cursor: pointer; }
 .star-toggle:hover, .star-toggle:focus-visible { border-color: var(--border); color: var(--text); }
-.star-toggle[aria-pressed="true"] { color: var(--warn); }
+.star-toggle[aria-pressed="true"], .star-on { color: var(--warn); }
+/* On the Overview's Starred rows (JD-156), a row's height; it opens a
+   question beside it, placed by app.js as menus are. */
+.star-cell { width: 1%; }
+.star-cell .star-toggle { display: block; font-size: 1.1rem; padding: 0; min-width: 1.5rem; min-height: 1.5rem; }
+.confirm-pop { position: fixed; inset: auto; margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8)); }
+.confirm-pop form { display: flex; align-items: center; gap: var(--space-3); margin: 0; }
+.confirm-pop p { margin: 0; font-weight: 600; }
+@media (max-width: 720px) {
+  .confirm-pop { left: 0 !important; right: 0; top: auto !important; bottom: 0; width: 100%; max-width: none; padding: var(--space-4); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+  .confirm-pop form { justify-content: space-between; }
+  .confirm-pop button { min-height: 44px; }
+}
 .star-mark { color: var(--warn); }
 
 /* Maintenance */

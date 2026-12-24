@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Unstar on the Overview** (JD-156): each row of the Starred panel ends with a ★ that asks "Unstar JD-n?" and unstars the document, so the next starred one moves up. Escape or a click elsewhere closes the question.
+
 ### Changed
 
 - **The reference is one file per section** (JD-156): `docs/reference/` holds `index.md` and a file each for the command line, the MCP tools, the admin API, roles, the web interface, search and documents. `docs/reference.md` stays as a short page with the old headings, each pointing to its new file.

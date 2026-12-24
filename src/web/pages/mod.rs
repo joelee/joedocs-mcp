@@ -78,7 +78,7 @@ impl Section {
         Self::Maintenance,
     ];
 
-    fn href(self) -> &'static str {
+    pub(crate) fn href(self) -> &'static str {
         match self {
             Self::Overview => "/admin/",
             Self::Board => "/admin/board",

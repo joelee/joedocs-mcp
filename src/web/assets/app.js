@@ -1138,6 +1138,9 @@
   // count as one, or these handlers take the arrow keys, Home and End
   // from the whole page (JD-113).
   const MENU = "[data-menu][popover]";
+  // A question beside its button (`[data-confirm-pop]`, JD-156): placed
+  // the same way, with focus on its button by the browser (`autofocus`).
+  const CONFIRM_POP = "[data-confirm-pop][popover]";
   const MENU_ITEM = "[role=menuitem], [role=menuitemradio], [role=menuitemcheckbox]";
   const menuItems = (menu) => [...menu.querySelectorAll(MENU_ITEM)];
   const placeMenu = (menu) => {
@@ -1157,6 +1160,19 @@
     "toggle",
     (event) => {
       const menu = event.target;
+      if (menu instanceof HTMLElement && menu.matches(CONFIRM_POP)) {
+        if (event.newState === "open") {
+          placeMenu(menu);
+          return;
+        }
+        // Escape gives focus back; a click elsewhere drops it on what holds
+        // the button (the page, or `main`), unless it reached a control.
+        const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
+        if (opener && document.activeElement?.contains(opener)) {
+          opener.focus();
+        }
+        return;
+      }
       if (!(menu instanceof HTMLElement) || !menu.matches(MENU)) {
         return;
       }

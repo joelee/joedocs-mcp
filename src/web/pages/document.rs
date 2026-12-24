@@ -22,6 +22,10 @@ use crate::web::key_names::{Author, KeyNames};
 /// Most revisions the picker links; the History tab has the rest.
 const PICKER_REVISIONS: u64 = 30;
 
+/// The star form's `back` on the Overview, the only place besides the
+/// document itself that a star returns to (JD-156 D-16).
+const BACK_TO_OVERVIEW: &str = "overview";
+
 /// Links resolved against the store, for the renderer.
 struct StoreResolver<'s> {
     store: &'s Store,
@@ -959,7 +963,8 @@ fn star_toggle(store: &Store, session: &Session, id: &str, file: Option<&str>) -
 /// `POST /admin/documents/{id}/star` with `starred=1` (star) or `0`
 /// (unstar), by a signed-in user (`403 user_required` for an admin
 /// token's session). htmx gets the toggle back; a plain form goes back to
-/// the document.
+/// the document, or to the Overview when `back` is [`BACK_TO_OVERVIEW`]
+/// (JD-156 D-16).
 pub(crate) fn star(
     store: &Store,
     request: &WebRequest,
@@ -993,6 +998,10 @@ pub(crate) fn star(
             starred: on,
         };
         return Ok(render(StatusCode::OK, &toggle));
+    }
+    // One fixed value, so the field cannot name any other address.
+    if request.form("back") == Some(BACK_TO_OVERVIEW) {
+        return Ok(super::super::redirect(super::Section::Overview.href()));
     }
     // The file goes only into the query of the document's own address.
     Ok(super::super::redirect(&link(

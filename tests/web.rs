@@ -9769,6 +9769,113 @@ async fn a_star_without_htmx_returns_to_the_file_shown() -> TestResult<()> {
 }
 
 #[tokio::test]
+async fn unstarring_on_the_overview_returns_to_it() -> TestResult<()> {
+    // JD-156 REQ-01: six starred, so five rows and "View more…".
+    let (server, alice_initial, _) = start_with_two_users_on(|store| lit_fixture(store, 6)).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for n in 5..11 {
+        let starred = server
+            .post_form(
+                &format!("/admin/documents/JD-{n}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(starred.status, 303, "{}", starred.body);
+    }
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let before = panel_ids(&page.body, "ov-starred");
+    assert_eq!(before.len(), 5, "{}", page.body);
+    let panel = segment(
+        &page.body,
+        "aria-labelledby=\"starred-heading\"",
+        "</section>",
+    );
+    assert!(panel.contains("View more"), "{panel}");
+    // Each row ends with a button that opens its own question, whose form
+    // unstars the document and comes back here.
+    for id in &before {
+        for part in [
+            format!(
+                "popovertarget=\"unstar-{id}\" aria-haspopup=\"dialog\" aria-label=\"Unstar {id}\""
+            ),
+            format!(
+                "<div class=\"confirm-pop\" id=\"unstar-{id}\" popover role=\"dialog\" aria-labelledby=\"unstar-{id}-title\" data-confirm-pop>"
+            ),
+            format!("<form method=\"post\" action=\"/admin/documents/{id}/star\">"),
+            format!("<p id=\"unstar-{id}-title\">Unstar {id}?</p>"),
+        ] {
+            assert!(panel.contains(&part), "{part}: {panel}");
+        }
+    }
+    assert_eq!(
+        panel
+            .matches("<input type=\"hidden\" name=\"back\" value=\"overview\">")
+            .count(),
+        5,
+        "{panel}"
+    );
+    assert_eq!(
+        panel
+            .matches("<button type=\"submit\" autofocus>Unstar</button>")
+            .count(),
+        5,
+        "{panel}"
+    );
+    // The footer spans the new column too.
+    assert!(panel.contains("<tfoot><tr><td colspan=\"5\">"), "{panel}");
+
+    let unstarred = server
+        .post_form(
+            &format!("/admin/documents/{}/star", before[0]),
+            &alice,
+            Some(&csrf),
+            &[("starred", "0"), ("back", "overview")],
+        )
+        .await?;
+    assert_eq!(unstarred.status, 303, "{}", unstarred.body);
+    assert_eq!(unstarred.header("location"), Some("/admin/"));
+    // The next starred document moves up, and nothing more is left.
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let after = panel_ids(&page.body, "ov-starred");
+    assert_eq!(after.len(), 5, "{}", page.body);
+    assert_eq!(after[..4], before[1..], "{}", page.body);
+    assert!(!before.contains(&after[4]), "{before:?} {after:?}");
+    assert!(
+        !page.body.contains("/admin/documents?starred=1\">View more"),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_star_returns_only_to_the_overview_or_the_document() -> TestResult<()> {
+    // JD-156 D-16: the return field has one value, so it can never send
+    // the browser anywhere else.
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for back in ["", "Overview", "/admin/", "//elsewhere.example/", "board"] {
+        let reply = server
+            .post_form(
+                "/admin/documents/JD-1/star",
+                &alice,
+                Some(&csrf),
+                &[("starred", "0"), ("back", back)],
+            )
+            .await?;
+        assert_eq!(reply.status, 303, "{back}: {}", reply.body);
+        assert_eq!(
+            reply.header("location"),
+            Some("/admin/documents/JD-1"),
+            "{back}"
+        );
+    }
+    server.stop().await
+}
+
+#[tokio::test]
 async fn bad_starred_addresses_are_refused_on_every_library() -> TestResult<()> {
     // An empty library, then the populated one: the same refusals
     // (JD-84 amendment 01, D-A03).
@@ -10515,10 +10622,12 @@ async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
     );
     for panel in [&attention, &starred] {
         assert!(panel.contains("<table data-sortable>"), "{panel}");
-        assert!(
-            !panel.contains("<th scope=\"col\">"),
-            "every header sorts: {panel}"
-        );
+        // Every header sorts but the one over the stars (JD-156 REQ-01).
+        let unsorted = panel.matches("<th scope=\"col\">").count();
+        let stars = panel
+            .matches("<th scope=\"col\"><span class=\"visually-hidden\">Unstar</span></th>")
+            .count();
+        assert_eq!(unsorted, stars, "{panel}");
     }
     // Starred and Recently viewed have no Last updated column (REQ-06).
     assert!(!starred.contains("Last updated"), "{starred}");
