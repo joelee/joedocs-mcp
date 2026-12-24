@@ -224,7 +224,7 @@
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames
     ├── relink.rs           A rename that rewrites the links to it: forms, scope, all or nothing
     ├── search.rs           Search over a fixture vault
-    ├── skills.rs           The agent skills in docs/skills match the built-in key list and need 0.7.0
+    ├── skills.rs           The agent skills in docs/skills match the built-in key list, always credit their model (JD-156) and need 0.7.4
     ├── store.rs            A document's lifecycle across files, git and index
     ├── users.rs            joedocs user ... on the server, through the binary
     ├── user_api.rs         The admin API's user routes: sign-in, setup, lock, devices, users, deprecation
