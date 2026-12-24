@@ -9,13 +9,14 @@
 use std::sync::LazyLock;
 
 /// Each icon's name (its symbol is `icon-<name>`) and its SVG file.
-const ICONS: [(&str, &str); 9] = [
+const ICONS: [(&str, &str); 10] = [
     ("overview", include_str!("assets/icons/menu_overview.svg")),
     ("board", include_str!("assets/icons/menu_board.svg")),
     ("documents", include_str!("assets/icons/menu_documents.svg")),
     ("projects", include_str!("assets/icons/menu_projects.svg")),
     ("api_keys", include_str!("assets/icons/menu_api_keys.svg")),
     ("users", include_str!("assets/icons/menu_users.svg")),
+    ("skills", include_str!("assets/icons/menu_skills.svg")),
     ("audit", include_str!("assets/icons/menu_audit.svg")),
     ("archive", include_str!("assets/icons/menu_archive.svg")),
     (
@@ -64,13 +65,14 @@ fn symbol(name: &str, svg: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const NAMES: [&str; 9] = [
+    const NAMES: [&str; 10] = [
         "overview",
         "board",
         "documents",
         "projects",
         "api_keys",
         "users",
+        "skills",
         "audit",
         "archive",
         "maintenance",
@@ -84,7 +86,7 @@ mod tests {
             "{sprite}"
         );
         assert!(sprite.ends_with("</svg>"), "{sprite}");
-        assert_eq!(sprite.matches("<symbol ").count(), 9, "{sprite}");
+        assert_eq!(sprite.matches("<symbol ").count(), 10, "{sprite}");
         assert_eq!(
             sprite.matches("<svg").count(),
             1,

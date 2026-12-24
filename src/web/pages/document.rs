@@ -22,6 +22,10 @@ use crate::web::key_names::{Author, KeyNames};
 /// Most revisions the picker links; the History tab has the rest.
 const PICKER_REVISIONS: u64 = 30;
 
+/// The star form's `back` on the Overview, the only place besides the
+/// document itself that a star returns to (JD-156 D-16).
+const BACK_TO_OVERVIEW: &str = "overview";
+
 /// Links resolved against the store, for the renderer.
 struct StoreResolver<'s> {
     store: &'s Store,
@@ -959,7 +963,11 @@ fn star_toggle(store: &Store, session: &Session, id: &str, file: Option<&str>) -
 /// `POST /admin/documents/{id}/star` with `starred=1` (star) or `0`
 /// (unstar), by a signed-in user (`403 user_required` for an admin
 /// token's session). htmx gets the toggle back; a plain form goes back to
-/// the document.
+/// the document. When `back` is [`BACK_TO_OVERVIEW`] (JD-156 D-16), htmx
+/// gets the Overview's two panels, and a plain form goes to the Overview.
+/// The panels belong to a page, so when that page was shown under another
+/// project set, htmx gets the reload notice and nothing is changed
+/// (AMD02-REQ-01).
 pub(crate) fn star(
     store: &Store,
     request: &WebRequest,
@@ -981,10 +989,19 @@ pub(crate) fn star(
             ));
         }
     };
+    // One fixed value, so the field cannot name any other address.
+    let from_overview = request.form("back") == Some(BACK_TO_OVERVIEW);
+    let in_place = request.is_htmx() && from_overview;
+    if in_place && super::view::check(request, session)? == super::view::SetCheck::Changed {
+        return Ok(super::view::changed());
+    }
     let canonical = store
         .set_mark(&user.id, id, crate::store::STARRED, on)
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
     let file = request.form("file").filter(|f| !f.is_empty());
+    if in_place {
+        return super::overview::panels(store, session);
+    }
     if request.is_htmx() {
         let toggle = StarToggle {
             id: &canonical,
@@ -993,6 +1010,9 @@ pub(crate) fn star(
             starred: on,
         };
         return Ok(render(StatusCode::OK, &toggle));
+    }
+    if from_overview {
+        return Ok(super::super::redirect(super::Section::Overview.href()));
     }
     // The file goes only into the query of the document's own address.
     Ok(super::super::redirect(&link(
@@ -1022,11 +1042,13 @@ pub(crate) fn archive(
 /// `POST /admin/documents/{id}/status` with `status`, `reason` and the
 /// `revision` shown (JD-128 D-05): a signed-in user's status change, as
 /// `change_document_front_matter` with a summary, so the status workflow's
-/// rules apply and the user is recorded in `status_changed_by` and the
-/// history. `403 user_required` for an admin token's session. Refused
-/// while the workflow is off (`400 invalid_argument`, AMD01-REQ-04), and a
-/// conflict when any file of the document changed since the revision shown
-/// (`409 conflict`, AMD01-REQ-05).
+/// rules apply while it is on and the user is recorded in
+/// `status_changed_by` and the history. A reason is needed with the
+/// workflow on or off (`400 invalid_argument`, JD-156 REQ-04), where MCP's
+/// summary is optional while it is off, and only a status the dialog offers
+/// is taken (AMD01-REQ-07). `403 user_required` for an admin
+/// token's session, and a conflict when any file of the document changed
+/// since the revision shown (`409 conflict`, AMD01-REQ-05).
 pub(crate) fn change_status(
     store: &mut Store,
     request: &WebRequest,
@@ -1046,14 +1068,24 @@ pub(crate) fn change_status(
         )
     })?;
     let status = request.form("status").unwrap_or("").trim();
+    let reason = request.form("reason").unwrap_or("").trim();
+    if reason.is_empty() {
+        let refused = store::Error::invalid("reason", "a status change needs a reason");
+        return Err(refused_with_link(
+            &refused,
+            &back(id),
+            "Back to the document",
+        ));
+    }
+    // A page older than the document conflicts in the write instead.
     let changed = store
-        .change_status_as_shown(
-            &actor(session),
-            id,
-            status,
-            revision,
-            request.form("reason").unwrap_or(""),
-        )
+        .document_info(id)
+        .and_then(|now| {
+            if now.revision == revision {
+                store.check_offered(&now.doc_type, &now.status, status)?;
+            }
+            store.change_status_as_shown(&actor(session), id, status, revision, reason)
+        })
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
     Ok(super::super::redirect(&link(
         &back(&changed.id),
@@ -1252,7 +1284,7 @@ fn scalar(value: &Value) -> Option<String> {
 /// The keys the properties panel lists: custom keys for a main file (its
 /// server keys are shown as facts), every key but tags and aliases for a
 /// sub-file.
-fn properties(
+pub(crate) fn properties(
     fields: &front_matter::Fields,
     resolver: &dyn Resolver,
     sub_file: bool,
@@ -1263,14 +1295,19 @@ fn properties(
             !matches!(key.as_str(), "tags" | "aliases")
                 && (sub_file || !SERVER_OWNED.contains(&key.as_str()) && key.as_str() != "status")
         })
-        .map(|(key, value)| Property {
-            key: key.clone(),
-            values: match value {
-                Value::Array(items) => items.iter().map(|v| prop_value(v, resolver)).collect(),
-                other => vec![prop_value(other, resolver)],
-            },
-        })
+        .map(|(key, value)| property(key, value, resolver))
         .collect()
+}
+
+/// A front matter key as a properties panel lists it.
+pub(crate) fn property(key: &str, value: &Value, resolver: &dyn Resolver) -> Property {
+    Property {
+        key: key.to_owned(),
+        values: match value {
+            Value::Array(items) => items.iter().map(|v| prop_value(v, resolver)).collect(),
+            other => vec![prop_value(other, resolver)],
+        },
+    }
 }
 
 /// A value shown as a document link, an external link or text.

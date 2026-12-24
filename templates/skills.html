@@ -1,0 +1,31 @@
+{% extends "layout.html" %}
+{% block content %}
+<div class="page-head">
+  <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Skills</h1>
+  <p class="lede">The skills this server serves to agents over MCP, as they were when it started. An agent lists them with <code>list_skills</code> and fetches one with <code>get_skill</code>.</p>
+</div>
+
+{% if skills.is_empty() %}
+<p class="empty">This server serves no skills.</p>
+{% else %}
+<div class="table-wrap">
+  <table class="skills" data-sortable>
+    <thead>
+      <tr><th scope="col" data-sort>Name</th><th scope="col">Description and digest</th><th scope="col" data-sort>Kind</th><th scope="col" data-sort>Source</th><th scope="col" data-sort>Version</th><th scope="col" data-sort class="num">Size (bytes)</th></tr>
+    </thead>
+    <tbody>
+      {% for skill in skills %}
+      <tr data-skill="{{ skill.entry.name }}">
+        <td class="nowrap"><a href="/admin/skills/{{ skill.entry.name }}">{{ skill.entry.name }}</a></td>
+        <td class="skill-about">{{ skill.entry.description }}<p class="skill-digest"><code>{{ skill.entry.digest }}</code></p></td>
+        <td class="nowrap">{{ skill.entry.kind.as_str() }}</td>
+        <td>{{ skill.source.label() }}</td>
+        <td>{{ skill.version }}</td>
+        <td class="num">{{ skill.entry.size }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

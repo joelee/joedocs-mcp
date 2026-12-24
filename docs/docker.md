@@ -50,7 +50,7 @@ On every start the image's entrypoint runs `joedocs init`, which creates the vau
 | `-e JOEDOCS_INITIAL_ADMIN=alice` | Creates the user `alice` instead. |
 | `-e JOEDOCS_INITIAL_ADMIN=` (empty) | Creates no user; create one yourself with `docker exec joedocs joedocs user create NAME`, which prints its one-time password on the last line. |
 
-The first user is a global admin (0.7.3): an admin of every project, who sets the other users' [roles](reference.md#roles). `user create` makes a global admin too, unless `--role` names another role.
+The first user is a global admin (0.7.3): an admin of every project, who sets the other users' [roles](reference/roles.md). `user create` makes a global admin too, unless `--role` names another role.
 
 A user name is lower-case letters, digits and `-`, starting with a letter or digit. With a name that breaks this rule, such as `Alice`, or if the user cannot be created for another reason, the container stops before the banner, with a non-zero exit, and `docker logs joedocs` shows why. Fix the variable and start it again. Under a restart policy such as `--restart unless-stopped`, it keeps restarting and logs the same error each time.
 
@@ -60,7 +60,7 @@ The one-time password stays in `docker logs`, but it works only once and only fo
 docker exec joedocs joedocs user reset-password admin   # the new one-time password is on the last line
 ```
 
-The web interface's Users page creates more users, each with a global role (0.7.3; see [Roles](reference.md#roles)).
+The web interface's Users page creates more users, each with a global role (0.7.3; see [Roles](reference/roles.md)).
 
 ## 3. Where the data lives
 
@@ -134,7 +134,7 @@ The image sets these variables, and a variable overrides the file, so change the
 
 To run without the web interface and admin API: `-e JOEDOCS__ADMIN__WEB_UI=false -e JOEDOCS__ADMIN__ENABLED=false`. The image has no PlantUML command (it would need Java), so `admin.use_plantuml_cli` finds nothing there: PlantUML diagrams are drawn by `JOEDOCS__ADMIN__WEB_PLANTUML_URL` when it is set, and shown as source otherwise. `docker exec joedocs joedocs config show` prints every value and where it came from.
 
-**Themes** (0.6.6). `-e JOEDOCS__ADMIN__WEB_THEME_LIGHT=catppuccin-latte -e JOEDOCS__ADMIN__WEB_THEME_DARK=tokyo-night` sets the server's default themes ([the reference](reference.md#themes) lists the bundled ones). To add your own palettes, mount a directory of `<name>.css` files and name it, since the default `themes` directory sits beside a config file and the image has none unless you mount one:
+**Themes** (0.6.6). `-e JOEDOCS__ADMIN__WEB_THEME_LIGHT=catppuccin-latte -e JOEDOCS__ADMIN__WEB_THEME_DARK=tokyo-night` sets the server's default themes ([the reference](reference/admin-web-interface.md#themes) lists the bundled ones). To add your own palettes, mount a directory of `<name>.css` files and name it, since the default `themes` directory sits beside a config file and the image has none unless you mount one:
 
 ```bash
 docker run ... \
@@ -151,7 +151,7 @@ The files must be readable by uid 10001; the [themes guide](theme.md#5-adding-yo
 docker run ... \
   -v ~/joedocs/skills:/etc/joedocs/skills:ro \
   -e JOEDOCS__SKILLS__DIR=/etc/joedocs/skills \
-  joeworks/joedocs:0.7.4
+  joeworks/joedocs:0.7.5
 ```
 
 The files must be readable by uid 10001, and neither the directory nor anything in it may be writable by group or others (`chmod -R go-w ~/joedocs/skills`), with no symbolic links, hidden entries included: otherwise the server does not start. They are read when the container starts, so check them as for themes above (`joedocs check`), then restart it. The [deployment guide](deployment.md#skills) has the rules, and `JOEDOCS__SKILLS__EXTENSION=false` turns off the MCP Skills extension (beta) while keeping the tools.

@@ -762,6 +762,10 @@ pub struct KeyOut {
     /// Whether a new document (or matching file) must have it; it cannot
     /// be removed.
     pub required: bool,
+    /// Whether you must give it when you create a document (or matching
+    /// file) with this server's tools; "unknown" is an answer for a model
+    /// you cannot name.
+    pub required_from_agents: bool,
     /// The kind of value: string, number, boolean, list, id or ids.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -1280,6 +1284,7 @@ fn key_list_out(store: &Store, params: &ListKeysParams) -> Result<KeyListOut, To
                 name,
                 description: rule.description,
                 required: rule.required,
+                required_from_agents: rule.required_from_agents,
                 value: rule.value.map(|v| v.name().to_owned()),
                 values: rule.values,
                 aliases: rule.aliases,

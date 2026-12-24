@@ -126,6 +126,15 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+- **Always say which model you are.** `skill_model` goes on your critique
+  file, and JoeDocs 0.7.5 refuses a new one without it. Set it again with
+  each round, to the model that writes it. Write it as
+  `agent_name version/effort`, such as `claude opus 5.5/high` or
+  `gpt 6.1 terra/low`: the model you run as, from your system prompt or your
+  host, then its reasoning effort. A host may tell you the effort, as Claude
+  Code does in the environment variable `CLAUDE_EFFORT`. Never guess: write
+  `claude opus 5.5/unknown` when you cannot tell the effort, and `unknown`
+  when you cannot tell the model.
 
 ## Caller contract
 
@@ -206,7 +215,7 @@ front matter:
 
 ```yaml
 skill: joedocs-idea-critic
-skill_model: claude-opus-5-5    # the model you run as; leave out when unknown
+skill_model: claude opus 5.5/high  # agent_name version/effort; always given
 origin: independent             # dispatched when the idea architect sent you
 lens: sceptic
 idea_revision: 4
@@ -220,8 +229,7 @@ risks_info: 1
 complete: true
 ```
 
-`skill_model` is the model ID you run as, from your system prompt; leave the
-key out when you cannot tell.
+`skill_model` is the model you run as (see Front matter keys).
 
 **A later round** (your file exists): read it, then one `update_document`
 with `file: "critique/<lens>"`, `expected_revision`, the whole body with a

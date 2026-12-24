@@ -152,6 +152,15 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+- **Always say which model you are.** `coordinator_model` goes on every
+  research document you create, and JoeDocs 0.7.5 refuses one without it.
+  Set it again with each lease you claim, to the model that claims it. Write
+  it as `agent_name version/effort`, such as `claude opus 5.5/high` or
+  `gpt 6.1 terra/low`: the model you run as, from your system prompt or your
+  host, then its reasoning effort. A host may tell you the effort, as Claude
+  Code does in the environment variable `CLAUDE_EFFORT`. Never guess: write
+  `claude opus 5.5/unknown` when you cannot tell the effort, and `unknown`
+  when you cannot tell the model.
 
 ## Status changes
 
@@ -202,7 +211,7 @@ research_phase: intake       # intake | scoping | planning | gathering | synthes
 research_state: working      # working | waiting-for-user | blocked | closed
 next_checkpoint: CP1         # CP1 ... CP7 | none
 checkpoint_profile: standard # strict | standard | light
-coordinator_model: claude-opus-5-5              # the model of the session that last claimed the lease
+coordinator_model: claude opus 5.5/high         # the model of the session that last claimed the lease
 coordinator_lease_by: laptop-20261116T221000Z   # only while you work
 coordinator_lease_at: "2026-11-16T22:10:00Z"    # only while you work
 attention: "CP1: approve the brief"             # only while the user is needed
@@ -241,8 +250,7 @@ The lease says which session is working on the research now.
   act on): set `coordinator_lease_by` to `<hostname>-<UTC time
   compact>` (from `hostname` and `date -u +%Y%m%dT%H%M%SZ`),
   `coordinator_lease_at` to the time, and `coordinator_model` to the model
-  ID you run as (from your system prompt; leave it as it is when you cannot
-  tell), in one `change_document_front_matter` on the main file with
+  you run as (see Front matter keys), in one `change_document_front_matter` on the main file with
   `expected_revision`. Log the claim with the session tag and the model, so
   `coordinator/log` keeps every session's model.
 - **Renew** it with every main-file write while you work (set

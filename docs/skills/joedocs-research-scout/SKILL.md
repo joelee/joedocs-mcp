@@ -125,6 +125,15 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+- **Always say which model you are.** `skill_model` goes on every source and
+  notes file you create, and JoeDocs 0.7.5 refuses one without it. Set it
+  again with each task you complete, to the model that did it. Write it as
+  `agent_name version/effort`, such as `claude opus 5.5/high` or
+  `gpt 6.1 terra/low`: the model you run as, from your system prompt or your
+  host, then its reasoning effort. A host may tell you the effort, as Claude
+  Code does in the environment variable `CLAUDE_EFFORT`. Never guess: write
+  `claude opus 5.5/unknown` when you cannot tell the effort, and `unknown`
+  when you cannot tell the model.
 
 ## The hand-off brief
 
@@ -177,7 +186,7 @@ title>"`, and front matter:
 
 ```yaml
 skill: joedocs-research-scout
-skill_model: claude-opus-5-5         # the model you run as; leave out when unknown
+skill_model: claude opus 5.5/high    # agent_name version/effort; always given
 task: T-007
 source: S-012
 url: https://example.org/report      # normalised; JD-n for a JoeDocs document
@@ -191,8 +200,7 @@ rqs: [RQ-01]
 complete: true
 ```
 
-`skill_model` is the model ID you run as, from your system prompt; leave the
-key out when you cannot tell.
+`skill_model` is the model you run as (see Front matter keys).
 
 Body:
 
@@ -237,7 +245,7 @@ writes its own section:
 
 1. If `notes/RQ-NN` does not exist, `new_document_file` with
    `file: "notes/RQ-NN"`, front matter
-   `{"skill": "joedocs-research-scout", "skill_model": "<model id>", "tasks_complete": []}`,
+   `{"skill": "joedocs-research-scout", "skill_model": "claude opus 5.5/high", "tasks_complete": []}`,
    and a heading `# Notes - RQ-NN - <question>`.
 2. `append_to_document` with `file: "notes/RQ-NN"` and this task's section:
 

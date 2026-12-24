@@ -625,35 +625,6 @@
     announce(open ? "Every section expanded" : "Every section collapsed");
   });
 
-  // The document page's right panel is sticky above 1000 px (JD-101). Its
-  // `top` keeps a panel shorter than the window under the top bar, and lets
-  // a taller one scroll with the page until its last line shows, then stay.
-  // Measured again whenever the panel (a fold, the Files list), the top bar
-  // or the window changes size.
-  const side = document.querySelector(".doc-side");
-  if (side instanceof HTMLElement) {
-    const wide = matchMedia("(min-width: 1001px)");
-    const topbar = document.querySelector(".topbar");
-    const gap = 16;
-    const placeSide = () => {
-      if (!wide.matches) {
-        side.style.removeProperty("--doc-side-top");
-        return;
-      }
-      const under = (topbar ? topbar.getBoundingClientRect().height : 0) + gap;
-      const top = Math.min(under, window.innerHeight - side.offsetHeight - gap);
-      side.style.setProperty("--doc-side-top", `${Math.round(top)}px`);
-    };
-    const watch = new ResizeObserver(placeSide);
-    watch.observe(side);
-    if (topbar) {
-      watch.observe(topbar);
-    }
-    window.addEventListener("resize", placeSide);
-    wide.addEventListener("change", placeSide);
-    placeSide();
-  }
-
   // The Files panel of a multi-file document: each directory folds. What
   // was opened or closed is kept for the tab (sessionStorage), per
   // document, as `{ "<dir path>": true | false }`; a directory holding the
@@ -1138,6 +1109,9 @@
   // count as one, or these handlers take the arrow keys, Home and End
   // from the whole page (JD-113).
   const MENU = "[data-menu][popover]";
+  // A question beside its button (`[data-confirm-pop]`, JD-156): placed
+  // the same way, with focus on its button by the browser (`autofocus`).
+  const CONFIRM_POP = "[data-confirm-pop][popover]";
   const MENU_ITEM = "[role=menuitem], [role=menuitemradio], [role=menuitemcheckbox]";
   const menuItems = (menu) => [...menu.querySelectorAll(MENU_ITEM)];
   const placeMenu = (menu) => {
@@ -1157,6 +1131,19 @@
     "toggle",
     (event) => {
       const menu = event.target;
+      if (menu instanceof HTMLElement && menu.matches(CONFIRM_POP)) {
+        if (event.newState === "open") {
+          placeMenu(menu);
+          return;
+        }
+        // Escape gives focus back; a click elsewhere drops it on what holds
+        // the button (the page, or `main`), unless it reached a control.
+        const opener = document.querySelector(`[popovertarget="${menu.id}"]`);
+        if (opener && document.activeElement?.contains(opener)) {
+          opener.focus();
+        }
+        return;
+      }
       if (!(menu instanceof HTMLElement) || !menu.matches(MENU)) {
         return;
       }
@@ -1280,9 +1267,13 @@
       location.reload();
     }
   });
+  // The notice a swap of `target` brought, if any: inside it, or in its
+  // place on the Overview, whose two panels are replaced whole.
+  const setNotice = (target) =>
+    (target.matches(".ov-pair") ? document.getElementById("main") : target)?.querySelector("[data-set-changed]");
   document.addEventListener("htmx:after:swap", (event) => {
     const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
-    const notice = target instanceof Element ? target.querySelector("[data-set-changed]") : null;
+    const notice = target instanceof Element ? setNotice(target) : null;
     if (!notice) {
       return;
     }
@@ -1733,6 +1724,28 @@
     form.querySelector("textarea")?.focus();
   });
 
+  // A field marked `data-needs-text` needs more than spaces, which
+  // `required` accepts (JD-157 LOW-04): the browser says the field's message
+  // beside it and gives it the focus, and nothing is sent. Typing takes the
+  // message away; the next send checks again.
+  document.addEventListener("submit", (event) => {
+    const form = event.target instanceof HTMLFormElement ? event.target : null;
+    if (!form || event.defaultPrevented) {
+      return;
+    }
+    const blank = [...form.querySelectorAll("[data-needs-text]")].find((field) => !field.value.trim());
+    if (blank) {
+      event.preventDefault();
+      blank.setCustomValidity(blank.dataset.needsText);
+      blank.reportValidity();
+    }
+  });
+  document.addEventListener("input", (event) => {
+    if (event.target instanceof HTMLInputElement && event.target.dataset.needsText) {
+      event.target.setCustomValidity("");
+    }
+  });
+
   // A form marked `data-busy` shows it is working: the button that sent it
   // is disabled and says so until the next page arrives. A submission that
   // only closes a dialog (`method="dialog"`) is not work, nor one a check
@@ -1765,7 +1778,8 @@
   // descending and the order the server sent. A cell sorts by its
   // `data-sort-value` when it has one (times), a `.num` column as numbers,
   // and any other as text with numbers in it compared by value (JD-9
-  // before JD-10). Without this script the headers are plain text.
+  // before JD-10). `data-sort="ascending"` or `"descending"` starts the
+  // table so sorted. Without this script the headers are plain text.
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   const cellValue = (row, index) => {
     const cell = row.cells[index];
@@ -1795,10 +1809,7 @@
         button.textContent = label;
         th.replaceChildren(button);
         const numeric = th.classList.contains("num");
-        button.addEventListener("click", () => {
-          const state = th.getAttribute("aria-sort");
-          const next =
-            state === "ascending" ? "descending" : state === "descending" ? null : "ascending";
+        const sortTo = (next) => {
           for (const other of headers) {
             other.removeAttribute("aria-sort");
           }
@@ -1814,6 +1825,15 @@
             });
           }
           body.append(...rows);
+        };
+        if (th.dataset.sort) {
+          sortTo(th.dataset.sort);
+        }
+        button.addEventListener("click", () => {
+          const state = th.getAttribute("aria-sort");
+          const next =
+            state === "ascending" ? "descending" : state === "descending" ? null : "ascending";
+          sortTo(next);
           announce(next ? `Sorted by ${label}, ${next}` : "Original order");
         });
       });
@@ -2432,6 +2452,60 @@
     }
   });
 
+  // An unstar on the Overview (JD-156 AMD01-REQ-06) replaces Starred and
+  // Recently viewed, and nothing else. What the user had there is noted
+  // first: the sort chosen in each panel, and the row the star was in.
+  // Then the sorts are set again, and the focus goes to the star now in
+  // that row, else to the last one, else to what is left.
+  const OV_PANELS = [".ov-starred", ".ov-viewed"];
+  let before = null;
+  document.addEventListener("htmx:before:swap", (event) => {
+    const { target, sourceElement } = event.detail?.ctx ?? {};
+    if (!(target instanceof Element) || !target.matches(".ov-pair")) {
+      return;
+    }
+    const row = sourceElement instanceof Element ? sourceElement.closest("tr") : null;
+    before = {
+      row: row ? [...row.parentElement.rows].indexOf(row) : 0,
+      sorts: OV_PANELS.map((panel) => {
+        const th = target.querySelector(`${panel} th[aria-sort]`);
+        return th && { index: th.cellIndex, order: th.getAttribute("aria-sort") };
+      }),
+    };
+  });
+  const unstarred = (failed) => {
+    const focusOn = (el) => {
+      if (el && !el.matches("button")) {
+        el.setAttribute("tabindex", "-1");
+      }
+      el?.focus({ preventScroll: true });
+    };
+    if (failed) {
+      // The refusal took the panels' place, and is an alert of its own.
+      focusOn(document.querySelector(".error-page"));
+      return;
+    }
+    OV_PANELS.forEach((panel, n) => {
+      const sort = before?.sorts[n];
+      const th = sort && document.querySelector(`${panel} thead`)?.rows[0].cells[sort.index];
+      if (th) {
+        th.dataset.sort = sort.order;
+      }
+    });
+    const pair = document.querySelector(".ov-pair");
+    if (pair) {
+      setUpSorting(pair);
+    }
+    const stars = [...document.querySelectorAll(".ov-starred .star-toggle")];
+    focusOn(
+      stars[before?.row ?? 0] ??
+        stars.at(-1) ??
+        document.getElementById("viewed-heading") ??
+        document.querySelector("main h1"),
+    );
+    announce("Star removed");
+  };
+
   // After htmx swaps a region in, move focus there so keyboard and
   // screen-reader users land on the new content, and announce it. htmx 4
   // fires the event on the element that made the request; the swapped
@@ -2463,7 +2537,11 @@
     }
     // The reload notice in place of the content: its own handler above
     // announced it and placed focus, so nothing here may say otherwise.
-    if (region.querySelector("[data-set-changed]")) {
+    if (setNotice(region)) {
+      return;
+    }
+    if (region.classList.contains("ov-pair")) {
+      unstarred(event.detail.ctx.response?.status >= 400);
       return;
     }
     const lost = !document.activeElement || document.activeElement === document.body;

@@ -165,6 +165,13 @@ impl Roles {
             .collect()
     }
 
+    /// Whether the person has any access at all: a global role other than
+    /// `no_access`, or a project they may see.
+    #[must_use]
+    pub fn has_access(&self) -> bool {
+        self.global != GlobalRole::NoAccess || self.projects.iter().any(|p| self.sees(p))
+    }
+
     /// Whether every project is visible (nothing to filter).
     #[must_use]
     pub fn sees_all(&self) -> bool {

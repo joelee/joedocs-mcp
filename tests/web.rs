@@ -20,7 +20,7 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The Content-Security-Policy every page sends when no `PlantUML` server is
 /// set.
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 struct Server {
     dir: TempDir,
@@ -1145,12 +1145,13 @@ async fn web_requests_are_audited_with_the_web_client() -> TestResult<()> {
 // --- STEP-04: shell, design system and Overview -------------------------------
 
 /// The pages every signed-in page links to, with their navigation labels.
-const NAVIGATION: [(&str, &str); 8] = [
+const NAVIGATION: [(&str, &str); 9] = [
     ("/admin/", "Overview"),
     ("/admin/board", "Board"),
     ("/admin/documents", "Documents"),
     ("/admin/projects", "Projects"),
     ("/admin/keys", "API keys"),
+    ("/admin/skills", "Skills"),
     ("/admin/audit", "Audit"),
     ("/admin/archive", "Archive"),
     ("/admin/maintenance", "Maintenance"),
@@ -6467,31 +6468,34 @@ async fn documents_are_archived_from_their_page_with_a_reason() -> TestResult<()
         }
     }
     // Refused: no reason, a blank one, no CSRF token, an unknown document.
-    for (path, fields, token) in [
-        ("/admin/documents/JD-2/archive", vec![], Some(csrf.as_str())),
+    for (path, fields, token, status) in [
+        (
+            "/admin/documents/JD-2/archive",
+            vec![],
+            Some(csrf.as_str()),
+            400,
+        ),
         (
             "/admin/documents/JD-2/archive",
             vec![("reason", "   ")],
             Some(csrf.as_str()),
+            400,
         ),
         (
             "/admin/documents/JD-2/archive",
             vec![("reason", "done")],
             None,
+            403,
         ),
         (
             "/admin/documents/JD-99/archive",
             vec![("reason", "done")],
             Some(csrf.as_str()),
+            404,
         ),
     ] {
         let reply = server.post_form(path, &cookie, token, &fields).await?;
-        assert!(
-            (400..500).contains(&reply.status),
-            "{path} {fields:?}: {} {}",
-            reply.status,
-            reply.body
-        );
+        assert_eq!(reply.status, status, "{path} {fields:?}: {}", reply.body);
     }
     let still = server
         .get("/admin/documents?project=joedocs", Some(&cookie))
@@ -6702,6 +6706,109 @@ async fn every_page_links_the_icons_served_as_hashed_assets() -> TestResult<()> 
     server.stop().await
 }
 
+#[test]
+fn the_policy_allows_the_manifest_and_nothing_else_new() {
+    // 0.7.4's policy, as it was before the manifest (JD-156 REQ-08).
+    let before = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    assert_eq!(CSP.replace("manifest-src 'self'; ", ""), before);
+}
+
+#[tokio::test]
+async fn every_page_links_a_manifest_that_makes_it_an_app() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let sign_in = server.get("/admin/login", None).await?;
+    let home = server.get("/admin/", Some(&cookie)).await?;
+    let missing = server.get("/admin/documents/JD-99", Some(&cookie)).await?;
+    let href = link_href(&home.body, "rel=\"manifest\"")?;
+    assert!(href.starts_with("/admin/assets/"), "{href}");
+    assert!(href.ends_with("/manifest.webmanifest"), "{href}");
+    for page in [&sign_in, &home, &missing] {
+        assert_eq!(link_href(&page.body, "rel=\"manifest\"")?, href);
+        assert_eq!(page.header("content-security-policy"), Some(CSP));
+    }
+    // The print page has a head of its own (JD-157 LOW-01); JD-1 draws a
+    // diagram, so its policy also lets Pele style its drawing.
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert_eq!(print.status, 200, "{}", print.body);
+    assert_eq!(link_href(&print.body, "rel=\"manifest\"")?, href);
+    let policy = print.header("content-security-policy").ok_or("no policy")?;
+    assert!(policy.contains("manifest-src 'self';"), "{policy}");
+
+    // The browser fetches it without the session's cookie.
+    let file = server.get(href, None).await?;
+    assert_eq!(file.status, 200);
+    assert_eq!(
+        file.header("content-type"),
+        Some("application/manifest+json")
+    );
+    assert_eq!(
+        file.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    let manifest: serde_json::Value = serde_json::from_str(&file.body)?;
+    for (key, value) in [
+        ("name", "JoeDocs"),
+        ("short_name", "JoeDocs"),
+        ("start_url", "/admin/"),
+        ("scope", "/admin/"),
+        ("display", "standalone"),
+        // The default light theme's bar and page.
+        ("theme_color", "#ffffff"),
+        ("background_color", "#f6f6f4"),
+    ] {
+        assert_eq!(manifest[key], value, "{key}: {manifest}");
+    }
+    let icons = manifest["icons"].as_array().ok_or("no icons")?;
+    assert_eq!(icons.len(), 2, "{manifest}");
+    for (icon, side) in icons.iter().zip([192_u32, 512]) {
+        assert_eq!(icon["sizes"], format!("{side}x{side}"));
+        assert_eq!(icon["type"], "image/png");
+        let src = icon["src"].as_str().ok_or("no src")?;
+        assert!(src.starts_with("/admin/assets/"), "{src}");
+        let png = server.get(src, None).await?;
+        assert_eq!(png.status, 200, "{src}");
+        assert_eq!(png.header("content-type"), Some("image/png"), "{src}");
+        let png = &png.bytes;
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+        let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+        assert_eq!((width, height), (side, side), "{src}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_manifest_takes_the_servers_light_theme() -> TestResult<()> {
+    let server = start_full(
+        |config| config.admin.web_theme_light = "catppuccin-latte".to_owned(),
+        fixture,
+    )
+    .await?;
+    let sign_in = server.get("/admin/login", None).await?;
+    let (_, themes) = asset_link(&sign_in.body, "themes.css").ok_or("no themes.css")?;
+    let themes = server.get(&themes, None).await?.body;
+    let theme = themes
+        .split(":root[data-light=\"catppuccin-latte\"] {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .ok_or("no such theme")?;
+    let file = server
+        .get(link_href(&sign_in.body, "rel=\"manifest\"")?, None)
+        .await?;
+    let manifest: serde_json::Value = serde_json::from_str(&file.body)?;
+    for (key, token) in [("theme_color", "surface"), ("background_color", "bg")] {
+        let value = manifest[key].as_str().ok_or("no colour")?;
+        assert!(
+            theme.contains(&format!("--l-{token}: {value};")),
+            "{key} {value}: {theme}"
+        );
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_navigation_folds_behind_a_menu_control_that_works_without_scripts() -> TestResult<()> {
     let server = start_full(|_| {}, fixture).await?;
@@ -6864,6 +6971,7 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
         ("/admin/projects", "projects", "Projects"),
         ("/admin/keys", "api_keys", "API keys"),
         ("/admin/users", "users", "Users"),
+        ("/admin/skills", "skills", "Skills"),
         ("/admin/audit", "audit", "Audit"),
         ("/admin/archive", "archive", "Archive"),
         ("/admin/maintenance", "maintenance", "Maintenance"),
@@ -6873,7 +6981,7 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
         assert_eq!(page.status, 200, "{path}");
         let body = &page.body;
         assert_eq!(body.matches("<svg class=\"sprite\"").count(), 1, "{path}");
-        assert_eq!(body.matches("<symbol id=\"icon-").count(), 9, "{path}");
+        assert_eq!(body.matches("<symbol id=\"icon-").count(), 10, "{path}");
         let sprite = body.find("<svg class=\"sprite\"").ok_or("no sprite")?;
         let shell = body.find("<div class=\"shell\">").ok_or("no shell")?;
         assert!(sprite < shell, "{path}: the sprite comes first");
@@ -6944,6 +7052,7 @@ async fn each_menu_page_title_starts_with_its_icon() -> TestResult<()> {
         ("/admin/projects", "projects", "Projects"),
         ("/admin/keys", "api_keys", "API keys"),
         ("/admin/users", "users", "Users"),
+        ("/admin/skills", "skills", "Skills"),
         ("/admin/audit", "audit", "Audit"),
         ("/admin/archive", "archive", "Archive"),
         ("/admin/maintenance", "maintenance", "Maintenance"),
@@ -9567,11 +9676,20 @@ async fn start_with_two_users_configured(
     edit: impl FnOnce(&mut Config),
     fill: fn(&mut Store) -> TestResult<()>,
 ) -> TestResult<(Server, String, String)> {
+    start_with_users_named(["alice", "bob"], edit, fill).await
+}
+
+/// [`start_with_two_users_configured`], with users of these `names`.
+async fn start_with_users_named(
+    names: [&'static str; 2],
+    edit: impl FnOnce(&mut Config),
+    fill: fn(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, String, String)> {
     let initial = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(edit, move |store| {
         fill(store)?;
-        for name in ["alice", "bob"] {
+        for name in names {
             let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
             let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
             store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
@@ -9765,6 +9883,307 @@ async fn a_star_without_htmx_returns_to_the_file_shown() -> TestResult<()> {
         odd.header("location"),
         Some("/admin/documents/JD-3?file=%2F%2Felsewhere.example%2Fx%3Fy%3D1%26z")
     );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn unstarring_on_the_overview_returns_to_it() -> TestResult<()> {
+    // JD-156 REQ-01: six starred, so five rows and "View more…".
+    let (server, alice_initial, _) = start_with_two_users_on(|store| lit_fixture(store, 6)).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for n in 5..11 {
+        let starred = server
+            .post_form(
+                &format!("/admin/documents/JD-{n}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+        assert_eq!(starred.status, 303, "{}", starred.body);
+    }
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let before = panel_ids(&page.body, "ov-starred");
+    assert_eq!(before.len(), 5, "{}", page.body);
+    let panel = segment(
+        &page.body,
+        "aria-labelledby=\"starred-heading\"",
+        "</section>",
+    );
+    assert!(panel.contains("View more"), "{panel}");
+    // Each row ends with a button that opens its own question, whose form
+    // unstars the document and comes back here.
+    for id in &before {
+        for part in [
+            format!(
+                "popovertarget=\"unstar-{id}\" aria-haspopup=\"dialog\" aria-label=\"Unstar {id}\""
+            ),
+            format!(
+                "<div class=\"confirm-pop\" id=\"unstar-{id}\" popover role=\"dialog\" aria-labelledby=\"unstar-{id}-title\" data-confirm-pop>"
+            ),
+            format!(
+                "<form method=\"post\" action=\"/admin/documents/{id}/star\" hx-post=\"/admin/documents/{id}/star?set=all\" hx-target=\"closest .ov-pair\" hx-swap=\"outerHTML\">"
+            ),
+            format!("<p id=\"unstar-{id}-title\">Unstar {id}?</p>"),
+        ] {
+            assert!(panel.contains(&part), "{part}: {panel}");
+        }
+    }
+    assert_eq!(
+        panel
+            .matches("<input type=\"hidden\" name=\"back\" value=\"overview\">")
+            .count(),
+        5,
+        "{panel}"
+    );
+    assert_eq!(
+        panel
+            .matches("<button type=\"submit\" autofocus>Unstar</button>")
+            .count(),
+        5,
+        "{panel}"
+    );
+    // The footer spans the new column too.
+    assert!(panel.contains("<tfoot><tr><td colspan=\"5\">"), "{panel}");
+
+    let unstarred = server
+        .post_form(
+            &format!("/admin/documents/{}/star", before[0]),
+            &alice,
+            Some(&csrf),
+            &[("starred", "0"), ("back", "overview")],
+        )
+        .await?;
+    assert_eq!(unstarred.status, 303, "{}", unstarred.body);
+    assert_eq!(unstarred.header("location"), Some("/admin/"));
+    // The next starred document moves up, and nothing more is left.
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let after = panel_ids(&page.body, "ov-starred");
+    assert_eq!(after.len(), 5, "{}", page.body);
+    assert_eq!(after[..4], before[1..], "{}", page.body);
+    assert!(!before.contains(&after[4]), "{before:?} {after:?}");
+    assert!(
+        !page.body.contains("/admin/documents?starred=1\">View more"),
+        "{}",
+        page.body
+    );
+    server.stop().await
+}
+
+/// An unstar of `id` as the Overview's form sends it through htmx, from a
+/// page shown under the set `set` names.
+async fn unstar_in_place(
+    server: &Server,
+    (cookie, csrf): (&str, &str),
+    id: &str,
+    set: Option<&str>,
+) -> TestResult<Reply> {
+    let set = set.map(|set| format!("?set={set}")).unwrap_or_default();
+    server
+        .send(
+            "POST",
+            &format!("/admin/documents/{id}/star{set}"),
+            &format!(
+                "Cookie: {cookie}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\ncontent-type: application/x-www-form-urlencoded\r\n",
+                server.origin()
+            ),
+            &form(&[("starred", "0"), ("back", "overview"), ("csrf", csrf)]),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn an_htmx_unstar_on_the_overview_gets_only_the_two_panels() -> TestResult<()> {
+    // JD-156 AMD01-REQ-06.
+    let (server, alice_initial, _) = start_with_two_users_on(|store| lit_fixture(store, 6)).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for n in 5..11 {
+        server
+            .post_form(
+                &format!("/admin/documents/JD-{n}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+    }
+    server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let before = panel_ids(&page.body, "ov-starred");
+    let reply = unstar_in_place(&server, (&alice, &csrf), &before[0], Some("all")).await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.starts_with("<div class=\"ov-pair\">"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("<h1"), "{}", reply.body);
+    let after = panel_ids(&reply.body, "ov-starred");
+    assert_eq!(after.len(), 5, "{}", reply.body);
+    assert_eq!(after[..4], before[1..], "{}", reply.body);
+    assert_eq!(panel_ids(&reply.body, "ov-viewed"), ["JD-5"]);
+    // The page shows exactly these panels from now on.
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert!(page.body.contains(reply.body.trim_end()), "{}", page.body);
+
+    // A refused unstar removes nothing.
+    let refused = unstar_in_place(&server, (&alice, &csrf), "JD-99", Some("all")).await?;
+    assert_eq!(refused.status, 404, "{}", refused.body);
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(panel_ids(&page.body, "ov-starred"), after);
+
+    // The last star takes its panel with it.
+    let mut last = reply;
+    for id in &after {
+        last = unstar_in_place(&server, (&alice, &csrf), id, Some("all")).await?;
+    }
+    assert!(!last.body.contains("ov-starred"), "{}", last.body);
+    assert_eq!(panel_ids(&last.body, "ov-viewed"), ["JD-5"]);
+    server.stop().await
+}
+
+/// Every star of the overview fixture, whatever the set: the Overview's
+/// Starred panel under All Projects.
+async fn stars_under_all(server: &Server, cookie: &str, csrf: &str) -> TestResult<Vec<String>> {
+    let to = server
+        .post_form(
+            "/admin/account/project-set",
+            cookie,
+            Some(csrf),
+            &[("set", "all"), ("back", "/admin/")],
+        )
+        .await?;
+    if to.status != 303 {
+        return Err(format!("{}: {}", to.status, to.body).into());
+    }
+    let page = server.get("/admin/", Some(cookie)).await?;
+    Ok(panel_ids(&page.body, "ov-starred"))
+}
+
+#[tokio::test]
+async fn an_unstar_gets_the_reload_notice_when_the_set_changed() -> TestResult<()> {
+    // JD-156 AMD02-REQ-01: nothing of either set, and the star stays.
+    let (server, initial) = start_overview_leak().await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let user = (cookie.as_str(), csrf.as_str());
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    let sent = format!("hx-post=\"/admin/documents/AAI-2/star?set={token}\"");
+    assert!(page.body.contains(&sent), "{sent}: {}", page.body);
+
+    let notice = |what: &str, reply: &Reply| {
+        assert_eq!(reply.status, 200, "{what}: {}", reply.body);
+        assert!(
+            reply.body.contains("data-set-changed"),
+            "{what}: {}",
+            reply.body
+        );
+        for word in [IN_TITLE, OUT_TITLE, "AAI-", "ZZO-", "ov-pair"] {
+            assert!(!reply.body.contains(word), "{what}, {word}: {}", reply.body);
+        }
+    };
+    // A page from before the pages sent their set.
+    let bare = unstar_in_place(&server, user, "AAI-2", None).await?;
+    notice("no set", &bare);
+    // Another set is active now.
+    assert_eq!(
+        stars_under_all(&server, &cookie, &csrf).await?,
+        ["AAI-2", "ZZO-2"]
+    );
+    let switched = unstar_in_place(&server, user, "AAI-2", Some(&token)).await?;
+    notice("another set", &switched);
+    assert_eq!(
+        stars_under_all(&server, &cookie, &csrf).await?,
+        ["AAI-2", "ZZO-2"]
+    );
+    // The same set, with another project in it.
+    let id = token.split('.').next().ok_or("no set")?;
+    let back = server
+        .post_form(
+            "/admin/account/project-set",
+            &cookie,
+            Some(&csrf),
+            &[("set", id), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(back.status, 303, "{}", back.body);
+    let edited = server
+        .post_form(
+            &format!("/admin/account/sets/{id}"),
+            &cookie,
+            Some(&csrf),
+            &[
+                ("name", "Both"),
+                ("project", IN_NAME),
+                ("project", OUT_NAME),
+            ],
+        )
+        .await?;
+    assert_eq!(edited.status, 303, "{}", edited.body);
+    let other_projects = unstar_in_place(&server, user, "AAI-2", Some(&token)).await?;
+    notice("other projects", &other_projects);
+
+    // After a reload it works, twice in a row: each reply carries the set.
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(panel_ids(&page.body, "ov-starred"), ["AAI-2", "ZZO-2"]);
+    let token = page_set(&page.body)?;
+    let first = unstar_in_place(&server, user, "AAI-2", Some(&token)).await?;
+    assert_eq!(panel_ids(&first.body, "ov-starred"), ["ZZO-2"]);
+    let sent = format!("hx-post=\"/admin/documents/ZZO-2/star?set={token}\"");
+    assert!(first.body.contains(&sent), "{sent}: {}", first.body);
+    let second = unstar_in_place(&server, user, "ZZO-2", Some(&token)).await?;
+    assert!(second.body.contains("ov-viewed"), "{}", second.body);
+    assert!(!second.body.contains("ov-starred"), "{}", second.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_unstar_with_nothing_viewed_leaves_an_empty_hidden_pair() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    let reply = unstar_in_place(&server, (&alice, &csrf), "JD-1", Some("all")).await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.starts_with("<div class=\"ov-pair\" hidden>"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("<section"), "{}", reply.body);
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert!(!page.body.contains("ov-pair"), "{}", page.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_star_returns_only_to_the_overview_or_the_document() -> TestResult<()> {
+    // JD-156 D-16: the return field has one value, so it can never send
+    // the browser anywhere else.
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for back in ["", "Overview", "/admin/", "//elsewhere.example/", "board"] {
+        let reply = server
+            .post_form(
+                "/admin/documents/JD-1/star",
+                &alice,
+                Some(&csrf),
+                &[("starred", "0"), ("back", back)],
+            )
+            .await?;
+        assert_eq!(reply.status, 303, "{back}: {}", reply.body);
+        assert_eq!(
+            reply.header("location"),
+            Some("/admin/documents/JD-1"),
+            "{back}"
+        );
+    }
     server.stop().await
 }
 
@@ -10515,10 +10934,12 @@ async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
     );
     for panel in [&attention, &starred] {
         assert!(panel.contains("<table data-sortable>"), "{panel}");
-        assert!(
-            !panel.contains("<th scope=\"col\">"),
-            "every header sorts: {panel}"
-        );
+        // Every header sorts but the one over the stars (JD-156 REQ-01).
+        let unsorted = panel.matches("<th scope=\"col\">").count();
+        let stars = panel
+            .matches("<th scope=\"col\"><span class=\"visually-hidden\">Unstar</span></th>")
+            .count();
+        assert_eq!(unsorted, stars, "{panel}");
     }
     // Starred and Recently viewed have no Last updated column (REQ-06).
     assert!(!starred.contains("Last updated"), "{starred}");
@@ -10536,6 +10957,44 @@ async fn the_overview_panels_show_five_then_view_more() -> TestResult<()> {
     for heading in ["attention-heading", "starred-heading", "viewed-heading"] {
         assert!(!page.body.contains(heading), "{heading}: {}", page.body);
     }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn needs_attention_says_how_long_ago_each_was_updated() -> TestResult<()> {
+    // JD-156 REQ-02: the age by the server's clock, the full time in the
+    // element and on hover, and the sort by time.
+    let (server, alice_initial, _) = start_with_two_users_on(|store| lit_fixture(store, 6)).await?;
+    server.clock.advance(2 * 86_400 + 5);
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let panel = segment(
+        &page.body,
+        "aria-labelledby=\"attention-heading\"",
+        "</section>",
+    );
+    assert!(
+        panel.contains(
+            "<th scope=\"col\" data-sort>Reason</th><th scope=\"col\" data-sort>Updated</th></tr>"
+        ),
+        "{panel}"
+    );
+    let cells: Vec<&str> = panel
+        .split("<td class=\"nowrap\" data-sort-value=\"")
+        .skip(1)
+        .collect();
+    assert_eq!(cells.len(), 5, "{panel}");
+    for cell in cells {
+        let at = cell.split('"').next().unwrap_or_default();
+        assert_eq!(at.len(), "2026-10-26T07:33:20Z".len(), "{cell}");
+        assert!(
+            cell.starts_with(&format!(
+                "{at}\"><time datetime=\"{at}\" title=\"{at}\">2 d</time></td>"
+            )),
+            "{cell}"
+        );
+    }
+    assert!(panel.contains("<tfoot><tr><td colspan=\"6\">"), "{panel}");
     server.stop().await
 }
 
@@ -12351,7 +12810,7 @@ fn panel_ids(body: &str, class: &str) -> Vec<String> {
 #[tokio::test]
 async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
     let (server, initial) = start_overview_leak().await?;
-    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
     let page = server.get("/admin/", Some(&cookie)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
     // O1 to O9: nothing names the project outside the set.
@@ -12381,6 +12840,18 @@ async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
     assert!(!page.body.contains("Recent activity"), "{}", page.body);
     assert!(!page.body.contains("Last change"), "{}", page.body);
     assert!(page.body.contains("class=\"hash\""));
+    // An unstar's reply keeps to the set too (JD-156 AMD01-REQ-06).
+    let panels = unstar_in_place(
+        &server,
+        (&cookie, &csrf),
+        "AAI-2",
+        Some(&page_set(&page.body)?),
+    )
+    .await?;
+    assert_eq!(panels.status, 200, "{}", panels.body);
+    assert_no_leak(&panels.body, "the unstar's reply")?;
+    assert!(!panels.body.contains("ov-starred"), "{}", panels.body);
+    assert_eq!(panel_ids(&panels.body, "ov-viewed"), ["AAI-3"]);
     server.stop().await
 }
 
@@ -13930,6 +14401,23 @@ async fn ac10_succession_is_bold_front_matter_plain_and_mentions_dashed() -> Tes
     server.stop().await
 }
 
+/// The key naming the model that an agent must give when it creates a
+/// `doc_type` document, or its file at `path` (JD-156 AMD01-REQ-06).
+fn model_keys(doc_type: &str, path: Option<&str>) -> joedocs::document::front_matter::Fields {
+    let folder = path
+        .and_then(|p| p.split_once('/'))
+        .map(|(folder, _)| folder);
+    let key = match (doc_type, path.is_some(), folder) {
+        ("plans", false, _) | ("plans", _, Some("amendments")) => "planner_model",
+        ("research", false, _) => "coordinator_model",
+        ("research", _, Some("sources" | "notes" | "critiques" | "responses")) => "skill_model",
+        _ => return joedocs::document::front_matter::Fields::new(),
+    };
+    [(key.to_owned(), serde_json::json!("unknown"))]
+        .into_iter()
+        .collect()
+}
+
 /// JD-138 STEP-03: a hub (JD-1, a plan with `amendments/01-fixes`) that
 /// other documents link to in their text: by wiki link (JD-2), by a
 /// sub-file quick link in full and in short form (JD-3), to a file that is
@@ -13945,12 +14433,14 @@ fn incoming_fixture(store: &mut Store) -> TestResult<()> {
         title: title.into(),
         content: content.into(),
         multifile: true,
+        front_matter: model_keys(doc_type, None),
         ..NewDocument::default()
     };
     let file = |id: &str, path: &str, content: &str| NewFile {
         document_id: id.into(),
         file: path.into(),
         content: content.into(),
+        front_matter: model_keys(if id == "JD-1" { "plans" } else { "notes" }, Some(path)),
         ..NewFile::default()
     };
     store.create(&actor, new("plans", "Hub", "Body.\n"))?;
@@ -14150,12 +14640,14 @@ fn outside_fixture(store: &mut Store) -> TestResult<()> {
         title: title.into(),
         content: content.into(),
         multifile: true,
+        front_matter: model_keys("plans", None),
         ..NewDocument::default()
     };
     let file = |id: &str, path: &str, content: &str| NewFile {
         document_id: id.into(),
         file: path.into(),
         content: content.into(),
+        front_matter: model_keys("plans", Some(path)),
         ..NewFile::default()
     };
     store.create(
@@ -15130,14 +15622,26 @@ fn status_options(body: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn change_status_is_offered_to_a_signed_in_user_while_the_workflow_is_on() -> TestResult<()> {
-    // Off: no action, even for a user.
+async fn change_status_is_offered_to_a_signed_in_user() -> TestResult<()> {
+    // Off (JD-156 AMD01-REQ-07): the same valid moves as with it on.
     let (server, alice_initial, _) =
         start_with_two_users_configured(|_| {}, status_fixture).await?;
     let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
-    assert!(page.body.contains("Archive document"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("role=\"menuitem\" commandfor=\"status-dialog\""),
+        "{}",
+        page.body
+    );
+    let dialog = segment(&page.body, "<dialog id=\"status-dialog\"", "</dialog>");
+    assert_eq!(
+        status_options(dialog),
+        ["review", "approved", "rejected", "parked"]
+    );
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
     assert!(!page.body.contains("status-dialog"), "{}", page.body);
     server.stop().await?;
 
@@ -15342,43 +15846,303 @@ async fn a_status_change_from_the_page_records_the_user_and_the_reason() -> Test
     server.stop().await
 }
 
-/// AMD01-REQ-04 (JD-129 MED-01): with the workflow off, a signed-in
-/// user's valid Change status post is refused as an action this server
-/// does not offer (`400 invalid_argument`, as the page's other refused
-/// actions), and nothing is written.
+/// JD-156 REQ-04: with the workflow off a signed-in user changes a status
+/// from the page too, to any status of the server, giving a reason.
 #[tokio::test]
-async fn a_status_change_is_refused_while_the_workflow_is_off() -> TestResult<()> {
+async fn a_status_change_with_the_workflow_off_needs_a_reason_and_a_known_status() -> TestResult<()>
+{
     let (server, alice_initial, _) =
         start_with_two_users_configured(|_| {}, status_fixture).await?;
     let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let path = "/admin/documents/JD-1/status";
+    for (status, reason, says) in [
+        ("done", "", "needs a reason"),
+        ("done", " \t ", "needs a reason"),
+        ("no-such-status", "Try", "no-such-status"),
+        ("draft", "Again", "nothing would change"),
+        // Not one of a draft plan's moves (JD-156 AMD01-REQ-07).
+        (
+            "done",
+            "Built by hand",
+            "cannot go from draft to done; from draft it may go to: review, approved, rejected, parked",
+        ),
+    ] {
+        let refused = server
+            .post_form(
+                path,
+                &alice,
+                Some(&csrf),
+                &status_change(status, reason, "1"),
+            )
+            .await?;
+        assert_eq!(refused.status, 400, "{status}: {}", refused.body);
+        assert!(refused.body.contains(says), "{status}: {}", refused.body);
+        assert!(
+            refused.body.contains("href=\"/admin/documents/JD-1\""),
+            "{status}: {}",
+            refused.body
+        );
+    }
+    let changed = server
+        .post_form(
+            path,
+            &alice,
+            Some(&csrf),
+            &status_change("rejected", "Settled by hand", "1"),
+        )
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: rejected"), "{}", source.body);
+    assert!(source.body.contains("revision: 2"), "{}", source.body);
+    assert!(
+        source.body.contains("status_changed_by: alice"),
+        "{}",
+        source.body
+    );
+    let history = server
+        .get("/admin/documents/JD-1/history", Some(&alice))
+        .await?;
+    assert!(history.body.contains("Settled by hand"), "{}", history.body);
+    assert_eq!(
+        status_outcomes(&server)?,
+        [
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "invalid_argument",
+            "ok"
+        ]
+    );
+    server.stop().await
+}
+
+/// Three plans, one each `parked`, `done` and `superseded`.
+fn moved_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    for status in ["parked", "done", "superseded"] {
+        store.create(
+            &Actor::new("laptop-key", "claude-code"),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                status: Some(status.into()),
+                title: format!("The {status} plan"),
+                content: "Text\n".into(),
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The statuses the edit page of `id` offers.
+async fn edit_choices(server: &Server, cookie: &str, id: &str) -> TestResult<Vec<String>> {
+    let page = server
+        .get(&format!("/admin/documents/{id}/edit"), Some(cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    Ok(select_options(&page.body, "edit-status")
+        .into_iter()
+        .map(|(value, _, _)| value)
+        .collect())
+}
+
+#[tokio::test]
+async fn with_the_workflow_off_both_pages_offer_only_the_valid_moves() -> TestResult<()> {
+    // JD-156 AMD01-REQ-07: `superseded` is configured to reopen.
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| {
+            c.documents.editable_types = vec!["plans".into()];
+            c.status_workflow
+                .transitions
+                .insert("superseded".into(), vec!["draft".into()]);
+        },
+        moved_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for (id, status, next) in [
+        ("JD-1", "parked", &["draft", "review"][..]),
+        ("JD-2", "done", &[]),
+        ("JD-3", "superseded", &["draft"]),
+    ] {
+        let page = server
+            .get(&format!("/admin/documents/{id}"), Some(&alice))
+            .await?;
+        assert_eq!(status_options(&page.body), next, "{status}");
+        // With no move there is no Change status at all.
+        assert_eq!(
+            page.body.contains("status-dialog"),
+            !next.is_empty(),
+            "{status}"
+        );
+        let mut choices = vec![status];
+        choices.extend(next);
+        assert_eq!(edit_choices(&server, &alice, id).await?, choices);
+    }
+    // A move that is not offered is refused on both pages, and changes
+    // nothing; an unchanged status saves.
     let refused = server
         .post_form(
             "/admin/documents/JD-1/status",
             &alice,
             Some(&csrf),
-            &status_change("review", "Ready", "1"),
+            &status_change("approved", "Skip ahead", "1"),
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("1", "Changed\n", "", "approved", "Skip ahead"),
         )
         .await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
     assert!(
         refused
             .body
-            .contains("the status workflow is off on this server"),
-        "{}",
-        refused.body
-    );
-    assert!(
-        refused.body.contains("href=\"/admin/documents/JD-1\""),
+            .contains("cannot go from parked to approved; from parked it may go to: draft, review"),
         "{}",
         refused.body
     );
     let source = server
         .get("/admin/documents/JD-1?view=source", Some(&alice))
         .await?;
-    assert!(source.body.contains("status: draft"), "{}", source.body);
-    assert!(source.body.contains("revision: 1"), "nothing was written");
-    assert_eq!(status_outcomes(&server)?, ["invalid_argument"]);
+    assert!(source.body.contains("status: parked"), "{}", source.body);
+    assert!(source.body.contains("revision: 1"), "{}", source.body);
+    for (status, revision) in [("parked", "1"), ("review", "2")] {
+        let text = format!("Now {status}\n");
+        let saved = server
+            .post_form(
+                "/admin/documents/JD-1/edit",
+                &alice,
+                Some(&csrf),
+                &edit_form(revision, &text, "", status, ""),
+            )
+            .await?;
+        assert_eq!(saved.status, 303, "{status}: {}", saved.body);
+    }
+    // A page shown before the document changed conflicts, whatever it asks.
+    for (path, form) in [
+        ("status", status_change("rejected", "Late", "1").to_vec()),
+        ("edit", edit_form("1", "Late\n", "", "draft", "Late")),
+    ] {
+        let late = server
+            .post_form(
+                &format!("/admin/documents/JD-1/{path}"),
+                &alice,
+                Some(&csrf),
+                &form,
+            )
+            .await?;
+        assert_eq!(late.status, 409, "{path}: {}", late.body);
+    }
     server.stop().await
+}
+
+#[tokio::test]
+async fn a_status_that_lists_only_itself_has_no_move() -> TestResult<()> {
+    // JD-156 AMD02-REQ-02: `parked` names itself, `done` itself and a
+    // status this server does not have.
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| {
+            c.documents.editable_types = vec!["plans".into()];
+            let transitions = &mut c.status_workflow.transitions;
+            transitions.insert("parked".into(), vec!["parked".into()]);
+            transitions.insert("done".into(), vec!["done".into(), "elsewhere".into()]);
+        },
+        moved_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for (id, status) in [("JD-1", "parked"), ("JD-2", "done")] {
+        let page = server
+            .get(&format!("/admin/documents/{id}"), Some(&alice))
+            .await?;
+        assert!(!page.body.contains("status-dialog"), "{status}");
+        assert_eq!(edit_choices(&server, &alice, id).await?, [status]);
+        for (path, form) in [
+            ("status", status_change("draft", "Reopen", "1").to_vec()),
+            ("edit", edit_form("1", "Changed\n", "", "draft", "Reopen")),
+        ] {
+            let refused = server
+                .post_form(
+                    &format!("/admin/documents/{id}/{path}"),
+                    &alice,
+                    Some(&csrf),
+                    &form,
+                )
+                .await?;
+            assert_eq!(refused.status, 400, "{id} {path}: {}", refused.body);
+            let says = format!("from {status} it may go to: none");
+            assert!(refused.body.contains(&says), "{path}: {}", refused.body);
+        }
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_variable_is_never_filled_as_a_status() -> TestResult<()> {
+    // JD-156 AMD02-REQ-03: the write would fill `${api_key_name}` with the
+    // user's name, here a status the parked plan may not go to, and one it
+    // may.
+    for enabled in [false, true] {
+        let (server, first, second) = start_with_users_named(
+            ["approved", "review"],
+            move |c| {
+                c.documents.editable_types = vec!["plans".into()];
+                c.status_workflow.enabled = enabled;
+                c.status_workflow.initial =
+                    ["parked", "done", "superseded"].map(str::to_owned).to_vec();
+            },
+            moved_fixture,
+        )
+        .await?;
+        for (user, initial) in [("approved", first), ("review", second)] {
+            let (cookie, csrf, _) = signed_in_as(&server, user, &initial).await?;
+            for (path, form) in [
+                (
+                    "status",
+                    status_change("${api_key_name}", "Named so", "1").to_vec(),
+                ),
+                (
+                    "edit",
+                    edit_form("1", "Changed\n", "", "${api_key_name}", "Named so"),
+                ),
+            ] {
+                let refused = server
+                    .post_form(
+                        &format!("/admin/documents/JD-1/{path}"),
+                        &cookie,
+                        Some(&csrf),
+                        &form,
+                    )
+                    .await?;
+                assert_eq!(refused.status, 400, "{user} {path}: {}", refused.body);
+                assert!(
+                    refused.body.contains("${api_key_name}")
+                        && refused.body.contains("is not one of: draft, review, "),
+                    "{user} {path}: {}",
+                    refused.body
+                );
+            }
+            let source = server
+                .get("/admin/documents/JD-1?view=source", Some(&cookie))
+                .await?;
+            for kept in ["status: parked", "revision: 1", "Text"] {
+                assert!(source.body.contains(kept), "{kept}: {}", source.body);
+            }
+        }
+        server.stop().await?;
+    }
+    Ok(())
 }
 
 /// [`status_fixture`], then the sub-file `builder/log` added (revision 2)
@@ -17066,6 +17830,7 @@ fn short_form_fixture(store: &mut Store) -> TestResult<()> {
                 title: title.into(),
                 content: format!("# {title}\n"),
                 multifile: true,
+                front_matter: model_keys(doc_type, None),
                 ..NewDocument::default()
             },
         )?;
@@ -17076,7 +17841,7 @@ fn short_form_fixture(store: &mut Store) -> TestResult<()> {
                     document_id: made.id.clone(),
                     file: (*file).into(),
                     content: format!("# {file}\n"),
-                    front_matter: joedocs::document::front_matter::Fields::new(),
+                    front_matter: model_keys(doc_type, Some(file)),
                     expected_revision: None,
                     summary: None,
                 },
@@ -18234,6 +18999,28 @@ async fn a_taken_title_creates_a_second_document() -> TestResult<()> {
         assert_eq!(page.status, 200, "{id}: {}", page.body);
         assert!(page.body.contains("Same title"), "{id}: {}", page.body);
     }
+    server.stop().await
+}
+
+/// JD-156 AMD01-REQ-08: only agents name a model, so a plan a person
+/// creates in the web interface needs none.
+#[tokio::test]
+async fn a_person_creates_a_plan_without_naming_a_model() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| c.documents.editable_types = vec!["plans".into()],
+        moved_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let created = server
+        .post_form(
+            "/admin/documents",
+            &alice,
+            Some(&csrf),
+            &new_form("joedocs", "plans", "Written by hand", "draft", "Text.\n"),
+        )
+        .await?;
+    assert_eq!(created.status, 303, "{}", created.body);
     server.stop().await
 }
 
@@ -19597,6 +20384,8 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     (1, "GET", "/admin/documents/JD-1/history", &[], 200),
     (1, "GET", "/admin/documents/JD-3/comments", &[], 200),
     (1, "GET", "/admin/projects/joedocs", &[], 200),
+    (1, "GET", "/admin/skills", &[], 200),
+    (1, "GET", "/admin/skills/joedocs-planner", &[], 200),
     (
         1,
         "POST",
@@ -21444,5 +22233,344 @@ async fn a_persons_own_user_page_and_roles_row_have_no_forms_for_themselves() ->
         row("pam")
     );
     assert!(row("will").contains("<form"), "{}", row("will"));
+    server.stop().await
+}
+
+// --- JD-156 STEP-06: the Skills page ----------------------------------------
+
+/// The links of `body`'s side menu, in order.
+fn menu_links(body: &str) -> TestResult<Vec<String>> {
+    let nav = body
+        .split("<nav class=\"sidenav\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</nav>").next())
+        .ok_or("no navigation")?;
+    Ok(nav
+        .split("<a href=\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The row of `name` on the Skills page.
+fn skill_row<'a>(body: &'a str, name: &str) -> TestResult<&'a str> {
+    Ok(body
+        .split(&format!("<tr data-skill=\"{name}\">"))
+        .nth(1)
+        .and_then(|rest| rest.split("</tr>").next())
+        .ok_or(format!("no row for {name}"))?)
+}
+
+/// `(server, folder)`: [`start_full`] with `setup`, serving a skills folder
+/// that overrides `joedocs-planner` and adds `team-notes`.
+async fn start_with_skills(
+    setup: impl FnOnce(&mut Store) -> TestResult<()>,
+) -> TestResult<(Server, TempDir)> {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = TempDir::new()?;
+    for (name, text) in [
+        (
+            "joedocs-planner",
+            "---\nname: joedocs-planner\ndescription: Our own planner.\nlicense: MIT\ntags: [planning, in-house]\naliases:\n  - our-planner\n---\n\n# Our planner\n\nSee ((JD-1)) and [[Alpha plan]].\n",
+        ),
+        (
+            "team-notes",
+            "---\nname: team-notes\ndescription: How <we> take notes.\n---\n\n# Team notes\n",
+        ),
+    ] {
+        let dir = folder.path().join(name);
+        std::fs::create_dir(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))?;
+        let file = dir.join("SKILL.md");
+        std::fs::write(&file, text)?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644))?;
+    }
+    let dir = folder.path().to_path_buf();
+    let settings = joedocs::skills::Settings {
+        dir: dir.clone(),
+        extension: true,
+    };
+    let catalogue = joedocs::skills::Catalogue::load(&settings, &[], &joedocs::fs::RealFs)?;
+    let server = start_options(
+        move |c| c.skills.dir = dir,
+        move |options| options.catalogue = catalogue,
+        setup,
+    )
+    .await?;
+    Ok((server, folder))
+}
+
+#[tokio::test]
+async fn the_menu_offers_skills_between_users_and_audit_to_every_role() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let mut cookies: Vec<(&str, String)> = ROLE_PEOPLE
+        .iter()
+        .zip(&people)
+        .map(|((name, _), (cookie, _))| (*name, cookie.clone()))
+        .collect();
+    cookies.push(("the admin token", server.login().await?));
+    for (who, cookie) in cookies {
+        let page = server.get("/admin/", Some(&cookie)).await?;
+        let links = menu_links(&page.body)?;
+        let at = links
+            .iter()
+            .position(|l| l == "/admin/skills")
+            .ok_or(format!("{who}: no Skills in {links:?}"))?;
+        if who == "gina" || who == "the admin token" {
+            assert_eq!(links[at - 1], "/admin/users", "{who}");
+            assert_eq!(links[at + 1], "/admin/audit", "{who}");
+        } else {
+            assert_eq!(links[at - 1], "/admin/projects", "{who}");
+            assert_eq!(links[at + 1], "/admin/archive", "{who}");
+        }
+        let skills = server.get("/admin/skills", Some(&cookie)).await?;
+        assert_eq!(skills.status, 200, "{who}: {}", skills.body);
+        assert_eq!(html_problems(&skills.body), Vec::<String>::new(), "{who}");
+        assert!(
+            skills
+                .body
+                .contains("<a href=\"/admin/skills\" aria-current=\"page\">"),
+            "{who}"
+        );
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_person_with_no_access_anywhere_is_not_offered_the_skills() -> TestResult<()> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let server = start_full(
+        |_| {},
+        move |store| {
+            fixture(store)?;
+            let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+            let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+            store.create_user_as(
+                "nora",
+                joedocs::store::GlobalRole::NoAccess,
+                &hash,
+                &joedocs::auth::OsRandom,
+            )?;
+            if let Ok(mut slot) = keep.lock() {
+                password.expose_secret().clone_into(&mut slot);
+            }
+            Ok(())
+        },
+    )
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let (cookie, _, _) = signed_in_as(&server, "nora", &password).await?;
+    let home = server.get("/admin/", Some(&cookie)).await?;
+    assert_eq!(home.status, 200, "{}", home.body);
+    assert!(!menu_links(&home.body)?.contains(&"/admin/skills".to_owned()));
+    for path in ["/admin/skills", "/admin/skills/joedocs-planner"] {
+        let reply = server.get(path, Some(&cookie)).await?;
+        assert!(refused_for_role(&reply), "{path}: {}", reply.status);
+        assert!(!reply.body.contains("Delivery Planner"), "{path}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_skills_page_lists_every_skill_the_server_serves() -> TestResult<()> {
+    // No project at all: the page does not depend on one.
+    let server = start_with(|_| {}).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/skills", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let catalogue = joedocs::skills::Catalogue::built_in()?;
+    assert_eq!(
+        page.body.matches("<tr data-skill=").count(),
+        catalogue.entries().len()
+    );
+    assert!(catalogue.get("joedocs-agents").is_some());
+    for entry in catalogue.entries() {
+        let row = skill_row(&page.body, &entry.name)?;
+        for part in [
+            format!("<a href=\"/admin/skills/{0}\">{0}</a>", entry.name),
+            format!(">{}<", entry.kind.as_str()),
+            ">built-in<".to_owned(),
+            format!(">{}<", catalogue.release()),
+            format!(">{}<", entry.size),
+            entry.digest.clone(),
+        ] {
+            assert!(row.contains(&part), "{}: {part} in {row}", entry.name);
+        }
+        let start: String = entry
+            .description
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || " .,-".contains(*c))
+            .collect();
+        assert!(start.len() > 10, "{}: {start}", entry.name);
+        assert!(row.contains(&start), "{}: {start} in {row}", entry.name);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_skills_page_marks_an_override_and_an_added_skill() -> TestResult<()> {
+    let (server, folder) = start_with_skills(fixture).await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/skills", Some(&cookie)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let from = "from the server's skills folder";
+    let planner = skill_row(&page.body, "joedocs-planner")?.replace("&#39;", "'");
+    for part in ["overrides the built-in", from, "Our own planner."] {
+        assert!(planner.contains(part), "{part} in {planner}");
+    }
+    let added = skill_row(&page.body, "team-notes")?.replace("&#39;", "'");
+    for part in [">added<", from, "How &#60;we&#62; take notes."] {
+        assert!(added.contains(part), "{part} in {added}");
+    }
+    assert!(!added.contains("overrides the built-in"), "{added}");
+    let builder = skill_row(&page.body, "joedocs-builder")?;
+    assert!(!builder.contains("overrides"), "{builder}");
+
+    // The override's text is what is shown, its front matter as properties
+    // and its links to documents resolving to nothing (D-17).
+    let page = server
+        .get("/admin/skills/joedocs-planner", Some(&cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    for part in [
+        "Our planner</h2>",
+        "<dt>license</dt>",
+        "overrides the built-in",
+    ] {
+        assert!(page.body.contains(part), "{part} in {}", page.body);
+    }
+    // Tags and aliases too, each once: no other part of the page has them
+    // (JD-157 LOW-02).
+    for part in [
+        "<dt>tags</dt>",
+        ">planning</span>, <span class=\"value\">in-house</span>",
+        "<dt>aliases</dt>",
+        "<span class=\"value\">our-planner</span>",
+    ] {
+        assert_eq!(
+            page.body.matches(part).count(),
+            1,
+            "{part} in {}",
+            page.body
+        );
+    }
+    assert!(
+        !page.body.contains("href=\"/admin/documents/JD-1"),
+        "{}",
+        page.body
+    );
+    let text = page
+        .body
+        .split("<div class=\"markdown\"")
+        .nth(1)
+        .ok_or("no text")?;
+    for absent in ["license: MIT", "tags:", "aliases:"] {
+        assert!(!text.contains(absent), "{absent} in {text}");
+    }
+    drop(folder);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn only_a_global_admin_sees_where_a_skill_is_on_disk() -> TestResult<()> {
+    let initial = Arc::new(std::sync::Mutex::new(String::new()));
+    let keep = Arc::clone(&initial);
+    let (server, folder) = start_with_skills(move |store| {
+        fixture(store)?;
+        let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
+        let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
+        store.create_user_as(
+            "will",
+            joedocs::store::GlobalRole::Writer,
+            &hash,
+            &joedocs::auth::OsRandom,
+        )?;
+        if let Ok(mut slot) = keep.lock() {
+            password.expose_secret().clone_into(&mut slot);
+        }
+        Ok(())
+    })
+    .await?;
+    let password = initial.lock().map(|p| p.clone()).unwrap_or_default();
+    let (writer, _, _) = signed_in_as(&server, "will", &password).await?;
+    let admin = server.login().await?;
+    let root = folder.path().display().to_string();
+    for name in ["joedocs-planner", "team-notes"] {
+        let path = format!("/admin/skills/{name}");
+        let shown = server.get(&path, Some(&admin)).await?;
+        assert!(
+            shown.body.contains(&format!("{root}/{name}/SKILL.md")),
+            "{name}: {}",
+            shown.body
+        );
+        let hidden = server.get(&path, Some(&writer)).await?;
+        assert_eq!(hidden.status, 200, "{name}: {}", hidden.body);
+        assert!(hidden.body.contains("SKILL.md"), "{name}");
+        assert!(!hidden.body.contains(&root), "{name}: {}", hidden.body);
+    }
+    let list = server.get("/admin/skills", Some(&writer)).await?;
+    assert!(!list.body.contains(&root), "{}", list.body);
+    // A built-in skill has no file on disk to name.
+    let built_in = server
+        .get("/admin/skills/joedocs-builder", Some(&admin))
+        .await?;
+    assert!(!built_in.body.contains(&root), "{}", built_in.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_skills_page_shows_its_text_and_writes_nothing() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let rows = server.audit()?.len();
+    let catalogue = joedocs::skills::Catalogue::built_in()?;
+    for entry in catalogue.entries() {
+        let path = format!("/admin/skills/{}", entry.name);
+        let page = server.get(&path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_eq!(html_problems(&page.body), Vec::<String>::new(), "{path}");
+        assert!(page.body.contains(&entry.digest), "{path}");
+        assert!(!page.body.contains("title-icon"), "{path}");
+        let content = page
+            .body
+            .split("<main")
+            .nth(1)
+            .and_then(|rest| rest.split("</main>").next())
+            .ok_or("no main")?;
+        assert!(!content.contains("<form"), "{path}");
+    }
+    let planner = server
+        .get("/admin/skills/joedocs-planner", Some(&cookie))
+        .await?;
+    for part in [
+        "<a href=\"/admin/skills\">Skills</a>",
+        "JoeDocs Delivery Planner</h2>",
+        "<code>SKILL.md</code>",
+        "<h1>joedocs-planner</h1>",
+        "<p class=\"lede\">Evidence-led delivery planner",
+    ] {
+        assert!(planner.body.contains(part), "{part}: {}", planner.body);
+    }
+    server.get("/admin/skills", Some(&cookie)).await?;
+    for path in ["/admin/skills/nope", "/admin/skills/joedocs-planner/x"] {
+        let missing = server.get(path, Some(&cookie)).await?;
+        assert_eq!(missing.status, 404, "{path}: {}", missing.body);
+    }
+    // Neither a page nor an unknown skill's name is logged; the last path
+    // is no Skills page, and is logged as any unknown address.
+    let audit = server.audit()?;
+    let tools: Vec<&str> = audit[rows..].iter().map(|(t, _, _)| t.as_str()).collect();
+    assert_eq!(tools, ["admin:web.unknown"]);
+    // A request without a session is refused, and logged, as on any page.
+    let refused = server.get("/admin/skills", None).await?;
+    assert_ne!(refused.status, 200);
+    let csrf = server.csrf(&cookie).await?;
+    let posted = server
+        .post_form("/admin/skills", &cookie, Some(&csrf), &[])
+        .await?;
+    assert_eq!(posted.status, 404, "{}", posted.body);
     server.stop().await
 }

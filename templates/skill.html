@@ -1,0 +1,58 @@
+{% extends "layout.html" %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head doc-head skill-head">
+  <p class="crumbs"><a href="/admin/skills">Skills</a> / {{ skill.entry.name }}</p>
+  <h1>{{ skill.entry.name }}</h1>
+  <p class="lede">{{ skill.entry.description }}</p>
+</div>
+
+<div class="doc-layout">
+  <article class="doc-body" aria-label="Content">
+    <div class="markdown"{% if text_width > 0 %} data-text-width="{{ text_width }}"{% endif %}{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ rendered|safe }}</div>
+  </article>
+
+  <aside class="doc-side">
+    <section class="properties" aria-labelledby="skill-heading">
+      <h2 id="skill-heading">Skill</h2>
+      <dl class="facts">
+        <dt>Kind</dt><dd>{{ skill.entry.kind.as_str() }}</dd>
+        <dt>Source</dt><dd><span class="chip">{{ skill.source.label() }}</span></dd>
+        <dt>Version</dt><dd>{{ skill.version }}</dd>
+        <dt>Size</dt><dd>{{ skill.entry.size }} bytes</dd>
+        <dt>Digest</dt><dd><code>{{ skill.entry.digest }}</code></dd>
+      </dl>
+    </section>
+
+    <section class="properties" aria-labelledby="skill-files-heading">
+      <h2 id="skill-files-heading">Files</h2>
+      <dl class="facts">
+        <dt><code>{{ skill.file() }}</code></dt><dd>{{ skill.entry.size }} bytes{% if let Some(path) = path %}<br><span class="hint">on the server:</span> <code>{{ path }}</code>{% endif %}</dd>
+      </dl>
+    </section>
+
+    {% if !properties.is_empty() %}
+    <section class="properties" aria-labelledby="skill-props-heading">
+      <h2 id="skill-props-heading">Front matter</h2>
+      <dl class="facts">
+        {% for property in properties %}
+        <dt>{{ property.key }}</dt>
+        <dd>{% for value in property.values %}{% match value %}{% when PropValue::Url(url) %}<a href="{{ url }}" rel="noopener noreferrer">{{ url }}</a>{% when PropValue::Document(text) | PropValue::Text(text) %}<span class="value">{{ text }}</span>{% endmatch %}{% if !loop.last %}, {% endif %}{% endfor %}</dd>
+        {% endfor %}
+      </dl>
+    </section>
+    {% endif %}
+
+    {% if !headings.is_empty() %}
+    <section aria-labelledby="toc-heading">
+      <h2 id="toc-heading">On this page</h2>
+      <ul class="side-list toc">
+        {% for heading in headings %}
+        <li class="toc-{{ heading.level }}"><a href="#{{ heading.id }}">{{ heading.text }}</a></li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

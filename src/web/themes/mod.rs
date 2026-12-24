@@ -313,6 +313,22 @@ impl Catalogue {
         }
     }
 
+    /// The colours of the server's default light theme.
+    #[must_use]
+    pub(crate) fn page_colours(&self) -> PageColours {
+        let tokens = self
+            .find(&self.light, Mode::Light)
+            .and_then(|theme| theme.tokens.as_ref());
+        // `joedocs` sets no tokens: its colours are app.css's own.
+        let colour = |token: Token, own: &str| {
+            tokens.map_or_else(|| own.to_owned(), |t| t.get(token).to_string())
+        };
+        PageColours {
+            bar: colour(Token::Surface, "#ffffff"),
+            page: colour(Token::Bg, "#f6f6f4"),
+        }
+    }
+
     /// The server's default slots.
     #[must_use]
     pub(crate) fn default_slots(&self) -> Slots {
@@ -321,6 +337,15 @@ impl Catalogue {
             dark: self.dark.clone(),
         }
     }
+}
+
+/// The colours the web app manifest names, as `#rrggbb`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PageColours {
+    /// The top bar's: `--surface`.
+    pub(crate) bar: String,
+    /// The page's: `--bg`.
+    pub(crate) page: String,
 }
 
 /// The theme names a page carries on `<html>`, as `data-light` and
@@ -750,6 +775,28 @@ mod tests {
                 light: "joedocs".to_owned(),
                 dark: "joedocs".to_owned()
             }
+        );
+    }
+
+    #[test]
+    fn the_page_colours_are_the_default_light_themes() {
+        let mut set = settings();
+        set.light = JOEDOCS.to_owned();
+        let (own, _) = generate::tests::joedocs();
+        assert_eq!(
+            Catalogue::bundled(&set).page_colours(),
+            PageColours {
+                bar: own.get(Token::Surface).to_string(),
+                page: own.get(Token::Bg).to_string(),
+            }
+        );
+        set.light = "catppuccin-latte".to_owned();
+        let catalogue = Catalogue::bundled(&set);
+        let theme = catalogue.find("catppuccin-latte", Mode::Light).unwrap();
+        let tokens = theme.tokens.as_ref().unwrap();
+        assert_eq!(
+            catalogue.page_colours().page,
+            tokens.get(Token::Bg).to_string()
         );
     }
 

@@ -9,7 +9,7 @@ Documentation is part of the product. Update docs in the same change that makes 
 - `docs/upgrading.md`: upgrading a server: backing up, each install method, checking, going back, and notes for each version.
 - `docs/theme.md`: the web interface's themes: the bundled ones, contrast, choosing them, and adding your own (the file format, converting an Omarchy theme, the errors).
 - `docs/deployment.md`: installing and running a server (systemd, `brew services`, Docker), remote access, connecting clients, operations and troubleshooting.
-- `docs/reference.md`: the stable interfaces users rely on: commands, exit codes, MCP tools and parameters, error codes, search syntax, front matter and history trailers.
+- `docs/reference/`: one file per section (`index.md` lists them; `docs/reference.md` only points to them), the stable interfaces users rely on: commands, exit codes, MCP tools and parameters, error codes, search syntax, front matter and history trailers.
 - `docs/skills/`: agent skills that use JoeDocs, one folder per skill with a `SKILL.md`, and an index in `docs/skills/README.md`.
 - `docs/architecture.md`: system context, major modules, boundaries, key design decisions, and diagrams.
 - `docs/configuration.md`: all non-secret config keys, defaults, lookup order, and secret handling rules.
@@ -25,7 +25,7 @@ Documentation is part of the product. Update docs in the same change that makes 
 - Use PlantUML only when Mermaid cannot express the diagram clearly.
 - Do not document secrets or real credentials.
 - If behavior, commands, config, or directory structure changes, update the matching document.
-- If a feature adds or changes public behavior, update `README.md` or explain why it does not need a README change, and update `docs/reference.md`.
+- If a feature adds or changes public behavior, update `README.md` or explain why it does not need a README change, and update the matching file in `docs/reference/`.
 - If a change affects how a server is installed, run or reached, update `docs/deployment.md`.
 - If a release adds a migration or changes what an upgrade needs, add a version note to `docs/upgrading.md`.
 - If an MCP tool changes, check the skills in `docs/skills/` that call it.

@@ -132,11 +132,39 @@ impl StatusWorkflowConfig {
     /// to: the type's entry for `from`, else the global one, else none.
     #[must_use]
     pub fn next_for(&self, doc_type: &str, from: &str) -> &[String] {
+        self.entry(doc_type, from).map_or(&[], Vec::as_slice)
+    }
+
+    /// The type's entry for `from`, else the global one.
+    fn entry(&self, doc_type: &str, from: &str) -> Option<&Vec<String>> {
         self.types
             .get(doc_type)
             .and_then(|t| t.transitions.get(from))
             .or_else(|| self.transitions.get(from))
-            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The statuses the web interface offers a document of `doc_type` in
+    /// status `from`, on a server with `statuses`: the ones it may change
+    /// to, with the workflow on or off (JD-156 AMD01-REQ-07). While it is
+    /// off, a status with no entry, or whose entry names none of
+    /// `statuses`, offers every other one: a server with its own statuses
+    /// could not change it otherwise (AMD01-D-03). An empty entry is no
+    /// move at all, and so is one that names only `from` (AMD02-REQ-02).
+    #[must_use]
+    pub fn offered(&self, doc_type: &str, from: &str, statuses: &[String]) -> Vec<String> {
+        if self.enabled {
+            return self.next_for(doc_type, from).to_vec();
+        }
+        let others = || statuses.iter().filter(|s| *s != from).cloned();
+        match self.entry(doc_type, from) {
+            Some(next) if next.is_empty() => Vec::new(),
+            Some(next) if statuses.iter().any(|s| next.contains(s)) => next
+                .iter()
+                .filter(|s| *s != from && statuses.contains(s))
+                .cloned()
+                .collect(),
+            _ => others().collect(),
+        }
     }
 
     /// Whether a document of `doc_type` may go from `from` to `to`. A
@@ -233,6 +261,66 @@ mod tests {
 
     fn list(values: &[&str]) -> Vec<String> {
         owned(values)
+    }
+
+    #[test]
+    fn a_page_offers_the_valid_moves_with_the_workflow_off_too() {
+        // JD-156 AMD01-REQ-07.
+        let statuses = crate::config::Config::default().documents.statuses;
+        let mut w = StatusWorkflowConfig::default();
+        for enabled in [false, true] {
+            w.enabled = enabled;
+            for (doc_type, from, want) in [
+                ("plans", "parked", &["draft", "review"][..]),
+                (
+                    "plans",
+                    "draft",
+                    &["review", "approved", "rejected", "parked"],
+                ),
+                ("plans", "done", &[]),
+                ("issues", "done", &["draft", "review"]),
+                // The maintainer kept this one (AMD01-D-05).
+                ("research", "parked", &["draft", "approved"]),
+            ] {
+                assert_eq!(
+                    w.offered(doc_type, from, &statuses),
+                    want,
+                    "{doc_type} {from}, enabled: {enabled}"
+                );
+            }
+        }
+        // The configuration's own moves replace the defaults.
+        w.enabled = false;
+        w.transitions
+            .insert("done".to_owned(), list(&["draft", "elsewhere"]));
+        assert_eq!(w.offered("plans", "done", &statuses), ["draft"]);
+    }
+
+    #[test]
+    fn a_status_the_workflow_does_not_cover_offers_every_other_one_while_it_is_off() {
+        // AMD01-D-03: a server with its own statuses.
+        let statuses = list(&["open", "draft", "closed"]);
+        let mut w = StatusWorkflowConfig::default();
+        assert_eq!(w.offered("plans", "open", &statuses), ["draft", "closed"]);
+        // `draft` has an entry, but it names none of this server's.
+        assert_eq!(w.offered("plans", "draft", &statuses), ["open", "closed"]);
+        w.transitions.insert("closed".to_owned(), Vec::new());
+        assert_eq!(w.offered("plans", "closed", &statuses), [""; 0]);
+        // An entry that names only the status itself is no move (AMD02-REQ-02),
+        // whatever unknown names stand beside it; unknown names alone are
+        // still an entry this server cannot use.
+        for (entry, want) in [
+            (&["open"][..], &[][..]),
+            (&["open", "elsewhere"], &[]),
+            (&["open", "closed"], &["closed"]),
+            (&["elsewhere"], &["draft", "closed"]),
+        ] {
+            w.transitions.insert("open".to_owned(), list(entry));
+            assert_eq!(w.offered("plans", "open", &statuses), want, "{entry:?}");
+        }
+        w.transitions.remove("open");
+        w.enabled = true;
+        assert_eq!(w.offered("plans", "open", &statuses), [""; 0]);
     }
 
     #[test]

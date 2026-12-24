@@ -1,0 +1,13 @@
+# Roles
+
+Each user has a **global role** (0.7.3): `admin`, `writer`, `reader` or `no_access`. It is their role on every project, unless a project's admins give them a **project role** there: `admin`, `writer`, `comment_only`, `reader` or `no_access`. A global admin is an admin of every project and has no project roles. An admin token is a global admin on the admin API's projects and keys routes, and sets project roles there; the users routes refuse it (`403 user_required`), so a person's global role, disabling them and resetting their authenticator are done by another signed-in global admin or by `joedocs user` on the server. API keys have no role: their grants alone decide what they reach over MCP.
+
+| Role on a project | May |
+| --- | --- |
+| `no_access` | Nothing: the project is hidden, as if it did not exist. |
+| `reader` | See its documents, history, diffs, downloads, prints and comments; star them. |
+| `comment_only` | As `reader`, and add comments, answer them and edit their own. |
+| `writer` | As `comment_only`, and create, edit, revert, change the status of, archive and restore its documents. |
+| `admin` | As `writer`, and remove and restore comments; edit `AGENTS.md` and `ABOUT.md` and mark `AGENTS.md` reviewed; change the project's title, fields (but `owner`) and key file; convert, move and restore files; set project roles; grant API keys on it. |
+
+A global admin also manages users and global roles, a project's `owner`, adding projects, the server's key file, API keys, the audit log and maintenance (check, reindex, backup). Every signed-in user has their Account page, and everyone with a role other than `no_access` anywhere has the Skills page (0.7.5). A project's owner must be an admin of it, and stays one while they own it; the last active global admin (one who can sign in now) keeps the role, and from the admin API or the web interface is not reset either (`joedocs user reset-password` and `reset-totp` on the server are the recovery path). Making a user a global admin clears their project roles. A signed-in person cannot change their own global role or project role, disable themselves or reset their own authenticator, in the web interface or through the admin API (`400 invalid_argument`, naming `user`): another admin does it. The `joedocs user` and `joedocs project` commands on the server are not a person, so they can; so can an admin token for a project role (`POST /admin/v1/projects/{name}/roles`), though not for the rest, as the users routes refuse it (`403 user_required`). A person may still reset their own password. Existing users stay global admins after the upgrade to 0.7.3; `user create` makes an admin unless `--role` says otherwise, and the web interface's Create user asks, with `reader` chosen.

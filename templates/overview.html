@@ -55,7 +55,7 @@
   </div>
   <div class="table-wrap">
     <table data-sortable>
-      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th><th scope="col" data-sort>Reason</th></tr></thead>
+      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th><th scope="col" data-sort>Reason</th><th scope="col" data-sort>Updated</th></tr></thead>
       <tbody>
         {% for (doc, reason) in attention %}
         <tr>
@@ -64,68 +64,17 @@
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
           <td><span aria-hidden="true">&#9873;</span> {{ reason }}</td>
+          <td class="nowrap" data-sort-value="{{ doc.updated }}"><time datetime="{{ doc.updated }}" title="{{ doc.updated }}">{{ self.age(doc.updated) }}</time></td>
         </tr>
         {% endfor %}
       </tbody>
-      {% if attention_more %}<tfoot><tr><td colspan="5"><a href="{{ attention_href }}">View more…</a></td></tr></tfoot>{% endif %}
+      {% if attention_more %}<tfoot><tr><td colspan="6"><a href="{{ attention_href }}">View more…</a></td></tr></tfoot>{% endif %}
     </table>
   </div>
 </section>
 {% endif %}
 
-{% if !starred.is_empty() || !viewed.is_empty() %}
-<div class="ov-pair">
-{% if !starred.is_empty() %}
-<section class="ov-panel ov-starred" aria-labelledby="starred-heading">
-  <div class="section-head">
-    <h2 id="starred-heading">Starred <span aria-hidden="true">⭐</span></h2>
-  </div>
-  <div class="table-wrap">
-    <table data-sortable>
-      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th></tr></thead>
-      <tbody>
-        {% for doc in starred %}
-        <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% let comments = self.comments(doc.id) %}{% if comments > 0 %} {% include "comments_mark.html" %}{% endif %}</td>
-          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
-          <td>{{ doc.project }}</td>
-          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-      {% if starred_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..starred_pad %}<tr><td colspan="4"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
-      {% if starred_more %}<tfoot><tr><td colspan="4"><a href="/admin/documents?starred=1">View more…</a></td></tr></tfoot>{% endif %}
-    </table>
-  </div>
-</section>
-{% endif %}
-
-{% if !viewed.is_empty() %}
-<section class="ov-panel ov-viewed" aria-labelledby="viewed-heading">
-  <div class="section-head">
-    <h2 id="viewed-heading">Recently viewed <span aria-hidden="true">👁️</span></h2>
-  </div>
-  <div class="table-wrap">
-    <table data-sortable>
-      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th></tr></thead>
-      <tbody>
-        {% for doc in viewed %}
-        <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% let comments = self.comments(doc.id) %}{% if comments > 0 %} {% include "comments_mark.html" %}{% endif %}</td>
-          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
-          <td>{{ doc.project }}</td>
-          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-      {% if viewed_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..viewed_pad %}<tr><td colspan="4"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
-      {% if starred_more %}<tfoot aria-hidden="true"><tr><td colspan="4">&nbsp;</td></tr></tfoot>{% endif %}
-    </table>
-  </div>
-</section>
-{% endif %}
-</div>
-{% endif %}
+{% if let Some(panels) = panels %}{{ panels|safe }}{% endif %}
 
 <section aria-labelledby="projects-heading">
   <div class="section-head">

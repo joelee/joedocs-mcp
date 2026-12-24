@@ -1,8 +1,8 @@
 //! The interface's static files, compiled into the binary. Each is served at
 //! `/admin/assets/<hash>/<name>`, where `<hash>` is the first 16 hex digits
 //! of its SHA-256, so a file can be cached for a year and a new release
-//! still loads its own copy. `themes.css` is made when the server starts
-//! ([`Generated`]) and served the same way.
+//! still loads its own copy. `themes.css` and the web app manifest are made
+//! when the server starts ([`Generated`]) and served the same way.
 
 use std::sync::{Arc, LazyLock};
 
@@ -11,7 +11,7 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use sha2::{Digest as _, Sha256};
 
-use super::themes::Slots;
+use super::themes::{PageColours, Slots};
 
 /// One embedded file.
 struct Asset {
@@ -70,6 +70,16 @@ const FILES: &[Asset] = &[
         name: "apple-touch-icon.png",
         content_type: "image/png",
         bytes: include_bytes!("assets/apple-touch-icon.png"),
+    },
+    Asset {
+        name: "android-chrome-192x192.png",
+        content_type: "image/png",
+        bytes: include_bytes!("assets/android/android-chrome-192x192.png"),
+    },
+    Asset {
+        name: "android-chrome-512x512.png",
+        content_type: "image/png",
+        bytes: include_bytes!("assets/android/android-chrome-512x512.png"),
     },
     Asset {
         name: "pele.global.js",
@@ -141,6 +151,8 @@ pub struct Urls {
     /// `apple-touch-icon.png`, 180 pixels and opaque, from the maintainer's
     /// icon set, for phone home screens.
     pub touch_icon: &'static str,
+    /// The web app manifest, generated when the server started.
+    pub manifest: Arc<str>,
 }
 
 /// The URLs of the files every page links, with `look`'s themes.
@@ -160,35 +172,68 @@ pub(crate) fn urls(look: &Look) -> Urls {
         icon: url("favicon.ico"),
         icon_svg: url("favicon.svg"),
         touch_icon: url("apple-touch-icon.png"),
+        manifest: Arc::clone(&look.manifest),
     }
 }
 
-/// How a page looks: the address of `themes.css` and the page's theme
-/// names.
+/// How a page looks: the address of `themes.css`, the page's theme names,
+/// and the address of the web app manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Look {
     /// Where `themes.css` is served.
     pub(crate) themes: Arc<str>,
     /// The page's `data-light` and `data-dark`.
     pub(crate) slots: Slots,
+    /// Where the manifest is served.
+    pub(crate) manifest: Arc<str>,
 }
 
-/// A stylesheet made when the server starts (`themes.css`), served at
-/// `/admin/assets/<hash>/<name>` as the embedded files are.
+/// A file made when the server starts (`themes.css`, the manifest), served
+/// at `/admin/assets/<hash>/<name>` as the embedded files are.
 #[derive(Debug)]
 pub(crate) struct Generated {
     path: Arc<str>,
+    content_type: &'static str,
     /// Shared, so serving it clones a reference count, not the text.
     bytes: Bytes,
 }
 
 impl Generated {
-    /// `text`, served as `name`.
-    pub(crate) fn new(name: &str, text: String) -> Self {
+    /// `text`, served as the stylesheet `name`.
+    pub(crate) fn stylesheet(name: &str, text: String) -> Self {
+        Self::new(name, "text/css; charset=utf-8", text)
+    }
+
+    /// The web app manifest (JD-156 REQ-08): it lets a phone install the
+    /// interface as an app, in the `colours` of the default light theme.
+    pub(crate) fn manifest(colours: &PageColours) -> Self {
+        let icon = |name: &str, sizes: &str| serde_json::json!({ "src": url(name), "sizes": sizes, "type": "image/png" });
+        let manifest = serde_json::json!({
+            "name": "JoeDocs",
+            "short_name": "JoeDocs",
+            "start_url": "/admin/",
+            "scope": "/admin/",
+            "display": "standalone",
+            "theme_color": colours.bar,
+            "background_color": colours.page,
+            "icons": [
+                icon("android-chrome-192x192.png", "192x192"),
+                icon("android-chrome-512x512.png", "512x512"),
+            ],
+        });
+        Self::new(
+            "manifest.webmanifest",
+            "application/manifest+json",
+            manifest.to_string(),
+        )
+    }
+
+    fn new(name: &str, content_type: &'static str, text: String) -> Self {
         let digest = Sha256::digest(text.as_bytes());
         let hash = crate::auth::hex(&digest[..8]);
         Self {
             path: format!("/admin/assets/{hash}/{name}").into(),
+            content_type,
             bytes: Bytes::from(text.into_bytes()),
         }
     }
@@ -206,11 +251,12 @@ pub fn is_asset_path(path: &str) -> bool {
 }
 
 /// The reply for an asset `path`: the file with a year-long immutable cache,
-/// or `404` for an unknown file or a stale hash.
+/// one of `generated` included, or `404` for an unknown file or a stale
+/// hash.
 #[must_use]
-pub(crate) fn serve(path: &str, generated: &Generated) -> Response {
-    if path == &*generated.path {
-        return reply(generated.bytes.clone(), "text/css; charset=utf-8");
+pub(crate) fn serve(path: &str, generated: &[&Generated]) -> Response {
+    if let Some(file) = generated.iter().find(|file| path == &*file.path) {
+        return reply(file.bytes.clone(), file.content_type);
     }
     let Some(i) = PATHS.iter().position(|p| p == path) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -220,7 +266,7 @@ pub(crate) fn serve(path: &str, generated: &Generated) -> Response {
 }
 
 /// `bytes` with the asset headers. An embedded file's bytes are borrowed
-/// from the binary and the stylesheet's are shared, so neither is copied.
+/// from the binary and a generated file's are shared, so neither is copied.
 fn reply(bytes: Bytes, content_type: &'static str) -> Response {
     let mut response = bytes.into_response();
     let headers = response.headers_mut();
@@ -261,12 +307,13 @@ mod tests {
                 light: "joedocs".to_owned(),
                 dark: "nord".to_owned(),
             },
+            manifest: "/admin/assets/0/manifest.webmanifest".into(),
         }
     }
 
     #[test]
     fn every_file_has_a_hashed_url() {
-        let generated = Generated::new("themes.css", ":root {}\n".to_owned());
+        let generated = Generated::stylesheet("themes.css", ":root {}\n".to_owned());
         let urls = urls(&look(&generated));
         for (url, name) in [
             (urls.css, "app.css"),
@@ -281,11 +328,11 @@ mod tests {
             assert!(url.starts_with("/admin/assets/"), "{url}");
             assert!(url.ends_with(&format!("/{name}")), "{url}");
             assert_eq!(url.len(), "/admin/assets/".len() + 16 + 1 + name.len());
-            assert_eq!(serve(url, &generated).status(), StatusCode::OK);
+            assert_eq!(serve(url, &[&generated]).status(), StatusCode::OK);
         }
         assert_eq!(url("nope"), "");
         assert_eq!(
-            serve("/admin/assets/x/app.css", &generated).status(),
+            serve("/admin/assets/x/app.css", &[&generated]).status(),
             StatusCode::NOT_FOUND
         );
     }
@@ -300,22 +347,22 @@ mod tests {
     #[tokio::test]
     async fn assets_are_served_without_copying_their_bytes() {
         // Two replies held at once share one buffer; copies would need two.
-        let generated = Generated::new("themes.css", ":root {}\n".to_owned());
+        let generated = Generated::stylesheet("themes.css", ":root {}\n".to_owned());
         let embedded = PATHS[0].as_str();
-        let one = body(serve(embedded, &generated)).await;
-        let two = body(serve(embedded, &generated)).await;
+        let one = body(serve(embedded, &[&generated])).await;
+        let two = body(serve(embedded, &[&generated])).await;
         assert_eq!(&one[..], FILES[0].bytes);
         assert_eq!(one.as_ptr(), two.as_ptr(), "the embedded bytes, borrowed");
         let path = generated.path().to_string();
-        let first = body(serve(&path, &generated)).await;
-        let second = body(serve(&path, &generated)).await;
+        let first = body(serve(&path, &[&generated])).await;
+        let second = body(serve(&path, &[&generated])).await;
         assert_eq!(&first[..], b":root {}\n");
         assert_eq!(first.as_ptr(), second.as_ptr(), "one stylesheet, shared");
     }
 
     #[test]
     fn a_generated_stylesheet_is_served_at_its_hash() {
-        let generated = Generated::new("themes.css", ":root {}\n".to_owned());
+        let generated = Generated::stylesheet("themes.css", ":root {}\n".to_owned());
         let path = generated.path().to_string();
         assert!(path.starts_with("/admin/assets/"), "{path}");
         assert!(path.ends_with("/themes.css"), "{path}");
@@ -323,12 +370,12 @@ mod tests {
             path.len(),
             "/admin/assets/".len() + 16 + "/themes.css".len()
         );
-        let other = Generated::new("themes.css", ":root { }\n".to_owned());
+        let other = Generated::stylesheet("themes.css", ":root { }\n".to_owned());
         assert_ne!(other.path(), generated.path(), "the hash follows the text");
         let urls = urls(&look(&generated));
         assert_eq!(&*urls.themes, path);
         assert_eq!(urls.slots.dark, "nord");
-        let reply = serve(&path, &generated);
+        let reply = serve(&path, &[&generated]);
         assert_eq!(reply.status(), StatusCode::OK);
         assert_eq!(
             reply
@@ -338,7 +385,7 @@ mod tests {
             Some(&b"text/css; charset=utf-8"[..])
         );
         assert_eq!(
-            serve(&path, &other).status(),
+            serve(&path, &[&other]).status(),
             StatusCode::NOT_FOUND,
             "another server's stylesheet"
         );

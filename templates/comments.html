@@ -57,7 +57,7 @@
         <p>It leaves the comments, as a placeholder; its number stays taken and its replies stay. The history keeps it, and it can be restored.</p>
         <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
         <label for="remove-c{{ comment.number }}-reason">Reason <span class="hint">kept in the history</span></label>
-        <input id="remove-c{{ comment.number }}-reason" name="reason" required autocomplete="off" placeholder="Off topic">
+        <input id="remove-c{{ comment.number }}-reason" name="reason" required data-needs-text="Give a reason, not only spaces." autocomplete="off" placeholder="Off topic">
         <div class="dialog-actions">
           <button type="button" class="secondary" commandfor="remove-c{{ comment.number }}" command="close">Cancel</button>
           <button type="submit" class="danger">Remove {{ comment.id }}</button>

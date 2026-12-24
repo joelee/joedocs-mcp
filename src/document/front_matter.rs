@@ -442,7 +442,8 @@ fn check_not_owned(key: &str) -> Result<(), FrontMatterError> {
     }
 }
 
-fn check_status(value: &Value, statuses: &[String]) -> Result<(), FrontMatterError> {
+/// Checks that `value` is one of the server's `statuses`.
+pub(crate) fn check_status(value: &Value, statuses: &[String]) -> Result<(), FrontMatterError> {
     match value.as_str() {
         Some(status) if statuses.iter().any(|s| s == status) => Ok(()),
         _ => fail(format!(

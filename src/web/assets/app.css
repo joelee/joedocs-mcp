@@ -593,7 +593,19 @@ pre.token { background: var(--surface); white-space: pre-wrap; overflow-wrap: an
 .star-form { margin: 0; }
 .star-toggle { background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); font-size: 1.5rem; line-height: 1; padding: var(--space-1); min-width: 2.25rem; min-height: 2.25rem; cursor: pointer; }
 .star-toggle:hover, .star-toggle:focus-visible { border-color: var(--border); color: var(--text); }
-.star-toggle[aria-pressed="true"] { color: var(--warn); }
+.star-toggle[aria-pressed="true"], .star-on { color: var(--warn); }
+/* On the Overview's Starred rows (JD-156), a row's height; it opens a
+   question beside it, placed by app.js as menus are. */
+.star-cell { width: 1%; }
+.star-cell .star-toggle { display: block; font-size: 1.1rem; padding: 0; min-width: 1.5rem; min-height: 1.5rem; }
+.confirm-pop { position: fixed; inset: auto; margin: 0; padding: var(--space-3); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8)); }
+.confirm-pop form { display: flex; align-items: center; gap: var(--space-3); margin: 0; }
+.confirm-pop p { margin: 0; font-weight: 600; }
+@media (max-width: 720px) {
+  .confirm-pop { left: 0 !important; right: 0; top: auto !important; bottom: 0; width: 100%; max-width: none; padding: var(--space-4); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+  .confirm-pop form { justify-content: space-between; }
+  .confirm-pop button { min-height: 44px; }
+}
 .star-mark { color: var(--warn); }
 
 /* Maintenance */
@@ -633,6 +645,13 @@ pre.report-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .hit .hit-meta { margin-top: var(--space-1); }
 .hit .snippet { margin-top: var(--space-2); overflow-wrap: anywhere; }
 code.nowrap, .nowrap { white-space: nowrap; }
+/* The Skills page (JD-156): the digest sits under the description, so the
+   table fits a laptop's window; on a narrow one it scrolls in its box. */
+.skill-about { min-width: 20rem; }
+/* A skill's name can be 64 letters without a break, and its description
+   can hold any text (JD-157 LOW-03). */
+.skill-head { overflow-wrap: anywhere; }
+.skill-digest { margin: var(--space-1) 0 0; overflow-wrap: anywhere; font-size: var(--text-sm); }
 .crumbs { color: var(--muted); font-size: var(--text-sm); margin-bottom: var(--space-1); }
 .doc-meta { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }
 
@@ -696,10 +715,20 @@ button.link.link-danger { color: var(--bad); }
 
 .doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-6); align-items: start; }
 @media (max-width: 1000px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }
-/* The right panel stays in view (JD-101): app.js sets --doc-side-top so a
-   panel taller than the window scrolls until its last line shows; without
-   it, a shorter panel stays under the top bar. */
-@media (min-width: 1001px) { .doc-side { position: sticky; top: var(--doc-side-top, calc(var(--topbar-h) + var(--space-4))); } }
+/* The right panel stays under the top bar, at most the rest of the window
+   high, and scrolls on its own (JD-156), so its first line is always in
+   reach. This replaced JD-101's placement by app.js, which let a tall panel
+   scroll with the page until its last line showed. The inline padding
+   leaves room for focus rings, which a scrolling box cuts off. */
+@media (min-width: 1001px) {
+  .doc-side {
+    position: sticky; top: calc(var(--topbar-h) + var(--space-4));
+    max-height: calc(100vh - var(--topbar-h) - var(--space-8));
+    max-height: calc(100dvh - var(--topbar-h) - var(--space-8));
+    overflow-y: auto; overscroll-behavior: contain;
+    margin-inline: calc(-1 * var(--space-1)); padding-inline: var(--space-1);
+  }
+}
 .doc-body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); min-width: 0; }
 .doc-side section { margin-bottom: var(--space-6); }
 /* A line above each section after the first (Files, On this page,
@@ -1099,6 +1128,7 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .ov-viewed .table-wrap { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
 .ov-panel tfoot td { border-bottom: 0; }
 .ov-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: var(--space-6); margin-bottom: var(--space-8); }
+.ov-pair[hidden] { display: none; }
 .ov-pair > .ov-panel { margin-bottom: 0; min-width: 0; display: flex; flex-direction: column; }
 /* Side by side, both frames are as tall as the taller (JD-88 AMD02). */
 .ov-pair > .ov-panel > .table-wrap { flex: 1; }

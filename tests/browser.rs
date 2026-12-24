@@ -14,6 +14,7 @@ mod common;
 #[path = "common/webdriver.rs"]
 mod webdriver;
 
+use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1541,6 +1542,801 @@ async fn firefox_change_status_from_the_document_page() -> TestResult<()> {
     .await
 }
 
+// --- JD-156 STEP-05: Change status with the workflow off ----------------------
+
+/// With the status workflow off (the default), by keyboard alone: the
+/// Actions menu opens the dialog with the statuses a draft may go to,
+/// Escape cancels it with the focus back on the menu's button, and Enter in
+/// the reason saves the change.
+async fn change_status_with_the_workflow_off(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.run(
+        "document.getElementById('doc-actions-button').focus();",
+        &[],
+    )
+    .await?;
+    // Down to Change status, however many items the menu has before it.
+    let open = async || -> TestResult<()> {
+        s.press(ENTER).await?;
+        s.wait_for(
+            "the Actions menu, its first item focused",
+            "return document.activeElement.getAttribute('role') === 'menuitem';",
+            WAIT,
+        )
+        .await?;
+        for _ in 0..12 {
+            let there = s
+                .run(
+                    "return document.activeElement.getAttribute('commandfor') === 'status-dialog';",
+                    &[],
+                )
+                .await?;
+            if there == json!(true) {
+                break;
+            }
+            s.press(ARROW_DOWN).await?;
+        }
+        s.press(ENTER).await?;
+        s.wait_for("the Change status dialog to open", STATUS_DIALOG_OPEN, WAIT)
+            .await?;
+        Ok(())
+    };
+    open().await?;
+    let offered = s
+        .run(
+            "return [...document.querySelectorAll('#status-to option')].map(o => o.value);",
+            &[],
+        )
+        .await?;
+    ensure(
+        offered == json!(["review", "approved", "rejected", "parked"]),
+        || format!("the dialog offered {offered}"),
+    )?;
+    s.press(ESCAPE).await?;
+    s.wait_for(
+        "Escape to close the dialog, the focus back on Actions",
+        "return !document.getElementById('status-dialog').open && document.activeElement.id === 'doc-actions-button';",
+        WAIT,
+    )
+    .await?;
+    open().await?;
+    s.run(
+        "document.getElementById('status-to').value = 'rejected';",
+        &[],
+    )
+    .await?;
+    let reason = s.find("#status-reason").await?;
+    s.type_into(&reason, "Settled by hand").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the page after the change",
+        "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'rejected';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_change_status_with_the_workflow_off() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "change-status-off",
+        change_status_with_the_workflow_off,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_change_status_with_the_workflow_off() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "change-status-off",
+        change_status_with_the_workflow_off,
+    )
+    .await
+}
+
+// --- JD-156 STEP-02: unstarring on the Overview ------------------------------
+
+/// The IDs the Overview's Starred panel lists, in order.
+const STARRED_IDS: &str = "[...document.querySelectorAll('.ov-starred tbody:not(.ov-filler) tr')].map(r => r.cells[0].textContent.trim())";
+
+/// Stars `starred`, then opens `viewed`, as the signed-in user. Starring
+/// alone views nothing: the reply's way back to the document is not taken.
+async fn star_and_view(s: &Session, starred: &[String], viewed: &[String]) -> TestResult<()> {
+    s.run(
+        "window.joedocsStarred = false;
+         const [starred, viewed] = arguments;
+         const csrf = document.querySelector('input[name=csrf]').value;
+         (async () => {
+           for (const id of starred) {
+             await fetch(`/admin/documents/${id}/star`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, starred: '1' }) });
+           }
+           for (const id of viewed) {
+             await fetch(`/admin/documents/${id}`);
+           }
+           window.joedocsStarred = true;
+         })();",
+        &[json!(starred), json!(viewed)],
+    )
+    .await?;
+    s.wait_for("the stars and views", "return window.joedocsStarred;", WAIT)
+        .await?;
+    Ok(())
+}
+
+/// Six starred documents: the star opens "Unstar DEMO-n?" with focus on
+/// its button; Escape and a click elsewhere close it with nothing changed
+/// and focus back on the star; confirming it unstars the document and
+/// brings the sixth up.
+async fn unstar_from_the_overview(page: &Page) -> TestResult<()> {
+    let mut ids = Vec::new();
+    for n in 1..=6 {
+        ids.push(
+            page.server
+                .new_document(&format!("Starred {n}"), "Text\n")
+                .await?,
+        );
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    star_and_view(s, &ids, &[]).await?;
+    page.goto("/admin/").await?;
+    let before = s.run(&format!("return {STARRED_IDS};"), &[]).await?;
+    let listed = before.as_array().ok_or("no starred rows")?.clone();
+    ensure(listed.len() == 5, || format!("starred: {before}"))?;
+    let id = listed[0].as_str().ok_or("no ID")?.to_owned();
+    let star = s.find(&format!("[popovertarget=\"unstar-{id}\"]")).await?;
+    let open = format!(
+        "const pop = document.getElementById('unstar-{id}');
+         return pop.matches(':popover-open') && pop.contains(document.activeElement) && document.activeElement.textContent.trim() === 'Unstar';"
+    );
+    let closed = format!(
+        "return !document.getElementById('unstar-{id}').matches(':popover-open') && document.activeElement.getAttribute('popovertarget') === 'unstar-{id}';"
+    );
+    s.pointer_click(&star).await?;
+    s.wait_for("the question, its button focused", &open, WAIT)
+        .await?;
+    s.wait_for(
+        "the question beside its star",
+        &format!(
+            "const p = document.getElementById('unstar-{id}').getBoundingClientRect();
+             const b = document.querySelector('[popovertarget=\"unstar-{id}\"]').getBoundingClientRect();
+             return p.left >= 0 && p.right <= innerWidth && Math.min(Math.abs(p.top - b.bottom), Math.abs(b.top - p.bottom)) < 12;"
+        ),
+        WAIT,
+    )
+    .await?;
+    s.press(ESCAPE).await?;
+    s.wait_for("Escape to close the question", &closed, WAIT)
+        .await?;
+    // By keyboard, then closed by a click on the page's heading.
+    s.press(ENTER).await?;
+    s.wait_for("Enter to open the question", &open, WAIT)
+        .await?;
+    s.pointer_click(&s.find("main h1").await?).await?;
+    s.wait_for("a click elsewhere to close the question", &closed, WAIT)
+        .await?;
+    let after = s.run(&format!("return {STARRED_IDS};"), &[]).await?;
+    ensure(after == before, || format!("{before} became {after}"))?;
+
+    s.press(ENTER).await?;
+    s.wait_for("the question again", &open, WAIT).await?;
+    s.press(ENTER).await?;
+    let sixth = ids
+        .iter()
+        .find(|id| !listed.contains(&json!(id)))
+        .ok_or("no sixth document")?;
+    let mut want = listed[1..].to_vec();
+    want.push(json!(sixth));
+    s.wait_across_pages(
+        "the Overview without the document, the sixth moved up",
+        &format!(
+            "return location.pathname === '/admin/' && document.readyState === 'complete' && JSON.stringify({STARRED_IDS}) === JSON.stringify({}) && !document.querySelector('.ov-starred tfoot');",
+            json!(want)
+        ),
+        WAIT,
+    )
+    .await?;
+
+    // On a phone's width it is a sheet at the window's foot, and nothing
+    // scrolls sideways.
+    s.window_size(390, 800).await?;
+    page.goto("/admin/").await?;
+    let star = s.find(".ov-starred [popovertarget]").await?;
+    s.click(&star).await?;
+    s.wait_for(
+        "the question as a sheet",
+        "const pop = document.querySelector('.confirm-pop:popover-open');
+         if (!pop) { return false; }
+         const r = pop.getBoundingClientRect();
+         return Math.abs(r.left) < 1 && Math.abs(r.right - document.documentElement.clientWidth) < 1 && Math.abs(r.bottom - innerHeight) < 1
+           && document.documentElement.scrollWidth <= document.documentElement.clientWidth;",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_from_the_overview() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar", unstar_from_the_overview).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_from_the_overview() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar", unstar_from_the_overview).await
+}
+
+/// Confirms the unstar of the document in `row` of Starred, by keyboard.
+async fn unstar_row(s: &Session, row: usize) -> TestResult<()> {
+    s.run(
+        "document.querySelectorAll('.ov-starred .star-toggle')[arguments[0]].focus({ preventScroll: true });
+         document.getElementById('live-region').textContent = '';",
+        &[json!(row)],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the question, its button focused",
+        "return document.activeElement?.closest('.confirm-pop') !== null;",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await
+}
+
+/// An unstar changes the two panels and nothing else (JD-156
+/// AMD01-REQ-06): the same page at the same scroll, both sorts kept, the
+/// focus on the star now in that row and the change announced. The last
+/// star takes the panel with it.
+async fn unstar_in_place(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let mut ids = Vec::new();
+    for n in 1..=6 {
+        let title = format!("Star {n}");
+        ids.push(page.server.new_document(&title, "Text\n").await?);
+    }
+    sign_in_as_a_user(page).await?;
+    star_and_view(s, &ids, &ids[..2]).await?;
+    s.window_size(1100, 500).await?;
+    page.goto("/admin/").await?;
+    // By title, the starred go up and the viewed go down.
+    s.run(
+        "document.querySelectorAll('.ov-starred .sort-button')[1].click();
+         const viewed = document.querySelectorAll('.ov-viewed .sort-button')[1];
+         viewed.click(); viewed.click();
+         document.querySelector('.ov-pair').scrollIntoView();
+         window.joedocsHere = scrollY;",
+        &[],
+    )
+    .await?;
+    let titles = |panel: &str| {
+        format!(
+            "[...document.querySelectorAll('.{panel} tbody:not(.ov-filler) tr')].map(r => r.cells[1].textContent.trim().slice(5)).join()"
+        )
+    };
+    let (starred, viewed) = (titles("ov-starred"), titles("ov-viewed"));
+    let start = s
+        .run(
+            &format!("return [{starred}, {viewed}, window.joedocsHere > 0];"),
+            &[],
+        )
+        .await?;
+    let mut shown: Vec<&str> = start[0].as_str().ok_or("no titles")?.split(',').collect();
+    let mut sixth = ["1", "2", "3", "4", "5", "6"]
+        .into_iter()
+        .find(|n| !shown.contains(n));
+    ensure(
+        shown.len() == 5 && start[1] == "2,1" && start[2] == true,
+        || format!("before: {start}"),
+    )?;
+    for row in [1, 4, 0, 0, 1] {
+        // What is left moves up, with the sixth in its place by title.
+        shown.remove(row);
+        shown.extend(sixth.take());
+        shown.sort_unstable();
+        let (want, focus) = (shown.join(","), row.min(shown.len() - 1));
+        unstar_row(s, row).await?;
+        s.wait_for(
+            &format!("{want} starred in place"),
+            &format!(
+                "return {starred} === '{want}' && {viewed} === '2,1'
+                   && scrollY === window.joedocsHere
+                   && document.querySelector('.ov-starred th[aria-sort=ascending]')?.cellIndex === 1
+                   && document.querySelector('.ov-viewed th[aria-sort=descending]')?.cellIndex === 1
+                   && document.activeElement === document.querySelectorAll('.ov-starred .star-toggle')[{focus}]
+                   && document.getElementById('live-region').textContent === 'Star removed';"
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    // A sort still cycles on, and the last star takes its panel with it.
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "the Starred panel gone, the focus on Recently viewed",
+        &format!(
+            "return window.joedocsHere > 0 && !document.querySelector('.ov-starred') && {viewed} === '2,1'
+               && document.activeElement?.id === 'viewed-heading'
+               && document.getElementById('live-region').textContent === 'Star removed';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The last star with nothing viewed leaves no panel, and a refused unstar
+/// says why in the panels' place, still on the same page.
+async fn unstar_the_last_or_in_vain(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let id = page.server.new_document("Lonely", "Text\n").await?;
+    sign_in_as_a_user(page).await?;
+    star_and_view(s, std::slice::from_ref(&id), &[]).await?;
+    page.goto("/admin/").await?;
+    s.run(
+        "window.joedocsHere = true;
+         const form = document.querySelector('.confirm-pop form');
+         form.setAttribute('hx-post', form.getAttribute('hx-post').replace(/DEMO-\\d+/, 'DEMO-999'));",
+        &[],
+    )
+    .await?;
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "the refusal, focused and not announced as an unstar",
+        "return window.joedocsHere === true && document.querySelector('.error-page [role=alert]') !== null
+           && document.activeElement?.matches('.error-page')
+           && document.getElementById('live-region').textContent === '';",
+        WAIT,
+    )
+    .await?;
+    page.goto("/admin/").await?;
+    let still = s.run(&format!("return {STARRED_IDS};"), &[]).await?;
+    ensure(still == json!([id]), || format!("starred: {still}"))?;
+    s.run("window.joedocsHere = true;", &[]).await?;
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "no panel, the focus on the page's heading",
+        "const pair = document.querySelector('.ov-pair');
+         return window.joedocsHere === true && pair.offsetHeight === 0 && !pair.querySelector('section')
+           && document.activeElement?.matches('main h1');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// An unstar on an Overview shown under another project set changes nothing
+/// (JD-156 AMD02-REQ-01): the reload notice takes the panels' place, is
+/// announced once and gets the focus on Reload; "Star removed" is not said.
+async fn unstar_under_another_set(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let mut ids = Vec::new();
+    for n in 1..=2 {
+        let title = format!("Kept {n}");
+        ids.push(page.server.new_document(&title, "Text\n").await?);
+    }
+    sign_in_as_a_user(page).await?;
+    star_and_view(s, &ids, &ids[..1]).await?;
+    page.goto("/admin/").await?;
+    // As another tab does: a new set with no projects, made the active one.
+    s.run(
+        "window.joedocsSet = '';
+         const csrf = document.querySelector('input[name=csrf]').value;
+         const post = (path, fields) => fetch(path, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, ...fields }) });
+         (async () => {
+           await post('/admin/account/sets', { name: 'Nothing' });
+           const account = await (await fetch('/admin/account')).text();
+           const set = account.match(/action=\"\\/admin\\/account\\/sets\\/(s[0-9a-f]+)\"/)[1];
+           await post('/admin/account/project-set', { set, back: '/admin/' });
+           window.joedocsSet = set;
+         })();",
+        &[],
+    )
+    .await?;
+    s.wait_for("the other set", "return window.joedocsSet !== '';", WAIT)
+        .await?;
+    // Everything said from here on.
+    s.run(
+        "window.joedocsSaid = [];
+         const region = document.getElementById('live-region');
+         new MutationObserver(() => { if (region.textContent) { window.joedocsSaid.push(region.textContent); } })
+           .observe(region, { childList: true, characterData: true, subtree: true });",
+        &[],
+    )
+    .await?;
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "the reload notice, focused and said once",
+        "return document.querySelector('.ov-pair') === null
+           && document.querySelector('main [data-set-changed]') !== null
+           && document.activeElement?.matches('[data-reload]')
+           && JSON.stringify(window.joedocsSaid) === JSON.stringify(['Your project set changed: reload to continue.']);",
+        WAIT,
+    )
+    .await?;
+    // Reload shows the set active now; under All Projects both stars are
+    // still there.
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the Overview under the other set",
+        "return document.readyState === 'complete' && window.joedocsSaid === undefined && document.querySelector('.ov-starred, [data-set-changed]') === null && document.querySelector('main').dataset.projectSet.startsWith('s');",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "window.joedocsAll = false;
+         const csrf = document.querySelector('input[name=csrf]').value;
+         fetch('/admin/account/project-set', { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, set: 'all', back: '/admin/' }) })
+           .then(() => { window.joedocsAll = true; });",
+        &[],
+    )
+    .await?;
+    s.wait_for("All Projects", "return window.joedocsAll;", WAIT)
+        .await?;
+    page.goto("/admin/").await?;
+    let still = s.run(&format!("return {STARRED_IDS}.sort();"), &[]).await?;
+    ensure(still == json!(ids), || format!("starred: {still}"))
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar-set", unstar_under_another_set).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar-set", unstar_under_another_set).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_in_place() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar-in-place", unstar_in_place).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_in_place() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar-in-place", unstar_in_place).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_the_last_or_in_vain() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar-last", unstar_the_last_or_in_vain).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_the_last_or_in_vain() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar-last", unstar_the_last_or_in_vain).await
+}
+
+// --- JD-156 STEP-03: Needs attention sorts by when -----------------------------
+
+/// The Updated column orders by time: as text, "1 h" and "20 min" would
+/// come before "2 d".
+async fn needs_attention_sorts_by_time(page: &Page) -> TestResult<()> {
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+    let db = server_db(page)?;
+    let mut ids = Vec::new();
+    for (title, before) in [
+        ("Hour", 3_700),
+        ("Days", 2 * 86_400 + 100),
+        ("Minutes", 1_230),
+    ] {
+        let id = page
+            .server
+            .new_document_with(json!({
+                "title": title, "content": "Text\n", "front_matter": { "attention": "Decide" }
+            }))
+            .await?;
+        let at = joedocs::clock::format_timestamp(jiff::Timestamp::from_second(now - before)?);
+        db.execute(
+            "UPDATE documents SET updated_at = ?1 WHERE id = ?2",
+            [&at, &id],
+        )?;
+        ids.push(id);
+    }
+    drop(db);
+    page.goto("/admin/").await?;
+    let rows = "return [...document.querySelectorAll('.ov-attention tbody tr')].map(r => r.cells[5].textContent.trim()).join();";
+    let sort = page
+        .session
+        .find(".ov-attention th:last-child .sort-button")
+        .await?;
+    for (order, want) in [
+        ("ascending", "2 d,1 h,20 min"),
+        ("descending", "20 min,1 h,2 d"),
+    ] {
+        page.session.click(&sort).await?;
+        let got = page.session.run(rows, &[]).await?;
+        ensure(got == json!(want), || {
+            format!("Updated, {order}: {got}, not {want}")
+        })?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_needs_attention_sorts_by_time() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "attention-sort",
+        needs_attention_sorts_by_time,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_needs_attention_sorts_by_time() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "attention-sort",
+        needs_attention_sorts_by_time,
+    )
+    .await
+}
+
+// --- JD-156 STEP-04: the right panel scrolls on its own -------------------------
+
+/// A long document's right panel, taller than the window: over 1000 px it
+/// stays under the top bar at the end of the text, holds its own scroll,
+/// and passes none on to the page; at 1000 px it follows the text.
+async fn the_right_panel_scrolls_on_its_own(page: &Page) -> TestResult<()> {
+    let mut content = String::new();
+    for n in 1..=60 {
+        writeln!(content, "## Part {n}\n\nText of part {n}.\n")?;
+    }
+    content.push_str("The last line.\n");
+    let id = page.server.new_document("Long", &content).await?;
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let to_the_end = "[...document.querySelectorAll('.markdown p')].at(-1).scrollIntoView({ block: 'end', behavior: 'instant' });";
+    s.run(to_the_end, &[]).await?;
+    s.wait_for(
+        "the panel under the top bar at the end of the text",
+        "const side = document.querySelector('.doc-side').getBoundingClientRect();
+         const bar = document.querySelector('.topbar').getBoundingClientRect();
+         return scrollY > 1000 && side.top >= bar.bottom && side.top - bar.bottom < 24 && side.bottom <= innerHeight;",
+        WAIT,
+    )
+    .await?;
+    s.wait_for(
+        "a panel that scrolls",
+        "const side = document.querySelector('.doc-side');
+         return side.scrollHeight > side.clientHeight && side.scrollTop === 0 && side.scrollWidth <= side.clientWidth;",
+        WAIT,
+    )
+    .await?;
+
+    // The wheel over the panel moves the panel: past its end too, the page
+    // stays where it was.
+    let centre = s
+        .run(
+            "const r = document.querySelector('.doc-side').getBoundingClientRect();
+             return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];",
+            &[],
+        )
+        .await?;
+    let (Some(x), Some(y)) = (centre[0].as_i64(), centre[1].as_i64()) else {
+        return Err(format!("the panel's centre: {centre}").into());
+    };
+    s.run(
+        "scrollBy({ top: -500, behavior: 'instant' }); window.joedocsAt = scrollY;",
+        &[],
+    )
+    .await?;
+    s.wheel(x, y, 200).await?;
+    s.wait_for(
+        "the wheel to move the panel",
+        "return document.querySelector('.doc-side').scrollTop > 0;",
+        WAIT,
+    )
+    .await?;
+    for _ in 0..3 {
+        s.wheel(x, y, 5000).await?;
+    }
+    s.wait_for(
+        "the panel's last line, the page not moved",
+        "const side = document.querySelector('.doc-side');
+         return side.scrollTop + side.clientHeight >= side.scrollHeight - 1 && scrollY === window.joedocsAt;",
+        WAIT,
+    )
+    .await?;
+
+    // The folds still work in it.
+    s.run("document.querySelector('.doc-side').scrollTop = 0;", &[])
+        .await?;
+    for (button, open) in [("close", "0"), ("open", "all")] {
+        s.pointer_click(
+            &s.find(&format!(".doc-side [data-folds=\"{button}\"]"))
+                .await?,
+        )
+        .await?;
+        s.wait_for(
+            "the folds to follow their button",
+            &format!("const all = document.querySelectorAll('.doc-side details[data-fold]').length;
+                 return all > 0 && document.querySelectorAll('.doc-side details[data-fold][open]').length === {open};"),
+            WAIT,
+        )
+        .await?;
+    }
+
+    the_right_panel_keeps_its_place(page, &id, &content).await?;
+
+    // At 1000 px and below it sits under the text, whole.
+    s.window_size(1000, 800).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let narrow = page.number("return innerWidth;").await?;
+    ensure(narrow <= 1000.0, || {
+        format!("the window is {narrow} px wide")
+    })?;
+    s.wait_for(
+        "the panel under the text, without its own scroll",
+        "const side = document.querySelector('.doc-side');
+         return side.getBoundingClientRect().top >= document.querySelector('.doc-body').getBoundingClientRect().bottom && side.scrollHeight <= side.clientHeight + 1 && getComputedStyle(side).position === 'static';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A live update leaves the panel where the reader had it (JD-156 AMD01-01):
+/// its scroll position, as far as a shorter panel goes, and a focused link
+/// of it, in sight; a link scrolled out of sight does not pull it back.
+/// `content` is revision 1 of document `id`, with parts 1 to 60.
+async fn the_right_panel_keeps_its_place(page: &Page, id: &str, content: &str) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let links = s
+        .run(
+            "return document.querySelectorAll('.doc-side a[href=\"#h-part-58\"]').length;",
+            &[],
+        )
+        .await?;
+    ensure(links == json!(1), || format!("links to part 58: {links}"))?;
+    // How the panel stands: the page's revision, whether a link of the panel
+    // has the focus, its address, whether it is in sight, and the positions.
+    let state = "const side = document.querySelector('.doc-side');
+         const at = document.activeElement;
+         const link = at.getBoundingClientRect();
+         const box = side.getBoundingClientRect();
+         return { revision: document.querySelector('[data-doc-page]').dataset.revision,
+                  href: side.contains(at) ? at.getAttribute('href') : null,
+                  seen: link.top >= box.top && link.bottom <= box.bottom,
+                  top: Math.round(side.scrollTop), most: Math.round(side.scrollHeight - side.clientHeight), y: scrollY };";
+    let place = |href: &str| {
+        format!(
+            "const side = document.querySelector('.doc-side');
+             scrollTo({{ top: 700, behavior: 'instant' }});
+             side.querySelector('a[href=\"{href}\"]').focus({{ preventScroll: true }});
+             side.scrollTop = side.scrollHeight;"
+        )
+    };
+    let shorter = content
+        .split_inclusive("Text of part 45.\n\n")
+        .next()
+        .unwrap_or_default();
+    // The link that has the focus, the next text, and whether the link shows
+    // with the panel at its end.
+    let cases = [
+        (
+            "#h-part-58",
+            content.replace("Text of part 1.", "New text."),
+            true,
+        ),
+        (
+            "#h-part-2",
+            content.replace("Text of part 1.", "Newer text."),
+            false,
+        ),
+        ("#h-part-44", shorter.to_owned(), true),
+    ];
+    for (n, (href, next, seen)) in cases.into_iter().enumerate() {
+        let revision = u64::try_from(n)? + 1;
+        s.run(&place(href), &[]).await?;
+        let before = s.run(state, &[]).await?;
+        ensure(
+            before["href"] == json!(href) && before["top"].as_i64() > Some(300),
+            || format!("before the update: {before}"),
+        )?;
+        page.server.update_document(id, revision, &next).await?;
+        s.wait_for(
+            "the new revision",
+            &format!(
+                "return document.querySelector('[data-doc-page]').dataset.revision === '{}';",
+                revision + 1
+            ),
+            WAIT,
+        )
+        .await?;
+        let after = s.run(state, &[]).await?;
+        let expected = before["top"].as_i64().min(after["most"].as_i64());
+        ensure(
+            after["top"].as_i64() == expected
+                && after["href"] == before["href"]
+                && after["seen"] == json!(seen)
+                && after["y"] == before["y"],
+            || format!("the panel at {before} before the update and {after} after"),
+        )?;
+    }
+    the_revisions_list_keeps_its_place(page, id, shorter).await
+}
+
+/// The Revisions list, which scrolls inside the panel, keeps its place over
+/// a live update too. `text` is revision 4 of document `id`.
+async fn the_revisions_list_keeps_its_place(page: &Page, id: &str, text: &str) -> TestResult<()> {
+    let s = &page.session;
+    for revision in 4..=14 {
+        let next = format!("{text}Change {revision}.\n");
+        page.server.update_document(id, revision, &next).await?;
+    }
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.run(
+        "const list = document.querySelector('.doc-side .revisions');
+         [...list.querySelectorAll('a')].at(-1).focus();
+         list.scrollTop = list.scrollHeight;
+         window.joedocsList = [list.scrollTop, document.activeElement.getAttribute('href')];",
+        &[],
+    )
+    .await?;
+    page.server
+        .update_document(id, 15, &format!("{text}The last change.\n"))
+        .await?;
+    s.wait_for(
+        "the focused revision in sight after an update",
+        "const list = document.querySelector('.doc-side .revisions');
+         const at = document.activeElement;
+         const link = at.getBoundingClientRect();
+         return document.querySelector('[data-doc-page]').dataset.revision === '16'
+           && window.joedocsList[0] > 0 && list.scrollTop >= window.joedocsList[0]
+           && at.getAttribute('href') === window.joedocsList[1]
+           && [list, document.querySelector('.doc-side')].map((box) => box.getBoundingClientRect())
+             .every((box) => link.top >= box.top - 1 && link.bottom <= box.bottom + 1);",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_right_panel_scrolls_on_its_own() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "right-panel",
+        the_right_panel_scrolls_on_its_own,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_right_panel_scrolls_on_its_own() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "right-panel",
+        the_right_panel_scrolls_on_its_own,
+    )
+    .await
+}
+
 // --- JD-128 STEP-08: the built mark on the Board --------------------------------
 
 /// A script giving the mark on card `id` as `<accessible name>|<text>`,
@@ -1568,7 +2364,8 @@ async fn the_built_mark_comes_with_the_live_refresh(page: &Page) -> TestResult<(
         .mcp(
             "new_document",
             json!({ "project": "demo", "type": "plans", "title": "Rollout plan",
-                    "content": "# Rollout\n", "status": "approved" }),
+                    "content": "# Rollout\n", "status": "approved",
+                    "front_matter": {"planner_model": "unknown"} }),
         )
         .await?;
     let id = created["document_id"]
@@ -6630,6 +7427,123 @@ async fn revert_from_an_earlier_revision(page: &Page) -> TestResult<()> {
     )
 }
 
+/// Opens `dialog`, sends its form with a reason of only spaces, and checks
+/// that nothing is sent: the dialog stays, says why, and has the focus in
+/// its reason. A letter typed then makes the form ready to send.
+async fn a_blank_reason_stays_in(page: &Page, dialog: &str, field: &str) -> TestResult<()> {
+    let s = &page.session;
+    s.run(
+        &format!(
+            "window.joedocsHere = true; document.querySelector('[commandfor=\"{dialog}\"][command=\"show-modal\"]').click();"
+        ),
+        &[],
+    )
+    .await?;
+    if dialog == "status-dialog" {
+        s.run(
+            "document.getElementById('status-to').value = 'approved';",
+            &[],
+        )
+        .await?;
+    }
+    let reason = s.find(&format!("#{field}")).await?;
+    // Twice: the second is stopped as the first was.
+    for spaces in ["   ", " "] {
+        s.type_into(&reason, spaces).await?;
+        s.press(ENTER).await?;
+        s.wait_for(
+            "the dialog to say that the reason is blank",
+            &format!(
+                "const field = document.getElementById('{field}');
+                 const send = field?.form.querySelector('button[type=submit]');
+                 return field && window.joedocsHere === true && document.getElementById('{dialog}').open
+                   && document.activeElement === field && field.validationMessage.includes('not only spaces')
+                   && !send.disabled && !send.hasAttribute('aria-busy');"
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    s.type_into(&reason, "Because").await?;
+    s.wait_for(
+        "a reason that can be sent",
+        &format!("return document.getElementById('{field}').form.checkValidity();"),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A reason of only spaces is caught in the Remove comment, Revert, Change
+/// status and Archive dialogs (JD-157 LOW-04, JD-156 AMD02-REQ-05): the
+/// page stays, and with a real reason the same dialog goes through.
+async fn blank_reasons_stay_in_their_dialogs(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let id = page.server.new_document("Reasons", "First.\n").await?;
+    page.server.update_document(&id, 1, "Second.\n").await?;
+    add_comment(&page.server, &id, "Worth keeping").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}/comments"))
+        .await?;
+    a_blank_reason_stays_in(page, "remove-c1", "remove-c1-reason").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the removed comment's placeholder",
+        "return !!document.querySelector('#c1.comment-removed');",
+        WAIT,
+    )
+    .await?;
+    page.goto(&format!("/admin/documents/{id}?version=1"))
+        .await?;
+    a_blank_reason_stays_in(page, "revert-dialog", "revert-reason").await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.wait_for(
+        "revision 2, nothing reverted",
+        "return document.querySelector('[data-doc-page]').dataset.revision === '2';",
+        WAIT,
+    )
+    .await?;
+    a_blank_reason_stays_in(page, "status-dialog", "status-reason").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the status chosen before the blank reason",
+        "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'approved';",
+        WAIT,
+    )
+    .await?;
+    a_blank_reason_stays_in(page, "archive-dialog", "archive-reason").await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the Archive",
+        "return location.pathname === '/admin/archive' && location.search.includes('done=archived');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_blank_reasons_stay_in_their_dialogs() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "blank-reason",
+        blank_reasons_stay_in_their_dialogs,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_blank_reasons_stay_in_their_dialogs() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "blank-reason",
+        blank_reasons_stay_in_their_dialogs,
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_revert_from_an_earlier_revision() -> TestResult<()> {
@@ -6982,6 +7896,7 @@ async fn a_reader_sees_neither_server_pages_nor_a_hidden_project(page: &Page) ->
             "/admin/board",
             "/admin/documents",
             "/admin/projects",
+            "/admin/skills",
             "/admin/archive"
         ]),
         || format!("the reader's menu: {menu}"),
@@ -8319,6 +9234,139 @@ async fn firefox_the_project_roles_section_filters_sorts_and_sets() -> TestResul
         Browser::Firefox,
         "project-roles",
         the_project_roles_section_filters_sorts_and_sets,
+    )
+    .await
+}
+
+// --- JD-156 STEP-06: the Skills page --------------------------------------------
+
+/// The side menu's Skills item leads to the list by keyboard, a skill's
+/// link opens its page with its text, and neither scrolls sideways in a
+/// narrow window.
+async fn the_skills_page_is_reached_and_read(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    page.goto("/admin/").await?;
+    // From Users, one Tab further is Skills: the menu's order.
+    s.run(
+        "document.querySelector('.sidenav a[href=\"/admin/users\"]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(TAB).await?;
+    s.wait_for(
+        "the focus on Skills",
+        "return document.activeElement?.getAttribute('href') === '/admin/skills' && document.activeElement.textContent.trim() === 'Skills';",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the list, whole in the window",
+        "const wrap = document.querySelector('.table-wrap');
+         return location.pathname === '/admin/skills' && document.querySelectorAll('tr[data-skill]').length === 11
+           && wrap.scrollWidth <= wrap.clientWidth;",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("tr[data-skill=joedocs-planner] a").await?)
+        .await?;
+    s.wait_across_pages(
+        "the planner's page",
+        "return location.pathname === '/admin/skills/joedocs-planner' && document.querySelector('h1').textContent === 'joedocs-planner'
+           && document.querySelector('.markdown h2').textContent.includes('JoeDocs Delivery Planner')
+           && !document.querySelector('.markdown').textContent.includes('description:');",
+        WAIT,
+    )
+    .await?;
+    s.window_size(390, 900).await?;
+    for path in ["/admin/skills", "/admin/skills/joedocs-planner"] {
+        fits_narrow(page, path).await?;
+    }
+    Ok(())
+}
+
+/// A skill's name of 64 letters, the longest, without a hyphen to break at.
+fn long_skill_name() -> String {
+    "abcdefgh".repeat(8)
+}
+
+/// A skill page's head wraps a long name and a description without a
+/// space, so the page does not scroll sideways (JD-157 LOW-03).
+async fn a_long_skill_head_wraps(page: &Page) -> TestResult<()> {
+    let name = long_skill_name();
+    page.session.window_size(390, 900).await?;
+    for path in [format!("/admin/skills/{name}"), "/admin/skills".to_owned()] {
+        fits_narrow(page, &path).await?;
+    }
+    page.goto(&format!("/admin/skills/{name}")).await?;
+    page.session
+        .wait_for(
+            "the whole head in the window",
+            &format!(
+                "const parts = [...document.querySelectorAll('.crumbs, h1, .lede')];
+                 return parts.length === 3 && parts[1].textContent === '{name}'
+                   && parts.every((part) => part.scrollWidth <= part.clientWidth);"
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Runs [`a_long_skill_head_wraps`] with a skills folder that adds one.
+async fn with_a_long_skill(browser: Browser) -> TestResult<()> {
+    let folder = TempDir::new()?;
+    let dir = folder.path().join(long_skill_name());
+    std::fs::create_dir(&dir)?;
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\nname: {}\ndescription: {}\n---\n\n# Long\n",
+            long_skill_name(),
+            "unbroken".repeat(40)
+        ),
+    )?;
+    let path = folder.path().to_str().ok_or("not UTF-8")?;
+    in_browser_with(
+        browser,
+        "long-skill",
+        &[("JOEDOCS__SKILLS__DIR", path)],
+        a_long_skill_head_wraps,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_long_skill_head_wraps() -> TestResult<()> {
+    with_a_long_skill(Browser::Chrome).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_long_skill_head_wraps() -> TestResult<()> {
+    with_a_long_skill(Browser::Firefox).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_skills_page_is_reached_and_read() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "skills",
+        the_skills_page_is_reached_and_read,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_skills_page_is_reached_and_read() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "skills",
+        the_skills_page_is_reached_and_read,
     )
     .await
 }

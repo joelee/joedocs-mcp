@@ -127,6 +127,15 @@ by the server's and the project's key files.
   the `key`. When the key is an old name, `use` names the official key:
   write it under that name. Otherwise read `list_front_matter_keys`, and
   use a listed key that fits, an `x_` key, or none.
+- **Always say which model you are.** `skill_model` goes on every file you
+  write: the synthesis, the report and each response, and JoeDocs 0.7.5
+  refuses a new response without it. Set it again with each revision, to the
+  model that writes it. Write it as `agent_name version/effort`, such as
+  `claude opus 5.5/high` or `gpt 6.1 terra/low`: the model you run as, from
+  your system prompt or your host, then its reasoning effort. A host may
+  tell you the effort, as Claude Code does in the environment variable
+  `CLAUDE_EFFORT`. Never guess: write `claude opus 5.5/unknown` when you
+  cannot tell the effort, and `unknown` when you cannot tell the model.
 
 ## The hand-off brief
 
@@ -165,15 +174,14 @@ more gathering), with `expected_revision` and
 
 ```yaml
 skill: joedocs-research-writer
-skill_model: claude-opus-5-5   # the model you run as; leave out when unknown
+skill_model: claude opus 5.5/high  # agent_name version/effort; always given
 task: T-020
 brief_revision: 12
 plan_revision: 14
 complete: true
 ```
 
-`skill_model` is the model ID you run as, from your system prompt; leave the
-key out when you cannot tell. Set it again with every revision you write.
+`skill_model` is the model you run as (see Front matter keys). Set it again with every revision you write.
 
 Body:
 
@@ -219,7 +227,7 @@ matter:
 
 ```yaml
 skill: joedocs-research-writer
-skill_model: claude-opus-5-5
+skill_model: claude opus 5.5/high
 task: T-021
 draft: 1
 synthesis_revision: 30
@@ -291,7 +299,7 @@ where an interrupted one stopped:
    one, `complete: true`, `summary: "Writer T-NNN: round N revision"`), and
    note the new report revision.
 2. **Write `responses/RN`**, in one call (`new_document_file`), with front
-   matter `{"skill": "joedocs-research-writer", "skill_model": "<model id>",
+   matter `{"skill": "joedocs-research-writer", "skill_model": "claude opus 5.5/high",
    "task": "T-NNN", "round": N,
    "critiques": ["critiques/methodology-claude-opus-5-5 R1", ...],
    "report_revision_before": <rev>, "report_revision_after": <rev>,

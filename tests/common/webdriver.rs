@@ -121,10 +121,14 @@ impl Browser {
                     ],
                 },
             }),
+            // A wheel turn goes through Firefox's own scrolling, as a real
+            // one does: without the preference WebDriver's events skip it,
+            // and scroll past `overscroll-behavior: contain`.
             Self::Firefox => json!({
                 "browserName": "firefox",
                 "moz:firefoxOptions": {
                     "args": ["-headless", "-width=1280", "-height=1000"],
+                    "prefs": { "remote.events.async.wheel.enabled": true },
                 },
             }),
         }
@@ -404,8 +408,7 @@ impl Driver {
                 }
             }
             Browser::Firefox => {
-                capabilities["moz:firefoxOptions"]["prefs"] =
-                    json!({ "ui.prefersReducedMotion": 1 });
+                capabilities["moz:firefoxOptions"]["prefs"]["ui.prefersReducedMotion"] = json!(1);
             }
         }
         self.open(capabilities).await
@@ -735,6 +738,20 @@ impl Session {
             "id": "mouse",
             "parameters": { "pointerType": "mouse" },
             "actions": actions,
+        }))
+        .await
+    }
+
+    /// Turns the mouse wheel `dy` pixels down over the window's point
+    /// (`x`, `y`), through the wheel input source.
+    pub async fn wheel(&self, x: i64, y: i64, dy: i64) -> TestResult<()> {
+        self.perform(json!({
+            "type": "wheel",
+            "id": "wheel",
+            "actions": [
+                { "type": "scroll", "duration": 0, "origin": "viewport",
+                  "x": x, "y": y, "deltaX": 0, "deltaY": dy },
+            ],
         }))
         .await
     }

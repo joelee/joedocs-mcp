@@ -20,6 +20,7 @@ mod project_roles;
 mod projects;
 mod search;
 pub(crate) mod setup;
+mod skills;
 mod user;
 pub(crate) mod users;
 pub(crate) mod view;
@@ -56,6 +57,7 @@ pub(crate) enum Section {
     Projects,
     Keys,
     Users,
+    Skills,
     Audit,
     Archive,
     Maintenance,
@@ -66,19 +68,20 @@ pub(crate) enum Section {
 }
 
 impl Section {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Overview,
         Self::Board,
         Self::Documents,
         Self::Projects,
         Self::Keys,
         Self::Users,
+        Self::Skills,
         Self::Audit,
         Self::Archive,
         Self::Maintenance,
     ];
 
-    fn href(self) -> &'static str {
+    pub(crate) fn href(self) -> &'static str {
         match self {
             Self::Overview => "/admin/",
             Self::Board => "/admin/board",
@@ -87,6 +90,7 @@ impl Section {
             Self::Keys => "/admin/keys",
             Self::Users => "/admin/users",
             Self::Account => "/admin/account",
+            Self::Skills => "/admin/skills",
             Self::Audit => "/admin/audit",
             Self::Archive => "/admin/archive",
             Self::Maintenance => "/admin/maintenance",
@@ -101,6 +105,14 @@ impl Section {
             self,
             Self::Keys | Self::Users | Self::Audit | Self::Maintenance
         )
+    }
+
+    /// Whether the menu offers the page to a person with `roles`.
+    fn offered_to(self, roles: &crate::store::Roles) -> bool {
+        match self {
+            Self::Skills => roles.has_access(),
+            _ => !self.for_server_admin() || roles.is_global_admin(),
+        }
     }
 
     /// The view a page remembers in the browser, when it does: the
@@ -123,6 +135,7 @@ impl Section {
             Self::Projects => Some("projects"),
             Self::Keys => Some("api_keys"),
             Self::Users => Some("users"),
+            Self::Skills => Some("skills"),
             Self::Audit => Some("audit"),
             Self::Archive => Some("archive"),
             Self::Maintenance => Some("maintenance"),
@@ -139,6 +152,7 @@ impl Section {
             Self::Keys => "API keys",
             Self::Users => "Users",
             Self::Account => "Your account",
+            Self::Skills => "Skills",
             Self::Audit => "Audit",
             Self::Archive => "Archive",
             Self::Maintenance => "Maintenance",
@@ -187,7 +201,7 @@ pub(crate) struct Chrome<'a> {
     pub(crate) nav: Vec<NavItem>,
     /// The menu icons' sprite, once at the start of the page (JD-103).
     pub(crate) sprite: &'static str,
-    /// The current section's menu icon, which the nine menu pages put
+    /// The current section's menu icon, which the ten menu pages put
     /// before their title (JD-108 REQ-05); pages under a section leave it
     /// out.
     pub(crate) section_icon: Option<&'static str>,
@@ -251,7 +265,7 @@ impl<'a> Chrome<'a> {
             server_admin: session.roles.is_global_admin(),
             nav: Section::ALL
                 .iter()
-                .filter(|s| !s.for_server_admin() || session.roles.is_global_admin())
+                .filter(|s| s.offered_to(&session.roles))
                 .map(|s| NavItem {
                     href: s.href(),
                     label: s.label(),
@@ -431,6 +445,8 @@ pub(crate) fn page(
         Route::KeysReactivate(name) => keys::reactivate(store, session, name),
         Route::Key(name) => keys::key(store, request, session, name),
         Route::KeysRename(name) => keys::rename(store, request, session, name),
+        Route::Skills => Ok(skills::list(state, session)),
+        Route::Skill(name) => skills::skill(state, session, name),
         Route::Audit => audit::page(store, request, session),
         Route::ArchiveList => archive::list(store, request, session),
         Route::ArchiveRestore(id) => archive::restore(store, session, id),

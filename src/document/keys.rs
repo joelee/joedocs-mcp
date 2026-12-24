@@ -111,6 +111,9 @@ pub struct RuleSpec {
     pub description: Option<String>,
     /// Whether a new document (or a new matching sub-file) must have it.
     pub required: Option<bool>,
+    /// Whether an agent creating the document (or the matching sub-file)
+    /// must give it (JD-156 AMD01-REQ-06).
+    pub required_from_agents: Option<bool>,
     /// The kind of value.
     pub value: Option<ValueKind>,
     /// The values allowed, when the key is an enumeration.
@@ -129,6 +132,9 @@ impl RuleSpec {
         }
         if nearer.required.is_some() {
             self.required = nearer.required;
+        }
+        if nearer.required_from_agents.is_some() {
+            self.required_from_agents = nearer.required_from_agents;
         }
         if nearer.value.is_some() {
             self.value = nearer.value;
@@ -660,6 +666,9 @@ pub struct Rule {
     pub description: String,
     /// Whether a new document (or matching sub-file) must have it.
     pub required: bool,
+    /// Whether an agent creating the document (or matching sub-file) must
+    /// give it.
+    pub required_from_agents: bool,
     /// The kind of value, when known.
     pub value: Option<ValueKind>,
     /// The values allowed; empty for any.
@@ -860,6 +869,7 @@ impl KeyList {
                 Rule {
                     description: spec.description.clone().unwrap_or_default(),
                     required: spec.required.unwrap_or(false),
+                    required_from_agents: spec.required_from_agents.unwrap_or(false),
                     value: spec.value,
                     values: spec.values.clone().unwrap_or_default(),
                     aliases,
@@ -1080,6 +1090,49 @@ pub fn check_change(
         }
     }
     problems
+}
+
+/// The keys an agent creating `place` must give and left out, or left
+/// blank, of the front matter `given` (JD-156 AMD01-REQ-06); a model credit
+/// that is not text counts as left out (AMD02-REQ-04). A write by a
+/// person is never asked, nor is a document already stored, so this is
+/// apart from [`check_change`], which `joedocs check` runs too. A missing
+/// key that is `required` of everyone is left to that check.
+#[must_use]
+pub fn missing_from_agent(rules: &Rules, place: &str, given: &Fields) -> Vec<KeyProblem> {
+    let blank = |key: &str, rule: &Rule, value: &Value| match value.as_str() {
+        Some(text) => text.trim().is_empty(),
+        None => is_model_credit(key, rule),
+    };
+    rules
+        .keys
+        .iter()
+        .filter(|(key, rule)| {
+            rule.required_from_agents
+                && given
+                    .get(key.as_str())
+                    .map_or(!rule.required, |value| blank(key, rule, value))
+        })
+        .map(|(key, rule)| KeyProblem {
+            key: key.clone(),
+            use_key: None,
+            message: if is_model_credit(key, rule) {
+                format!(
+                    "\"{key}\" is required for {place}: name your model and effort, such as \"claude opus 5.5/high\", or enter \"unknown\" if you do not have the information"
+                )
+            } else {
+                format!("\"{key}\" is required from agents for {place}")
+            },
+        })
+        .collect()
+}
+
+/// Whether `key` names a model in words: it ends in `_model`, and no key
+/// file gives it another kind of value.
+fn is_model_credit(key: &str, rule: &Rule) -> bool {
+    key.ends_with("_model")
+        && matches!(rule.value, None | Some(ValueKind::String))
+        && rule.values.iter().all(Value::is_string)
 }
 
 fn value_problem(key: &str, rule: &Rule, value: &Value) -> Option<String> {
@@ -1955,10 +2008,10 @@ mod tests {
         // JD-138 AMD01-REQ-05 (JD-140 LOW-01): every file key and short
         // form the documented example declares applies when it is merged
         // over the built-in list as a project's key file.
-        let reference = include_str!("../../docs/reference.md");
+        let reference = include_str!("../../docs/reference/documents.md");
         let section = reference
             .split_once("#### Key files")
-            .expect("docs/reference.md has a Key files section")
+            .expect("docs/reference/documents.md has a Key files section")
             .1;
         let example = section
             .split_once("```toml\n")

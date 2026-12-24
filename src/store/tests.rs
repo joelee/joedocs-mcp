@@ -677,7 +677,11 @@ fn front_matter_keys_can_be_set_and_removed() {
 fn a_keys_writes_record_its_id_after_its_name() {
     let mut fx = fixture();
     let keyed = |id: &str| Actor::new("laptop", "claude-code").with_key(id);
-    let created = fx.store.create(&keyed("k1"), new_doc("Plan")).unwrap();
+    let plan = NewDocument {
+        front_matter: fields(json!({"planner_model": "unknown"})),
+        ..new_doc("Plan")
+    };
+    let created = fx.store.create(&keyed("k1"), plan).unwrap();
     assert_eq!(created.front_matter["created_by_key"], "k1");
     assert_eq!(created.front_matter["updated_by_key"], "k1");
     let text = read(&fx, &created.path);

@@ -1353,6 +1353,7 @@ impl Play {
                 json!({
                     "project": "project-a", "type": "ideas", "status": "draft",
                     "title": IDEA_TITLE, "content": IDEA_BODY, "summary": "Idea draft",
+                    "front_matter": {"architect_model": "claude opus 5.5/high"},
                 }),
             )
             .await?;
@@ -1398,7 +1399,8 @@ impl Play {
                 json!({
                     "project": "project-a", "type": "plans", "status": "draft",
                     "title": PLAN_TITLE, "content": PLAN_BODY,
-                    "front_matter": {"source_ideas": [idea], "implementation_status": "not-started"},
+                    "front_matter": {"source_ideas": [idea], "implementation_status": "not-started",
+                                     "planner_model": "claude opus 5.5/high"},
                     "summary": "Draft delivery plan",
                 }),
             )
@@ -1443,7 +1445,8 @@ impl Play {
                 json!({
                     "project": "project-b", "type": "plans", "status": "draft",
                     "title": OTHER_PLAN_TITLE, "content": OTHER_PLAN_BODY,
-                    "front_matter": {"implementation_status": "not-started"},
+                    "front_matter": {"implementation_status": "not-started",
+                                     "planner_model": "gpt 6.1 terra/low"},
                     "summary": "Draft delivery plan",
                 }),
             )
@@ -1589,7 +1592,7 @@ impl Play {
             "new_document_file",
             json!({
                 "document_id": plan, "file": AMENDMENT_FILE, "content": AMENDMENT_BODY,
-                "front_matter": {"status": "draft", "amendment": 1},
+                "front_matter": {"status": "draft", "amendment": 1, "planner_model": "claude opus 5.5/high"},
                 "summary": "Draft amendment 01",
             }),
         )

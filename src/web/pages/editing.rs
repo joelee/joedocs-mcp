@@ -440,17 +440,12 @@ struct EditForm<'a> {
     summary: &'a str,
 }
 
-/// The statuses the edit page offers `document`: with the status workflow
-/// on, its current status and the ones it may go to; off, every status.
+/// The statuses the edit page offers `document`: its current status, then
+/// the ones Change status offers (JD-156 AMD01-D-04).
 fn status_choices(store: &Store, document: &DocumentInfo) -> Vec<String> {
-    let settings = store.settings();
-    if settings.status_workflow.enabled {
-        std::iter::once(document.status.clone())
-            .chain(store.status_choices(&document.doc_type, &document.status))
-            .collect()
-    } else {
-        settings.statuses.clone()
-    }
+    std::iter::once(document.status.clone())
+        .chain(store.status_choices(&document.doc_type, &document.status))
+        .collect()
 }
 
 fn edit_form_page(
@@ -678,6 +673,13 @@ fn save(
         set.insert("tags".to_owned(), tags.into());
     }
     if file.is_none() && !status.is_empty() && status != document.status {
+        // A form older than the main file conflicts below instead.
+        let written = fields.get("revision").and_then(serde_json::Value::as_u64);
+        if written.is_none_or(|written| written <= revision) {
+            store
+                .check_offered(&document.doc_type, &document.status, status)
+                .map_err(|e| WebError::from_store(&e))?;
+        }
         set.insert("status".to_owned(), status.into());
     }
     let summary = Some(summary).filter(|s| !s.is_empty());

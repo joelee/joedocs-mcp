@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-24
+
+The web interface, easier to use: a Skills page, an app on Android's home screen, unstarring from the Overview, how long ago each document that needs attention changed, a right panel that scrolls on its own, and Change status without the status workflow. Agents now say which model they are when they create a document. The reference is now one file per section. No migration and no configuration change. See [upgrading](docs/upgrading.md#074-to-075).
+
+### Added
+
+- **Unstar on the Overview** (JD-156): each row of the Starred panel ends with a ★ that asks "Unstar JD-n?" and unstars the document, so the next starred one moves up while the rest of the page stays as it was. Escape or a click elsewhere closes the question.
+- **Needs attention says how long ago each document was updated** (JD-156): a sortable Updated column (`5 min`, `3 h`, `2 d`, `4 w`) with the full time on hover.
+- **A Skills page** (JD-156), between Users and Audit in the menu, for everyone but a person with no access: the skills the server serves over MCP, each with its source (built-in, overriding a built-in, or added), version, size and digest, and a page with its text. It is read-only, and only a global admin sees where an override is on the server.
+- **The web interface can be installed as an app** (JD-156): every page links a web app manifest, so Chrome on Android offers to install JoeDocs on the home screen. The content security policy gains `manifest-src 'self'`, and nothing else.
+
+### Changed
+
+- **Breaking: an agent must name its model when it creates a document** (JD-156). Over MCP, `new_document`, `new_document_file` and `write_document_files` refuse a new plan or amendment without `planner_model`, an idea without `architect_model`, a review without `reviewer_model`, a research document without `coordinator_model`, and a critique or a research source, note, critique or response without `skill_model`; a value that is blank or not text counts as missing. The message gives the format, `agent_name version/effort` (`claude opus 5.5/high`), and says to enter `unknown` without the information. The web interface, the admin API and the command line are not asked, later changes are not refused, and `joedocs check` reports no existing document. `documents.front_matter_keys` decides as for every key problem (`reject`, `warn` or `off`), and a key file sets the new field `required_from_agents` to turn it off, or on for a key of your own. `list_front_matter_keys` returns the field, and `front-matter show` prints `agents` under `REQUIRED`.
+- **Change status works with the status workflow off** (JD-156): a document's Actions menu offers it to a signed-in user who may write there, with the statuses the document may go to from its current one: the transitions of `[status_workflow]`, the defaults or your own, which the edit page now follows too (it listed every status with the workflow off). A status with no entry there offers every other one. It asks for a reason, as with the workflow on. Over MCP nothing changes: with the workflow off an agent may set any status, and `summary` stays optional.
+- **A document's right panel scrolls on its own** (JD-156): on windows wider than 1000 px it stays under the top bar with its own scroll bar, so its top is always in reach in a long document.
+- **The reference is one file per section** (JD-156): `docs/reference/` holds `index.md` and a file each for the command line, the MCP tools, the admin API, roles, the web interface, search and documents. `docs/reference.md` stays as a short page with the old headings, each pointing to its new file.
+- **The skills always name the model** (JD-156): the nine skills that write a model key now always give it, as `agent_name version/effort` or `unknown`, never leave it out, never guess, and set it again with each revision, round, claimed research or resumed build. `joedocs-AGENTS.md` says the same. The planner also names a file of the new reference in an example. These skills' digests change.
+
+### Tests
+
+- The MCP Skills extension's replies are compared in full, field by field and as they are on the wire, under both protocol versions it serves (JD-156).
+
 ## [0.7.4] - 2026-12-23
 
 Skills over MCP: the server serves the agent skills of its own release, through `list_skills` and `get_skill` on every host and the MCP Skills extension (beta) on hosts that load a server's skills as their own, so agents need nothing installed; a server admin can add or replace skills with `skills.dir`. The Claude Code plugin now carries only the connection to the server, and the old copies of the skills should be removed (see [moving your agents to the served skills](docs/skills/migrating.md)). Also: the Rust crates' licence notices in every release, files of a document recording who wrote them (JD-152), and the planner renumbering a draft's IDs. Migration 18, so going back to 0.7.3 needs the backup taken before the upgrade. See [upgrading](docs/upgrading.md#073-to-074).
@@ -880,7 +903,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...HEAD
+[0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/joelee/joedocs-mcp/compare/v0.7.2...v0.7.3
 [0.7.2]: https://github.com/joelee/joedocs-mcp/compare/v0.7.1...v0.7.2

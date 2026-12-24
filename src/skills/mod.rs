@@ -196,6 +196,13 @@ pub struct BuiltInError {
     pub message: String,
 }
 
+/// Whether a built-in entry has the name `name`: a skill, or
+/// `joedocs-agents`.
+#[must_use]
+pub fn is_built_in(name: &str) -> bool {
+    name == AGENTS_NAME || BUILT_IN.iter().any(|(folder, _)| *folder == name)
+}
+
 /// The `[skills]` settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
@@ -468,6 +475,8 @@ mod tests {
             assert_eq!(entry.origin, Origin::BuiltIn);
         }
         assert_eq!(catalogue.skills().count(), BUILT_IN.len());
+        assert!(catalogue.entries().iter().all(|e| is_built_in(&e.name)));
+        assert!(!is_built_in("team-notes"));
     }
 
     #[test]

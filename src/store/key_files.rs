@@ -103,7 +103,8 @@ pub(crate) struct KeyGuard {
 impl KeyGuard {
     /// Checks one file's change of custom front matter, `before` to
     /// `after`: the main file of a `doc_type` document (`file` `None`) or
-    /// its sub-file at `file`; `creating` for a new document or file.
+    /// its sub-file at `file`; `created_by` is the writer of a new document
+    /// or file, which an API key makes an agent's.
     ///
     /// # Errors
     ///
@@ -115,17 +116,21 @@ impl KeyGuard {
         file: Option<&str>,
         before: &Fields,
         after: &Fields,
-        creating: bool,
+        created_by: Option<&Actor>,
     ) -> Result<(), Error> {
         let rules = self.list.rules_for(doc_type, file);
-        let problems = keys::check_change(
+        let place = keys::place(doc_type, file);
+        let mut problems = keys::check_change(
             &rules,
-            &keys::place(doc_type, file),
+            &place,
             before,
             after,
-            creating,
+            created_by.is_some(),
             file.is_none(),
         );
+        if created_by.is_some_and(|actor| actor.key_id().is_some()) {
+            problems.extend(keys::missing_from_agent(&rules, &place, after));
+        }
         let Some(first) = problems.first() else {
             return Ok(());
         };

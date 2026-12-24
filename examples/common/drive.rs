@@ -75,24 +75,33 @@ pub async fn front_with(
     Ok(())
 }
 
-/// The keys version 0.7.0 requires on an issue, filled in where a sample
-/// issue gives none, so it passes the key list.
-fn with_issue_keys(doc_type: &str, mut front_matter: Value) -> Value {
-    if doc_type != "issues" {
-        return front_matter;
-    }
-    if !front_matter.is_object() {
-        front_matter = json!({});
-    }
-    if let Some(map) = front_matter.as_object_mut() {
-        for (key, value) in [
+/// The model a sample document names as its author's.
+const SAMPLE_MODEL: &str = "claude opus 5.5/high";
+
+/// The keys a new document of `doc_type` must have, filled in where a
+/// sample gives none, so it passes the key list: an issue's (0.7.0), and
+/// the model an agent names (0.7.5).
+fn with_required_keys(doc_type: &str, mut front_matter: Value) -> Value {
+    let required: &[(&str, &str)] = match doc_type {
+        "issues" => &[
             ("kind", "bug"),
             ("severity", "low"),
             ("repository", "example/sample"),
             ("found_in", "0.7.0"),
             ("reported_by", "user"),
-        ] {
-            map.entry(key).or_insert_with(|| json!(value));
+        ],
+        "plans" => &[("planner_model", SAMPLE_MODEL)],
+        "ideas" => &[("architect_model", SAMPLE_MODEL)],
+        "reviews" => &[("reviewer_model", SAMPLE_MODEL)],
+        "research" => &[("coordinator_model", SAMPLE_MODEL)],
+        _ => return front_matter,
+    };
+    if !front_matter.is_object() {
+        front_matter = json!({});
+    }
+    if let Some(map) = front_matter.as_object_mut() {
+        for (key, value) in required {
+            map.entry(*key).or_insert_with(|| json!(value));
         }
     }
     front_matter
@@ -101,7 +110,7 @@ fn with_issue_keys(doc_type: &str, mut front_matter: Value) -> Value {
 /// Creates a document and returns its ID.
 pub async fn create(client: &Client, mut args: Value) -> Result<String> {
     let doc_type = args["type"].as_str().unwrap_or_default().to_owned();
-    args["front_matter"] = with_issue_keys(&doc_type, args["front_matter"].take());
+    args["front_matter"] = with_required_keys(&doc_type, args["front_matter"].take());
     let made = call(client, "new_document", args).await?;
     Ok(made["document_id"]
         .as_str()
