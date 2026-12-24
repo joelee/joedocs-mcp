@@ -8911,6 +8911,69 @@ async fn the_skills_page_is_reached_and_read(page: &Page) -> TestResult<()> {
     Ok(())
 }
 
+/// A skill's name of 64 letters, the longest, without a hyphen to break at.
+fn long_skill_name() -> String {
+    "abcdefgh".repeat(8)
+}
+
+/// A skill page's head wraps a long name and a description without a
+/// space, so the page does not scroll sideways (JD-157 LOW-03).
+async fn a_long_skill_head_wraps(page: &Page) -> TestResult<()> {
+    let name = long_skill_name();
+    page.session.window_size(390, 900).await?;
+    for path in [format!("/admin/skills/{name}"), "/admin/skills".to_owned()] {
+        fits_narrow(page, &path).await?;
+    }
+    page.goto(&format!("/admin/skills/{name}")).await?;
+    page.session
+        .wait_for(
+            "the whole head in the window",
+            &format!(
+                "const parts = [...document.querySelectorAll('.crumbs, h1, .lede')];
+                 return parts.length === 3 && parts[1].textContent === '{name}'
+                   && parts.every((part) => part.scrollWidth <= part.clientWidth);"
+            ),
+            WAIT,
+        )
+        .await?;
+    Ok(())
+}
+
+/// Runs [`a_long_skill_head_wraps`] with a skills folder that adds one.
+async fn with_a_long_skill(browser: Browser) -> TestResult<()> {
+    let folder = TempDir::new()?;
+    let dir = folder.path().join(long_skill_name());
+    std::fs::create_dir(&dir)?;
+    std::fs::write(
+        dir.join("SKILL.md"),
+        format!(
+            "---\nname: {}\ndescription: {}\n---\n\n# Long\n",
+            long_skill_name(),
+            "unbroken".repeat(40)
+        ),
+    )?;
+    let path = folder.path().to_str().ok_or("not UTF-8")?;
+    in_browser_with(
+        browser,
+        "long-skill",
+        &[("JOEDOCS__SKILLS__DIR", path)],
+        a_long_skill_head_wraps,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_long_skill_head_wraps() -> TestResult<()> {
+    with_a_long_skill(Browser::Chrome).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_long_skill_head_wraps() -> TestResult<()> {
+    with_a_long_skill(Browser::Firefox).await
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_the_skills_page_is_reached_and_read() -> TestResult<()> {

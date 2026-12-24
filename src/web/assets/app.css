@@ -648,6 +648,9 @@ code.nowrap, .nowrap { white-space: nowrap; }
 /* The Skills page (JD-156): the digest sits under the description, so the
    table fits a laptop's window; on a narrow one it scrolls in its box. */
 .skill-about { min-width: 20rem; }
+/* A skill's name can be 64 letters without a break, and its description
+   can hold any text (JD-157 LOW-03). */
+.skill-head { overflow-wrap: anywhere; }
 .skill-digest { margin: var(--space-1) 0 0; overflow-wrap: anywhere; font-size: var(--text-sm); }
 .crumbs { color: var(--muted); font-size: var(--text-sm); margin-bottom: var(--space-1); }
 .doc-meta { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: center; }

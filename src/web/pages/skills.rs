@@ -12,7 +12,7 @@ use super::super::assets::{self, Urls};
 use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
 use super::super::plantuml::Diagrams;
 use super::super::{Session, WebError, WebState, render};
-use super::document::{PropValue, Property, highlight_src, properties, with_pele_policy};
+use super::document::{PropValue, Property, highlight_src, property, with_pele_policy};
 use super::{Chrome, Section};
 use crate::document::front_matter;
 use crate::document::keys::KeyList;
@@ -170,10 +170,15 @@ pub(crate) fn skill(state: &WebState, session: &Session, name: &str) -> Result<R
             .display()
             .to_string()
     });
-    let mut fields = front_matter::parse(&entry.content)
+    // Every key but the two in the page's head: tags and aliases too, which
+    // nothing else on this page shows (JD-157 LOW-02).
+    let properties = front_matter::parse(&entry.content)
         .map(|parsed| parsed.fields)
-        .unwrap_or_default();
-    fields.retain(|key, _| !matches!(key.as_str(), "name" | "description"));
+        .unwrap_or_default()
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), "name" | "description"))
+        .map(|(key, value)| property(key, value, &NoDocuments))
+        .collect();
     // PlantUML stays as source: drawing it saves files, or asks another
     // server, and this page does neither.
     let mut rendered = markdown::render_with(&entry.content, &NoDocuments, &Diagrams::Source);
@@ -183,7 +188,7 @@ pub(crate) fn skill(state: &WebState, session: &Session, name: &str) -> Result<R
         assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Skills, ""),
         path,
-        properties: properties(&fields, &NoDocuments, true),
+        properties,
         needs_pele: rendered.needs_pele,
         highlight: highlight_src(&rendered),
         headings: rendered.headings,

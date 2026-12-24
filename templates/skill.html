@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
 {% block content %}
-<div class="page-head doc-head">
+<div class="page-head doc-head skill-head">
   <p class="crumbs"><a href="/admin/skills">Skills</a> / {{ skill.entry.name }}</p>
   <h1>{{ skill.entry.name }}</h1>
   <p class="lede">{{ skill.entry.description }}</p>

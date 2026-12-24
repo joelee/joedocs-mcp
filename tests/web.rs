@@ -6724,6 +6724,15 @@ async fn every_page_links_a_manifest_that_makes_it_an_app() -> TestResult<()> {
         assert_eq!(link_href(&page.body, "rel=\"manifest\"")?, href);
         assert_eq!(page.header("content-security-policy"), Some(CSP));
     }
+    // The print page has a head of its own (JD-157 LOW-01); JD-1 draws a
+    // diagram, so its policy also lets Pele style its drawing.
+    let print = server
+        .get("/admin/documents/JD-1/print", Some(&cookie))
+        .await?;
+    assert_eq!(print.status, 200, "{}", print.body);
+    assert_eq!(link_href(&print.body, "rel=\"manifest\"")?, href);
+    let policy = print.header("content-security-policy").ok_or("no policy")?;
+    assert!(policy.contains("manifest-src 'self';"), "{policy}");
 
     // The browser fetches it without the session's cookie.
     let file = server.get(href, None).await?;
@@ -21773,7 +21782,7 @@ async fn start_with_skills(
     for (name, text) in [
         (
             "joedocs-planner",
-            "---\nname: joedocs-planner\ndescription: Our own planner.\nlicense: MIT\n---\n\n# Our planner\n\nSee ((JD-1)) and [[Alpha plan]].\n",
+            "---\nname: joedocs-planner\ndescription: Our own planner.\nlicense: MIT\ntags: [planning, in-house]\naliases:\n  - our-planner\n---\n\n# Our planner\n\nSee ((JD-1)) and [[Alpha plan]].\n",
         ),
         (
             "team-notes",
@@ -21943,6 +21952,21 @@ async fn the_skills_page_marks_an_override_and_an_added_skill() -> TestResult<()
     ] {
         assert!(page.body.contains(part), "{part} in {}", page.body);
     }
+    // Tags and aliases too, each once: no other part of the page has them
+    // (JD-157 LOW-02).
+    for part in [
+        "<dt>tags</dt>",
+        ">planning</span>, <span class=\"value\">in-house</span>",
+        "<dt>aliases</dt>",
+        "<span class=\"value\">our-planner</span>",
+    ] {
+        assert_eq!(
+            page.body.matches(part).count(),
+            1,
+            "{part} in {}",
+            page.body
+        );
+    }
     assert!(
         !page.body.contains("href=\"/admin/documents/JD-1"),
         "{}",
@@ -21953,7 +21977,9 @@ async fn the_skills_page_marks_an_override_and_an_added_skill() -> TestResult<()
         .split("<div class=\"markdown\"")
         .nth(1)
         .ok_or("no text")?;
-    assert!(!text.contains("license: MIT"), "{text}");
+    for absent in ["license: MIT", "tags:", "aliases:"] {
+        assert!(!text.contains(absent), "{absent} in {text}");
+    }
     drop(folder);
     server.stop().await
 }

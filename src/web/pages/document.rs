@@ -1276,14 +1276,19 @@ pub(crate) fn properties(
             !matches!(key.as_str(), "tags" | "aliases")
                 && (sub_file || !SERVER_OWNED.contains(&key.as_str()) && key.as_str() != "status")
         })
-        .map(|(key, value)| Property {
-            key: key.clone(),
-            values: match value {
-                Value::Array(items) => items.iter().map(|v| prop_value(v, resolver)).collect(),
-                other => vec![prop_value(other, resolver)],
-            },
-        })
+        .map(|(key, value)| property(key, value, resolver))
         .collect()
+}
+
+/// A front matter key as a properties panel lists it.
+pub(crate) fn property(key: &str, value: &Value, resolver: &dyn Resolver) -> Property {
+    Property {
+        key: key.to_owned(),
+        values: match value {
+            Value::Array(items) => items.iter().map(|v| prop_value(v, resolver)).collect(),
+            other => vec![prop_value(other, resolver)],
+        },
+    }
 }
 
 /// A value shown as a document link, an external link or text.
