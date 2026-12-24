@@ -1038,7 +1038,8 @@ pub(crate) fn archive(
 /// rules apply while it is on and the user is recorded in
 /// `status_changed_by` and the history. A reason is needed with the
 /// workflow on or off (`400 invalid_argument`, JD-156 REQ-04), where MCP's
-/// summary is optional while it is off. `403 user_required` for an admin
+/// summary is optional while it is off, and only a status the dialog offers
+/// is taken (AMD01-REQ-07). `403 user_required` for an admin
 /// token's session, and a conflict when any file of the document changed
 /// since the revision shown (`409 conflict`, AMD01-REQ-05).
 pub(crate) fn change_status(
@@ -1069,8 +1070,15 @@ pub(crate) fn change_status(
             "Back to the document",
         ));
     }
+    // A page older than the document conflicts in the write instead.
     let changed = store
-        .change_status_as_shown(&actor(session), id, status, revision, reason)
+        .document_info(id)
+        .and_then(|now| {
+            if now.revision == revision {
+                store.check_offered(&now.doc_type, &now.status, status)?;
+            }
+            store.change_status_as_shown(&actor(session), id, status, revision, reason)
+        })
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
     Ok(super::super::redirect(&link(
         &back(&changed.id),

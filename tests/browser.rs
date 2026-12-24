@@ -1545,7 +1545,7 @@ async fn firefox_change_status_from_the_document_page() -> TestResult<()> {
 // --- JD-156 STEP-05: Change status with the workflow off ----------------------
 
 /// With the status workflow off (the default), by keyboard alone: the
-/// Actions menu opens the dialog with every status but the current one,
+/// Actions menu opens the dialog with the statuses a draft may go to,
 /// Escape cancels it with the focus back on the menu's button, and Enter in
 /// the reason saves the change.
 async fn change_status_with_the_workflow_off(page: &Page) -> TestResult<()> {
@@ -1591,15 +1591,10 @@ async fn change_status_with_the_workflow_off(page: &Page) -> TestResult<()> {
             &[],
         )
         .await?;
-    let every: Vec<String> = joedocs::config::Config::default()
-        .documents
-        .statuses
-        .into_iter()
-        .filter(|status| status != "draft")
-        .collect();
-    ensure(offered == json!(every), || {
-        format!("the dialog offered {offered}")
-    })?;
+    ensure(
+        offered == json!(["review", "approved", "rejected", "parked"]),
+        || format!("the dialog offered {offered}"),
+    )?;
     s.press(ESCAPE).await?;
     s.wait_for(
         "Escape to close the dialog, the focus back on Actions",
@@ -1608,14 +1603,17 @@ async fn change_status_with_the_workflow_off(page: &Page) -> TestResult<()> {
     )
     .await?;
     open().await?;
-    s.run("document.getElementById('status-to').value = 'done';", &[])
-        .await?;
+    s.run(
+        "document.getElementById('status-to').value = 'rejected';",
+        &[],
+    )
+    .await?;
     let reason = s.find("#status-reason").await?;
-    s.type_into(&reason, "Built by hand").await?;
+    s.type_into(&reason, "Settled by hand").await?;
     s.press(ENTER).await?;
     s.wait_across_pages(
         "the page after the change",
-        "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'done';",
+        "return location.search === '?done=status' && document.querySelector('.doc-meta .badge').textContent.trim() === 'rejected';",
         WAIT,
     )
     .await?;

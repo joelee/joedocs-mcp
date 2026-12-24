@@ -15485,7 +15485,7 @@ fn status_options(body: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn change_status_is_offered_to_a_signed_in_user() -> TestResult<()> {
-    // Off (JD-156 REQ-04): every status of the server but the current one.
+    // Off (JD-156 AMD01-REQ-07): the same valid moves as with it on.
     let (server, alice_initial, _) =
         start_with_two_users_configured(|_| {}, status_fixture).await?;
     let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
@@ -15497,14 +15497,11 @@ async fn change_status_is_offered_to_a_signed_in_user() -> TestResult<()> {
         "{}",
         page.body
     );
-    let every: Vec<String> = Config::default()
-        .documents
-        .statuses
-        .into_iter()
-        .filter(|s| s != "draft")
-        .collect();
     let dialog = segment(&page.body, "<dialog id=\"status-dialog\"", "</dialog>");
-    assert_eq!(status_options(dialog), every);
+    assert_eq!(
+        status_options(dialog),
+        ["review", "approved", "rejected", "parked"]
+    );
     let token = server.login().await?;
     let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
     assert!(!page.body.contains("status-dialog"), "{}", page.body);
@@ -15725,6 +15722,12 @@ async fn a_status_change_with_the_workflow_off_needs_a_reason_and_a_known_status
         ("done", " \t ", "needs a reason"),
         ("no-such-status", "Try", "no-such-status"),
         ("draft", "Again", "nothing would change"),
+        // Not one of a draft plan's moves (JD-156 AMD01-REQ-07).
+        (
+            "done",
+            "Built by hand",
+            "cannot go from draft to done; from draft it may go to: review, approved, rejected, parked",
+        ),
     ] {
         let refused = server
             .post_form(
@@ -15742,20 +15745,19 @@ async fn a_status_change_with_the_workflow_off_needs_a_reason_and_a_known_status
             refused.body
         );
     }
-    // The workflow would refuse this one: a draft plan straight to done.
     let changed = server
         .post_form(
             path,
             &alice,
             Some(&csrf),
-            &status_change("done", "Built by hand", "1"),
+            &status_change("rejected", "Settled by hand", "1"),
         )
         .await?;
     assert_eq!(changed.status, 303, "{}", changed.body);
     let source = server
         .get("/admin/documents/JD-1?view=source", Some(&alice))
         .await?;
-    assert!(source.body.contains("status: done"), "{}", source.body);
+    assert!(source.body.contains("status: rejected"), "{}", source.body);
     assert!(source.body.contains("revision: 2"), "{}", source.body);
     assert!(
         source.body.contains("status_changed_by: alice"),
@@ -15765,7 +15767,7 @@ async fn a_status_change_with_the_workflow_off_needs_a_reason_and_a_known_status
     let history = server
         .get("/admin/documents/JD-1/history", Some(&alice))
         .await?;
-    assert!(history.body.contains("Built by hand"), "{}", history.body);
+    assert!(history.body.contains("Settled by hand"), "{}", history.body);
     assert_eq!(
         status_outcomes(&server)?,
         [
@@ -15773,9 +15775,137 @@ async fn a_status_change_with_the_workflow_off_needs_a_reason_and_a_known_status
             "invalid_argument",
             "invalid_argument",
             "invalid_argument",
+            "invalid_argument",
             "ok"
         ]
     );
+    server.stop().await
+}
+
+/// Three plans, one each `parked`, `done` and `superseded`.
+fn moved_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    for status in ["parked", "done", "superseded"] {
+        store.create(
+            &Actor::new("laptop-key", "claude-code"),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("plans".into()),
+                status: Some(status.into()),
+                title: format!("The {status} plan"),
+                content: "Text\n".into(),
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The statuses the edit page of `id` offers.
+async fn edit_choices(server: &Server, cookie: &str, id: &str) -> TestResult<Vec<String>> {
+    let page = server
+        .get(&format!("/admin/documents/{id}/edit"), Some(cookie))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    Ok(select_options(&page.body, "edit-status")
+        .into_iter()
+        .map(|(value, _, _)| value)
+        .collect())
+}
+
+#[tokio::test]
+async fn with_the_workflow_off_both_pages_offer_only_the_valid_moves() -> TestResult<()> {
+    // JD-156 AMD01-REQ-07: `superseded` is configured to reopen.
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |c| {
+            c.documents.editable_types = vec!["plans".into()];
+            c.status_workflow
+                .transitions
+                .insert("superseded".into(), vec!["draft".into()]);
+        },
+        moved_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for (id, status, next) in [
+        ("JD-1", "parked", &["draft", "review"][..]),
+        ("JD-2", "done", &[]),
+        ("JD-3", "superseded", &["draft"]),
+    ] {
+        let page = server
+            .get(&format!("/admin/documents/{id}"), Some(&alice))
+            .await?;
+        assert_eq!(status_options(&page.body), next, "{status}");
+        // With no move there is no Change status at all.
+        assert_eq!(
+            page.body.contains("status-dialog"),
+            !next.is_empty(),
+            "{status}"
+        );
+        let mut choices = vec![status];
+        choices.extend(next);
+        assert_eq!(edit_choices(&server, &alice, id).await?, choices);
+    }
+    // A move that is not offered is refused on both pages, and changes
+    // nothing; an unchanged status saves.
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/status",
+            &alice,
+            Some(&csrf),
+            &status_change("approved", "Skip ahead", "1"),
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-1/edit",
+            &alice,
+            Some(&csrf),
+            &edit_form("1", "Changed\n", "", "approved", "Skip ahead"),
+        )
+        .await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("cannot go from parked to approved; from parked it may go to: draft, review"),
+        "{}",
+        refused.body
+    );
+    let source = server
+        .get("/admin/documents/JD-1?view=source", Some(&alice))
+        .await?;
+    assert!(source.body.contains("status: parked"), "{}", source.body);
+    assert!(source.body.contains("revision: 1"), "{}", source.body);
+    for (status, revision) in [("parked", "1"), ("review", "2")] {
+        let text = format!("Now {status}\n");
+        let saved = server
+            .post_form(
+                "/admin/documents/JD-1/edit",
+                &alice,
+                Some(&csrf),
+                &edit_form(revision, &text, "", status, ""),
+            )
+            .await?;
+        assert_eq!(saved.status, 303, "{status}: {}", saved.body);
+    }
+    // A page shown before the document changed conflicts, whatever it asks.
+    for (path, form) in [
+        ("status", status_change("rejected", "Late", "1").to_vec()),
+        ("edit", edit_form("1", "Late\n", "", "draft", "Late")),
+    ] {
+        let late = server
+            .post_form(
+                &format!("/admin/documents/JD-1/{path}"),
+                &alice,
+                Some(&csrf),
+                &form,
+            )
+            .await?;
+        assert_eq!(late.status, 409, "{path}: {}", late.body);
+    }
     server.stop().await
 }
 

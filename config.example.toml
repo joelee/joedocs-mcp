@@ -159,7 +159,8 @@ extension = true
 # Check every status change against the transitions below (0.7.1): a write
 # from MCP or the web interface that changes a document's status must follow
 # them and give a reason (its summary), and a new document must start in an
-# initial status. Off by default: then nothing is checked.
+# initial status. Off by default: then agents are not held to them, and the
+# web interface still offers only the transitions (0.7.5).
 enabled = false
 # The statuses a new document may start in.
 initial = ["draft"]

@@ -2,26 +2,61 @@
 //! `[status_workflow]` is on, a write that changes a main file's status
 //! must follow the type's transitions and give a reason (its summary), and
 //! a new document must start in one of the type's starting statuses. With
-//! the workflow off nothing is checked. A sub-file's `status` is a custom
+//! the workflow off nothing is checked here, though the web interface still
+//! offers and takes only the valid moves (JD-156 AMD01-REQ-07). A sub-file's `status` is a custom
 //! key and is never checked here.
 
 use super::{Error, Settings, Store};
 
 impl Store {
-    /// The statuses a document of `doc_type` now in `status` may change
-    /// to: with the status workflow on, the ones it allows; off, every
-    /// status of the server but `status` itself (JD-156 D-11, D-12).
+    /// The statuses the web interface offers a document of `doc_type` now
+    /// in `status`, with the status workflow on or off
+    /// ([`crate::config::StatusWorkflowConfig::offered`]).
     #[must_use]
     pub fn status_choices(&self, doc_type: &str, status: &str) -> Vec<String> {
-        let workflow = &self.settings.status_workflow;
-        if workflow.enabled {
-            workflow.next_for(doc_type, status).to_vec()
-        } else {
-            let mut statuses = self.settings.statuses.clone();
-            statuses.retain(|s| s != status);
-            statuses
-        }
+        let settings = &self.settings;
+        settings
+            .status_workflow
+            .offered(doc_type, status, &settings.statuses)
     }
+
+    /// Checks a status posted from a page, going from `from` to `to`,
+    /// against what the page offered, while the workflow is off; while it is
+    /// on, the write itself checks. A status the server does not have is
+    /// left for the write to refuse.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`] naming the statuses offered.
+    pub fn check_offered(&self, doc_type: &str, from: &str, to: &str) -> Result<(), Error> {
+        let settings = &self.settings;
+        if settings.status_workflow.enabled
+            || from == to
+            || !settings.statuses.iter().any(|s| s == to)
+        {
+            return Ok(());
+        }
+        let offered = self.status_choices(doc_type, from);
+        if offered.iter().any(|s| s == to) {
+            return Ok(());
+        }
+        Err(not_a_move(doc_type, from, to, &offered))
+    }
+}
+
+/// The refusal of a move from `from` to `to`, naming the ones allowed.
+fn not_a_move(doc_type: &str, from: &str, to: &str, next: &[String]) -> Error {
+    let allowed = if next.is_empty() {
+        "none".to_owned()
+    } else {
+        next.join(", ")
+    };
+    Error::invalid(
+        "status",
+        format!(
+            "a {doc_type} document cannot go from {from} to {to}; from {from} it may go to: {allowed}"
+        ),
+    )
 }
 
 /// Checks a main file's status going from `from` to `to` on a document of
@@ -39,17 +74,11 @@ pub(super) fn check_change(
         return Ok(());
     }
     if !workflow.allows(doc_type, from, to) {
-        let next = workflow.next_for(doc_type, from);
-        let allowed = if next.is_empty() {
-            "none".to_owned()
-        } else {
-            next.join(", ")
-        };
-        return Err(Error::invalid(
-            "status",
-            format!(
-                "a {doc_type} document cannot go from {from} to {to}; from {from} it may go to: {allowed}"
-            ),
+        return Err(not_a_move(
+            doc_type,
+            from,
+            to,
+            workflow.next_for(doc_type, from),
         ));
     }
     if reason.is_none_or(|r| r.trim().is_empty()) {

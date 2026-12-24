@@ -17,7 +17,7 @@ The web interface, easier to use: a Skills page, an app on Android's home screen
 
 ### Changed
 
-- **Change status works with the status workflow off** (JD-156): a document's Actions menu offers it to a signed-in user who may write there, with every status but the current one. It asks for a reason, as with the workflow on. Over MCP nothing changes: `summary` stays optional while the workflow is off.
+- **Change status works with the status workflow off** (JD-156): a document's Actions menu offers it to a signed-in user who may write there, with the statuses the document may go to from its current one: the transitions of `[status_workflow]`, the defaults or your own, which the edit page now follows too (it listed every status with the workflow off). A status with no entry there offers every other one. It asks for a reason, as with the workflow on. Over MCP nothing changes: with the workflow off an agent may set any status, and `summary` stays optional.
 - **A document's right panel scrolls on its own** (JD-156): on windows wider than 1000 px it stays under the top bar with its own scroll bar, so its top is always in reach in a long document.
 - **The reference is one file per section** (JD-156): `docs/reference/` holds `index.md` and a file each for the command line, the MCP tools, the admin API, roles, the web interface, search and documents. `docs/reference.md` stays as a short page with the old headings, each pointing to its new file.
 - The served `joedocs-planner` skill names a file of the new reference in an example, so its digest changes.

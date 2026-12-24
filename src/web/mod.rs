@@ -456,7 +456,7 @@ pub(crate) enum Route {
     Star(String),
     DocumentArchive(String),
     /// `POST /admin/documents/{id}/status` (JD-128 D-05): a signed-in
-    /// user's Change status, while the status workflow is on.
+    /// user's Change status.
     DocumentStatus(String),
     FileMove(String),
     FileRestore(String),
