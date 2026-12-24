@@ -14,6 +14,7 @@ mod common;
 #[path = "common/webdriver.rs"]
 mod webdriver;
 
+use std::fmt::Write as _;
 use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1728,6 +1729,131 @@ async fn firefox_needs_attention_sorts_by_time() -> TestResult<()> {
         Browser::Firefox,
         "attention-sort",
         needs_attention_sorts_by_time,
+    )
+    .await
+}
+
+// --- JD-156 STEP-04: the right panel scrolls on its own -------------------------
+
+/// A long document's right panel, taller than the window: over 1000 px it
+/// stays under the top bar at the end of the text, holds its own scroll,
+/// and passes none on to the page; at 1000 px it follows the text.
+async fn the_right_panel_scrolls_on_its_own(page: &Page) -> TestResult<()> {
+    let mut content = String::new();
+    for n in 1..=60 {
+        writeln!(content, "## Part {n}\n\nText of part {n}.\n")?;
+    }
+    content.push_str("The last line.\n");
+    let id = page.server.new_document("Long", &content).await?;
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let to_the_end = "[...document.querySelectorAll('.markdown p')].at(-1).scrollIntoView({ block: 'end', behavior: 'instant' });";
+    s.run(to_the_end, &[]).await?;
+    s.wait_for(
+        "the panel under the top bar at the end of the text",
+        "const side = document.querySelector('.doc-side').getBoundingClientRect();
+         const bar = document.querySelector('.topbar').getBoundingClientRect();
+         return scrollY > 1000 && side.top >= bar.bottom && side.top - bar.bottom < 24 && side.bottom <= innerHeight;",
+        WAIT,
+    )
+    .await?;
+    s.wait_for(
+        "a panel that scrolls",
+        "const side = document.querySelector('.doc-side');
+         return side.scrollHeight > side.clientHeight && side.scrollTop === 0 && side.scrollWidth <= side.clientWidth;",
+        WAIT,
+    )
+    .await?;
+
+    // The wheel over the panel moves the panel: past its end too, the page
+    // stays where it was.
+    let centre = s
+        .run(
+            "const r = document.querySelector('.doc-side').getBoundingClientRect();
+             return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];",
+            &[],
+        )
+        .await?;
+    let (Some(x), Some(y)) = (centre[0].as_i64(), centre[1].as_i64()) else {
+        return Err(format!("the panel's centre: {centre}").into());
+    };
+    s.run(
+        "scrollBy({ top: -500, behavior: 'instant' }); window.joedocsAt = scrollY;",
+        &[],
+    )
+    .await?;
+    s.wheel(x, y, 200).await?;
+    s.wait_for(
+        "the wheel to move the panel",
+        "return document.querySelector('.doc-side').scrollTop > 0;",
+        WAIT,
+    )
+    .await?;
+    for _ in 0..3 {
+        s.wheel(x, y, 5000).await?;
+    }
+    s.wait_for(
+        "the panel's last line, the page not moved",
+        "const side = document.querySelector('.doc-side');
+         return side.scrollTop + side.clientHeight >= side.scrollHeight - 1 && scrollY === window.joedocsAt;",
+        WAIT,
+    )
+    .await?;
+
+    // The folds still work in it.
+    s.run("document.querySelector('.doc-side').scrollTop = 0;", &[])
+        .await?;
+    for (button, open) in [("close", "0"), ("open", "all")] {
+        s.pointer_click(
+            &s.find(&format!(".doc-side [data-folds=\"{button}\"]"))
+                .await?,
+        )
+        .await?;
+        s.wait_for(
+            "the folds to follow their button",
+            &format!("const all = document.querySelectorAll('.doc-side details[data-fold]').length;
+                 return all > 0 && document.querySelectorAll('.doc-side details[data-fold][open]').length === {open};"),
+            WAIT,
+        )
+        .await?;
+    }
+
+    // At 1000 px and below it sits under the text, whole.
+    s.window_size(1000, 800).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let narrow = page.number("return innerWidth;").await?;
+    ensure(narrow <= 1000.0, || {
+        format!("the window is {narrow} px wide")
+    })?;
+    s.wait_for(
+        "the panel under the text, without its own scroll",
+        "const side = document.querySelector('.doc-side');
+         return side.getBoundingClientRect().top >= document.querySelector('.doc-body').getBoundingClientRect().bottom && side.scrollHeight <= side.clientHeight + 1 && getComputedStyle(side).position === 'static';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_right_panel_scrolls_on_its_own() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "right-panel",
+        the_right_panel_scrolls_on_its_own,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_right_panel_scrolls_on_its_own() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "right-panel",
+        the_right_panel_scrolls_on_its_own,
     )
     .await
 }

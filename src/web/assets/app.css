@@ -708,10 +708,20 @@ button.link.link-danger { color: var(--bad); }
 
 .doc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: var(--space-6); align-items: start; }
 @media (max-width: 1000px) { .doc-layout { grid-template-columns: minmax(0, 1fr); } }
-/* The right panel stays in view (JD-101): app.js sets --doc-side-top so a
-   panel taller than the window scrolls until its last line shows; without
-   it, a shorter panel stays under the top bar. */
-@media (min-width: 1001px) { .doc-side { position: sticky; top: var(--doc-side-top, calc(var(--topbar-h) + var(--space-4))); } }
+/* The right panel stays under the top bar, at most the rest of the window
+   high, and scrolls on its own (JD-156), so its first line is always in
+   reach. This replaced JD-101's placement by app.js, which let a tall panel
+   scroll with the page until its last line showed. The inline padding
+   leaves room for focus rings, which a scrolling box cuts off. */
+@media (min-width: 1001px) {
+  .doc-side {
+    position: sticky; top: calc(var(--topbar-h) + var(--space-4));
+    max-height: calc(100vh - var(--topbar-h) - var(--space-8));
+    max-height: calc(100dvh - var(--topbar-h) - var(--space-8));
+    overflow-y: auto; overscroll-behavior: contain;
+    margin-inline: calc(-1 * var(--space-1)); padding-inline: var(--space-1);
+  }
+}
 .doc-body { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-6); min-width: 0; }
 .doc-side section { margin-bottom: var(--space-6); }
 /* A line above each section after the first (Files, On this page,
