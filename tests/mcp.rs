@@ -33,6 +33,11 @@ struct Server {
 }
 
 fn store(root: &Path) -> Result<Store, joedocs::store::Error> {
+    store_from(root, &Config::default())
+}
+
+/// [`store`], with the settings of `config`.
+fn store_from(root: &Path, config: &Config) -> Result<Store, joedocs::store::Error> {
     let paths = Paths {
         home: root.join("vault"),
         state_dir: root.join("state"),
@@ -41,7 +46,7 @@ fn store(root: &Path) -> Result<Store, joedocs::store::Error> {
     Store::init(&paths, &git)?;
     Store::open(
         paths,
-        Settings::from_config(&Config::default()),
+        Settings::from_config(config),
         Box::new(git),
         Arc::new(FixedClock::at(1_793_000_000)),
     )
@@ -64,9 +69,18 @@ async fn start_with_options(
     setup: impl FnOnce(&mut Store) -> TestResult<()>,
     options: ServerOptions,
 ) -> TestResult<Server> {
+    start_from(&Config::default(), setup, options).await
+}
+
+/// [`start_with_options`], on a store with the settings of `config`.
+async fn start_from(
+    config: &Config,
+    setup: impl FnOnce(&mut Store) -> TestResult<()>,
+    options: ServerOptions,
+) -> TestResult<Server> {
     let dir = TempDir::new()?;
     let root = dir.path().to_owned();
-    let mut store = store(&root)?;
+    let mut store = store_from(&root, config)?;
     store.add_project("joedocs", "JD", Some("JoeDocs"))?;
     store.add_project("secret", "SC", None)?;
     store.create(
@@ -2582,6 +2596,19 @@ async fn a_new_document_from_an_agent_names_its_model() {
         ("plans", "planner_model", json!({})),
         ("plans", "planner_model", json!({"planner_model": ""})),
         ("plans", "planner_model", json!({"planner_model": "  "})),
+        // Only text names a model (AMD02-REQ-04).
+        ("plans", "planner_model", json!({"planner_model": []})),
+        (
+            "plans",
+            "planner_model",
+            json!({"planner_model": ["claude opus 5.5/high"]}),
+        ),
+        (
+            "ideas",
+            "architect_model",
+            json!({"architect_model": false}),
+        ),
+        ("reviews", "reviewer_model", json!({"reviewer_model": 5.5})),
         ("ideas", "architect_model", json!({})),
         ("reviews", "reviewer_model", json!({})),
         ("research", "coordinator_model", json!({})),
@@ -2647,7 +2674,12 @@ async fn a_new_file_from_an_agent_names_its_model() {
         json!({"document_id": "JD-1", "file": file, "content": "x\n",
                "expected_revision": 1, "front_matter": front_matter})
     };
-    for front_matter in [json!({}), json!({"skill_model": " "})] {
+    for front_matter in [
+        json!({}),
+        json!({"skill_model": " "}),
+        json!({"skill_model": []}),
+        json!({"skill_model": true}),
+    ] {
         let refused = refused_model(
             &writer,
             "new_document_file",
@@ -2671,10 +2703,12 @@ async fn a_new_file_from_an_agent_names_its_model() {
             {"file": "critique/evidence", "content": "x\n", "front_matter": second},
         ]})
     };
-    let refused = refused_model(&writer, "write_document_files", files(json!({})))
-        .await
-        .unwrap();
-    assert_eq!(refused["key"], "skill_model", "{refused}");
+    for second in [json!({}), json!({"skill_model": ["unknown"]})] {
+        let refused = refused_model(&writer, "write_document_files", files(second))
+            .await
+            .unwrap();
+        assert_eq!(refused["key"], "skill_model", "{refused}");
+    }
     let listed = ok(
         &writer,
         "list_document_files",
@@ -2701,6 +2735,44 @@ async fn a_new_file_from_an_agent_names_its_model() {
     .unwrap();
     writer.cancel().await.unwrap();
     server.stop().await.unwrap();
+}
+
+/// A model that is not text is a warning in `warn` mode, and nothing in
+/// `off` (JD-156 AMD02-REQ-04).
+#[tokio::test]
+async fn a_model_that_is_not_text_follows_the_mode() {
+    use joedocs::config::FrontMatterKeys;
+    for (mode, warned) in [(FrontMatterKeys::Warn, 1), (FrontMatterKeys::Off, 0)] {
+        let mut config = Config::default();
+        config.documents.front_matter_keys = mode;
+        let options = ServerOptions::from_config(&config);
+        let server = start_from(&config, |_| Ok(()), options).await.unwrap();
+        let writer = server.client(&server.writer).await.unwrap();
+        for (tool, args) in [
+            (
+                "new_document",
+                json!({"project": "joedocs", "type": "ideas", "title": "Idea", "content": "x\n",
+                       "front_matter": {"architect_model": []}}),
+            ),
+            (
+                "new_document_file",
+                json!({"document_id": "JD-1", "file": "critique/sceptic", "content": "x\n",
+                       "expected_revision": 1, "front_matter": {"skill_model": false}}),
+            ),
+            (
+                "write_document_files",
+                json!({"document_id": "JD-1", "expected_revision": 2, "files": [
+                    {"file": "critique/operator", "content": "x\n",
+                     "front_matter": {"skill_model": 5}}]}),
+            ),
+        ] {
+            let made = ok(&writer, tool, args).await.unwrap();
+            let warnings = made["warnings"].as_array().map_or(0, Vec::len);
+            assert_eq!(warnings, warned, "{tool}: {made}");
+        }
+        writer.cancel().await.unwrap();
+        server.stop().await.unwrap();
+    }
 }
 
 /// The rule can be turned off for a server or a project in its key file.

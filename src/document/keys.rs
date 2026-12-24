@@ -1093,19 +1093,25 @@ pub fn check_change(
 }
 
 /// The keys an agent creating `place` must give and left out, or left
-/// blank, of the front matter `given` (JD-156 AMD01-REQ-06). A write by a
+/// blank, of the front matter `given` (JD-156 AMD01-REQ-06); a model credit
+/// that is not text counts as left out (AMD02-REQ-04). A write by a
 /// person is never asked, nor is a document already stored, so this is
 /// apart from [`check_change`], which `joedocs check` runs too. A missing
 /// key that is `required` of everyone is left to that check.
 #[must_use]
 pub fn missing_from_agent(rules: &Rules, place: &str, given: &Fields) -> Vec<KeyProblem> {
-    let blank = |value: &Value| value.as_str().is_some_and(|text| text.trim().is_empty());
+    let blank = |key: &str, rule: &Rule, value: &Value| match value.as_str() {
+        Some(text) => text.trim().is_empty(),
+        None => is_model_credit(key, rule),
+    };
     rules
         .keys
         .iter()
         .filter(|(key, rule)| {
             rule.required_from_agents
-                && given.get(key.as_str()).map_or(!rule.required, blank)
+                && given
+                    .get(key.as_str())
+                    .map_or(!rule.required, |value| blank(key, rule, value))
         })
         .map(|(key, _)| KeyProblem {
             key: key.clone(),
@@ -1119,6 +1125,14 @@ pub fn missing_from_agent(rules: &Rules, place: &str, given: &Fields) -> Vec<Key
             },
         })
         .collect()
+}
+
+/// Whether `key` names a model in words: it ends in `_model`, and no key
+/// file gives it another kind of value.
+fn is_model_credit(key: &str, rule: &Rule) -> bool {
+    key.ends_with("_model")
+        && matches!(rule.value, None | Some(ValueKind::String))
+        && rule.values.iter().all(Value::is_string)
 }
 
 fn value_problem(key: &str, rule: &Rule, value: &Value) -> Option<String> {

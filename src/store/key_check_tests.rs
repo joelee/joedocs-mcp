@@ -537,6 +537,48 @@ fn only_an_agent_must_name_its_model() {
     assert_eq!(made.warnings, Vec::<String>::new());
 }
 
+/// JD-156 AMD02-REQ-04: a model credit is text, but only when an agent
+/// creates. A person's document, an edit and `joedocs check` are not asked,
+/// and a key an administrator marks may hold another kind of value.
+#[test]
+fn only_an_agents_new_document_needs_its_model_as_text() {
+    let mut fx = fixture();
+    let agent = actor().with_key("k1");
+    for value in [json!([]), json!(false), json!(5)] {
+        let (key, _, message) = refused(fx.store.create(
+            &agent,
+            with("plans", "Plan", json!({"planner_model": value})),
+        ));
+        assert_eq!(key, "planner_model");
+        assert!(message.contains("name your model"), "{message}");
+    }
+    let made = fx
+        .store
+        .create(
+            &actor(),
+            with("plans", "By hand", json!({"planner_model": []})),
+        )
+        .unwrap();
+    let mut set = Fields::new();
+    set.insert("planner_model".to_owned(), json!(false));
+    fx.store
+        .change_front_matter(&agent, &made.id, &set, &[], None)
+        .unwrap();
+    assert_eq!(fx.store.check().unwrap().key_problems, Vec::<String>::new());
+
+    let file = "version = 1\n\
+        [types.notes.keys.teams]\nvalue = \"list\"\nrequired_from_agents = true\n\
+        [types.notes.keys.car_model]\nvalue = \"number\"\nrequired_from_agents = true\n\
+        [types.notes.keys.size_model]\nvalues = [1, 2]\nrequired_from_agents = true\n";
+    fx.store
+        .write_key_file(&actor(), KeyScope::Server, file, 0, None)
+        .unwrap();
+    let keys = json!({"teams": [], "car_model": 3, "size_model": 2});
+    fx.store
+        .create(&agent, with("notes", "Note", keys))
+        .unwrap();
+}
+
 #[test]
 fn key_problems_are_not_reported_when_the_check_is_off() {
     let mut fx = fixture();
