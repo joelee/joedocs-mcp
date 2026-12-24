@@ -1921,6 +1921,8 @@ async fn the_right_panel_scrolls_on_its_own(page: &Page) -> TestResult<()> {
         .await?;
     }
 
+    the_right_panel_keeps_its_place(page, &id, &content).await?;
+
     // At 1000 px and below it sits under the text, whole.
     s.window_size(1000, 800).await?;
     page.goto(&format!("/admin/documents/{id}")).await?;
@@ -1932,6 +1934,124 @@ async fn the_right_panel_scrolls_on_its_own(page: &Page) -> TestResult<()> {
         "the panel under the text, without its own scroll",
         "const side = document.querySelector('.doc-side');
          return side.getBoundingClientRect().top >= document.querySelector('.doc-body').getBoundingClientRect().bottom && side.scrollHeight <= side.clientHeight + 1 && getComputedStyle(side).position === 'static';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// A live update leaves the panel where the reader had it (JD-156 AMD01-01):
+/// its scroll position, as far as a shorter panel goes, and a focused link
+/// of it, in sight; a link scrolled out of sight does not pull it back.
+/// `content` is revision 1 of document `id`, with parts 1 to 60.
+async fn the_right_panel_keeps_its_place(page: &Page, id: &str, content: &str) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let links = s
+        .run(
+            "return document.querySelectorAll('.doc-side a[href=\"#h-part-58\"]').length;",
+            &[],
+        )
+        .await?;
+    ensure(links == json!(1), || format!("links to part 58: {links}"))?;
+    // How the panel stands: the page's revision, whether a link of the panel
+    // has the focus, its address, whether it is in sight, and the positions.
+    let state = "const side = document.querySelector('.doc-side');
+         const at = document.activeElement;
+         const link = at.getBoundingClientRect();
+         const box = side.getBoundingClientRect();
+         return { revision: document.querySelector('[data-doc-page]').dataset.revision,
+                  href: side.contains(at) ? at.getAttribute('href') : null,
+                  seen: link.top >= box.top && link.bottom <= box.bottom,
+                  top: Math.round(side.scrollTop), most: Math.round(side.scrollHeight - side.clientHeight), y: scrollY };";
+    let place = |href: &str| {
+        format!(
+            "const side = document.querySelector('.doc-side');
+             scrollTo({{ top: 700, behavior: 'instant' }});
+             side.querySelector('a[href=\"{href}\"]').focus({{ preventScroll: true }});
+             side.scrollTop = side.scrollHeight;"
+        )
+    };
+    let shorter = content
+        .split_inclusive("Text of part 45.\n\n")
+        .next()
+        .unwrap_or_default();
+    // The link that has the focus, the next text, and whether the link shows
+    // with the panel at its end.
+    let cases = [
+        (
+            "#h-part-58",
+            content.replace("Text of part 1.", "New text."),
+            true,
+        ),
+        (
+            "#h-part-2",
+            content.replace("Text of part 1.", "Newer text."),
+            false,
+        ),
+        ("#h-part-44", shorter.to_owned(), true),
+    ];
+    for (n, (href, next, seen)) in cases.into_iter().enumerate() {
+        let revision = u64::try_from(n)? + 1;
+        s.run(&place(href), &[]).await?;
+        let before = s.run(state, &[]).await?;
+        ensure(
+            before["href"] == json!(href) && before["top"].as_i64() > Some(300),
+            || format!("before the update: {before}"),
+        )?;
+        page.server.update_document(id, revision, &next).await?;
+        s.wait_for(
+            "the new revision",
+            &format!(
+                "return document.querySelector('[data-doc-page]').dataset.revision === '{}';",
+                revision + 1
+            ),
+            WAIT,
+        )
+        .await?;
+        let after = s.run(state, &[]).await?;
+        let expected = before["top"].as_i64().min(after["most"].as_i64());
+        ensure(
+            after["top"].as_i64() == expected
+                && after["href"] == before["href"]
+                && after["seen"] == json!(seen)
+                && after["y"] == before["y"],
+            || format!("the panel at {before} before the update and {after} after"),
+        )?;
+    }
+    the_revisions_list_keeps_its_place(page, id, shorter).await
+}
+
+/// The Revisions list, which scrolls inside the panel, keeps its place over
+/// a live update too. `text` is revision 4 of document `id`.
+async fn the_revisions_list_keeps_its_place(page: &Page, id: &str, text: &str) -> TestResult<()> {
+    let s = &page.session;
+    for revision in 4..=14 {
+        let next = format!("{text}Change {revision}.\n");
+        page.server.update_document(id, revision, &next).await?;
+    }
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.run(
+        "const list = document.querySelector('.doc-side .revisions');
+         [...list.querySelectorAll('a')].at(-1).focus();
+         list.scrollTop = list.scrollHeight;
+         window.joedocsList = [list.scrollTop, document.activeElement.getAttribute('href')];",
+        &[],
+    )
+    .await?;
+    page.server
+        .update_document(id, 15, &format!("{text}The last change.\n"))
+        .await?;
+    s.wait_for(
+        "the focused revision in sight after an update",
+        "const list = document.querySelector('.doc-side .revisions');
+         const at = document.activeElement;
+         const link = at.getBoundingClientRect();
+         return document.querySelector('[data-doc-page]').dataset.revision === '16'
+           && window.joedocsList[0] > 0 && list.scrollTop >= window.joedocsList[0]
+           && at.getAttribute('href') === window.joedocsList[1]
+           && [list, document.querySelector('.doc-side')].map((box) => box.getBoundingClientRect())
+             .every((box) => link.top >= box.top - 1 && link.bottom <= box.bottom + 1);",
         WAIT,
     )
     .await?;

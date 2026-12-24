@@ -5,10 +5,11 @@
 // `GET /admin/documents/{id}/stream?revision=<n>` sends `event: revision`
 // with the document's new revision when it changes, and `event: gone` when
 // it is archived. The page then fetches its own address again and swaps the
-// wrapper's content in place, keeping the scroll position. A swap waits
-// while a dialog or a menu is open, or text in the page is selected; the
-// check is made again when the reply arrives (JD-66 MED-02). A fetch that
-// fails is tried again, with growing pauses (MED-01). The stream is closed
+// wrapper's content in place, keeping the page's scroll position and the
+// right panel's (JD-156 AMD01-01). A swap waits while a dialog or a menu is
+// open, or text in the page is selected; the check is made again when the
+// reply arrives (JD-66 MED-02). A fetch that fails is tried again, with
+// growing pauses (MED-01). The stream is closed
 // while the tab is hidden and opened again when it is shown, from the
 // revision the page holds, so a change in between is sent at once; a stream
 // refused on opening is followed by one fetch of the page, which says
@@ -105,6 +106,21 @@
     );
   };
 
+  // The boxes of the page that scroll on their own: the right panel and its
+  // Revisions list (JD-156 AMD01-01).
+  const SCROLLERS = [".doc-side", ".doc-side .revisions"];
+
+  // How far `el` is from the visible part of `box`: 0 when it is in sight,
+  // else how much to add to the box's scroll position to show it.
+  const outOfSight = (el, box) => {
+    const at = el.getBoundingClientRect();
+    const seen = box.getBoundingClientRect();
+    if (at.top < seen.top) {
+      return at.top - seen.top;
+    }
+    return Math.max(0, at.bottom - seen.bottom);
+  };
+
   // Swaps the fetched page in when it is newer than the one shown, and says
   // so; an equal or older one changes nothing.
   const swap = (html) => {
@@ -130,6 +146,17 @@
     const y = window.scrollY;
     const active = document.activeElement;
     const activeHref = active instanceof HTMLAnchorElement ? active.getAttribute("href") : null;
+    // Where each scrolling box is, and whether the focused link was in sight
+    // in it: one the reader scrolled away from does not pull the box back.
+    const places = SCROLLERS.map((selector) => {
+      const box = wrapper.querySelector(selector);
+      return {
+        selector,
+        top: box?.scrollTop || 0,
+        kept: Boolean(activeHref && box?.contains(active) && Math.abs(outOfSight(active, box)) < 1),
+      };
+    });
+    const inPanel = Boolean(active?.closest(".doc-side"));
     wrapper.replaceChildren(...fresh.childNodes);
     for (const name of ["revision", "live"]) {
       if (fresh.dataset[name] === undefined) {
@@ -147,9 +174,27 @@
     window.scrollTo(0, y);
     // app.js draws diagrams, sets up sorting and the Files panel's folds.
     wrapper.dispatchEvent(new CustomEvent("joedocs:swapped", { bubbles: true }));
+    // After the folds, which change the panel's height; the browser keeps a
+    // position past a shorter box's end at its end.
+    for (const place of places) {
+      const box = wrapper.querySelector(place.selector);
+      if (box) {
+        box.scrollTop = place.top;
+      }
+    }
     if (activeHref) {
-      const again = [...wrapper.querySelectorAll("a[href]")].find((a) => a.getAttribute("href") === activeHref);
+      // The panel's own link, when the focus was in the panel: the text can
+      // link to the same address.
+      const same = [...wrapper.querySelectorAll("a[href]")].filter((a) => a.getAttribute("href") === activeHref);
+      const again = same.find((a) => Boolean(a.closest(".doc-side")) === inPanel) || same[0];
       again?.focus({ preventScroll: true });
+      // The inner box first: scrolling it moves the link in the outer one.
+      for (const place of [...places].reverse()) {
+        const box = place.kept && again?.closest(place.selector);
+        if (box) {
+          box.scrollTop += outOfSight(again, box);
+        }
+      }
     }
     announce(`Updated to revision ${wrapper.dataset.revision}`);
   };
