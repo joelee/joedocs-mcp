@@ -220,7 +220,7 @@ To use one server from several machines, run it on a server and publish it over 
 | Comment | `add_comment`, `edit_comment` (its author only), `list_comments` |
 | Organise | `rename_document`, `move_document`, `restore_document_version`, `archive_document`, `archive_document_file` |
 
-Administration is not an MCP tool, so a leaked client key cannot create keys or delete history: `joedocs project`, `key create|grant|ungrant|rotate|revoke`, `archive list|restore`, `reindex`, `check`, `status`, `get` and `backup` run on the server's command line, and so do `list`, `search`, `history`, `diff` and `audit`, which view and find documents and read the audit log (`--json` prints what the admin API returns). To run them from another machine, turn on the server's admin API and sign in as a user with a password and a code from an authenticator app (`joedocs user create` on the server, then `joedocs auth login --user NAME`). `joedocs backup` writes a consistent backup while the server runs, and `joedocs agents` prints instructions for an AI agent that maintains the server. The [reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference.md) lists every command, tool, parameter and error code.
+Administration is not an MCP tool, so a leaked client key cannot create keys or delete history: `joedocs project`, `key create|grant|ungrant|rotate|revoke`, `archive list|restore`, `reindex`, `check`, `status`, `get` and `backup` run on the server's command line, and so do `list`, `search`, `history`, `diff` and `audit`, which view and find documents and read the audit log (`--json` prints what the admin API returns). To run them from another machine, turn on the server's admin API and sign in as a user with a password and a code from an authenticator app (`joedocs user create` on the server, then `joedocs auth login --user NAME`). `joedocs backup` writes a consistent backup while the server runs, and `joedocs agents` prints instructions for an AI agent that maintains the server. The [reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference/index.md) lists every command, tool, parameter and error code.
 
 ## Admin web interface
 
@@ -265,7 +265,7 @@ The detailed backlog is kept in JoeDocs itself, as a multi-file document; what h
 - [Deployment guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md): Linux, macOS, Docker, remote access, managing from another machine
 - [Docker installation](https://github.com/joelee/joedocs-mcp/blob/main/docs/docker.md): the published image, volumes and local directories, configuration, Compose, backups, upgrades
 - [Upgrading](https://github.com/joelee/joedocs-mcp/blob/main/docs/upgrading.md): backing up, each install method, going back, notes for each version
-- [Reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference.md): commands, MCP tools, search syntax, front matter, errors
+- [Reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference/index.md): commands, MCP tools, search syntax, front matter, errors
 - [Configuration](https://github.com/joelee/joedocs-mcp/blob/main/docs/configuration.md): every key, its default and its environment override
 - [Themes](https://github.com/joelee/joedocs-mcp/blob/main/docs/theme.md): the web interface's bundled themes, choosing them, and adding your own
 - [Skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md): agent skills built on JoeDocs

@@ -56,7 +56,16 @@
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
 │   ├── upgrading.md        Upgrading a server, going back, notes for each version
-│   ├── reference.md        Commands, MCP tools, search, front matter, errors
+│   ├── reference.md        Points to docs/reference/, under the old headings
+│   ├── reference/          The reference, one file per section
+│   │   ├── index.md        What each file covers
+│   │   ├── command-line.md  Commands, flags, client mode, exit codes
+│   │   ├── mcp-tools.md    MCP tools, the Skills extension, errors
+│   │   ├── admin-api.md    The admin HTTP API
+│   │   ├── roles.md        Global and project roles
+│   │   ├── admin-web-interface.md  The web interface's pages, the Board, themes
+│   │   ├── search.md       Query syntax and filters
+│   │   └── documents.md    Files, comments, quick links, front matter, database, backups, history
 │   ├── plan.md             JoeDocs design decisions and phased plan
 │   ├── media/              Images for the README (the banner)
 │   └── skills/             Agent skills that use JoeDocs (one folder per skill, with SKILL.md),

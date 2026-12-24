@@ -1,6 +1,6 @@
 # Themes
 
-The web interface's colours come from a theme (0.6.6). This guide explains how themes work, how to choose them, and how to add your own. The [reference](reference.md#themes) has the same rules in brief, and [configuration.md](configuration.md) lists the keys.
+The web interface's colours come from a theme (0.6.6). This guide explains how themes work, how to choose them, and how to add your own. The [reference](reference/admin-web-interface.md#themes) has the same rules in brief, and [configuration.md](configuration.md) lists the keys.
 
 ## 1. What a theme is
 
@@ -212,6 +212,6 @@ A bundled palette ships in the binary, so it needs a licence that allows it and 
    - the status test, which holds ok, warning and bad at least ΔE 15 apart. An exception goes in its `CLOSER` list, with a lower bound and a reason, and only with the maintainer's agreement.
 
    The tests that list themes (the catalogue's, the Appearance tab's in `tests/web.rs`, and `joedocs check`'s in `tests/admin.rs`) fail until they name it.
-5. **The docs:** the tables here and in the [reference](reference.md#themes), the two theme keys in [configuration.md](configuration.md) and `config.example.toml`, and `CHANGELOG.md`.
+5. **The docs:** the tables here and in the [reference](reference/admin-web-interface.md#themes), the two theme keys in [configuration.md](configuration.md) and `config.example.toml`, and `CHANGELOG.md`.
 
 `just ci` must pass, and the change is checked in Chrome and Firefox as `DESIGN.md` asks.

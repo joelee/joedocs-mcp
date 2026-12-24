@@ -76,7 +76,7 @@ The research skills (beta) are the exception: you talk to `joedocs-research-coor
 - **The tools** `list_skills` and `get_skill`, which any MCP host can call (the *bridge*). The server's instructions list every skill in one line and tell the agent to fetch the matching one before it plans, builds, reviews, files an issue, shapes an idea or does research with JoeDocs.
 - **The MCP Skills extension** (beta), for hosts that load a server's skills as their own (*native*): the host lists them as `<server>:joedocs-planner` and so on, and loads one when a request matches its description.
 
-See [Skills](../reference.md#skills) in the reference for both.
+See [Skills](../reference/mcp-tools.md#skills) in the reference for both.
 
 ### The route per host
 

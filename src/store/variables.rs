@@ -7,7 +7,7 @@
 //! variable never changes what an older value meant.
 //!
 //! [`VARIABLES`] is the one list of variables. A new variable is one entry
-//! there, its tests, and its row in `docs/reference.md` § Front matter (a
+//! there, its tests, and its row in `docs/reference/documents.md` § Front matter (a
 //! test fails when the two differ). Keys, bodies, titles and project files
 //! are never filled, and neither is anything `reindex` reads.
 
@@ -34,10 +34,13 @@ pub(crate) struct WriteContext<'a> {
 pub(crate) struct Variable {
     /// The name inside `${...}`.
     pub name: &'static str,
-    /// One line for `docs/reference.md`.
+    /// One line for `docs/reference/documents.md`.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "a test checks it against docs/reference.md")
+        expect(
+            dead_code,
+            reason = "a test checks it against docs/reference/documents.md"
+        )
     )]
     pub description: &'static str,
     fill: fn(&WriteContext<'_>) -> String,
@@ -250,10 +253,10 @@ mod tests {
 
     #[test]
     fn the_reference_lists_exactly_the_variables() {
-        let reference = include_str!("../../docs/reference.md");
+        let reference = include_str!("../../docs/reference/documents.md");
         let section = reference
             .split_once("#### Server-filled variables")
-            .expect("docs/reference.md has a Server-filled variables section")
+            .expect("docs/reference/documents.md has a Server-filled variables section")
             .1;
         let listed: Vec<(&str, &str)> = section
             .lines()

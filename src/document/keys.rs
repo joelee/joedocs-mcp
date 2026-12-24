@@ -1955,10 +1955,10 @@ mod tests {
         // JD-138 AMD01-REQ-05 (JD-140 LOW-01): every file key and short
         // form the documented example declares applies when it is merged
         // over the built-in list as a project's key file.
-        let reference = include_str!("../../docs/reference.md");
+        let reference = include_str!("../../docs/reference/documents.md");
         let section = reference
             .split_once("#### Key files")
-            .expect("docs/reference.md has a Key files section")
+            .expect("docs/reference/documents.md has a Key files section")
             .1;
         let example = section
             .split_once("```toml\n")

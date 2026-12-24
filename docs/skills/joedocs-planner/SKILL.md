@@ -427,8 +427,8 @@ every document that names what the plan changes:
 - In the step, list every rule and every maintained document, each marked as
   triggered by the plan or not, with the reason. For each triggered one, name
   the file and section to bring up to date and what goes in it, for example
-  "`docs/reference.md` § Database: a row for migration 16" for a plan that
-  adds a migration.
+  "`docs/reference/documents.md` § Database: a row for migration 16" for a plan
+  that adds a migration.
 - Look hardest at what enumerates things: tables and lists of migrations,
   commands, configuration keys, error codes, modules or files; the changelog;
   upgrade and release notes; and the backlog or roadmap the rules name.
