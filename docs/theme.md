@@ -6,7 +6,7 @@ The web interface's colours come from a theme (0.6.6). This guide explains how t
 
 A theme is a palette for one mode, light or dark. Every page has two slots, one light theme and one dark theme, and shows one of them at a time: the light or dark button at the top switches between them, and until it is used the browser's system preference picks.
 
-- **The server's default** fills the two slots for everyone who has not chosen: `admin.web_theme_light` and `admin.web_theme_dark`, both `joedocs` unless you set them.
+- **The server's default** fills the two slots for everyone who has not chosen: `admin.web_theme_light` and `admin.web_theme_dark`, both `joedocs` unless you set them. The installed app (0.7.5) takes its window colours from the default light theme, for everyone.
 - **A signed-in user's own choice**, from the Account page's **Appearance** tab, fills them for that user alone, on every page they open.
 - **`joedocs`** is JoeDocs' own colours, in both modes. With both keys at `joedocs` and no user choice, every page looks as it did before themes.
 - **The print page** is always JoeDocs light.

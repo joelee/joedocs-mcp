@@ -6,6 +6,6 @@ The command line, the MCP tools, the search syntax, the front matter and the err
 - [MCP tools](mcp-tools.md): the tools that read and write, the skills, the Skills extension (beta) and the error codes.
 - [Admin API](admin-api.md): the routes under `/admin/v1/`, their requests, replies and errors.
 - [Roles](roles.md): the global and project roles, and what each may do.
-- [Admin web interface](admin-web-interface.md): every page, the Board and the themes.
+- [Admin web interface](admin-web-interface.md): every page, the Board, the Skills page, installing it as an app, and the themes.
 - [Search](search.md): the query syntax, the filters and searching comments.
 - [Documents](documents.md): project files, multi-file documents, comments, quick links, front matter, the database, backups and history.
