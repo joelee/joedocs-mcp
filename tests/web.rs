@@ -20,7 +20,7 @@ type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The Content-Security-Policy every page sends when no `PlantUML` server is
 /// set.
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
 struct Server {
     dir: TempDir,
@@ -6700,6 +6700,100 @@ async fn every_page_links_the_icons_served_as_hashed_assets() -> TestResult<()> 
     let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
     let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
     assert_eq!((width, height), (180, 180));
+    server.stop().await
+}
+
+#[test]
+fn the_policy_allows_the_manifest_and_nothing_else_new() {
+    // 0.7.4's policy, as it was before the manifest (JD-156 REQ-08).
+    let before = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+    assert_eq!(CSP.replace("manifest-src 'self'; ", ""), before);
+}
+
+#[tokio::test]
+async fn every_page_links_a_manifest_that_makes_it_an_app() -> TestResult<()> {
+    let server = start_full(|_| {}, fixture).await?;
+    let cookie = server.login().await?;
+    let sign_in = server.get("/admin/login", None).await?;
+    let home = server.get("/admin/", Some(&cookie)).await?;
+    let missing = server.get("/admin/documents/JD-99", Some(&cookie)).await?;
+    let href = link_href(&home.body, "rel=\"manifest\"")?;
+    assert!(href.starts_with("/admin/assets/"), "{href}");
+    assert!(href.ends_with("/manifest.webmanifest"), "{href}");
+    for page in [&sign_in, &home, &missing] {
+        assert_eq!(link_href(&page.body, "rel=\"manifest\"")?, href);
+        assert_eq!(page.header("content-security-policy"), Some(CSP));
+    }
+
+    // The browser fetches it without the session's cookie.
+    let file = server.get(href, None).await?;
+    assert_eq!(file.status, 200);
+    assert_eq!(
+        file.header("content-type"),
+        Some("application/manifest+json")
+    );
+    assert_eq!(
+        file.header("cache-control"),
+        Some("public, max-age=31536000, immutable")
+    );
+    let manifest: serde_json::Value = serde_json::from_str(&file.body)?;
+    for (key, value) in [
+        ("name", "JoeDocs"),
+        ("short_name", "JoeDocs"),
+        ("start_url", "/admin/"),
+        ("scope", "/admin/"),
+        ("display", "standalone"),
+        // The default light theme's bar and page.
+        ("theme_color", "#ffffff"),
+        ("background_color", "#f6f6f4"),
+    ] {
+        assert_eq!(manifest[key], value, "{key}: {manifest}");
+    }
+    let icons = manifest["icons"].as_array().ok_or("no icons")?;
+    assert_eq!(icons.len(), 2, "{manifest}");
+    for (icon, side) in icons.iter().zip([192_u32, 512]) {
+        assert_eq!(icon["sizes"], format!("{side}x{side}"));
+        assert_eq!(icon["type"], "image/png");
+        let src = icon["src"].as_str().ok_or("no src")?;
+        assert!(src.starts_with("/admin/assets/"), "{src}");
+        let png = server.get(src, None).await?;
+        assert_eq!(png.status, 200, "{src}");
+        assert_eq!(png.header("content-type"), Some("image/png"), "{src}");
+        let png = &png.bytes;
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+        let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+        assert_eq!((width, height), (side, side), "{src}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_manifest_takes_the_servers_light_theme() -> TestResult<()> {
+    let server = start_full(
+        |config| config.admin.web_theme_light = "catppuccin-latte".to_owned(),
+        fixture,
+    )
+    .await?;
+    let sign_in = server.get("/admin/login", None).await?;
+    let (_, themes) = asset_link(&sign_in.body, "themes.css").ok_or("no themes.css")?;
+    let themes = server.get(&themes, None).await?.body;
+    let theme = themes
+        .split(":root[data-light=\"catppuccin-latte\"] {")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .ok_or("no such theme")?;
+    let file = server
+        .get(link_href(&sign_in.body, "rel=\"manifest\"")?, None)
+        .await?;
+    let manifest: serde_json::Value = serde_json::from_str(&file.body)?;
+    for (key, token) in [("theme_color", "surface"), ("background_color", "bg")] {
+        let value = manifest[key].as_str().ok_or("no colour")?;
+        assert!(
+            theme.contains(&format!("--l-{token}: {value};")),
+            "{key} {value}: {theme}"
+        );
+    }
     server.stop().await
 }
 

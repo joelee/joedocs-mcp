@@ -291,7 +291,7 @@ The admin API can also serve pages for a browser under `/admin/`, each person se
 2. Create a user as in 6a step 2.
 3. Open `https://<your server>/admin/` and sign in with your user name and password and a code. At the first sign-in, the one-time password leads to the setup page: choose your password, then scan its QR code (or type the secret) into your authenticator and type a code. The browser keeps a web session until `admin.auth_session_lifetime_expiry`, or `admin.auth_session_idle_expiry` without use; the password is not stored. The Users page creates and manages users, and Your account (in the session menu) changes your password and revokes your devices.
 
-**HTTPS.** Signing in is refused over plain HTTP except on the server itself (`http://localhost:8750/admin/`, `127.0.0.1` or `[::1]`), so reach it through `tailscale serve` or a TLS proxy (section 5), not through `bind` set to a Tailscale address. Over HTTPS the session cookie is `Secure` and host-only (`__Host-`).
+**HTTPS.** Signing in is refused over plain HTTP except on the server itself (`http://localhost:8750/admin/`, `127.0.0.1` or `[::1]`), so reach it through `tailscale serve` or a TLS proxy (section 5), not through `bind` set to a Tailscale address. Over HTTPS the session cookie is `Secure` and host-only (`__Host-`). A phone also needs HTTPS to install the web interface as an app (0.7.5; [how](reference/admin-web-interface.md#installing-it-as-an-app)).
 
 **Proxies.** The interface checks the `Host` header, like `/mcp`, and accepts a form only when the browser's `Origin` names that same host (or an entry of `server.allowed_origins`):
 

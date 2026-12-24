@@ -122,6 +122,15 @@ A skill from `skills.dir` has no version of its own, so the page says "from the 
 
 Both pages are for every session, admin tokens' included, except a person whose every role is `no_access` (`403 role_required`). Only a global admin sees where a file of `skills.dir` is on the server. They have no form and change nothing, and write no audit row for a page shown or a name not found; a refused request is audited as `admin:web.skills`. To change a skill, see [Skills](../deployment.md#skills) in the deployment guide.
 
+### Installing it as an app
+
+Every page links a web app manifest (0.7.5), so a phone can keep the web interface on its home screen as an app: it opens at the Overview, in a window of its own without the browser's address bar. On Android, in Chrome:
+
+1. Open `https://<your server>/admin/` and sign in.
+2. Open Chrome's menu (⋮) and choose **Add to home screen**, then **Install**.
+
+The app is the same pages in the same browser: it uses the browser's sign-in, and it needs the server, because nothing is kept for use offline. The server must be reached over HTTPS, as for signing in ([deployment guide](../deployment.md#6b-admin-web-interface)). The manifest takes its colours from the server's default light theme (`admin.web_theme_light`), whichever theme you use.
+
 ### Themes
 
 A theme (0.6.6) is a palette for one mode, light or dark, from which JoeDocs makes the web interface's colours. The [themes guide](../theme.md) explains them at more length, with how to add your own. JoeDocs' own colours are the theme `joedocs`, in both modes. Ten palettes are bundled, five light and five dark:

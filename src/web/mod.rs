@@ -231,6 +231,8 @@ pub(crate) struct WebState {
     skills: crate::skills::Catalogue,
     /// `themes.css`, made from `options.themes` at start.
     stylesheet: assets::Generated,
+    /// The web app manifest, made at start.
+    manifest: assets::Generated,
 }
 
 impl WebState {
@@ -245,6 +247,7 @@ impl WebState {
         assets::Look {
             themes: Arc::clone(self.stylesheet.path()),
             slots,
+            manifest: Arc::clone(self.manifest.path()),
         }
     }
 }
@@ -280,7 +283,8 @@ pub(crate) fn routes(
         diagram_slots: Arc::new(tokio::sync::Semaphore::new(plantuml::DRAW_SLOTS)),
         content_limit: server.max_request_bytes,
         skills: server.catalogue.clone(),
-        stylesheet: assets::Generated::new("themes.css", web.themes.stylesheet()),
+        stylesheet: assets::Generated::stylesheet("themes.css", web.themes.stylesheet()),
+        manifest: assets::Generated::manifest(&web.themes.page_colours()),
     });
     Router::new()
         .route("/", any(dispatch))
@@ -297,7 +301,7 @@ fn content_security_policy(plantuml_url: &str) -> String {
         .map(|origin| format!(" {origin}"))
         .unwrap_or_default();
     format!(
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:{plantuml}; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:{plantuml}; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
 }
 
@@ -1330,7 +1334,7 @@ async fn dispatch(State(state): State<Arc<WebState>>, request: axum::extract::Re
     let host_ok = host_allowed(&state.allowed_hosts, &parts.headers);
     if assets::is_asset_path(path) {
         let mut response = if host_ok {
-            assets::serve(path, &state.stylesheet)
+            assets::serve(path, &[&state.stylesheet, &state.manifest])
         } else {
             StatusCode::FORBIDDEN.into_response()
         };

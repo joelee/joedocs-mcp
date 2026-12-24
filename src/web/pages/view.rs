@@ -427,6 +427,7 @@ mod tests {
                     light: "joedocs".into(),
                     dark: "joedocs".into(),
                 },
+                manifest: "/admin/assets/0/manifest.webmanifest".into(),
             },
         }
     }
