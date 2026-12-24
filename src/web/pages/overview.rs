@@ -68,18 +68,9 @@ struct OverviewPage<'a> {
     attention_more: bool,
     /// The Board that shows each of them ([`super::board::attention_href`]).
     attention_href: String,
-    /// The signed-in user's starred documents, most recently starred
-    /// first, at most [`PANEL_ROWS`]; empty for an admin token's session
-    /// (JD-83 Q-04). An empty panel is not shown.
-    starred: Vec<DocumentInfo>,
-    /// More are starred than are shown: "View more…".
-    starred_more: bool,
-    /// The signed-in user's recently viewed documents, likewise.
-    viewed: Vec<DocumentInfo>,
-    /// Empty rows that keep Starred and Recently viewed five rows tall
-    /// (JD-88 AMD02-REQ-02).
-    starred_pad: usize,
-    viewed_pad: usize,
+    /// Starred and Recently viewed ([`Panels`]); `None` when both are
+    /// empty.
+    panels: Option<String>,
     /// Every project's open `AGENTS.md` notice (JD-89 REQ-05).
     notices: Vec<super::projects::NoticeView>,
     /// The active project set's name, if one is active: Recent activity
@@ -88,7 +79,8 @@ struct OverviewPage<'a> {
     set: Option<&'a str>,
     /// The time of the last change, when the panels show every project.
     last_change: Option<&'a str>,
-    /// The listed documents' live comment counts, for 💬 (JD-138 D-11).
+    /// The live comment counts of the documents that need attention, for 💬
+    /// (JD-138 D-11).
     comments: HashMap<String, u64>,
     /// The server's time as the page is made, for the ages (JD-156 D-18).
     now: String,
@@ -116,22 +108,86 @@ fn pad(docs: &[DocumentInfo]) -> usize {
     }
 }
 
-/// The live comment counts of the documents the three tables list, in
-/// one query (JD-138 D-11).
-fn listed_comments(
-    store: &Store,
-    attention: &[(DocumentInfo, String)],
-    starred: &[DocumentInfo],
-    viewed: &[DocumentInfo],
-) -> Result<HashMap<String, u64>, WebError> {
-    let listed: Vec<DocumentInfo> = attention
-        .iter()
-        .map(|(d, _)| d)
-        .chain(starred)
-        .chain(viewed)
-        .cloned()
-        .collect();
-    super::comment_counts(store, &listed)
+/// Starred and Recently viewed, side by side: part of the Overview, and
+/// alone the reply to an unstar there, which htmx puts in their place
+/// (JD-156 AMD01-REQ-06). Both together, since empty rows keep them the
+/// same height.
+#[derive(Template)]
+#[template(path = "overview_panels.html")]
+struct Panels<'a> {
+    csrf: &'a str,
+    /// The signed-in user's starred documents, most recently starred
+    /// first, at most [`PANEL_ROWS`]; empty for an admin token's session
+    /// (JD-83 Q-04). An empty panel is not shown.
+    starred: Vec<DocumentInfo>,
+    /// More are starred than are shown: "View more…".
+    starred_more: bool,
+    /// The signed-in user's recently viewed documents, likewise.
+    viewed: Vec<DocumentInfo>,
+    /// Empty rows that keep Starred and Recently viewed five rows tall
+    /// (JD-88 AMD02-REQ-02).
+    starred_pad: usize,
+    viewed_pad: usize,
+    /// The listed documents' live comment counts, for 💬 (JD-138 D-11).
+    comments: HashMap<String, u64>,
+}
+
+impl<'a> Panels<'a> {
+    /// The panels of `session`, of the documents in `within` (`None`:
+    /// every project).
+    fn of(
+        store: &Store,
+        session: &'a Session,
+        within: Option<&[String]>,
+    ) -> Result<Self, WebError> {
+        let user = session.admin.user();
+        let marked = |mark: &str, limit: u64| match user {
+            Some(user) => store
+                .marked_by(&user.id, mark, within, limit)
+                .map_err(|e| WebError::from_store(&e)),
+            None => Ok(Vec::new()),
+        };
+        // One more than shown says whether there are more.
+        let mut starred = marked(STARRED, PANEL_ROWS as u64 + 1)?;
+        let starred_more = starred.len() > PANEL_ROWS;
+        starred.truncate(PANEL_ROWS);
+        let viewed = marked(VIEWED, RECENT_VIEWS)?;
+        let listed: Vec<DocumentInfo> = starred.iter().chain(&viewed).cloned().collect();
+        Ok(Self {
+            csrf: &session.csrf,
+            starred_pad: pad(&starred),
+            viewed_pad: pad(&viewed),
+            comments: super::comment_counts(store, &listed)?,
+            starred,
+            starred_more,
+            viewed,
+        })
+    }
+
+    /// How many live comments `id` has: 💬 beside its ID when any.
+    fn comments(&self, id: &str) -> u64 {
+        self.comments.get(id).copied().unwrap_or(0)
+    }
+}
+
+/// Whether the Overview shows only some projects to `session`: under a
+/// project set, or when some are hidden from the person.
+fn is_scoped(session: &Session) -> bool {
+    session.view.active().is_some() || session.view.hides_some()
+}
+
+/// The two panels alone, as they are now: the reply to an unstar on the
+/// Overview (`super::document::star`).
+pub(super) fn panels(store: &Store, session: &Session) -> Result<Response, WebError> {
+    let within = if is_scoped(session) {
+        let all = store.projects().map_err(|e| WebError::from_store(&e))?;
+        let viewed = session.view.scope(all);
+        Some(viewed.into_iter().map(|p| p.name).collect::<Vec<_>>())
+    } else {
+        None
+    };
+    let panels = Panels::of(store, session, within.as_deref())?;
+    Ok(render(StatusCode::OK, &panels))
 }
 
 /// The latest audit entries for Recent activity: none when the panels
@@ -185,7 +241,7 @@ pub(crate) fn page(
     // So it is for a person some projects are hidden from (JD-148 REQ-03),
     // and the audit log is a global admin's alone (REQ-04).
     let set = session.view.active().map(|set| set.name.as_str());
-    let scoped = set.is_some() || session.view.hides_some();
+    let scoped = is_scoped(session);
     report
         .store
         .projects
@@ -203,20 +259,21 @@ pub(crate) fn page(
     let attention_href =
         super::board::attention_href(store, &state.options.board.closed_statuses, None);
     attention.truncate(PANEL_ROWS);
-    let user = session.admin.user();
     let within = scoped.then_some(projects.as_slice());
-    let marked = |mark: &str, limit: u64| match user {
-        Some(user) => store
-            .marked_by(&user.id, mark, within, limit)
-            .map_err(|e| WebError::from_store(&e)),
-        None => Ok(Vec::new()),
+    let panels = Panels::of(store, session, within)?;
+    let panels = if panels.starred.is_empty() && panels.viewed.is_empty() {
+        None
+    } else {
+        Some(panels.render().map_err(|error| {
+            tracing::error!(%error, "cannot render the Overview's panels");
+            WebError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "internal error",
+            )
+        })?)
     };
-    // One more than shown says whether there are more.
-    let mut starred = marked(STARRED, PANEL_ROWS as u64 + 1)?;
-    let starred_more = starred.len() > PANEL_ROWS;
-    starred.truncate(PANEL_ROWS);
-    let viewed = marked(VIEWED, RECENT_VIEWS)?;
-    let (starred_pad, viewed_pad) = (pad(&starred), pad(&viewed));
+    let lit: Vec<DocumentInfo> = attention.iter().map(|(d, _)| d.clone()).collect();
     let (health, health_ok) = match &report.health {
         Health::Ok => ("ok".to_owned(), true),
         Health::Unexpected(first) => (format!("unexpected answer ({first})"), false),
@@ -230,7 +287,7 @@ pub(crate) fn page(
         .map(super::projects::NoticeView::elsewhere)
         .collect();
     let page = OverviewPage {
-        comments: listed_comments(store, &attention, &starred, &viewed)?,
+        comments: super::comment_counts(store, &lit)?,
         now: store.now(),
         notices,
         title: "Overview",
@@ -246,11 +303,7 @@ pub(crate) fn page(
         attention,
         attention_more,
         attention_href,
-        starred,
-        starred_more,
-        starred_pad,
-        viewed_pad,
-        viewed,
+        panels,
         last_change: report.store.last_change.as_deref().filter(|_| !scoped),
         report: &report,
         set,

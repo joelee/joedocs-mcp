@@ -9912,7 +9912,9 @@ async fn unstarring_on_the_overview_returns_to_it() -> TestResult<()> {
             format!(
                 "<div class=\"confirm-pop\" id=\"unstar-{id}\" popover role=\"dialog\" aria-labelledby=\"unstar-{id}-title\" data-confirm-pop>"
             ),
-            format!("<form method=\"post\" action=\"/admin/documents/{id}/star\">"),
+            format!(
+                "<form method=\"post\" action=\"/admin/documents/{id}/star\" hx-post=\"/admin/documents/{id}/star\" hx-target=\"closest .ov-pair\" hx-swap=\"outerHTML\">"
+            ),
             format!("<p id=\"unstar-{id}-title\">Unstar {id}?</p>"),
         ] {
             assert!(panel.contains(&part), "{part}: {panel}");
@@ -9956,6 +9958,96 @@ async fn unstarring_on_the_overview_returns_to_it() -> TestResult<()> {
         "{}",
         page.body
     );
+    server.stop().await
+}
+
+/// An unstar of `id` as the Overview's form sends it through htmx.
+async fn unstar_in_place(server: &Server, cookie: &str, csrf: &str, id: &str) -> TestResult<Reply> {
+    server
+        .send(
+            "POST",
+            &format!("/admin/documents/{id}/star"),
+            &format!(
+                "Cookie: {cookie}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\ncontent-type: application/x-www-form-urlencoded\r\n",
+                server.origin()
+            ),
+            &form(&[("starred", "0"), ("back", "overview"), ("csrf", csrf)]),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn an_htmx_unstar_on_the_overview_gets_only_the_two_panels() -> TestResult<()> {
+    // JD-156 AMD01-REQ-06.
+    let (server, alice_initial, _) = start_with_two_users_on(|store| lit_fixture(store, 6)).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for n in 5..11 {
+        server
+            .post_form(
+                &format!("/admin/documents/JD-{n}/star"),
+                &alice,
+                Some(&csrf),
+                &[("starred", "1")],
+            )
+            .await?;
+    }
+    server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    let page = server.get("/admin/", Some(&alice)).await?;
+    let before = panel_ids(&page.body, "ov-starred");
+    let reply = unstar_in_place(&server, &alice, &csrf, &before[0]).await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.starts_with("<div class=\"ov-pair\">"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("<h1"), "{}", reply.body);
+    let after = panel_ids(&reply.body, "ov-starred");
+    assert_eq!(after.len(), 5, "{}", reply.body);
+    assert_eq!(after[..4], before[1..], "{}", reply.body);
+    assert_eq!(panel_ids(&reply.body, "ov-viewed"), ["JD-5"]);
+    // The page shows exactly these panels from now on.
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert!(page.body.contains(reply.body.trim_end()), "{}", page.body);
+
+    // A refused unstar removes nothing.
+    let refused = unstar_in_place(&server, &alice, &csrf, "JD-99").await?;
+    assert_eq!(refused.status, 404, "{}", refused.body);
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(panel_ids(&page.body, "ov-starred"), after);
+
+    // The last star takes its panel with it.
+    let mut last = reply;
+    for id in &after {
+        last = unstar_in_place(&server, &alice, &csrf, id).await?;
+    }
+    assert!(!last.body.contains("ov-starred"), "{}", last.body);
+    assert_eq!(panel_ids(&last.body, "ov-viewed"), ["JD-5"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_unstar_with_nothing_viewed_leaves_an_empty_hidden_pair() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users().await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    server
+        .post_form(
+            "/admin/documents/JD-1/star",
+            &alice,
+            Some(&csrf),
+            &[("starred", "1")],
+        )
+        .await?;
+    let reply = unstar_in_place(&server, &alice, &csrf, "JD-1").await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.starts_with("<div class=\"ov-pair\" hidden>"),
+        "{}",
+        reply.body
+    );
+    assert!(!reply.body.contains("<section"), "{}", reply.body);
+    let page = server.get("/admin/", Some(&alice)).await?;
+    assert!(!page.body.contains("ov-pair"), "{}", page.body);
     server.stop().await
 }
 
@@ -12607,7 +12699,7 @@ fn panel_ids(body: &str, class: &str) -> Vec<String> {
 #[tokio::test]
 async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
     let (server, initial) = start_overview_leak().await?;
-    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
     let page = server.get("/admin/", Some(&cookie)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
     // O1 to O9: nothing names the project outside the set.
@@ -12637,6 +12729,12 @@ async fn the_overview_under_a_set_shows_only_its_projects() -> TestResult<()> {
     assert!(!page.body.contains("Recent activity"), "{}", page.body);
     assert!(!page.body.contains("Last change"), "{}", page.body);
     assert!(page.body.contains("class=\"hash\""));
+    // An unstar's reply keeps to the set too (JD-156 AMD01-REQ-06).
+    let panels = unstar_in_place(&server, &cookie, &csrf, "AAI-2").await?;
+    assert_eq!(panels.status, 200, "{}", panels.body);
+    assert_no_leak(&panels.body, "the unstar's reply")?;
+    assert!(!panels.body.contains("ov-starred"), "{}", panels.body);
+    assert_eq!(panel_ids(&panels.body, "ov-viewed"), ["AAI-3"]);
     server.stop().await
 }
 

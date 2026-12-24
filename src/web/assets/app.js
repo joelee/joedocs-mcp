@@ -1774,7 +1774,8 @@
   // descending and the order the server sent. A cell sorts by its
   // `data-sort-value` when it has one (times), a `.num` column as numbers,
   // and any other as text with numbers in it compared by value (JD-9
-  // before JD-10). Without this script the headers are plain text.
+  // before JD-10). `data-sort="ascending"` or `"descending"` starts the
+  // table so sorted. Without this script the headers are plain text.
   const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
   const cellValue = (row, index) => {
     const cell = row.cells[index];
@@ -1804,10 +1805,7 @@
         button.textContent = label;
         th.replaceChildren(button);
         const numeric = th.classList.contains("num");
-        button.addEventListener("click", () => {
-          const state = th.getAttribute("aria-sort");
-          const next =
-            state === "ascending" ? "descending" : state === "descending" ? null : "ascending";
+        const sortTo = (next) => {
           for (const other of headers) {
             other.removeAttribute("aria-sort");
           }
@@ -1823,6 +1821,15 @@
             });
           }
           body.append(...rows);
+        };
+        if (th.dataset.sort) {
+          sortTo(th.dataset.sort);
+        }
+        button.addEventListener("click", () => {
+          const state = th.getAttribute("aria-sort");
+          const next =
+            state === "ascending" ? "descending" : state === "descending" ? null : "ascending";
+          sortTo(next);
           announce(next ? `Sorted by ${label}, ${next}` : "Original order");
         });
       });
@@ -2441,6 +2448,60 @@
     }
   });
 
+  // An unstar on the Overview (JD-156 AMD01-REQ-06) replaces Starred and
+  // Recently viewed, and nothing else. What the user had there is noted
+  // first: the sort chosen in each panel, and the row the star was in.
+  // Then the sorts are set again, and the focus goes to the star now in
+  // that row, else to the last one, else to what is left.
+  const OV_PANELS = [".ov-starred", ".ov-viewed"];
+  let before = null;
+  document.addEventListener("htmx:before:swap", (event) => {
+    const { target, sourceElement } = event.detail?.ctx ?? {};
+    if (!(target instanceof Element) || !target.matches(".ov-pair")) {
+      return;
+    }
+    const row = sourceElement instanceof Element ? sourceElement.closest("tr") : null;
+    before = {
+      row: row ? [...row.parentElement.rows].indexOf(row) : 0,
+      sorts: OV_PANELS.map((panel) => {
+        const th = target.querySelector(`${panel} th[aria-sort]`);
+        return th && { index: th.cellIndex, order: th.getAttribute("aria-sort") };
+      }),
+    };
+  });
+  const unstarred = (failed) => {
+    const focusOn = (el) => {
+      if (el && !el.matches("button")) {
+        el.setAttribute("tabindex", "-1");
+      }
+      el?.focus({ preventScroll: true });
+    };
+    if (failed) {
+      // The refusal took the panels' place, and is an alert of its own.
+      focusOn(document.querySelector(".error-page"));
+      return;
+    }
+    OV_PANELS.forEach((panel, n) => {
+      const sort = before?.sorts[n];
+      const th = sort && document.querySelector(`${panel} thead`)?.rows[0].cells[sort.index];
+      if (th) {
+        th.dataset.sort = sort.order;
+      }
+    });
+    const pair = document.querySelector(".ov-pair");
+    if (pair) {
+      setUpSorting(pair);
+    }
+    const stars = [...document.querySelectorAll(".ov-starred .star-toggle")];
+    focusOn(
+      stars[before?.row ?? 0] ??
+        stars.at(-1) ??
+        document.getElementById("viewed-heading") ??
+        document.querySelector("main h1"),
+    );
+    announce("Star removed");
+  };
+
   // After htmx swaps a region in, move focus there so keyboard and
   // screen-reader users land on the new content, and announce it. htmx 4
   // fires the event on the element that made the request; the swapped
@@ -2468,6 +2529,10 @@
       const toggle = document.querySelector(".star-form .star-toggle");
       toggle?.focus({ preventScroll: true });
       announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
+      return;
+    }
+    if (region.classList.contains("ov-pair")) {
+      unstarred(event.detail.ctx.response?.status >= 400);
       return;
     }
     // The reload notice in place of the content: its own handler above

@@ -74,71 +74,7 @@
 </section>
 {% endif %}
 
-{% if !starred.is_empty() || !viewed.is_empty() %}
-<div class="ov-pair">
-{% if !starred.is_empty() %}
-<section class="ov-panel ov-starred" aria-labelledby="starred-heading">
-  <div class="section-head">
-    <h2 id="starred-heading">Starred <span aria-hidden="true">⭐</span></h2>
-  </div>
-  <div class="table-wrap">
-    <table data-sortable>
-      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th><th scope="col"><span class="visually-hidden">Unstar</span></th></tr></thead>
-      <tbody>
-        {% for doc in starred %}
-        <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% let comments = self.comments(doc.id) %}{% if comments > 0 %} {% include "comments_mark.html" %}{% endif %}</td>
-          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
-          <td>{{ doc.project }}</td>
-          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
-          <td class="star-cell">
-            <button type="button" class="star-toggle star-on" popovertarget="unstar-{{ doc.id }}" aria-haspopup="dialog" aria-label="Unstar {{ doc.id }}" title="Unstar {{ doc.id }}"><span aria-hidden="true">★</span></button>
-            <div class="confirm-pop" id="unstar-{{ doc.id }}" popover role="dialog" aria-labelledby="unstar-{{ doc.id }}-title" data-confirm-pop>
-              <form method="post" action="/admin/documents/{{ doc.id }}/star">
-                <p id="unstar-{{ doc.id }}-title">Unstar {{ doc.id }}?</p>
-                <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-                <input type="hidden" name="starred" value="0">
-                <input type="hidden" name="back" value="overview">
-                <button type="submit" autofocus>Unstar</button>
-              </form>
-            </div>
-          </td>
-        </tr>
-        {% endfor %}
-      </tbody>
-      {% if starred_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..starred_pad %}<tr><td colspan="5"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
-      {% if starred_more %}<tfoot><tr><td colspan="5"><a href="/admin/documents?starred=1">View more…</a></td></tr></tfoot>{% endif %}
-    </table>
-  </div>
-</section>
-{% endif %}
-
-{% if !viewed.is_empty() %}
-<section class="ov-panel ov-viewed" aria-labelledby="viewed-heading">
-  <div class="section-head">
-    <h2 id="viewed-heading">Recently viewed <span aria-hidden="true">👁️</span></h2>
-  </div>
-  <div class="table-wrap">
-    <table data-sortable>
-      <thead><tr><th scope="col" data-sort>ID</th><th scope="col" data-sort>Title</th><th scope="col" data-sort>Project</th><th scope="col" data-sort>Status</th></tr></thead>
-      <tbody>
-        {% for doc in viewed %}
-        <tr>
-          <td class="nowrap"><a href="/admin/documents/{{ doc.id }}"><code>{{ doc.id }}</code></a>{% let comments = self.comments(doc.id) %}{% if comments > 0 %} {% include "comments_mark.html" %}{% endif %}</td>
-          <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
-          <td>{{ doc.project }}</td>
-          <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
-        </tr>
-        {% endfor %}
-      </tbody>
-      {% if viewed_pad > 0 %}<tbody class="ov-filler" aria-hidden="true">{% for _ in 0..viewed_pad %}<tr><td colspan="4"><span class="badge ov-ghost">&nbsp;</span></td></tr>{% endfor %}</tbody>{% endif %}
-      {% if starred_more %}<tfoot aria-hidden="true"><tr><td colspan="4">&nbsp;</td></tr></tfoot>{% endif %}
-    </table>
-  </div>
-</section>
-{% endif %}
-</div>
-{% endif %}
+{% if let Some(panels) = panels %}{{ panels|safe }}{% endif %}
 
 <section aria-labelledby="projects-heading">
   <div class="section-head">

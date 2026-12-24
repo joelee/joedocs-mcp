@@ -1649,6 +1649,30 @@ async fn firefox_change_status_with_the_workflow_off() -> TestResult<()> {
 /// The IDs the Overview's Starred panel lists, in order.
 const STARRED_IDS: &str = "[...document.querySelectorAll('.ov-starred tbody:not(.ov-filler) tr')].map(r => r.cells[0].textContent.trim())";
 
+/// Stars `starred`, then opens `viewed`, as the signed-in user. Starring
+/// alone views nothing: the reply's way back to the document is not taken.
+async fn star_and_view(s: &Session, starred: &[String], viewed: &[String]) -> TestResult<()> {
+    s.run(
+        "window.joedocsStarred = false;
+         const [starred, viewed] = arguments;
+         const csrf = document.querySelector('input[name=csrf]').value;
+         (async () => {
+           for (const id of starred) {
+             await fetch(`/admin/documents/${id}/star`, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, starred: '1' }) });
+           }
+           for (const id of viewed) {
+             await fetch(`/admin/documents/${id}`);
+           }
+           window.joedocsStarred = true;
+         })();",
+        &[json!(starred), json!(viewed)],
+    )
+    .await?;
+    s.wait_for("the stars and views", "return window.joedocsStarred;", WAIT)
+        .await?;
+    Ok(())
+}
+
 /// Six starred documents: the star opens "Unstar DEMO-n?" with focus on
 /// its button; Escape and a click elsewhere close it with nothing changed
 /// and focus back on the star; confirming it unstars the document and
@@ -1664,20 +1688,7 @@ async fn unstar_from_the_overview(page: &Page) -> TestResult<()> {
     }
     sign_in_as_a_user(page).await?;
     let s = &page.session;
-    s.run(
-        "window.joedocsStarred = false;
-         const csrf = document.querySelector('input[name=csrf]').value;
-         (async () => {
-           for (const id of arguments[0]) {
-             await fetch(`/admin/documents/${id}/star`, { method: 'POST', body: new URLSearchParams({ csrf, starred: '1' }) });
-           }
-           window.joedocsStarred = true;
-         })();",
-        &[json!(ids)],
-    )
-    .await?;
-    s.wait_for("the stars", "return window.joedocsStarred;", WAIT)
-        .await?;
+    star_and_view(s, &ids, &[]).await?;
     page.goto("/admin/").await?;
     let before = s.run(&format!("return {STARRED_IDS};"), &[]).await?;
     let listed = before.as_array().ok_or("no starred rows")?.clone();
@@ -1765,6 +1776,168 @@ async fn chrome_unstar_from_the_overview() -> TestResult<()> {
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn firefox_unstar_from_the_overview() -> TestResult<()> {
     in_browser(Browser::Firefox, "unstar", unstar_from_the_overview).await
+}
+
+/// Confirms the unstar of the document in `row` of Starred, by keyboard.
+async fn unstar_row(s: &Session, row: usize) -> TestResult<()> {
+    s.run(
+        "document.querySelectorAll('.ov-starred .star-toggle')[arguments[0]].focus({ preventScroll: true });
+         document.getElementById('live-region').textContent = '';",
+        &[json!(row)],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the question, its button focused",
+        "return document.activeElement?.closest('.confirm-pop') !== null;",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await
+}
+
+/// An unstar changes the two panels and nothing else (JD-156
+/// AMD01-REQ-06): the same page at the same scroll, both sorts kept, the
+/// focus on the star now in that row and the change announced. The last
+/// star takes the panel with it.
+async fn unstar_in_place(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let mut ids = Vec::new();
+    for n in 1..=6 {
+        let title = format!("Star {n}");
+        ids.push(page.server.new_document(&title, "Text\n").await?);
+    }
+    sign_in_as_a_user(page).await?;
+    star_and_view(s, &ids, &ids[..2]).await?;
+    s.window_size(1100, 500).await?;
+    page.goto("/admin/").await?;
+    // By title, the starred go up and the viewed go down.
+    s.run(
+        "document.querySelectorAll('.ov-starred .sort-button')[1].click();
+         const viewed = document.querySelectorAll('.ov-viewed .sort-button')[1];
+         viewed.click(); viewed.click();
+         document.querySelector('.ov-pair').scrollIntoView();
+         window.joedocsHere = scrollY;",
+        &[],
+    )
+    .await?;
+    let titles = |panel: &str| {
+        format!(
+            "[...document.querySelectorAll('.{panel} tbody:not(.ov-filler) tr')].map(r => r.cells[1].textContent.trim().slice(5)).join()"
+        )
+    };
+    let (starred, viewed) = (titles("ov-starred"), titles("ov-viewed"));
+    let start = s
+        .run(
+            &format!("return [{starred}, {viewed}, window.joedocsHere > 0];"),
+            &[],
+        )
+        .await?;
+    let mut shown: Vec<&str> = start[0].as_str().ok_or("no titles")?.split(',').collect();
+    let mut sixth = ["1", "2", "3", "4", "5", "6"]
+        .into_iter()
+        .find(|n| !shown.contains(n));
+    ensure(
+        shown.len() == 5 && start[1] == "2,1" && start[2] == true,
+        || format!("before: {start}"),
+    )?;
+    for row in [1, 4, 0, 0, 1] {
+        // What is left moves up, with the sixth in its place by title.
+        shown.remove(row);
+        shown.extend(sixth.take());
+        shown.sort_unstable();
+        let (want, focus) = (shown.join(","), row.min(shown.len() - 1));
+        unstar_row(s, row).await?;
+        s.wait_for(
+            &format!("{want} starred in place"),
+            &format!(
+                "return {starred} === '{want}' && {viewed} === '2,1'
+                   && scrollY === window.joedocsHere
+                   && document.querySelector('.ov-starred th[aria-sort=ascending]')?.cellIndex === 1
+                   && document.querySelector('.ov-viewed th[aria-sort=descending]')?.cellIndex === 1
+                   && document.activeElement === document.querySelectorAll('.ov-starred .star-toggle')[{focus}]
+                   && document.getElementById('live-region').textContent === 'Star removed';"
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    // A sort still cycles on, and the last star takes its panel with it.
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "the Starred panel gone, the focus on Recently viewed",
+        &format!(
+            "return window.joedocsHere > 0 && !document.querySelector('.ov-starred') && {viewed} === '2,1'
+               && document.activeElement?.id === 'viewed-heading'
+               && document.getElementById('live-region').textContent === 'Star removed';"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The last star with nothing viewed leaves no panel, and a refused unstar
+/// says why in the panels' place, still on the same page.
+async fn unstar_the_last_or_in_vain(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let id = page.server.new_document("Lonely", "Text\n").await?;
+    sign_in_as_a_user(page).await?;
+    star_and_view(s, std::slice::from_ref(&id), &[]).await?;
+    page.goto("/admin/").await?;
+    s.run(
+        "window.joedocsHere = true;
+         document.querySelector('.confirm-pop form').setAttribute('hx-post', '/admin/documents/DEMO-999/star');",
+        &[],
+    )
+    .await?;
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "the refusal, focused and not announced as an unstar",
+        "return window.joedocsHere === true && document.querySelector('.error-page [role=alert]') !== null
+           && document.activeElement?.matches('.error-page')
+           && document.getElementById('live-region').textContent === '';",
+        WAIT,
+    )
+    .await?;
+    page.goto("/admin/").await?;
+    let still = s.run(&format!("return {STARRED_IDS};"), &[]).await?;
+    ensure(still == json!([id]), || format!("starred: {still}"))?;
+    s.run("window.joedocsHere = true;", &[]).await?;
+    unstar_row(s, 0).await?;
+    s.wait_for(
+        "no panel, the focus on the page's heading",
+        "const pair = document.querySelector('.ov-pair');
+         return window.joedocsHere === true && pair.offsetHeight === 0 && !pair.querySelector('section')
+           && document.activeElement?.matches('main h1');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_in_place() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar-in-place", unstar_in_place).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_in_place() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar-in-place", unstar_in_place).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_unstar_the_last_or_in_vain() -> TestResult<()> {
+    in_browser(Browser::Chrome, "unstar-last", unstar_the_last_or_in_vain).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_unstar_the_last_or_in_vain() -> TestResult<()> {
+    in_browser(Browser::Firefox, "unstar-last", unstar_the_last_or_in_vain).await
 }
 
 // --- JD-156 STEP-03: Needs attention sorts by when -----------------------------

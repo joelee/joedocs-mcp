@@ -963,8 +963,8 @@ fn star_toggle(store: &Store, session: &Session, id: &str, file: Option<&str>) -
 /// `POST /admin/documents/{id}/star` with `starred=1` (star) or `0`
 /// (unstar), by a signed-in user (`403 user_required` for an admin
 /// token's session). htmx gets the toggle back; a plain form goes back to
-/// the document, or to the Overview when `back` is [`BACK_TO_OVERVIEW`]
-/// (JD-156 D-16).
+/// the document. When `back` is [`BACK_TO_OVERVIEW`] (JD-156 D-16), htmx
+/// gets the Overview's two panels, and a plain form goes to the Overview.
 pub(crate) fn star(
     store: &Store,
     request: &WebRequest,
@@ -990,6 +990,11 @@ pub(crate) fn star(
         .set_mark(&user.id, id, crate::store::STARRED, on)
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
     let file = request.form("file").filter(|f| !f.is_empty());
+    // One fixed value, so the field cannot name any other address.
+    let from_overview = request.form("back") == Some(BACK_TO_OVERVIEW);
+    if request.is_htmx() && from_overview {
+        return super::overview::panels(store, session);
+    }
     if request.is_htmx() {
         let toggle = StarToggle {
             id: &canonical,
@@ -999,8 +1004,7 @@ pub(crate) fn star(
         };
         return Ok(render(StatusCode::OK, &toggle));
     }
-    // One fixed value, so the field cannot name any other address.
-    if request.form("back") == Some(BACK_TO_OVERVIEW) {
+    if from_overview {
         return Ok(super::super::redirect(super::Section::Overview.href()));
     }
     // The file goes only into the query of the document's own address.
