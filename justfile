@@ -171,7 +171,7 @@ docker-test port="18750":
 docker-first-run-test release="0.7.4":
     scripts/docker-first-run-test.sh {{release}}
 
-# Release vX.Y.Z from a merged main: check (waiting for CI on main last, re-running jobs no runner picked up), sign and push the tag, watch the Release run, and approve its two deployments on the version typed back once (args: --dry-run checks and prints the commands, changing nothing). Run it in your own terminal
+# Release vX.Y.Z from a merged main: check, ask for the version typed back once, wait for CI on main (re-running jobs no runner picked up), sign and push the tag, watch the Release run, and approve its two deployments on that answer (args: --dry-run checks and prints the commands, changing nothing). Run it in your own terminal
 release version *args:
     scripts/release.sh {{version}} {{args}}
 

@@ -38,7 +38,7 @@
 ├── scripts/image-layers-match.sh  image-publish: the pushed amd64 layers are the smoke-tested ones
 ├── scripts/runner-gate.sh     just ci result and the Release gate: a run's named jobs passed, or got no runner where that is allowed (a warning)
 ├── scripts/release-archive.sh  The release workflows: builds, checks and packages one target's archive
-├── scripts/release.sh         just release vX.Y.Z: checks, signs and pushes the tag, watches the Release run, approves on the version typed back (--dry-run changes nothing)
+├── scripts/release.sh         just release vX.Y.Z: checks, asks for the version typed back once, waits for CI, signs and pushes the tag, watches the Release run and approves it on that answer (--dry-run changes nothing)
 ├── .claude-plugin/marketplace.json  Claude Code plugin marketplace catalog (/plugin marketplace add)
 ├── plugins/joedocs/        The Claude Code plugin: .claude-plugin/plugin.json and .mcp.json only (the server serves the skills; just plugin-skills checks)
 ├── examples/scratch_seed.rs   The scratch server's sample data, written over MCP (not published)

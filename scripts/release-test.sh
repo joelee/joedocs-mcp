@@ -150,14 +150,19 @@ new_case() {
 answer() { printf '%s\n' "$2" >"$FAKE/$1"; }
 
 # Runs the release script in the case's repository, answering on stdin the
-# lines of $answers (by default the version); $@ are its arguments,
+# lines of $answers (by default the version, the one answer a release needs;
+# `none` for no answer at all); $@ are its arguments,
 # $ci_limit (when set) its CI wait limit and $stall_limit (when set) its
 # stalled-gate limit. A case that never ends is stopped after 60 seconds, by
 # a watchdog in Bash (macOS has no `timeout`).
 run_release() {
     local pid watchdog
     set +e
-    printf '%s\n' ${answers:-$version} >"$case_dir/in"
+    if [ "$answers" = none ]; then
+        : >"$case_dir/in"
+    else
+        printf '%s\n' ${answers:-$version} >"$case_dir/in"
+    fi
     (cd "$repo_dir" &&
         exec env PATH="$bin:$PATH" JOEDOCS_RELEASE_TEST=1 JOEDOCS_RELEASE_PAUSE=0 \
             ${ci_limit:+JOEDOCS_RELEASE_CI_LIMIT=$ci_limit} \
@@ -184,6 +189,8 @@ stall_limit=""
 answers=""
 
 calls() { grep -c "$1" "$FAKE/calls.log" 2>/dev/null || true; }
+# How many times the script asked for the version.
+asked() { grep -c "Type $version to release it" "$case_dir/out" || true; }
 tagged() { [ -n "$(git -C "$case_dir/origin.git" tag -l "$tag")" ]; }
 
 # Records the case's result; $2 is the check, a command that must succeed.
@@ -218,7 +225,7 @@ new_case rustsec-advisory
 answer cargo.exit 1
 run_release "$tag"
 check "a RustSec advisory stops the release without a tag" \
-    '[ $status = 1 ] && grep -q "FAILED at advisories: cargo deny check advisories fails" "$case_dir/out" && ! tagged && [ "$(calls "ci.yml")" = 0 ]'
+    '[ $status = 1 ] && grep -q "FAILED at advisories: cargo deny check advisories fails" "$case_dir/out" && [ "$(asked)" = 0 ] && ! tagged && [ "$(calls "ci.yml")" = 0 ]'
 new_case npm-advisory
 answer npm.exit 1
 run_release "$tag"
@@ -313,7 +320,7 @@ answer state-900.4 "completed|success|2"
 answer pending 1234
 run_release "$tag"
 check "the Release run re-runs a no-runner job before the first approval" \
-    '[ $status = 0 ] && [ "$(calls "run rerun 900")" = 1 ] && [ "$(calls "X POST")" = 2 ] && grep -q "the Release run succeeded" "$case_dir/out"'
+    '[ $status = 0 ] && [ "$(calls "run rerun 900")" = 1 ] && [ "$(calls "X POST")" = 2 ] && [ "$(asked)" = 1 ] && grep -q "the Release run succeeded" "$case_dir/out"'
 
 # 11. The Release run: a job no runner picked up after an approval is not
 # re-run; the script stops, leaving the tag.
@@ -351,7 +358,7 @@ answer jobs-900 "true|Image (build and smoke-test)"
 answer pending 1234
 run_release "$tag"
 check "a no-runner job while the run waits for the approval stops the watch" \
-    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "while the run waits for the \"release\" approval" "$case_dir/out" && ! grep -q "Type $version" "$case_dir/out"'
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && [ "$(calls "run rerun")" = 0 ] && grep -q "while the run waits for the \"release\" approval" "$case_dir/out" && ! grep -q "release: approved" "$case_dir/out"'
 
 # 14. The run's state cannot be read: the watch stops after 5 tries.
 new_case release-state-unreadable
@@ -371,7 +378,7 @@ answer jobs-900.exit 1
 answer pending 1234
 run_release "$tag"
 check "jobs that cannot be read never lead to the approval prompt" \
-    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "(the last: the run'"'"'s jobs)" "$case_dir/out"'
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "release: approved" "$case_dir/out" && grep -q "(the last: the run'"'"'s jobs)" "$case_dir/out"'
 
 # 16. The local checkout moves while CI runs (origin/main does not): stops
 # before tagging.
@@ -403,10 +410,10 @@ answer jobs-900 ""
 answer pending.exit 1
 run_release "$tag"
 check "pending deployments that cannot be read stop the watch after 5 polls" \
-    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "Type $version" "$case_dir/out" && grep -q "(the last: the run'"'"'s pending deployments)" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
+    '[ $status = 1 ] && [ "$(calls "X POST")" = 0 ] && ! grep -q "release: approved" "$case_dir/out" && grep -q "(the last: the run'"'"'s pending deployments)" "$case_dir/out" && grep -q "actions/runs/900" "$case_dir/out"'
 
-# 19. The publish was approved in the Actions tab: the prompt for the
-# version names the container images, the deployment waiting now.
+# 19. The publish was approved in the Actions tab: the container images are
+# approved on the version typed at the start, with no second question.
 new_case release-publish-approved-elsewhere
 answer ci "100|completed|success|1|$ci_url"
 answer state-900.1 "waiting||1"
@@ -415,8 +422,8 @@ answer jobs-900 ""
 answer approvals-900 1
 answer pending 1234
 run_release "$tag"
-check "after an outside approval the prompt names the container images" \
-    '[ $status = 0 ] && [ "$(calls "X POST")" = 1 ] && grep -q "Type $version to approve the container images" "$case_dir/out" && ! grep -q "crates.io publish now" "$case_dir/out"'
+check "after an outside approval the container images are approved without asking again" \
+    '[ $status = 0 ] && [ "$(calls "X POST")" = 1 ] && [ "$(asked)" = 1 ] && grep -q "the container images wait" "$case_dir/out"'
 
 # 20. Different reads fail on five polls in a row (the jobs four times,
 # then the approvals): the watch stops, naming the polls and the last read.
@@ -458,7 +465,7 @@ answer deployments.3 ""
 answer pending.1 ""
 answer pending.3 1234
 answer state-900.6 "completed|success|2"
-answers="cancel $version"
+answers="$version cancel"
 stall_limit=0
 run_release "$tag"
 check "a stalled gate, then cancel: cancels, re-runs and approves" \
@@ -469,7 +476,7 @@ check "a stalled gate, then cancel: cancels, re-runs and approves" \
 stall_case release-stalled-refused
 answer state-900 "in_progress||1"
 answer jobs-900 ""
-answers="no"
+answers="$version no"
 stall_limit=0
 run_release "$tag"
 check "a stalled gate, then another answer: stops, cancels and approves nothing" \
@@ -511,7 +518,7 @@ answer jobs-900.2 ""
 answer pending.1 ""
 answer pending.2 1234
 answer state-900.4 "completed|success|1"
-answers="cancel $version"
+answers="$version cancel"
 stall_limit=0
 run_release "$tag"
 check "the run asking for the approval during the prompt is not cancelled" \
@@ -523,7 +530,7 @@ answer state-900.2 "in_progress||1"
 answer approvals-900.2 1
 answer state-900.3 "completed|success|1"
 answer pending ""
-answers="cancel"
+answers="$version cancel"
 stall_limit=0
 run_release "$tag"
 check "an approval during the prompt is not cancelled" \
@@ -535,7 +542,7 @@ answer state-900.2 "in_progress||1"
 answer pending ""
 answer job-555.2 ""
 answer state-900.3 "completed|success|1"
-answers="cancel"
+answers="$version cancel"
 stall_limit=0
 run_release "$tag"
 check "a runner picking the job up during the prompt is not cancelled" \
@@ -545,7 +552,7 @@ check "a runner picking the job up during the prompt is not cancelled" \
 stall_case release-stall-then-attempt
 answer state-900.2 "in_progress||2"
 answer state-900.3 "completed|success|2"
-answers="cancel"
+answers="$version cancel"
 stall_limit=0
 run_release "$tag"
 check "a new attempt during the prompt is not cancelled" \
@@ -555,7 +562,7 @@ check "a new attempt during the prompt is not cancelled" \
 stall_case release-stall-then-unreadable
 answer state-900.2.exit 1
 answer state-900.3 "completed|success|1"
-answers="cancel"
+answers="$version cancel"
 stall_limit=0
 run_release "$tag"
 check "a failed reading during the prompt cancels nothing" \
@@ -565,7 +572,7 @@ check "a failed reading during the prompt cancels nothing" \
 # not be re-run here; it stops with the link and the commands.
 stall_case release-stall-last-attempt
 answer state-900.1 "in_progress||3"
-answers="cancel"
+answers="$version cancel"
 stall_limit=0
 run_release "$tag"
 check "a stall at the last attempt offers nothing and cancels nothing" \
@@ -637,6 +644,39 @@ answer relrun.2 900
 run_release "$tag"
 check "a run left from an earlier push of the tag is not watched" \
     '[ $status = 0 ] && grep -q "watching https://github.com/joelee/joedocs-mcp/actions/runs/900" "$case_dir/out" && [ "$(calls "run view 800")" = 0 ] && grep -q "the Release run succeeded" "$case_dir/out"'
+
+# 37. The question (JD-159): asked once, after the quick checks and before
+# CI is first read, naming the commit and what the answer covers.
+new_case question-first
+answer ci "100|completed|success|1|$ci_url"
+cat >"$FAKE/ci.1.hook" <<HOOK
+#!/usr/bin/env bash
+grep -q "Type $version to release it" "$case_dir/out" && touch "$FAKE/asked-before-ci"
+true
+HOOK
+chmod +x "$FAKE/ci.1.hook"
+run_release "$tag"
+check "the version is asked for once, before CI is read" \
+    '[ $status = 0 ] && [ "$(asked)" = 1 ] && [ -f "$FAKE/asked-before-ci" ] && grep -q "$(git -C "$repo_dir" rev-parse --short=7 HEAD) \"Release $version\"" "$case_dir/out" && grep -q "crates.io publish, which cannot be undone" "$case_dir/out" && tagged'
+
+# 38. Any other answer, or none, stops it: no wait, no tag.
+for answers in no "v$version" none; do
+    new_case "question-refused-$answers"
+    answer ci "100|completed|success|1|$ci_url"
+    run_release "$tag"
+    check "the answer \"$answers\" stops the release before CI is read" \
+        '[ $status = 1 ] && grep -q "FAILED at the approval" "$case_dir/out" && grep -q "nothing was tagged or pushed" "$case_dir/out" && [ "$(calls "ci.yml")" = 0 ] && ! tagged && [ -z "$(git -C "$repo_dir" tag -l "$tag")" ]'
+done
+answers=""
+
+# 39. A dry run says where it would ask, and asks nothing.
+new_case question-dry-run
+answer ci "100|completed|success|1|$ci_url"
+answers=none
+run_release "$tag" --dry-run
+answers=""
+check "a dry run asks nothing and says where the real run would" \
+    '[ $status = 0 ] && [ "$(asked)" = 0 ] && grep -q "the real run asks here" "$case_dir/out" && [ "$(grep -n "the real run asks here" "$case_dir/out" | cut -d: -f1)" -lt "$(grep -n "CI succeeded" "$case_dir/out" | cut -d: -f1)" ]'
 
 echo "release-test: $passed passed, $failed failed"
 [ "$failed" = 0 ]
