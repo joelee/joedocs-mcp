@@ -11,7 +11,7 @@
 <form method="post" action="/admin/documents/{{ document.id }}/files" class="stack document-edit" data-busy="Creating…" data-max-bytes="{{ max_bytes }}">
   <p class="notice error" role="alert" data-too-long hidden></p>
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-  {% if let Some(uploaded) = uploaded %}<input type="hidden" name="uploaded" value="{{ uploaded.name }}" autocomplete="off">{% for key in uploaded.left_out %}<input type="hidden" name="left_out" value="{{ key }}" autocomplete="off">{% endfor %}{% endif %}
+  {% if let Some(uploaded) = uploaded %}<input type="hidden" name="uploaded" value="{{ uploaded.name }}" autocomplete="off">{% endif %}
   <div class="stack">
     <label for="file-path">File path</label>
     <input type="text" id="file-path" name="path" value="{{ path }}" required maxlength="400" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="file-path-hint"{% if uploaded.is_none() || error.is_some() %} autofocus{% endif %}>
@@ -19,6 +19,7 @@
   </div>
   {% include "markdown_editor.html" %}
   {% include "tags_field.html" %}
+  {% if let Some(uploaded) = uploaded %}{% include "kept_keys.html" %}{% endif %}
   <div class="form-actions">
     <button type="submit">Create</button>
     <a class="button secondary" href="/admin/documents/{{ document.id }}">Cancel</a>

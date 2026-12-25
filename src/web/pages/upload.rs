@@ -1,5 +1,5 @@
 //! Filling the create page, or the new file page, from a `.md` file (JD-159
-//! AMD01-REQ-04 to 06). The dialog's script reads the file and posts its
+//! AMD01-REQ-04 to 07). The dialog's script reads the file and posts its
 //! text as a form field (D-12); [`document`] and [`file`] read its front
 //! matter and answer with the page filled in. Nothing is stored until
 //! Create, which is the page's own.
@@ -11,7 +11,8 @@ use serde_json::Value;
 use super::super::{Session, WebError, WebRequest, WebState};
 use super::document::refused;
 use super::editing::{self, FileForm, NewForm, Shown};
-use crate::document::front_matter::{self, Fields};
+use crate::document::front_matter::{self, FILE_SERVER_OWNED, Fields, SERVER_OWNED};
+use crate::document::keys::{self, CUSTOM_PREFIX, KeyList};
 use crate::document::links::first_heading;
 use crate::store::Store;
 
@@ -30,8 +31,10 @@ struct Upload {
     status: Option<String>,
     /// The text, without the front matter, its line breaks `\n`.
     body: String,
-    /// The front matter's other keys, which are left out.
-    left_out: Vec<String>,
+    /// The front matter's other keys, some of which are kept ([`Uploaded`]).
+    others: Fields,
+    /// Those of the keys above whose value is of no use.
+    left_out: Vec<LeftOut>,
 }
 
 impl Upload {
@@ -48,12 +51,15 @@ impl Upload {
     /// The text of a file of a document, and the keys that are left out. A
     /// file is named by its first heading, so the front matter's title is
     /// put above a text that has none.
-    fn as_file(&self) -> (String, Vec<String>) {
+    fn as_file(&self) -> (String, Vec<LeftOut>) {
         let mut left_out = self.left_out.clone();
         let mut content = self.body.clone();
         if let Some(title) = &self.title {
             if first_heading(&self.body).is_some() {
-                left_out.push("title".to_owned());
+                left_out.push(LeftOut::new(
+                    "title",
+                    "is not needed: the text has its own heading",
+                ));
             } else {
                 content = format!("# {title}\n\n{}", self.body.trim_start_matches('\n'));
             }
@@ -64,7 +70,7 @@ impl Upload {
             ("status", &self.status),
         ] {
             if value.is_some() {
-                left_out.push(key.to_owned());
+                left_out.push(LeftOut::new(key, "is the document's, not a file's"));
             }
         }
         (content, left_out)
@@ -191,13 +197,155 @@ fn read(text: &str) -> Result<Upload, String> {
                     !upload.tags.is_empty()
                 }
             },
-            _ => false,
+            _ => {
+                upload.others.insert(key, value);
+                continue;
+            }
         };
         if !used {
-            upload.left_out.push(key);
+            upload
+                .left_out
+                .push(LeftOut::new(&key, "has a value that cannot be used"));
         }
     }
     Ok(upload)
+}
+
+// --- The keys an upload keeps (JD-159 AMD01-REQ-07) -------------------------
+
+/// The keys an upload keeps, besides every `x_` key (AMD01-D-06): those that
+/// inform, never one that approves, lights the Board or changes links.
+const KEPT_KEYS: [&str; 10] = [
+    "related",
+    "related_plans",
+    "related_ideas",
+    "related_issues",
+    "related_reviews",
+    "sources",
+    "repository",
+    "pr_reference",
+    "confidence",
+    "web_research_used",
+];
+
+/// A key of the file that is left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LeftOut {
+    pub(crate) key: String,
+    /// Why, as the rest of a sentence the key begins.
+    pub(crate) reason: String,
+}
+
+impl LeftOut {
+    fn new(key: &str, reason: impl Into<String>) -> Self {
+        Self {
+            key: key.to_owned(),
+            reason: reason.into(),
+        }
+    }
+
+    /// The form field that carries it, `["key","reason"]`.
+    pub(crate) fn field(&self) -> String {
+        serde_json::json!([self.key, self.reason]).to_string()
+    }
+}
+
+/// A key of the file that Create stores, unless its box is cleared.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Kept {
+    pub(crate) key: String,
+    value: Value,
+    pub(crate) keep: bool,
+}
+
+impl Kept {
+    /// The form field that carries it, `["key",value]`.
+    pub(crate) fn field(&self) -> String {
+        serde_json::json!([self.key, self.value]).to_string()
+    }
+
+    /// The value as the page shows it.
+    pub(crate) fn shown(&self) -> String {
+        let one = |value: &Value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        };
+        match &self.value {
+            Value::Array(list) if list.is_empty() => "(an empty list)".to_owned(),
+            Value::Array(list) => list.iter().map(one).collect::<Vec<_>>().join(", "),
+            value => one(value),
+        }
+    }
+}
+
+/// Where the keys are to be stored: the key list of the project, the
+/// document's type and, for a file of a document, its path.
+pub(crate) struct Place<'a> {
+    list: std::sync::Arc<KeyList>,
+    doc_type: &'a str,
+    file: Option<&'a str>,
+}
+
+impl<'a> Place<'a> {
+    /// `project` may be empty, while none is chosen.
+    pub(crate) fn new(
+        store: &Store,
+        project: &str,
+        doc_type: &'a str,
+        file: Option<&'a str>,
+    ) -> Result<Self, WebError> {
+        let list = store
+            .key_list(Some(project).filter(|p| !p.is_empty()))
+            .map_err(|e| WebError::from_store(&e))?;
+        Ok(Self {
+            list,
+            doc_type,
+            file: file.map(|path| stem(path).unwrap_or(path)),
+        })
+    }
+
+    /// The key `key` is kept as, its official name when it is an old one,
+    /// or why it is left out. The value is checked as an agent's write is.
+    fn check(&self, key: &str, value: &Value) -> Result<String, String> {
+        if key == "status" || SERVER_OWNED.contains(&key) || FILE_SERVER_OWNED.contains(&key) {
+            return Err("is set by JoeDocs".to_owned());
+        }
+        let rules = self.list.rules_for(self.doc_type, self.file);
+        let official = rules.replacement(key).unwrap_or(key);
+        if !official.starts_with(CUSTOM_PREFIX) && !KEPT_KEYS.contains(&official) {
+            return Err("is not a key an upload keeps".to_owned());
+        }
+        if value.is_null() {
+            return Err("has no value".to_owned());
+        }
+        // The messages begin with the key, which the page shows before them.
+        let reason = |message: &str| {
+            let quoted = format!("\"{official}\" ");
+            let rest = message.strip_prefix("key ").unwrap_or(message);
+            rest.strip_prefix(&quoted).unwrap_or(message).to_owned()
+        };
+        let one = Fields::from_iter([(official.to_owned(), value.clone())]);
+        front_matter::apply_file(&mut Fields::new(), &one, &[]).map_err(|e| reason(&e.0))?;
+        let place = keys::place(self.doc_type, self.file);
+        let main = self.file.is_none();
+        keys::check_change(&rules, &place, &Fields::new(), &one, false, main)
+            .first()
+            .map_or_else(
+                || Ok(official.to_owned()),
+                |problem| Err(reason(&problem.message)),
+            )
+    }
+}
+
+/// `value` with every `${` written `$${`, so the store keeps it as it
+/// stands and fills no variable (AMD01-D-10).
+fn literal(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(text.replace("${", "$${")),
+        Value::Array(list) => list.iter().map(literal).collect(),
+        other => other.clone(),
+    }
 }
 
 // --- Upload document: the dialog, then the create page ----------------------
@@ -253,25 +401,89 @@ pub(crate) struct Uploaded {
     pub(crate) name: String,
     /// Why a field does not hold what the file says.
     pub(crate) notes: Vec<String>,
+    /// The front matter's keys that Create stores.
+    pub(crate) kept: Vec<Kept>,
     /// The front matter's keys that are left out.
-    pub(crate) left_out: Vec<String>,
+    pub(crate) left_out: Vec<LeftOut>,
 }
 
 impl Uploaded {
+    /// What the file `name` brings to `place`: its `others` kept or left
+    /// out, besides those already in `left_out`.
+    fn new(name: &str, others: &Fields, mut left_out: Vec<LeftOut>, place: &Place<'_>) -> Self {
+        let mut kept: Vec<Kept> = Vec::new();
+        for (key, value) in others {
+            match place.check(key, value) {
+                Ok(official)
+                    if official != *key
+                        && (others.contains_key(&official)
+                            || kept.iter().any(|k| k.key == official)) =>
+                {
+                    left_out.push(LeftOut::new(
+                        key,
+                        format!("is an old name of {official}, which the file also has"),
+                    ));
+                }
+                Ok(key) => kept.push(Kept {
+                    key,
+                    value: value.clone(),
+                    keep: true,
+                }),
+                Err(reason) => left_out.push(LeftOut::new(key, reason)),
+            }
+        }
+        Self {
+            name: name.to_owned(),
+            notes: Vec::new(),
+            kept,
+            left_out,
+        }
+    }
+
     /// What a create form that a file filled in sends back, for the page of
     /// a refused Create; `None` for a form no file filled in. The notes are
     /// not sent: the person has seen them, and chosen.
     pub(crate) fn of(request: &WebRequest) -> Option<Self> {
         let name = request.form("uploaded").filter(|n| !n.is_empty())?;
+        let ticked = request.form_all("keep");
+        let kept = request
+            .form_all("kept")
+            .into_iter()
+            .filter_map(|field| serde_json::from_str::<(String, Value)>(field).ok())
+            .map(|(key, value)| Kept {
+                keep: ticked.contains(&key.as_str()),
+                key,
+                value,
+            })
+            .collect();
+        let left_out = request
+            .form_all("left_out")
+            .into_iter()
+            .filter_map(|field| serde_json::from_str::<(String, String)>(field).ok())
+            .map(|(key, reason)| LeftOut { key, reason })
+            .collect();
         Some(Self {
             name: name.to_owned(),
             notes: Vec::new(),
-            left_out: request
-                .form_all("left_out")
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
+            kept,
+            left_out,
         })
+    }
+
+    /// The ticked keys as the store is to write them, checked again: a form
+    /// changed by hand sets no other key.
+    pub(crate) fn front_matter(&self, place: &Place<'_>) -> Result<Fields, WebError> {
+        self.kept
+            .iter()
+            .filter(|kept| kept.keep)
+            .map(|kept| match place.check(&kept.key, &kept.value) {
+                Ok(key) => Ok((key, literal(&kept.value))),
+                Err(reason) => Err(invalid(format!(
+                    "\"{}\" {reason}. Clear its box, or upload the file again.",
+                    kept.key
+                ))),
+            })
+            .collect()
     }
 }
 
@@ -375,10 +587,10 @@ pub(crate) fn document(
             chosen.doc_type, chosen.status
         ));
     }
+    let place = Place::new(store, &chosen.project, &chosen.doc_type, None)?;
     let uploaded = Uploaded {
-        name: name.to_owned(),
         notes,
-        left_out: upload.left_out,
+        ..Uploaded::new(name, &upload.others, upload.left_out, &place)
     };
     let form = NewForm {
         project: &chosen.project,
@@ -426,13 +638,11 @@ pub(crate) fn file(
         }
     };
     let (content, left_out) = upload.as_file();
-    let uploaded = Uploaded {
-        name: name.to_owned(),
-        notes: Vec::new(),
-        left_out,
-    };
+    let path = stem(name).unwrap_or_default();
+    let place = Place::new(store, &document.project, &document.doc_type, Some(path))?;
+    let uploaded = Uploaded::new(name, &upload.others, left_out, &place);
     let form = FileForm {
-        path: stem(name).unwrap_or_default(),
+        path,
         tags: &upload.tags.join(", "),
         content: &content,
     };
@@ -446,6 +656,41 @@ pub(crate) fn file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names(left_out: &[LeftOut]) -> Vec<&str> {
+        left_out.iter().map(|l| l.key.as_str()).collect()
+    }
+
+    /// AMD01-D-06: a kept key is on the built-in list of every type.
+    #[test]
+    fn every_kept_key_is_on_the_built_in_list() {
+        let list = KeyList::built_in().unwrap();
+        let types = crate::config::Config::default().documents.types;
+        assert!(types.iter().any(|t| t == "notes"));
+        for doc_type in &types {
+            for file in [None, Some("notes")] {
+                let rules = list.rules_for(doc_type, file);
+                for key in KEPT_KEYS {
+                    assert!(rules.get(key).is_some(), "{doc_type} {file:?} {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kept_value_is_stored_as_written() {
+        for (text, stored) in [
+            ("a ${now}", "a $${now}"),
+            ("$${client}", "$$${client}"),
+            ("$5", "$5"),
+        ] {
+            assert_eq!(literal(&text.into()), Value::from(stored));
+            assert_eq!(
+                literal(&serde_json::json!([text, 1])),
+                serde_json::json!([stored, 1])
+            );
+        }
+    }
 
     #[test]
     fn a_title_comes_from_the_front_matter_the_heading_or_the_name() {
@@ -473,14 +718,14 @@ mod tests {
             (
                 "---\ntitle: Other\nid: JD-9\nstatus: done\nproject: p\ntype: notes\n---\n# Its own\n",
                 "# Its own\n",
-                &["id", "title", "project", "type", "status"][..],
+                &["title", "project", "type", "status"][..],
             ),
             ("---\ntitle: Added\n---\n\nText\n", "# Added\n\nText\n", &[]),
             ("Text\n", "Text\n", &[]),
         ] {
             let (got, keys) = read(text).unwrap().as_file();
             assert_eq!(got, content, "{text}");
-            assert_eq!(keys, left_out, "{text}");
+            assert_eq!(names(&keys), left_out, "{text}");
         }
     }
 
@@ -497,7 +742,7 @@ mod tests {
             assert!(upload.left_out.is_empty(), "{yaml}");
         }
         let odd = read("---\ntags: {a: 1}\n---\nx\n").unwrap();
-        assert_eq!(odd.left_out, ["tags"]);
+        assert_eq!(names(&odd.left_out), ["tags"]);
     }
 
     #[test]
@@ -506,7 +751,8 @@ mod tests {
             "\u{feff}---\r\nid: JD-9\r\ntitle: T\r\nstatus: review\r\nauthor: me\r\n---\r\n\r\n# T\r\nA\rB\r\n---\r\nC",
         )
         .unwrap();
-        assert_eq!(upload.left_out, ["id", "author"]);
+        assert_eq!(upload.others.keys().collect::<Vec<_>>(), ["id", "author"]);
+        assert_eq!(names(&upload.left_out), [""; 0]);
         assert_eq!(upload.status.as_deref(), Some("review"));
         assert_eq!(upload.body, "\n# T\nA\nB\n---\nC");
         let plain = read("# T\n\nText").unwrap();

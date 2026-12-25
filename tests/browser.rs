@@ -2447,7 +2447,7 @@ async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
     let path = |name: &str| files.path().join(name).display().to_string();
     std::fs::write(
         path("notes.md"),
-        "---\ntitle: From disk\nproject: demo\ntags: [web]\nowner: me\n---\nIt was **é**.\n\n```mermaid\ngraph TD; A-->B\n```\n",
+        "---\ntitle: From disk\nproject: demo\ntags: [web]\nowner: me\nx_team: docs\nsources: [https://example.org/a]\n---\nIt was **é**.\n\n```mermaid\ngraph TD; A-->B\n```\n",
     )?;
     std::fs::write(path("latin.md"), b"caf\xe9")?;
     std::fs::write(path("notes.txt"), "Text.")?;
@@ -2561,6 +2561,29 @@ async fn a_document_from_a_file(page: &Page, files: &std::path::Path) -> TestRes
         WAIT,
     )
     .await?;
+    // The notice's link shows them below the top bar.
+    s.run("scrollTo(0, 0);", &[]).await?;
+    s.click(&s.find(".uploaded a[href='#kept-keys']").await?)
+        .await?;
+    s.wait_for(
+        "the kept keys in view, clear of the top bar",
+        "const r = document.getElementById('kept-keys').getBoundingClientRect(); return scrollY > 0 && r.top >= document.querySelector('.topbar').getBoundingClientRect().bottom && r.top < innerHeight;",
+        WAIT,
+    )
+    .await?;
+    // The keys it keeps: one box cleared.
+    let boxes = s
+        .run(
+            "return [...document.querySelectorAll('[name=keep]')].map((b) => [b.value, b.checked]);",
+            &[],
+        )
+        .await?;
+    ensure(
+        boxes == json!([["x_team", true], ["sources", true]]),
+        || format!("the kept keys: {boxes}"),
+    )?;
+    s.click(&s.find("[name=keep][value=sources]").await?)
+        .await?;
     s.run("document.getElementById('new-title').value = '';", &[])
         .await?;
     s.type_into(&s.find("#new-title").await?, "My own title")
@@ -2574,6 +2597,13 @@ async fn a_document_from_a_file(page: &Page, files: &std::path::Path) -> TestRes
         WAIT,
     )
     .await?;
+    let properties = s
+        .run("return document.querySelector('main').textContent;", &[])
+        .await?;
+    let shows = |text: &str| properties.as_str().is_some_and(|p| p.contains(text));
+    ensure(shows("x_team") && !shows("https://example.org/a"), || {
+        format!("the stored keys: {properties}")
+    })?;
     Ok(())
 }
 
@@ -2607,7 +2637,7 @@ async fn a_file_from_a_file(page: &Page, files: &std::path::Path, id: &str) -> T
         "return document.readyState === 'complete' && document.getElementById('file-path')?.value === 'notes'
            && document.getElementById('document-text').value.startsWith('# From disk\\n\\nIt was')
            && document.querySelector('.tag')?.textContent.includes('web')
-           && document.querySelector('.uploaded').textContent.includes('project')
+           && document.querySelector('.left-out').textContent.includes('project')
            && !document.querySelector('[data-draft-choice]').hidden;",
         WAIT,
     )

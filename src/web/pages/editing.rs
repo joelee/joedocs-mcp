@@ -10,7 +10,7 @@ use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{
     highlight_src, href, refused, render_markdown, render_project_file, with_pele_policy,
 };
-use super::upload::{Dialog, Uploaded};
+use super::upload::{Dialog, Place, Uploaded};
 use super::{Chrome, Section, actor, link};
 use crate::document::front_matter;
 use crate::store::{self, Capability, DocumentInfo, ProjectFile, ProjectWrite, Store};
@@ -984,7 +984,8 @@ pub(crate) fn create(
         tags: request.form("tags").unwrap_or(""),
         content: &content,
     };
-    match create_document(store, state, session, &form) {
+    let uploaded = Uploaded::of(request);
+    match create_document(store, state, session, &form, uploaded.as_ref()) {
         Ok(id) => Ok(redirect(&link(
             &format!("/admin/documents/{id}"),
             &[
@@ -993,7 +994,6 @@ pub(crate) fn create(
             ],
         ))),
         Err(refusal) => {
-            let uploaded = Uploaded::of(request);
             let shown = Shown {
                 refusal: Some(&refusal),
                 uploaded: uploaded.as_ref(),
@@ -1011,6 +1011,7 @@ fn create_document(
     state: &WebState,
     session: &Session,
     form: &NewForm<'_>,
+    uploaded: Option<&Uploaded>,
 ) -> Result<String, WebError> {
     if form.project.is_empty() {
         return Err(WebError::new(
@@ -1031,7 +1032,12 @@ fn create_document(
             form.doc_type
         )));
     }
-    let mut front_matter = front_matter::Fields::new();
+    let mut front_matter = match uploaded {
+        Some(uploaded) => {
+            uploaded.front_matter(&Place::new(store, form.project, form.doc_type, None)?)?
+        }
+        None => front_matter::Fields::new(),
+    };
     let tags = parse_tags(form.tags);
     if !tags.is_empty() {
         front_matter.insert("tags".to_owned(), tags.into());
@@ -1160,7 +1166,8 @@ pub(crate) fn create_file(
         tags: request.form("tags").unwrap_or(""),
         content: &content,
     };
-    match add_file(store, session, &document, &form) {
+    let uploaded = Uploaded::of(request);
+    match add_file(store, session, &document, &form, uploaded.as_ref()) {
         Ok(file) => Ok(redirect(&link(
             &format!("/admin/documents/{}", document.id),
             &[
@@ -1170,7 +1177,6 @@ pub(crate) fn create_file(
             ],
         ))),
         Err(refusal) => {
-            let uploaded = Uploaded::of(request);
             let shown = Shown {
                 refusal: Some(&refusal),
                 uploaded: uploaded.as_ref(),
@@ -1188,8 +1194,17 @@ fn add_file(
     session: &Session,
     document: &DocumentInfo,
     form: &FileForm<'_>,
+    uploaded: Option<&Uploaded>,
 ) -> Result<String, WebError> {
-    let mut front_matter = front_matter::Fields::new();
+    let mut front_matter = match uploaded {
+        Some(uploaded) => uploaded.front_matter(&Place::new(
+            store,
+            &document.project,
+            &document.doc_type,
+            Some(form.path),
+        )?)?,
+        None => front_matter::Fields::new(),
+    };
     let tags = parse_tags(form.tags);
     if !tags.is_empty() {
         front_matter.insert("tags".to_owned(), tags.into());

@@ -23375,7 +23375,8 @@ async fn an_uploaded_document_opens_in_the_create_page() -> TestResult<()> {
     for part in [
         "<h1>New document</h1>",
         "From <b>from &#60;disk&#62;.md</b>.",
-        "<code>author</code>, <code>id</code>",
+        "<li><code>author</code> is not a key an upload keeps",
+        "<li><code>id</code> is set by JoeDocs",
         "<option value=\"review\" selected>",
         "<option value=\"joedocs\" selected>",
         " data-draft-uploaded",
@@ -23407,7 +23408,7 @@ async fn an_uploaded_document_opens_in_the_create_page() -> TestResult<()> {
                 Some(&csrf),
                 &[
                     ("uploaded", "from <disk>.md"),
-                    ("left_out", "<b>"),
+                    ("left_out", "[\"<b>\",\"is <odd>\"]"),
                     ("project", "joedocs"),
                     ("type", "notes"),
                     ("status", "review"),
@@ -23421,7 +23422,7 @@ async fn an_uploaded_document_opens_in_the_create_page() -> TestResult<()> {
     let refused = send("  ").await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
     for part in [
-        "<code>&#60;b&#62;</code>",
+        "<code>&#60;b&#62;</code> is &#60;odd&#62;",
         "From <b>from &#60;disk&#62;.md</b>.",
         " data-draft-keep ",
     ] {
@@ -23653,7 +23654,7 @@ async fn an_uploaded_file_opens_in_the_new_file_page() -> TestResult<()> {
         (
             "---\ntitle: T\nstatus: done\nproject: joedocs\ntype: notes\ntags: a\n---\n# Own\n\nText.\n",
             "# Own\n\nText.\n",
-            "<code>title</code>, <code>project</code>, <code>type</code>, <code>status</code>",
+            "<li><code>title</code> is not needed: the text has its own heading",
         ),
         (
             "---\ntitle: Given\ntags: a\n---\nText.\n",
@@ -23684,7 +23685,7 @@ async fn an_uploaded_file_opens_in_the_new_file_page() -> TestResult<()> {
                 Some(&csrf),
                 &[
                     ("uploaded", "field notes.md"),
-                    ("left_out", "status"),
+                    ("left_out", "[\"status\",\"is the document's\"]"),
                     ("path", path),
                     ("tags", "a"),
                     ("content", "# Given\n\nEdited.\n"),
@@ -23712,6 +23713,270 @@ async fn an_uploaded_file_opens_in_the_new_file_page() -> TestResult<()> {
     let stored = std::fs::read_to_string(folder.join("days/field notes.md"))?;
     assert!(stored.ends_with("---\n# Given\n\nEdited.\n"), "{stored}");
     assert!(stored.contains("- a\n"), "{stored}");
+    server.stop().await
+}
+
+/// The value of each `kept` field of `page`, and of each `keep` box, with
+/// whether it is ticked.
+fn kept_of(page: &Reply) -> (Vec<String>, Vec<(String, bool)>) {
+    let inputs = |marker: &str| -> Vec<String> {
+        page.body
+            .split(marker)
+            .skip(1)
+            .filter_map(|rest| rest.split('>').next())
+            .map(str::to_owned)
+            .collect()
+    };
+    let value = |tag: &String| {
+        tag.split(" value=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .replace("&#34;", "\"")
+            .replace("&#38;", "&")
+            .replace("&#39;", "'")
+    };
+    (
+        inputs(" name=\"kept\"").iter().map(value).collect(),
+        inputs(" name=\"keep\"")
+            .iter()
+            .map(|tag| (value(tag), tag.contains(" checked")))
+            .collect(),
+    )
+}
+
+/// A file with every key an upload keeps, and what it does not.
+const KEYED: &str = "---
+title: Keyed
+x_team: {team}
+related_documents: [JD-3, src/main.rs]
+related_plans: [JD-1]
+related_ideas: []
+related_issues: [JD-2]
+related_reviews: [JD-9]
+sources: [https://example.org/a?b=1&c=2]
+repository: owner/repo
+pr_reference: owner/repo#12
+confidence: high
+web_research_used: true
+approved_by: me
+approved_at: 2026-12-25
+attention: Look
+superseded_by: JD-1
+target_version: 1.0
+aliases: [Backlog]
+id: JD-1
+revision: 7
+created_by: me
+x_nested: {a: 1}
+x_none:
+author: me
+---
+Text.
+";
+
+/// An upload keeps `x_` keys and a fixed list, checked again on Create
+/// (JD-159 AMD01-REQ-07).
+#[tokio::test]
+async fn an_upload_keeps_informative_keys() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let text = KEYED.replace("{team}", "\"a ${now} & $${client}\"");
+    let keys = [
+        "x_team",
+        "related",
+        "related_plans",
+        "related_ideas",
+        "related_issues",
+        "related_reviews",
+        "sources",
+        "repository",
+        "pr_reference",
+        "confidence",
+        "web_research_used",
+    ];
+    let left_out = [
+        "approved_by",
+        "approved_at",
+        "attention",
+        "superseded_by",
+        "target_version",
+        "aliases",
+        "id",
+        "revision",
+        "created_by",
+        "x_nested",
+        "x_none",
+        "author",
+    ];
+    for (path, create, file) in [
+        (UPLOAD, "/admin/documents", "Keyed/Keyed.md"),
+        (
+            UPLOAD_FILE,
+            "/admin/documents/JD-3/files",
+            "Backlog/keyed.md",
+        ),
+    ] {
+        let page = upload(
+            &server,
+            (&alice, &csrf),
+            (path, "joedocs"),
+            ("keyed.md", &text),
+        )
+        .await?;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let (kept, boxes) = kept_of(&page);
+        assert!(boxes.iter().all(|(_, ticked)| *ticked));
+        let shown: Vec<&str> = boxes.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(shown, keys, "{path}");
+        assert!(page.body.contains("a ${now} &#38; $${client}"));
+        for key in left_out {
+            assert!(
+                page.body.contains(&format!("<li><code>{key}</code> ")),
+                "{path} {key}"
+            );
+        }
+        // Created without `repository`, whose box is cleared.
+        let content = field_of(&page, "content");
+        let mut fields = vec![
+            ("uploaded", "keyed.md"),
+            ("project", "joedocs"),
+            ("type", "notes"),
+            ("status", "draft"),
+            ("title", "Keyed"),
+            ("path", "keyed"),
+            ("tags", ""),
+            ("content", content.as_str()),
+        ];
+        fields.extend(kept.iter().map(|k| ("kept", k.as_str())));
+        fields.extend(
+            shown
+                .iter()
+                .filter(|k| **k != "repository")
+                .map(|k| ("keep", *k)),
+        );
+        let made = server
+            .post_form(create, &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(made.status, 303, "{path}: {}", made.body);
+        let stored =
+            std::fs::read_to_string(server.dir.path().join("vault/joedocs/notes").join(file))?;
+        for part in [
+            "x_team: a ${now} & $${client}\n",
+            "related:\n- JD-3\n- src/main.rs\n",
+            "sources:\n- https://example.org/a?b=1&c=2\n",
+            "confidence: high\n",
+            "web_research_used: true\n",
+            "pr_reference: owner/repo#12\n",
+        ] {
+            assert!(stored.contains(part), "{path} {part}: {stored}");
+        }
+        for absent in ["repository:", "approved", "attention", "aliases", "author"] {
+            assert!(!stored.contains(absent), "{path} {absent}: {stored}");
+        }
+    }
+    server.stop().await
+}
+
+/// A bad value is left out with its reason, and a form changed by hand sets
+/// no other key.
+#[tokio::test]
+async fn a_kept_key_is_checked_twice() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = upload(
+        &server,
+        (&alice, &csrf),
+        (UPLOAD, "joedocs"),
+        (
+            "a.md",
+            "---\nconfidence: sure\nrelated: [JD-1]\nrelated_documents: [JD-2]\nrelated_plans: [nope]\nsources: one\nx_a b: 1\ntags: {a: 1}\n---\nx",
+        ),
+    )
+    .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let (kept, _) = kept_of(&page);
+    assert_eq!(kept, ["[\"related\",[\"JD-1\"]]"]);
+    for part in [
+        "<li><code>confidence</code> must be one of: high, medium, low",
+        "<li><code>related_documents</code> is an old name of related, which the file also has",
+        "<li><code>related_plans</code> must be a list of document IDs",
+        "<li><code>sources</code> must be a list",
+        "<li><code>x_a b</code> ",
+        "<li><code>tags</code> has a value that cannot be used",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+
+    let before = std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count();
+    let documents = [
+        ("project", "joedocs"),
+        ("type", "notes"),
+        ("status", "draft"),
+        ("title", "By hand"),
+    ];
+    for (kept, key, why) in [
+        (
+            "[\"approved_by\",\"me\"]",
+            "approved_by",
+            "is not a key an upload keeps",
+        ),
+        (
+            "[\"attention\",\"Look\"]",
+            "attention",
+            "is not a key an upload keeps",
+        ),
+        (
+            "[\"aliases\",[\"Backlog\"]]",
+            "aliases",
+            "is not a key an upload keeps",
+        ),
+        ("[\"id\",\"JD-1\"]", "id", "is set by JoeDocs"),
+        ("[\"status\",\"done\"]", "status", "is set by JoeDocs"),
+        ("[\"confidence\",\"sure\"]", "confidence", "must be one of"),
+        ("[\"x_deep\",{\"a\":1}]", "x_deep", ""),
+    ] {
+        for (address, extra) in [
+            ("/admin/documents", &documents[..]),
+            ("/admin/documents/JD-3/files", &[("path", "by-hand")][..]),
+        ] {
+            let mut fields = vec![
+                ("uploaded", "a.md"),
+                ("kept", kept),
+                ("keep", key),
+                ("content", "Typed."),
+                ("tags", ""),
+            ];
+            fields.extend(extra);
+            let page = server
+                .post_form(address, &alice, Some(&csrf), &fields)
+                .await?;
+            assert_eq!(page.status, 400, "{address} {kept}: {}", page.body);
+            assert!(
+                page.body.contains(&format!("&#34;{key}&#34; {why}")),
+                "{address} {kept}: {}",
+                page.body
+            );
+            assert_eq!(field_of(&page, "content"), "Typed.");
+            assert_eq!(kept_of(&page).1, [(key.to_owned(), true)]);
+            // A cleared box is kept cleared, and its key is not looked at.
+            fields.retain(|(name, _)| *name != "keep");
+            fields.retain(|(name, _)| !matches!(*name, "title" | "path"));
+            let page = server
+                .post_form(address, &alice, Some(&csrf), &fields)
+                .await?;
+            assert_eq!(page.status, 400, "{address} {kept}");
+            assert!(!page.body.contains(&format!("&#34;{key}&#34; {why}")));
+            assert_eq!(kept_of(&page).1, [(key.to_owned(), false)]);
+        }
+    }
+    assert_eq!(
+        std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count(),
+        before
+    );
+    // Without an upload the page shows none of this.
+    let plain = server.get("/admin/documents/new", Some(&alice)).await?;
+    assert!(!plain.body.contains("kept-keys") && !plain.body.contains("left-out"));
     server.stop().await
 }
 

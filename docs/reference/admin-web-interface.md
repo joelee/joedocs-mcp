@@ -99,7 +99,10 @@ The streams need the web session and the page's own origin (`403` otherwise), an
 | File path | made from the title | the uploaded file's name without `.md` |
 | Tags | `tags`, a list or one string split at its commas | the same |
 | Status | `status`; one a new document of the type cannot start in is replaced by the default, and the page says so | listed as left out |
-| Every other key | listed and left out | listed and left out |
+| Every `x_` key, and `related`, `related_plans`, `related_ideas`, `related_issues`, `related_reviews`, `sources`, `repository`, `pr_reference`, `confidence` and `web_research_used` | kept, listed with its value and a ticked box; clearing the box leaves it out | the same |
+| Every other key | left out, listed with the reason | the same |
+
+A kept key's value is checked against the key list of the chosen project and type, as an agent's write is, whatever `documents.front_matter_keys` says, and one that does not fit is left out with the reason. An old name, such as `related_documents`, is kept under its official name. A value is stored as it stands in the file: `${now}` and the like are not filled. Create checks the keys and their values again, and refuses a form that sets another key (`400`).
 
 A byte order mark is dropped and line breaks become `\n`. Front matter that is not closed or not valid YAML refuses the file (`400`). A project the person cannot see, cannot write in, or that does not exist is named in the same words. The two are audited only when refused, as `admin:web.upload_document` and `admin:web.upload_file`.
 

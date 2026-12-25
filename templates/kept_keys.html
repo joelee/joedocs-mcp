@@ -1,0 +1,19 @@
+{# The rest of an uploaded file's front matter, in the form after the tags: what
+   Create stores, each with a box to leave it out, and what is left out and
+   why (JD-159 AMD01-REQ-07). #}
+{% if !uploaded.kept.is_empty() || !uploaded.left_out.is_empty() %}<div class="kept-keys" id="kept-keys">
+  {% if !uploaded.kept.is_empty() %}<fieldset>
+    <legend>Kept from the file's front matter</legend>
+    <p class="hint">Clear a box to leave its key out.</p>
+    {% for kept in uploaded.kept %}<input type="hidden" name="kept" value="{{ kept.field() }}" autocomplete="off">
+    <label for="keep-{{ loop.index }}"><input type="checkbox" id="keep-{{ loop.index }}" name="keep" value="{{ kept.key }}"{% if kept.keep %} checked{% endif %} autocomplete="off"> <span><code>{{ kept.key }}</code> {{ kept.shown() }}</span></label>
+    {% endfor %}
+  </fieldset>{% endif %}
+  {% if !uploaded.left_out.is_empty() %}<div class="left-out">
+    <p id="left-out-label">Left out of its front matter</p>
+    <ul aria-labelledby="left-out-label">
+      {% for left in uploaded.left_out %}<li><code>{{ left.key }}</code> {{ left.reason }}<input type="hidden" name="left_out" value="{{ left.field() }}" autocomplete="off"></li>
+      {% endfor %}
+    </ul>
+  </div>{% endif %}
+</div>{% endif %}
