@@ -375,6 +375,8 @@ pub fn run(
     runtime.block_on(async {
         let listener = TcpListener::bind(addr).await.map_err(failed)?;
         let local = listener.local_addr().map_err(failed)?;
+        // Before the address is printed: whoever reads it may stop us.
+        let shutdown = shutdown_signal();
         writeln!(out, "JoeDocs MCP endpoint: http://{local}/mcp")?;
         if options.admin.is_some() {
             writeln!(out, "JoeDocs admin API: http://{local}/admin/v1/")?;
@@ -384,34 +386,41 @@ pub fn run(
         }
         out.flush()?;
         tracing::info!(%local, version = %env!("CARGO_PKG_VERSION"), "listening");
-        serve(listener, Shared::new(store), &options, shutdown_signal())
+        serve(listener, Shared::new(store), &options, shutdown)
             .await
             .map_err(failed)
     })
 }
 
-/// Completes on Ctrl-C or `SIGTERM`.
-pub async fn shutdown_signal() {
-    let ctrl_c = async {
-        if let Err(error) = tokio::signal::ctrl_c().await {
-            tracing::warn!(%error, "cannot listen for Ctrl-C");
-            std::future::pending::<()>().await;
-        }
+/// Completes on Ctrl-C or `SIGTERM`. Both are caught from this call on, not
+/// from the future's first poll: axum polls it in a task of its own, which
+/// can start after the first request is answered, and a signal before that
+/// would kill the process instead of stopping the server.
+fn shutdown_signal() -> impl Future<Output = ()> + Send + 'static {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let caught = |kind, name| {
+        signal(kind)
+            .inspect_err(|error| tracing::warn!(%error, "cannot listen for {name}"))
+            .ok()
     };
-    let terminate = async {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut signal) => {
-                signal.recv().await;
-            }
-            Err(error) => {
-                tracing::warn!(%error, "cannot listen for SIGTERM");
-                std::future::pending::<()>().await;
-            }
+    let interrupt = caught(SignalKind::interrupt(), "Ctrl-C");
+    let terminate = caught(SignalKind::terminate(), "SIGTERM");
+    async move {
+        tokio::select! {
+            () = received(interrupt) => {}
+            () = received(terminate) => {}
         }
-    };
-    tokio::select! {
-        () = ctrl_c => {}
-        () = terminate => {}
+    }
+}
+
+/// Completes when `signal` arrives; never, when it cannot be listened for.
+async fn received(signal: Option<tokio::signal::unix::Signal>) {
+    match signal {
+        Some(mut signal) => {
+            signal.recv().await;
+        }
+        None => std::future::pending().await,
     }
 }
 

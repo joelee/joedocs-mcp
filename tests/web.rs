@@ -1299,20 +1299,8 @@ fn serve_prints_the_web_interface_url_only_when_it_is_on() {
             );
             assert!(lines[2].ends_with("/admin/"), "{lines:?}");
         }
-        // Wait until it answers, so the signal handler is in place.
-        let addr = lines[0]
-            .trim_start_matches("JoeDocs MCP endpoint: http://")
-            .trim_end_matches("/mcp")
-            .to_owned();
-        let mut health = std::net::TcpStream::connect(&addr).unwrap();
-        std::io::Write::write_all(
-            &mut health,
-            format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
-        )
-        .unwrap();
-        let mut answer = String::new();
-        std::io::Read::read_to_string(&mut health, &mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        // Stopped as soon as it has said where it listens: the signal is
+        // caught by then, so it shuts down instead of being killed.
         let killed = Command::new("kill")
             .args(["-TERM", &child.id().to_string()])
             .status()

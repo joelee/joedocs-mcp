@@ -27,6 +27,7 @@ Working with documents in the browser: pin projects to the side menu, add a file
 
 - **The New document page previews before a project is chosen** (JD-159): Preview and Side by side said "the server refused the preview (400)" until one was. The text now shows at once; its wiki links resolve when a project is chosen.
 - **A comment previews outside the active project set** (JD-159): the comment page opens there, but its Preview was refused (`403`).
+- **`joedocs serve` stops cleanly from its first moment** (JD-159): a `SIGTERM` or Ctrl-C just after it started could kill it instead of shutting it down, as it began to listen for them only after it began to answer. It now does so before it prints its address.
 
 ### Tests
 
