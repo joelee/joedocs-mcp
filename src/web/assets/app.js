@@ -1267,13 +1267,22 @@
       location.reload();
     }
   });
+  // The Pin button of project `name`, as it is now.
+  const pinForm = (name) => [...document.querySelectorAll(".pin-form")].find((form) => form.dataset.pin === name);
   // The notice a swap of `target` brought, if any: inside it, or in its
-  // place on the Overview, whose two panels are replaced whole.
-  const setNotice = (target) =>
-    (target.matches(".ov-pair") ? document.getElementById("main") : target)?.querySelector("[data-set-changed]");
+  // place where the target is replaced whole, as the Overview's two panels
+  // and a Pin button are. A Pin button still there got no notice: one on
+  // the page then is another button's.
+  const setNotice = (target) => {
+    if (target.dataset.pin && pinForm(target.dataset.pin)) {
+      return null;
+    }
+    const replaced = target.matches(".ov-pair, [data-pin]");
+    return (replaced ? document.getElementById("main") : target)?.querySelector("[data-set-changed]");
+  };
   document.addEventListener("htmx:after:swap", (event) => {
     const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
-    const notice = target instanceof Element ? setNotice(target) : null;
+    const notice = target instanceof HTMLElement ? setNotice(target) : null;
     if (!notice) {
       return;
     }
@@ -2605,20 +2614,20 @@
       announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
       return;
     }
+    // The reload notice in place of the content: its own handler above
+    // announced it and placed focus, so nothing here may say otherwise.
+    if (setNotice(region)) {
+      return;
+    }
     // A project's Pin button (JD-159) replaces itself too, and brings the
     // menu's Projects item with it. A refused pin says why by the button.
     if (region.dataset.pin) {
-      const form = [...document.querySelectorAll(".pin-form")].find((el) => el.dataset.pin === region.dataset.pin);
+      const form = pinForm(region.dataset.pin);
       form?.querySelector(".pin-toggle")?.focus({ preventScroll: true });
       announce(
         form?.querySelector(".pin-message")?.textContent ??
           (form?.querySelector('input[name="pinned"]')?.value === "0" ? "Pinned to the menu" : "Unpinned"),
       );
-      return;
-    }
-    // The reload notice in place of the content: its own handler above
-    // announced it and placed focus, so nothing here may say otherwise.
-    if (setNotice(region)) {
       return;
     }
     if (region.classList.contains("ov-pair")) {

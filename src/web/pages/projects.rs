@@ -166,6 +166,8 @@ struct PinButton<'a> {
     name: &'a str,
     title: &'a str,
     csrf: &'a str,
+    /// The page's set token (JD-159 AMD03-REQ-08).
+    set_token: Option<String>,
     pinned: bool,
     /// Whether it is in the Projects list, where a plain form goes back to.
     from_list: bool,
@@ -197,6 +199,7 @@ fn pin_button(
                 name: &project.name,
                 title: &project.title,
                 csrf: &session.csrf,
+                set_token: super::view::page_token(session),
                 pinned: pins.has(project.id),
                 from_list,
                 message,
@@ -212,7 +215,9 @@ fn pin_button(
 /// The pins are the browser's, in a cookie, and nothing is stored. htmx
 /// gets the button and the menu's item back; a plain form goes back to the
 /// project, or to the list (`from=list`). A pin over the limit is refused,
-/// naming the pinned projects (JD-159 D-02).
+/// naming the pinned projects (JD-159 D-02). A page shown under another
+/// project set gets the reload notice in the button's place, and nothing
+/// changes: its menu would show the new set's pins (AMD03-REQ-08).
 pub(crate) fn pin(
     store: &Store,
     request: &WebRequest,
@@ -227,6 +232,10 @@ pub(crate) fn pin(
         |message: &str| WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
     if !session.pins.on() {
         return Err(invalid("pinning is off on this server"));
+    }
+    if request.is_htmx() && super::view::check(request, session)? == super::view::SetCheck::Changed
+    {
+        return Ok(super::view::changed());
     }
     let on = match request.form("pinned") {
         Some("1") => true,

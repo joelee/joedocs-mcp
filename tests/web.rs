@@ -22922,6 +22922,8 @@ async fn a_pin_over_the_limit_is_refused_and_names_the_pinned() -> TestResult<()
     assert_eq!(pins_cookie(&again).as_deref(), Some(pins.as_str()));
 
     // htmx gets the button with the message, or with the menu's item.
+    let list = server.get("/admin/projects", Some(&alice)).await?;
+    let set = page_set(&list.body)?;
     let headers = format!(
         "Cookie: {alice}; {pins}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\n",
         server.origin()
@@ -22929,7 +22931,7 @@ async fn a_pin_over_the_limit_is_refused_and_names_the_pinned() -> TestResult<()
     let reply = server
         .send(
             "POST",
-            "/admin/projects/p4/pin",
+            &format!("/admin/projects/p4/pin?set={set}"),
             &headers,
             &form(&[("csrf", &csrf), ("pinned", "1")]),
         )
@@ -22943,7 +22945,7 @@ async fn a_pin_over_the_limit_is_refused_and_names_the_pinned() -> TestResult<()
     let reply = server
         .send(
             "POST",
-            "/admin/projects/p1/pin",
+            &format!("/admin/projects/p1/pin?set={set}"),
             &headers,
             &form(&[("csrf", &csrf), ("pinned", "0")]),
         )
@@ -24446,5 +24448,87 @@ async fn an_unclosed_header_is_refused_and_a_rule_is_not() -> TestResult<()> {
             assert_eq!(field_of(&taken, "content"), text, "{to}");
         }
     }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_pin_from_a_page_of_another_set_changes_nothing() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let pins = pinned(&server, who, &[1]).await?;
+    let both = format!("{alice}; {pins}");
+    let press = async |set: &str, project: &str| {
+        let headers = format!(
+            "Cookie: {both}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\n",
+            server.origin()
+        );
+        server
+            .send(
+                "POST",
+                &format!("/admin/projects/{project}/pin{set}"),
+                &headers,
+                &form(&[("csrf", &csrf), ("pinned", "1")]),
+            )
+            .await
+    };
+    let token = async || {
+        let list = server.get("/admin/projects", Some(&both)).await?;
+        let set = page_set(&list.body)?;
+        // Each button sends its page's token.
+        assert!(
+            list.body
+                .contains(&format!("hx-post=\"/admin/projects/p2/pin?set={set}\"")),
+            "{}",
+            list.body
+        );
+        TestResult::Ok(format!("?set={set}"))
+    };
+    let notice = |reply: &Reply| {
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert!(reply.body.contains("data-set-changed"), "{}", reply.body);
+        assert!(leaves_pins(reply), "{}", reply.head);
+        assert!(!reply.body.contains("nav-pin"), "{}", reply.body);
+    };
+    let all = token().await?;
+    notice(&press("", "p2").await?);
+    server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Work"), ("project", "p2")],
+        )
+        .await?;
+    let account = server.get("/admin/account", Some(&alice)).await?;
+    let id = set_ids(&account.body).pop().ok_or("no set")?;
+    server
+        .post_form(
+            "/admin/account/project-set",
+            &alice,
+            Some(&csrf),
+            &[("set", &id), ("back", "/admin/")],
+        )
+        .await?;
+    // Another set, then the same set with other projects.
+    notice(&press(&all, "p2").await?);
+    let work = token().await?;
+    let changed = server
+        .post_form(
+            &format!("/admin/account/sets/{id}"),
+            &alice,
+            Some(&csrf),
+            &[("name", "Work"), ("project", "p2"), ("project", "p3")],
+        )
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    notice(&press(&work, "p2").await?);
+    // The page as it is now pins, and a plain form needs no token.
+    let reply = press(&token().await?, "p2").await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(pin_titles(&reply), ["Project 2"]);
+    assert!(pins_cookie(&reply).is_some());
+    let plain = pin(&server, who, &pins, "p2", true).await?;
+    assert_eq!(plain.status, 303, "{}", plain.body);
     server.stop().await
 }

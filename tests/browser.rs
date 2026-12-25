@@ -2128,6 +2128,114 @@ async fn firefox_pin_projects() -> TestResult<()> {
     in_browser(Browser::Firefox, "pin-projects", pin_projects).await
 }
 
+/// A pin on a page shown under another project set changes nothing (JD-159
+/// AMD03-REQ-08): the reload notice takes the button's place, is said once
+/// and gets the focus on Reload; the menu stays as it was.
+async fn pin_under_another_set(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    for n in 1..=2 {
+        let (name, key, title) = (format!("p{n}"), format!("PN{n}"), format!("Project {n}"));
+        cli(
+            dir,
+            &["project", "add", &name, "--key", &key, "--title", &title],
+        )?;
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let pins =
+        "[...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join()";
+    page.goto("/admin/projects/p1").await?;
+    s.click(&s.find("[data-pin=p1] button").await?).await?;
+    s.wait_for(
+        "the first pin",
+        &format!("return {pins} === 'Project 1';"),
+        WAIT,
+    )
+    .await?;
+    for (n, path) in [(1, "/admin/projects"), (2, "/admin/projects/p2")] {
+        page.goto(path).await?;
+        // As another tab does: a new set, made the active one.
+        s.run(
+            "window.joedocsSet = '';
+             const csrf = document.querySelector('input[name=csrf]').value;
+             const post = (path, fields) => fetch(path, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, ...fields }) });
+             (async () => {
+               await post('/admin/account/sets', { name: `Set ${arguments[0]}` });
+               const account = await (await fetch('/admin/account')).text();
+               const sets = [...account.matchAll(/action=\"\\/admin\\/account\\/sets\\/(s[0-9a-f]+)\"/g)].map((m) => m[1]);
+               const now = document.querySelector('main').dataset.projectSet;
+               const set = sets.find((id) => !now.startsWith(id));
+               await post('/admin/account/project-set', { set, back: '/admin/' });
+               window.joedocsSet = set;
+             })();
+             window.joedocsSaid = [];
+             const region = document.getElementById('live-region');
+             new MutationObserver(() => { if (region.textContent) { window.joedocsSaid.push(region.textContent); } })
+               .observe(region, { childList: true, characterData: true, subtree: true });",
+            &[json!(n)],
+        )
+        .await?;
+        s.wait_for("the other set", "return window.joedocsSet !== '';", WAIT)
+            .await?;
+        let before = s.run(&format!("return {pins};"), &[]).await?;
+        s.run(
+            "const b = document.querySelector('[data-pin=p2] button'); b.focus(); b.click();",
+            &[],
+        )
+        .await?;
+        s.wait_for(
+            "the reload notice, focused and said once",
+            "return document.querySelector('[data-pin=p2]') === null
+               && document.querySelectorAll('main [data-set-changed]').length === 1
+               && document.activeElement?.matches('[data-reload]')
+               && JSON.stringify(window.joedocsSaid) === JSON.stringify(['Your project set changed: reload to continue.']);",
+            WAIT,
+        )
+        .await?;
+        let after = s
+            .run(
+                &format!("return [{pins}, document.documentElement.scrollWidth <= innerWidth];"),
+                &[],
+            )
+            .await?;
+        ensure(after == json!([before, true]), || {
+            format!("{path}: the menu before {before}, after {after}")
+        })?;
+        s.press(ENTER).await?;
+        s.wait_across_pages(
+            "the page under the other set",
+            "return document.readyState === 'complete' && window.joedocsSaid === undefined && document.querySelector('[data-pin=p2]') !== null && document.querySelector('[data-set-changed]') === null;",
+            WAIT,
+        )
+        .await?;
+    }
+    // The hidden heading of the Pin column stays inside the scrolling table.
+    s.window_size(390, 700).await?;
+    page.goto("/admin/projects").await?;
+    let fits = s
+        .run(
+            "return document.documentElement.scrollWidth <= innerWidth;",
+            &[],
+        )
+        .await?;
+    ensure(fits == json!(true), || {
+        "the Projects page scrolls sideways at 390 px".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_pin_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Chrome, "pin-other-set", pin_under_another_set).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_pin_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Firefox, "pin-other-set", pin_under_another_set).await
+}
+
 // --- JD-159 STEP-05: create a file ----------------------------------------------
 
 /// New file in the Actions menu opens its page with the path focused; what

@@ -622,6 +622,8 @@ pre.token { background: var(--surface); white-space: pre-wrap; overflow-wrap: an
 .pin-toggle { padding: var(--space-1) var(--space-3); font-size: var(--text-sm); }
 .pin-message { color: var(--bad); font-size: var(--text-sm); max-width: 28rem; }
 .pin-cell { width: 1%; }
+/* Holds the column's hidden heading, which would widen the page. */
+.table-wrap:has(.pin-cell) { position: relative; }
 .star-toggle { background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); font-size: 1.5rem; line-height: 1; padding: var(--space-1); min-width: 2.25rem; min-height: 2.25rem; cursor: pointer; }
 .star-toggle:hover, .star-toggle:focus-visible { border-color: var(--border); color: var(--text); }
 .star-toggle[aria-pressed="true"], .star-on { color: var(--warn); }
