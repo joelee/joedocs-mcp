@@ -24,15 +24,15 @@ use crate::document::front_matter;
 use crate::store::{self, CommentsRequest, DocumentInfo, MAX_COMMENT_LIMIT, NewComment, Store};
 use crate::web::key_names::{Author, KeyNames};
 
-/// The Comments tab's link, shown while a document has any comment.
+/// The Comments tab's link, on every document (JD-159 REQ-03).
 pub(crate) struct CommentsTab {
     pub(crate) href: String,
     /// Its live comments; removed ones are not counted.
     pub(crate) live: usize,
 }
 
-/// The tab of document `id`, or `None` when it has no comment (or they
-/// cannot be read: the page then shows without the tab).
+/// The tab of document `id`, or `None` when its comments cannot be read:
+/// the page then shows without the tab.
 pub(crate) fn tab(store: &Store, id: &str) -> Option<CommentsTab> {
     let rows = match store.comments_of(id) {
         Ok(rows) => rows,
@@ -41,7 +41,7 @@ pub(crate) fn tab(store: &Store, id: &str) -> Option<CommentsTab> {
             return None;
         }
     };
-    (!rows.is_empty()).then(|| CommentsTab {
+    Some(CommentsTab {
         href: tab_href(id),
         live: rows.iter().filter(|row| row.removed_at.is_none()).count(),
     })
@@ -78,6 +78,8 @@ pub(crate) struct Shown {
     /// `(edited_at, edited_by)` after an edit.
     pub(crate) edited: Option<(String, String)>,
     pub(crate) reply: Option<ReplyLink>,
+    /// The attention flag it resolved (JD-159 REQ-09), if it did.
+    pub(crate) resolved: Option<String>,
     /// The body rendered as documents are; empty for a removed comment.
     pub(crate) html: String,
     pub(crate) removed: Option<Removed>,
@@ -99,9 +101,16 @@ struct CommentsPage<'a> {
     comments: Vec<Shown>,
     /// What the last action did, when the URL says.
     notice: Option<String>,
+    /// The notice's class: `ok`, or `warn` for an attention flag that
+    /// could not be removed.
+    notice_kind: &'static str,
     /// Whether the session may write comments: a signed-in user's, with
     /// the `comment_only` role or above (JD-148 REQ-04).
     writes: bool,
+    /// The comment page the New Comment button opens, when the session may
+    /// write comments and the document takes them (not a single-file one
+    /// from before 0.7.0).
+    new_href: Option<String>,
     /// Whether it may remove and restore comments: the project's admins.
     manages: bool,
     needs_pele: bool,
@@ -184,6 +193,7 @@ pub(crate) fn list(
                         number,
                         removed: removed.contains(&number),
                     }),
+                resolved: comment.resolved_attention,
                 html,
                 removed: gone,
                 mine: gone_or_mine(row, user),
@@ -191,6 +201,10 @@ pub(crate) fn list(
             }
         })
         .collect();
+    let writes = user.is_some()
+        && session
+            .roles
+            .allows(&document.project, crate::store::Capability::Comment);
     let view = CommentsPage {
         title: &document.title,
         assets: assets::urls(&session.look),
@@ -207,10 +221,13 @@ pub(crate) fn list(
         history_href: format!("/admin/documents/{}/history", document.id),
         comments,
         notice: notice(request, &document.id),
-        writes: user.is_some()
-            && session
-                .roles
-                .allows(&document.project, crate::store::Capability::Comment),
+        notice_kind: if request.query("done") == Some("attention-kept") {
+            "warn"
+        } else {
+            "ok"
+        },
+        writes,
+        new_href: (writes && document.multifile).then(|| format!("{}/new", tab_href(&document.id))),
         manages: session
             .roles
             .allows(&document.project, crate::store::Capability::ManageProject),
@@ -293,6 +310,7 @@ fn saved_draft(
             &format!("{tab}/{number}"),
             "",
         )),
+        "resolved" | "attention-kept" => Some(super::attention::draft(session, &document.id)),
         _ => None,
     }
 }
@@ -305,6 +323,14 @@ fn notice(request: &WebRequest, id: &str) -> Option<String> {
         "edited" => "edited",
         "removed" => "removed",
         "restored" => "restored",
+        "resolved" => {
+            return Some(format!("Attention resolved with comment {id}-{number}."));
+        }
+        "attention-kept" => {
+            return Some(format!(
+                "Comment {id}-{number} added, but the attention flag could not be removed: {id} still has it. The server's log says why."
+            ));
+        }
         _ => return None,
     };
     Some(format!("Comment {id}-{number} {done}."))
@@ -325,6 +351,8 @@ struct CommentForm<'a> {
     /// The hash of the comment being edited as shown (hex), so a stale edit
     /// is refused.
     shown: Option<String>,
+    /// The attention flag being resolved, when resolving one.
+    resolving: Option<Resolving>,
     /// The comment's editor (JD-141 REQ-06), with its text.
     editor: Editor<'a>,
     error: Option<String>,
@@ -335,6 +363,25 @@ struct CommentForm<'a> {
     max_bytes: usize,
 }
 
+impl CommentForm<'_> {
+    /// Whether the page has its form.
+    fn has_form(&self) -> bool {
+        self.resolving.as_ref().is_none_or(|target| target.form)
+    }
+
+    /// Whether the form can be sent: not to resolve a flag that is gone.
+    fn sendable(&self) -> bool {
+        self.resolving
+            .as_ref()
+            .is_none_or(|target| target.flag.is_some())
+    }
+
+    /// The flag being resolved, sent back as the page showed it.
+    fn flag(&self) -> Option<&str> {
+        self.resolving.as_ref()?.flag.as_deref()
+    }
+}
+
 /// The comment a reply answers, on the comment page.
 pub(crate) struct ReplyTarget {
     pub(crate) id: String,
@@ -342,16 +389,26 @@ pub(crate) struct ReplyTarget {
     pub(crate) author: String,
 }
 
-/// What a comment page shows besides its text.
-struct FormParts {
-    heading: String,
-    action: String,
-    reply: Option<ReplyTarget>,
-    shown: Option<String>,
-    submit: &'static str,
+/// The attention flag a comment resolves (JD-159 REQ-09).
+pub(crate) struct Resolving {
+    /// Its text now; `None` when it is gone, and then nothing can be sent.
+    pub(crate) flag: Option<String>,
+    /// Whether the page has the form: not when it opened without a flag.
+    pub(crate) form: bool,
 }
 
-fn form_page(
+/// What a comment page shows besides its text.
+pub(crate) struct FormParts {
+    pub(crate) heading: String,
+    pub(crate) action: String,
+    pub(crate) reply: Option<ReplyTarget>,
+    pub(crate) shown: Option<String>,
+    /// The attention flag it resolves; `None` for an ordinary comment.
+    pub(crate) resolving: Option<Resolving>,
+    pub(crate) submit: &'static str,
+}
+
+pub(crate) fn form_page(
     session: &Session,
     document: &DocumentInfo,
     parts: FormParts,
@@ -386,7 +443,13 @@ fn form_page(
         editor,
         error,
         submit: parts.submit,
-        back_href: tab_href(&document.id),
+        // Resolving starts from the document, and Cancel goes back to it.
+        back_href: if parts.resolving.is_some() {
+            href(&document.id, None, None, false)
+        } else {
+            tab_href(&document.id)
+        },
+        resolving: parts.resolving,
         max_bytes: crate::mcp::BODY_LIMIT,
         document,
     };
@@ -394,7 +457,7 @@ fn form_page(
 }
 
 /// The live, multi-file document `id`, which can take comments.
-fn commentable(store: &Store, id: &str) -> Result<DocumentInfo, WebError> {
+pub(crate) fn commentable(store: &Store, id: &str) -> Result<DocumentInfo, WebError> {
     let document = store.document_info(id).map_err(|e| refused(&e))?;
     if !document.multifile {
         return Err(WebError::new(
@@ -466,6 +529,7 @@ fn new_parts(
         action: tab_href(&document.id),
         reply,
         shown: None,
+        resolving: None,
         submit: "Post comment",
     })
 }
@@ -496,7 +560,7 @@ pub(crate) fn new_page(
 }
 
 /// The text a comment form sent, with the browser's line ends made `\n`.
-fn sent_text(request: &WebRequest) -> String {
+pub(crate) fn sent_text(request: &WebRequest) -> String {
     request.form("content").unwrap_or("").replace("\r\n", "\n")
 }
 
@@ -538,6 +602,7 @@ pub(crate) fn add(
                 action: tab_href(&document.id),
                 reply: None,
                 shown: None,
+                resolving: None,
                 submit: "Post comment",
             });
             let page = form_page(
@@ -554,7 +619,7 @@ pub(crate) fn add(
 }
 
 /// The tab at comment `number`, saying what was `done`.
-fn shown_at(id: &str, done: &str, number: u64, sent: Option<&str>) -> String {
+pub(crate) fn shown_at(id: &str, done: &str, number: u64, sent: Option<&str>) -> String {
     let number = number.to_string();
     format!(
         "{}#c{number}",
@@ -604,6 +669,7 @@ fn author_parts(
         action: format!("{}/{}", tab_href(&document.id), row.number),
         reply: None,
         shown: Some(crate::auth::hex(&row.content_sha256)),
+        resolving: None,
         submit: "Save comment",
     })
 }

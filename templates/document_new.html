@@ -6,36 +6,19 @@
   <h1>New document</h1>
 </div>
 {% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+{% if let Some(uploaded) = uploaded %}{% include "uploaded.html" %}{% endif %}
 <form method="post" action="/admin/documents" class="stack document-edit" data-busy="Creating…" data-max-bytes="{{ max_bytes }}">
   <p class="notice error" role="alert" data-too-long hidden></p>
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-  <div class="new-fields">
-    <div class="stack">
-      <label for="new-project">Project</label>
-      <select id="new-project" name="project" required>
-        {% if project.is_empty() %}<option value="" selected>Choose a project</option>{% endif %}
-        {% for (name, label) in projects %}<option value="{{ name }}"{% if name == project %} selected{% endif %}>{{ label }} ({{ name }})</option>{% endfor %}
-      </select>
-    </div>
-    <div class="stack">
-      <label for="new-type">Type</label>
-      <select id="new-type" name="type" required>{% for choice in types %}<option value="{{ choice }}"{% if choice == doc_type %} selected{% endif %}>{{ choice }}</option>{% endfor %}</select>
-    </div>
-    <div class="stack">
-      <label for="new-status">Status</label>
-      <select id="new-status" name="status" data-starts="{{ starts }}" data-default="{{ default_status }}">{% for choice in statuses %}<option value="{{ choice }}"{% if choice == status %} selected{% endif %}>{{ choice }}</option>{% endfor %}</select>
-    </div>
-  </div>
+  {% if let Some(uploaded) = uploaded %}<input type="hidden" name="uploaded" value="{{ uploaded.name }}" autocomplete="off">{% endif %}
+  {% include "new_fields.html" %}
   <div class="stack">
     <label for="new-title">Title</label>
-    <input type="text" id="new-title" name="title" value="{{ doc_title }}" required maxlength="200" autocomplete="off" autofocus>
+    <input type="text" id="new-title" name="title" value="{{ doc_title }}" required maxlength="200" autocomplete="off"{% if uploaded.is_none() || error.is_some() %} autofocus{% endif %}>
   </div>
   {% include "markdown_editor.html" %}
-  <div class="stack">
-    <label for="edit-tags">Tags</label>
-    <input type="text" id="edit-tags" name="tags" value="{{ tags }}" autocomplete="off" spellcheck="false" aria-describedby="edit-tags-hint">
-    <p class="hint" id="edit-tags-hint">Separated by commas. Leave it empty for none.</p>
-  </div>
+  {% include "tags_field.html" %}
+  {% if let Some(uploaded) = uploaded %}{% include "kept_keys.html" %}{% endif %}
   <div class="form-actions">
     <button type="submit">Create</button>
     <a class="button secondary" href="/admin/documents">Cancel</a>
@@ -43,4 +26,5 @@
 </form>
 {% include "markdown_picker.html" %}
 {% include "markdown_help.html" %}
+{% if let Some(upload) = upload %}{% include "upload_dialog.html" %}{% endif %}
 {% endblock %}

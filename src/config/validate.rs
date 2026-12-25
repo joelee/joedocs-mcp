@@ -257,6 +257,12 @@ impl Config {
                 "must be from 40 to 400 (characters), or 0 for no cap",
             ));
         }
+        if self.admin.web_pinned_projects > 10 {
+            return Err(Violation::new(
+                "admin.web_pinned_projects",
+                "must be from 0 to 10 (projects; 0 turns pinning off)",
+            ));
+        }
         if !self.client.user.is_empty() && !crate::document::is_slug(&self.client.user) {
             return Err(Violation::new(
                 "client.user",
@@ -663,6 +669,18 @@ mod tests {
         assert_eq!(config.admin.board_preview_ms, 2000);
         config.admin.board_preview_ms = 0;
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn up_to_ten_projects_may_be_pinned_and_zero_is_none() {
+        let v = violation(|c| c.admin.web_pinned_projects = 11);
+        assert_eq!(v.key, "admin.web_pinned_projects");
+        let mut config = Config::default();
+        assert_eq!(config.admin.web_pinned_projects, 3);
+        for limit in [0, 10] {
+            config.admin.web_pinned_projects = limit;
+            assert!(config.validate().is_ok(), "{limit}");
+        }
     }
 
     #[test]

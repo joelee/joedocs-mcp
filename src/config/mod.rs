@@ -454,6 +454,9 @@ pub struct AdminConfig {
     /// language, with highlight.js loaded only when a page has one (0.7.3,
     /// JD-141 amendment 01 D-10). Off, code shows as in 0.7.2.
     pub web_code_highlighting: bool,
+    /// The most projects a user may pin to the web interface's side menu
+    /// (0 to 10; 0.7.6, JD-159 D-11). 0 turns pinning off.
+    pub web_pinned_projects: u32,
 }
 
 impl Default for AdminConfig {
@@ -477,6 +480,7 @@ impl Default for AdminConfig {
             web_themes_dir: PathBuf::new(),
             web_current_key_names: false,
             web_code_highlighting: true,
+            web_pinned_projects: 3,
         }
     }
 }

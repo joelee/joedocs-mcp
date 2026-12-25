@@ -1,0 +1,17 @@
+  <div class="new-fields">
+    <div class="stack">
+      <label for="new-project">Project</label>
+      <select id="new-project" name="project" required>
+        {% if choices.project.is_empty() %}<option value="" selected>Choose a project</option>{% endif %}
+        {% for (name, label) in choices.projects %}<option value="{{ name }}"{% if *name == choices.project %} selected{% endif %}>{{ label }} ({{ name }})</option>{% endfor %}
+      </select>
+    </div>
+    <div class="stack">
+      <label for="new-type">Type</label>
+      <select id="new-type" name="type" required>{% for choice in choices.types %}<option value="{{ choice }}"{% if *choice == choices.doc_type %} selected{% endif %}>{{ choice }}</option>{% endfor %}</select>
+    </div>
+    <div class="stack">
+      <label for="new-status">Status</label>
+      <select id="new-status" name="status" data-starts="{{ choices.starts }}" data-default="{{ choices.default_status }}">{% for choice in choices.statuses %}<option value="{{ choice }}"{% if *choice == choices.status %} selected{% endif %}>{{ choice }}</option>{% endfor %}</select>
+    </div>
+  </div>

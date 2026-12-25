@@ -7,11 +7,12 @@
     <p class="crumbs"><a href="/admin/projects">Projects</a> / {{ files.project.name }}</p>
     <button type="button" class="secondary doc-actions" id="project-actions-button" popovertarget="project-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
   </div>
-  <h1>{{ files.project.title }}</h1>
+  <div class="doc-title"><h1>{{ files.project.title }}</h1>{% if let Some(button) = pin %}{{ button|safe }}{% endif %}</div>
   <div class="pop-menu" id="project-actions" popover role="menu" aria-label="Project actions" data-menu>
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
-    {% if let Some(href) = new_href %}<a role="menuitem" href="{{ href }}">New document</a>{% endif %}
+    {% if let Some(name) = new_in %}<a role="menuitem" href="/admin/documents/new?project={{ name }}">New document</a>
+    <button type="button" role="menuitem" commandfor="upload" command="show-modal">Upload document…</button>{% endif %}
     {% if manage %}<a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=agents">Edit AGENTS.md</a>
     <a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=about">Edit ABOUT.md</a>{% endif %}
     {% if chrome.server_admin || manage %}<button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>
@@ -22,6 +23,7 @@
   </div>
 </div>
 
+{% if let Some(upload) = upload %}{% include "upload_dialog.html" %}{% endif %}
 {% if let Some(text) = message %}<p class="notice ok" role="status">{{ text }}</p>{% endif %}
 {% if open != Some(Dialog::Keys) && open != Some(Dialog::Rename) && open != Some(Dialog::Fields) && open != Some(Dialog::Fix) %}{% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}{% endif %}
 {% if let Some(notice) = notice %}{% include "agents_notice.html" %}{% endif %}

@@ -1299,20 +1299,8 @@ fn serve_prints_the_web_interface_url_only_when_it_is_on() {
             );
             assert!(lines[2].ends_with("/admin/"), "{lines:?}");
         }
-        // Wait until it answers, so the signal handler is in place.
-        let addr = lines[0]
-            .trim_start_matches("JoeDocs MCP endpoint: http://")
-            .trim_end_matches("/mcp")
-            .to_owned();
-        let mut health = std::net::TcpStream::connect(&addr).unwrap();
-        std::io::Write::write_all(
-            &mut health,
-            format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n").as_bytes(),
-        )
-        .unwrap();
-        let mut answer = String::new();
-        std::io::Read::read_to_string(&mut health, &mut answer).unwrap();
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        // Stopped as soon as it has said where it listens: the signal is
+        // caught by then, so it shuts down instead of being killed.
         let killed = Command::new("kill")
             .args(["-TERM", &child.id().to_string()])
             .status()
@@ -6262,7 +6250,8 @@ async fn tables_that_show_every_row_sort_in_the_browser_and_paged_ones_do_not() 
         }
     };
     let projects = page("/admin/projects").await?;
-    assert_sortable(table_after(&projects, "<main")?, &[]);
+    // The column of Pin buttons, its header for screen readers only.
+    assert_sortable(table_after(&projects, "<main")?, &[""]);
     let keys = page("/admin/keys").await?;
     assert_sortable(table_after(&keys, "<main")?, &["Grants"]);
     let users = page("/admin/users").await?;
@@ -6981,7 +6970,7 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
         assert_eq!(page.status, 200, "{path}");
         let body = &page.body;
         assert_eq!(body.matches("<svg class=\"sprite\"").count(), 1, "{path}");
-        assert_eq!(body.matches("<symbol id=\"icon-").count(), 10, "{path}");
+        assert_eq!(body.matches("<symbol id=\"icon-").count(), 12, "{path}");
         let sprite = body.find("<svg class=\"sprite\"").ok_or("no sprite")?;
         let shell = body.find("<div class=\"shell\">").ok_or("no shell")?;
         assert!(sprite < shell, "{path}: the sprite comes first");
@@ -9498,8 +9487,8 @@ fn listed_ids(body: &str) -> Vec<String> {
         .filter(|t| t.name == "a")
         .filter_map(|t| t.get("href").map(str::to_owned))
         .filter_map(|href| href.strip_prefix("/admin/documents/").map(str::to_owned))
-        // The create page (`new`, beside the title) is no document.
-        .filter(|id| !id.contains('/') && !id.contains('?') && id != "new")
+        // The create and upload pages, beside the title, are no documents.
+        .filter(|id| !id.contains('/') && !id.contains('?') && id != "new" && id != "upload")
         .fold(Vec::new(), |mut ids, id| {
             if ids.last() != Some(&id) {
                 ids.push(id);
@@ -11623,9 +11612,12 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             let informs = body.contains("<button type=\"submit\" autofocus>Close</button>")
                 && body.matches("<button").count() == 1;
             assert!(informs || body.contains(&cancel), "{name} {id}: {body}");
+            // Upload's sends as soon as a file is chosen (JD-159
+            // AMD01-REQ-04).
+            let chooses = body.contains(" data-upload-dialog ");
             assert_eq!(
                 body.matches("type=\"submit\"").count(),
-                1,
+                usize::from(!chooses),
                 "{name} {id}: one submit button"
             );
             let has_field = body.contains("<select")
@@ -11640,8 +11632,8 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
     }
     // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
     // editor's quick-link picker and Revert, and its amendment 01 the
-    // Markdown help.
-    assert_eq!(dialogs, 30, "every dialog is checked");
+    // Markdown help; JD-159's amendment 01 Upload.
+    assert_eq!(dialogs, 31, "every dialog is checked");
     Ok(())
 }
 
@@ -17027,13 +17019,39 @@ fn outcomes_of(server: &Server, tool: &str) -> TestResult<Vec<String>> {
 }
 
 #[tokio::test]
-async fn the_comments_tab_shows_only_with_comments_and_lists_them() -> TestResult<()> {
+async fn the_comments_tab_shows_before_the_first_comment() -> TestResult<()> {
     let (server, alice_initial, _) = comments_server(|_| {}).await?;
     let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
-    // No tab without comments.
-    let quiet = server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    // Without comments too (JD-159 REQ-03): on the page and its History,
+    // and the tab's page says so and offers the first one.
+    for path in ["/admin/documents/JD-2", "/admin/documents/JD-2/history"] {
+        let quiet = server.get(path, Some(&alice)).await?;
+        assert_eq!(quiet.status, 200, "{}", quiet.body);
+        let tabs = segment(&quiet.body, "<nav class=\"tabs\"", "</nav>");
+        assert!(
+            tabs.contains("<a href=\"/admin/documents/JD-2/comments\">Comments (0)</a>"),
+            "{path}: {tabs}"
+        );
+    }
+    let quiet = server
+        .get("/admin/documents/JD-2/comments", Some(&alice))
+        .await?;
     assert_eq!(quiet.status, 200, "{}", quiet.body);
-    assert!(!quiet.body.contains("/comments\""), "{}", quiet.body);
+    assert!(quiet.body.contains("No comments yet."), "{}", quiet.body);
+    assert!(
+        quiet.body.contains(
+            "<a class=\"button\" href=\"/admin/documents/JD-2/comments/new\">New Comment</a>"
+        ),
+        "{}",
+        quiet.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_comments_tab_lists_every_comment() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     // The tab, with the count of live comments, on the main page.
     let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
     let tabs = segment(&page.body, "<nav class=\"tabs\"", "</nav>");
@@ -17150,6 +17168,7 @@ async fn an_admin_tokens_comments_tab_offers_no_writing() -> TestResult<()> {
     assert!(tab.body.contains("id=\"restore-c3\""), "{}", tab.body);
     let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
     assert!(!page.body.contains("Add new comment"), "{}", page.body);
+    assert!(!tab.body.contains("New Comment"), "{}", tab.body);
     server.stop().await
 }
 
@@ -18083,10 +18102,15 @@ async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
         .send("POST", "/admin/preview", &headers, &body)
         .await?;
     assert_eq!(cross.status, 403, "{}", cross.body);
-    // No project, an unknown project, an unknown document, a document of
-    // another project.
+    // A document without its project, an unknown project, an unknown
+    // document, a document of another project.
     let missing = server
-        .post_form("/admin/preview", &alice, Some(&csrf), &[("content", "Hi")])
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("document", "JD-1"), ("content", "Hi")],
+        )
         .await?;
     assert_eq!(missing.status, 400, "{}", missing.body);
     let unknown = server
@@ -18140,6 +18164,61 @@ async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
     let outcomes = outcomes_of(&server, "admin:web.preview")?;
     assert_eq!(outcomes.len(), 7, "{outcomes:?}");
     assert!(outcomes.iter().all(|o| o != "ok"), "{outcomes:?}");
+    server.stop().await
+}
+
+/// The create page previews before a project is chosen (JD-159
+/// AMD02-REQ-01): wiki links wait for one, quick links do not.
+#[tokio::test]
+async fn the_preview_needs_no_project() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let csrf = server.csrf(&alice).await?;
+    let content = "**Bold**, [[Rollout plan]], ((JD-1)) and ((HW-1)).";
+    for project in [None, Some(("project", ""))] {
+        let mut fields = vec![("content", content)];
+        fields.extend(project);
+        let reply = server
+            .post_form("/admin/preview", &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(reply.status, 200, "{project:?}: {}", reply.body);
+        for part in [
+            "<strong>Bold</strong>",
+            "class=\"wikilink unresolved\"",
+            "href=\"/admin/documents/JD-1\"",
+            "No document HW-1",
+        ] {
+            assert!(reply.body.contains(part), "{part}: {}", reply.body);
+        }
+        assert!(!reply.body.contains("Zebra"), "{}", reply.body);
+    }
+    // An admin token's session writes nothing, so it previews nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let refused = server
+        .post_form(
+            "/admin/preview",
+            &token,
+            Some(&token_csrf),
+            &[("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_without_a_project_needs_one_to_comment_on() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    for ((name, _), (cookie, csrf)) in ROLE_PEOPLE.iter().zip(&people) {
+        let reply = server
+            .post_form("/admin/preview", cookie, Some(csrf), &[("content", "Hi")])
+            .await?;
+        if *name == "rita" {
+            assert!(refused_for_role(&reply), "{name}: {}", reply.body);
+        } else {
+            assert_eq!(reply.status, 200, "{name}: {}", reply.body);
+        }
+    }
     server.stop().await
 }
 
@@ -19095,12 +19174,19 @@ async fn every_editor_page_has_the_markdown_help() -> TestResult<()> {
 async fn only_a_user_is_offered_new_document() -> TestResult<()> {
     let (server, alice, _) = edit_server(false).await?;
     let list = server.get("/admin/documents", Some(&alice)).await?;
-    assert!(
-        list.body
-            .contains("<a class=\"button\" href=\"/admin/documents/new\">New document</a>"),
-        "{}",
-        list.body
-    );
+    // Short words, with the whole name for a screen reader and the tooltip
+    // (JD-159 AMD01-REQ-02).
+    let new = "<a class=\"button\" href=\"/admin/documents/new\" aria-label=\"New document\" title=\"New document\"><svg class=\"button-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-new\"/></svg>New</a>";
+    assert!(list.body.contains(new), "{}", list.body);
+    for icon in ["new", "upload"] {
+        assert!(
+            list.body.contains(&format!("<symbol id=\"icon-{icon}\"")),
+            "{icon}"
+        );
+    }
+    assert!(list.body.contains(
+        "<button type=\"button\" class=\"secondary\" commandfor=\"upload\" command=\"show-modal\" aria-label=\"Upload document\" title=\"Upload document\"><svg class=\"button-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-upload\"/></svg>Upload</button>"
+    ), "{}", list.body);
     let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
     assert!(
         project.body.contains(
@@ -20405,6 +20491,21 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     (3, "GET", "/admin/documents/JD-2/edit", &[], 200),
     (
         3,
+        "GET",
+        "/admin/documents/JD-3/resolve-attention",
+        &[],
+        200,
+    ),
+    // Allowed, and refused by the flag, which JD-3 has not.
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/resolve-attention",
+        &[("attention", "Which?"), ("content", "Yes.")],
+        409,
+    ),
+    (
+        3,
         "POST",
         "/admin/documents/JD-2/status",
         &[
@@ -20422,6 +20523,28 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         303,
     ),
     (3, "POST", "/admin/archive/JD-4/restore", &[], 303),
+    (3, "GET", "/admin/documents/JD-3/files/new", &[], 200),
+    (
+        3,
+        "POST",
+        "/admin/documents/upload",
+        &[("chosen_name", "a.md"), ("upload", "Text.")],
+        200,
+    ),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/files/upload",
+        &[("chosen_name", "a.md"), ("upload", "Text.")],
+        200,
+    ),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/files",
+        &[("path", "items/two"), ("content", "Two.")],
+        303,
+    ),
     (
         3,
         "POST",
@@ -20695,7 +20818,7 @@ async fn each_role_sees_only_the_controls_it_may_use() -> TestResult<()> {
         ("/admin/documents/JD-3", &["Add new comment"][..]),
         (
             "/admin/documents/JD-3/comments",
-            &["Add new comment", ">Reply<", ">Remove<"][..],
+            &["New Comment", ">Reply<", ">Remove<"][..],
         ),
         (
             "/admin/documents/JD-3/history?file=items%2Fone",
@@ -20726,7 +20849,7 @@ async fn each_role_sees_only_the_controls_it_may_use() -> TestResult<()> {
     }
     let body = page(carl, "/admin/documents/JD-3/comments").await?;
     assert!(
-        body.contains(">Reply<") && !body.contains(">Remove<"),
+        body.contains(">New Comment</a>") && body.contains(">Reply<") && !body.contains(">Remove<"),
         "{body}"
     );
     // A writer: the document controls, no project controls.
@@ -22572,5 +22695,1983 @@ async fn a_skills_page_shows_its_text_and_writes_nothing() -> TestResult<()> {
         .post_form("/admin/skills", &cookie, Some(&csrf), &[])
         .await?;
     assert_eq!(posted.status, 404, "{}", posted.body);
+    server.stop().await
+}
+
+// --- JD-159 STEP-04: pinned projects ------------------------------------------
+
+/// Six projects, `p1` to `p6`, titled "Project 1" and so on; `P1` has a
+/// document.
+fn pins_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    for n in 1..=6 {
+        store.add_project(
+            &format!("p{n}"),
+            &format!("P{n}"),
+            Some(&format!("Project {n}")),
+        )?;
+    }
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "p1".into(),
+            doc_type: Some("notes".into()),
+            title: "A note".into(),
+            content: "# A note\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The pins the menu of `page` draws: `(address, title, current)`.
+fn menu_pins(page: &Reply) -> Vec<(String, String, bool)> {
+    page.body
+        .split("<a class=\"nav-pin\" href=\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let tag = rest.split('>').next()?;
+            let title = segment(rest, "<span class=\"nav-pin-title\">", "</span>");
+            Some((
+                tag.split('"').next()?.to_owned(),
+                title.rsplit('>').next()?.to_owned(),
+                tag.contains("aria-current=\"page\""),
+            ))
+        })
+        .collect()
+}
+
+/// The titles of [`menu_pins`].
+fn pin_titles(page: &Reply) -> Vec<String> {
+    menu_pins(page).into_iter().map(|(_, t, _)| t).collect()
+}
+
+/// The pins cookie `reply` sets, as `name=value`.
+fn pins_cookie(reply: &Reply) -> Option<String> {
+    set_cookie(reply, "joedocs_pins")
+}
+
+/// Whether `reply` says nothing about the pins cookie.
+fn leaves_pins(reply: &Reply) -> bool {
+    !reply.cookies().iter().any(|c| c.contains("joedocs_pins="))
+}
+
+/// Pins (or unpins) `project` as `session`, with the pins `pins` so far.
+async fn pin(
+    server: &Server,
+    (session, csrf): (&str, &str),
+    pins: &str,
+    project: &str,
+    on: bool,
+) -> TestResult<Reply> {
+    server
+        .post_form(
+            &format!("/admin/projects/{project}/pin"),
+            &format!("{session}; {pins}"),
+            Some(csrf),
+            &[("pinned", if on { "1" } else { "0" })],
+        )
+        .await
+}
+
+/// `p<n>` pinned for each of `projects`, in order: the pins cookie.
+async fn pinned(server: &Server, who: (&str, &str), projects: &[u8]) -> TestResult<String> {
+    let mut pins = "x=y".to_owned();
+    for n in projects {
+        let reply = pin(server, who, &pins, &format!("p{n}"), true).await?;
+        assert_eq!(reply.status, 303, "{}", reply.body);
+        pins = pins_cookie(&reply).ok_or("no pins cookie")?;
+    }
+    Ok(pins)
+}
+
+#[tokio::test]
+async fn pinned_projects_show_in_the_menu_in_order() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let home = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(pin_titles(&home), [] as [&str; 0]);
+    // Each project's page and its row in the list offer Pin.
+    let page = server.get("/admin/projects/p2", Some(&alice)).await?;
+    assert!(
+        page.body.contains("aria-label=\"Pin Project 2\""),
+        "{}",
+        page.body
+    );
+    let list = server.get("/admin/projects", Some(&alice)).await?;
+    for n in 1..=6 {
+        assert!(
+            list.body
+                .contains(&format!("aria-label=\"Pin Project {n}\"")),
+            "{n}"
+        );
+    }
+
+    // The route needs the CSRF token.
+    let refused = server
+        .post_form("/admin/projects/p2/pin", &alice, None, &[("pinned", "1")])
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(leaves_pins(&refused));
+
+    // Pinned: back to the project's page, with a cookie of 400 days.
+    let reply = pin(&server, who, "x=y", "p2", true).await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    assert_eq!(reply.header("location"), Some("/admin/projects/p2"));
+    let cookie = reply
+        .cookies()
+        .into_iter()
+        .find(|c| c.starts_with("joedocs_pins="))
+        .ok_or("no pins cookie")?;
+    assert!(
+        cookie.ends_with("; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000"),
+        "{cookie}"
+    );
+    assert!(
+        !cookie.contains("p2") && !cookie.contains("Project"),
+        "{cookie}"
+    );
+
+    let pins = pinned(&server, who, &[2, 1]).await?;
+    let both = format!("{alice}; {pins}");
+    let page = server.get("/admin/projects/p1", Some(&both)).await?;
+    assert_eq!(
+        menu_pins(&page),
+        [
+            (
+                "/admin/projects/p2".to_owned(),
+                "Project 2".to_owned(),
+                false
+            ),
+            (
+                "/admin/projects/p1".to_owned(),
+                "Project 1".to_owned(),
+                true
+            ),
+        ]
+    );
+    // The open pinned project is the current page, in place of Projects.
+    assert!(
+        page.body.contains("<a href=\"/admin/projects\">"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("aria-label=\"Unpin Project 1\""));
+    let page = server.get("/admin/projects/p3", Some(&both)).await?;
+    assert!(
+        page.body
+            .contains("<a href=\"/admin/projects\" aria-current=\"page\">"),
+        "{}",
+        page.body
+    );
+
+    // Unpinned.
+    let reply = pin(&server, who, &pins, "p2", false).await?;
+    let pins = pins_cookie(&reply).ok_or("no pins cookie")?;
+    let home = server
+        .get("/admin/", Some(&format!("{alice}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&home), ["Project 1"]);
+    // The last one: nothing is left to keep.
+    let reply = pin(&server, who, &pins, "p1", false).await?;
+    assert!(
+        reply
+            .cookies()
+            .iter()
+            .any(|c| c.starts_with("joedocs_pins=;") && c.contains("Max-Age=0")),
+        "{}",
+        reply.head
+    );
+    // A pin is private to its user, so it is not in the audit log.
+    assert_eq!(outcomes_of(&server, "admin:web.pin")?, ["forbidden"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_pin_over_the_limit_is_refused_and_names_the_pinned() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let pins = pinned(&server, who, &[3, 1, 2]).await?;
+    let refused = pin(&server, who, &pins, "p4", true).await?;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("Project 3, Project 1 and Project 2 are pinned, and 3 is the most"),
+        "{}",
+        refused.body
+    );
+    assert!(leaves_pins(&refused), "{}", refused.head);
+    // One already pinned is no new pin.
+    let again = pin(&server, who, &pins, "p1", true).await?;
+    assert_eq!(again.status, 303, "{}", again.body);
+    assert_eq!(pins_cookie(&again).as_deref(), Some(pins.as_str()));
+
+    // htmx gets the button with the message, or with the menu's item.
+    let list = server.get("/admin/projects", Some(&alice)).await?;
+    let set = page_set(&list.body)?;
+    let headers = format!(
+        "Cookie: {alice}; {pins}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\n",
+        server.origin()
+    );
+    let reply = server
+        .send(
+            "POST",
+            &format!("/admin/projects/p4/pin?set={set}"),
+            &headers,
+            &form(&[("csrf", &csrf), ("pinned", "1")]),
+        )
+        .await?;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert!(
+        reply.body.contains("class=\"pin-message\"") && !reply.body.contains("hx-swap-oob"),
+        "{}",
+        reply.body
+    );
+    let reply = server
+        .send(
+            "POST",
+            &format!("/admin/projects/p1/pin?set={set}"),
+            &headers,
+            &form(&[("csrf", &csrf), ("pinned", "0")]),
+        )
+        .await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains("aria-label=\"Pin Project 1\"")
+            && reply.body.contains("hx-swap-oob=\"true\""),
+        "{}",
+        reply.body
+    );
+    assert_eq!(pin_titles(&reply), ["Project 3", "Project 2"]);
+    assert!(!reply.body.contains("<html"));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_pin_limit_of_zero_turns_pinning_off() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |config| config.admin.web_pinned_projects = 0,
+        pins_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for path in ["/admin/projects", "/admin/projects/p1"] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert!(!page.body.contains("/pin\""), "{path}: {}", page.body);
+    }
+    let refused = pin(&server, (&alice, &csrf), "x=y", "p1", true).await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(leaves_pins(&refused));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn pins_the_person_may_not_view_are_not_drawn() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) =
+        start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // A second active admin, so alice's global role may be lowered.
+    signed_in_as(&server, "bob", &bob_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let pins = pinned(&server, who, &[1, 2, 3]).await?;
+    let both = format!("{alice}; {pins}");
+    // Outside the active set: not drawn, and still counted.
+    server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Work"), ("project", "p2"), ("project", "p4")],
+        )
+        .await?;
+    let account = server.get("/admin/account", Some(&alice)).await?;
+    let set = set_ids(&account.body).pop().ok_or("no set")?;
+    let switched = server
+        .post_form(
+            "/admin/account/project-set",
+            &alice,
+            Some(&csrf),
+            &[("set", &set), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(switched.status, 303, "{}", switched.body);
+    let home = server.get("/admin/", Some(&both)).await?;
+    assert_eq!(pin_titles(&home), ["Project 2"], "{set}");
+    let refused = pin(&server, who, &pins, "p4", true).await?;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("Project 1, Project 2 and Project 3"));
+
+    // Hidden from the person: neither drawn nor counted, nor named. An ID
+    // that names no project is nothing either.
+    {
+        use joedocs::store::{GlobalRole, Role};
+        let root = server.dir.path();
+        let paths = Paths {
+            home: root.join("vault"),
+            state_dir: root.join("state"),
+        };
+        let mut store = Store::open(
+            paths.clone(),
+            Settings::from_config(&Config::default()),
+            Box::new(GitCli::new(paths.git_dir(), &paths.home)),
+            Arc::new(FixedClock::at(1_793_000_100)),
+        )?;
+        store.set_user_role("alice", GlobalRole::Reader)?;
+        store.set_project_role("bob", "p1", "alice", Some(Role::NoAccess))?;
+        store.set_project_role("bob", "p3", "alice", Some(Role::NoAccess))?;
+    }
+    let odd = format!("{alice}; {pins}.99999");
+    let home = server.get("/admin/", Some(&odd)).await?;
+    assert_eq!(home.status, 200);
+    assert_eq!(pin_titles(&home), ["Project 2"]);
+    for hint in ["Project 1", "Project 3", "/p1", "/p3", "99999"] {
+        assert!(!home.body.contains(hint), "{hint}");
+    }
+    let hidden = pin(&server, who, &pins, "p1", false).await?;
+    assert_eq!(hidden.status, 404, "{}", hidden.body);
+    let reply = pin(&server, who, &format!("{pins}.99999"), "p4", true).await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let kept = pins_cookie(&reply).ok_or("no pins cookie")?;
+    assert!(!kept.contains("99999"), "{kept}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn pins_survive_signing_out_and_belong_to_one_user() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) =
+        start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, secret) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let pins = pinned(&server, (&alice, &csrf), &[1, 2]).await?;
+    // Signing out, and the pages without a session, leave the cookie.
+    let out = server
+        .post_form(
+            "/admin/logout",
+            &format!("{alice}; {pins}"),
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(out.status, 303);
+    assert!(leaves_pins(&out), "{}", out.head);
+    let login = server.get("/admin/login", Some(&pins)).await?;
+    assert!(leaves_pins(&login), "{}", login.head);
+    let sent_away = server.get("/admin/", Some(&pins)).await?;
+    assert!(leaves_pins(&sent_away), "{}", sent_away.head);
+    // The same user again: the pins are back.
+    let again = server
+        .post_public(
+            "/admin/sign-in",
+            Some(&pins),
+            &[
+                ("user", "alice"),
+                ("password", USER_PASSWORD),
+                ("code", &code_for(&server, &secret)),
+            ],
+        )
+        .await?;
+    assert_eq!(again.status, 303, "{}", again.body);
+    assert!(leaves_pins(&again), "{}", again.head);
+    let alice = set_cookie(&again, "joedocs_session").ok_or("no session cookie")?;
+    let home = server
+        .get("/admin/", Some(&format!("{alice}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&home), ["Project 1", "Project 2"]);
+    assert!(leaves_pins(&home), "{}", home.head);
+
+    // Another user: no pins drawn, and the cookie is deleted.
+    let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let home = server
+        .get("/admin/", Some(&format!("{bob}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&home), [] as [&str; 0]);
+    let cleared: Vec<_> = home
+        .cookies()
+        .into_iter()
+        .filter(|c| c.contains("joedocs_pins=;") && c.contains("Max-Age=0"))
+        .collect();
+    assert_eq!(cleared.len(), 2, "{}", home.head);
+
+    // An admin token's session: no pins, no button, the cookie left alone.
+    let token = server.login().await?;
+    let list = server
+        .get("/admin/projects", Some(&format!("{token}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&list), [] as [&str; 0]);
+    assert!(!list.body.contains("/pin\""), "{}", list.body);
+    assert!(leaves_pins(&list), "{}", list.head);
+    let csrf = server.csrf(&token).await?;
+    let refused = pin(&server, (&token, &csrf), &pins, "p1", true).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_pins_cookie_is_renewed_once_a_day_by_a_page_opened() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |config| {
+            config.admin.auth_session_lifetime_expiry = 168;
+            config.admin.auth_session_idle_expiry = 72;
+        },
+        pins_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let pins = pinned(&server, (&alice, &csrf), &[2, 1]).await?;
+    let both = format!("{alice}; {pins}");
+    let page = server.get("/admin/", Some(&both)).await?;
+    assert!(leaves_pins(&page), "{}", page.head);
+    server.clock.advance(24 * 3600);
+    // Not by a part of a page, a script's refresh, a preview or a download.
+    for (path, header) in [
+        ("/admin/documents", "HX-Request: true\r\n"),
+        ("/admin/board", "X-JoeDocs-Refresh: auto\r\n"),
+        ("/admin/board/preview/P1-1", ""),
+        ("/admin/documents/P1-1/download", ""),
+        ("/admin/search/suggest?q=note", ""),
+        ("/admin/board", "Sec-Fetch-Dest: empty\r\n"),
+    ] {
+        let reply = server
+            .send("GET", path, &format!("Cookie: {both}\r\n{header}"), "")
+            .await?;
+        assert!(leaves_pins(&reply), "{path} {header}: {}", reply.head);
+    }
+    let page = server
+        .send(
+            "GET",
+            "/admin/",
+            &format!("Cookie: {both}\r\nSec-Fetch-Dest: document\r\n"),
+            "",
+        )
+        .await?;
+    let renewed = pins_cookie(&page).ok_or("not renewed")?;
+    assert_ne!(renewed, pins);
+    let both = format!("{alice}; {renewed}");
+    let page = server.get("/admin/", Some(&both)).await?;
+    assert_eq!(pin_titles(&page), ["Project 2", "Project 1"]);
+    assert!(leaves_pins(&page), "{}", page.head);
+
+    // A cookie that makes no sense draws nothing and is no error.
+    for bad in [
+        "joedocs_pins=",
+        "joedocs_pins=nonsense",
+        "joedocs_pins=a.b.c.d",
+        "joedocs_pins=....",
+        "joedocs_pins=<script>",
+    ] {
+        let page = server
+            .get("/admin/", Some(&format!("{alice}; {bad}")))
+            .await?;
+        assert_eq!(page.status, 200, "{bad}");
+        assert_eq!(pin_titles(&page), [] as [&str; 0], "{bad}");
+    }
+    server.stop().await
+}
+
+// --- JD-159 STEP-05: create a sub-file ------------------------------------------
+
+/// The Actions menu's address for a new file of `id`, when `page` has it.
+fn offers_new_file(page: &Reply, id: &str) -> bool {
+    page.body.contains(&format!(
+        "<a role=\"menuitem\" href=\"/admin/documents/{id}/files/new\">New file</a>"
+    ))
+}
+
+#[tokio::test]
+async fn a_user_creates_a_file_in_a_document() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // Offered on the latest revision of an editable type, its files' pages
+    // included; never on an earlier one, nor on a plan.
+    for (path, id, offered) in [
+        ("/admin/documents/JD-3", "JD-3", true),
+        ("/admin/documents/JD-3?file=items/one", "JD-3", true),
+        ("/admin/documents/JD-3?version=1", "JD-3", false),
+        ("/admin/documents/JD-1", "JD-1", false),
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_eq!(offers_new_file(&page, id), offered, "{path}");
+    }
+    let page = server
+        .get("/admin/documents/JD-3/files/new", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for part in [
+        "<h1>New file</h1>",
+        "<label for=\"file-path\">File path</label>",
+        "data-document=\"JD-3\"",
+        "data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-3/files\"",
+        "<label for=\"edit-tags\">Tags</label>",
+        ">Create</button>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+
+    let made = server
+        .post_form(
+            "/admin/documents/JD-3/files",
+            &alice,
+            Some(&csrf),
+            &[
+                ("path", " items/two.md "),
+                ("tags", "web, two"),
+                ("content", "Item two.\r\nMore.\r\n"),
+                ("draft_sent", "abc-1"),
+            ],
+        )
+        .await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let location = made.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(
+        location,
+        "/admin/documents/JD-3?file=items%2Ftwo&done=file-created&sent=abc-1"
+    );
+    let page = server.get(&location, Some(&alice)).await?;
+    assert!(
+        page.body
+            .contains("Created items/two; JD-3 is now at revision 3."),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("joedocs-draft:v2:alice:/admin/documents/JD-3/files")
+    );
+    let stored = std::fs::read_to_string(
+        server
+            .dir
+            .path()
+            .join("vault/joedocs/notes/Backlog/items/two.md"),
+    )?;
+    for part in ["created_by: alice", "- web", "- two", "client: joedocs-web"] {
+        assert!(stored.contains(part), "{part}: {stored}");
+    }
+    assert!(stored.ends_with("Item two.\nMore.\n"), "{stored}");
+    assert_eq!(outcomes_of(&server, "admin:document.create_file")?, ["ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_refused_new_file_keeps_the_text() -> TestResult<()> {
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|config| config.documents.max_files = 2, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let post = async |id: &str, path: &str| {
+        server
+            .post_form(
+                &format!("/admin/documents/{id}/files"),
+                &alice,
+                Some(&csrf),
+                &[("path", path), ("tags", "kept"), ("content", "My <text>.")],
+            )
+            .await
+    };
+    let kept = |reply: &Reply, status: u16, path: &str| {
+        assert_eq!(reply.status, status, "{path}: {}", reply.body);
+        for part in [
+            "My &#60;text&#62;.</textarea>",
+            "name=\"tags\" value=\"kept\"",
+            "data-draft-keep",
+            "class=\"notice error\" role=\"alert\"",
+        ] {
+            assert!(reply.body.contains(part), "{path}: {part}: {}", reply.body);
+        }
+        assert!(
+            reply
+                .body
+                .contains(&format!("name=\"path\" value=\"{path}\"")),
+            "{path}: {}",
+            reply.body
+        );
+    };
+    for (path, status) in [
+        ("", 400),
+        ("ITEMS/One", 409),
+        ("Backlog", 400),
+        ("../up", 400),
+        ("~comments/3", 400),
+        ("a//b", 400),
+    ] {
+        kept(&post("JD-3", path).await?, status, path);
+    }
+    // One more fills it; the next is one too many.
+    assert_eq!(post("JD-3", "items/two").await?.status, 303);
+    kept(&post("JD-3", "items/three").await?, 400, "items/three");
+    // A type agents write, by address, and an admin token's session.
+    let plan = post("JD-1", "extra").await?;
+    assert_eq!(plan.status, 403, "{}", plan.body);
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let page = server
+        .get("/admin/documents/JD-3/files/new", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-3/files",
+            &token,
+            Some(&token_csrf),
+            &[("path", "x"), ("content", "x")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+// --- JD-159 STEP-06: upload a document or a file --------------------------------
+
+/// The value of the page's field `name`: a hidden field, a text field or a
+/// text area, its entities read back.
+fn field_of(page: &Reply, name: &str) -> String {
+    let marker = format!(" name=\"{name}\"");
+    let Some(at) = page.body.find(&marker) else {
+        return format!("no field {name}");
+    };
+    let rest = &page.body[at..];
+    let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+    let raw = if let Some((_, value)) = tag.split_once(" value=\"") {
+        value.split('"').next().unwrap_or("")
+    } else {
+        let text = &rest[tag.len() + 1..];
+        text[..text.find("</textarea>").unwrap_or(0)]
+            .strip_prefix('\n')
+            .unwrap_or(&text[..text.find("</textarea>").unwrap_or(0)])
+    };
+    raw.replace("&#60;", "<")
+        .replace("&#62;", ">")
+        .replace("&#34;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#38;", "&")
+}
+
+const UPLOADED: &str = "\u{feff}---\r\ntitle: Field notes\r\ntags: [web, two]\r\nstatus: review\r\nauthor: <me>\r\nid: JD-9\r\n---\r\n# Heading\r\n\r\nText & [[Backlog]].\r\n";
+
+/// Sends `text` as the file `name` to the upload at `path`, begun in
+/// project `begun`.
+async fn upload(
+    server: &Server,
+    (cookie, csrf): (&str, &str),
+    (path, begun): (&str, &str),
+    (name, text): (&str, &str),
+) -> TestResult<Reply> {
+    server
+        .post_form(
+            path,
+            cookie,
+            Some(csrf),
+            &[("project", begun), ("chosen_name", name), ("upload", text)],
+        )
+        .await
+}
+
+const UPLOAD: &str = "/admin/documents/upload";
+const UPLOAD_FILE: &str = "/admin/documents/JD-3/files/upload";
+
+#[tokio::test]
+async fn the_upload_dialog_asks_for_the_file_only() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for (path, begun) in [
+        ("/admin/documents", ""),
+        ("/admin/projects/joedocs", "joedocs"),
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        let dialog = page
+            .body
+            .split("<dialog id=\"upload\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</dialog>").next())
+            .ok_or_else(|| format!("{path}: no dialog"))?;
+        assert!(dialog.starts_with(" aria-labelledby=\"upload-heading\">"));
+        assert!(dialog.contains("action=\"/admin/documents/upload\""));
+        assert!(
+            dialog.contains(&format!("name=\"project\" value=\"{begun}\"")),
+            "{path}"
+        );
+        assert!(dialog.contains("<input type=\"file\""));
+        assert!(!dialog.contains("type=\"submit\""), "{path}");
+    }
+    let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    assert!(project.body.contains(
+        "<button type=\"button\" role=\"menuitem\" commandfor=\"upload\" command=\"show-modal\">Upload document…</button>"
+    ));
+    // No page of its own.
+    assert_eq!(server.get(UPLOAD, Some(&alice)).await?.status, 404);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_uploaded_document_opens_in_the_create_page() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let before = std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count();
+    let page = upload(
+        &server,
+        (&alice, &csrf),
+        (UPLOAD, "joedocs"),
+        ("from <disk>.md", UPLOADED),
+    )
+    .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(field_of(&page, "title"), "Field notes");
+    assert_eq!(field_of(&page, "tags"), "web, two");
+    assert_eq!(
+        field_of(&page, "content"),
+        "# Heading\n\nText & [[Backlog]].\n"
+    );
+    for part in [
+        "<h1>New document</h1>",
+        "From <b>from &#60;disk&#62;.md</b>.",
+        "<li><code>author</code> is not a key an upload keeps",
+        "<li><code>id</code> is set by JoeDocs",
+        "<option value=\"review\" selected>",
+        "<option value=\"joedocs\" selected>",
+        " data-draft-uploaded",
+        "nothing is stored until then",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    for part in [
+        "<dialog id=\"upload\"",
+        "The file says",
+        " data-draft-keep ",
+    ] {
+        assert!(!page.body.contains(part), "{part}: {}", page.body);
+    }
+    // Nothing is stored before Create.
+    assert_eq!(
+        std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count(),
+        before
+    );
+    assert_eq!(outcomes_of(&server, "admin:web.upload_document")?.len(), 0);
+
+    // Create is the create page's own; a refusal keeps everything.
+    let content = field_of(&page, "content");
+    let send = async |title: &str| {
+        server
+            .post_form(
+                "/admin/documents",
+                &alice,
+                Some(&csrf),
+                &[
+                    ("uploaded", "from <disk>.md"),
+                    ("left_out", "[\"<b>\",\"is <odd>\"]"),
+                    ("project", "joedocs"),
+                    ("type", "notes"),
+                    ("status", "review"),
+                    ("title", title),
+                    ("tags", "web, two"),
+                    ("content", &format!("{content}Edited.\n")),
+                ],
+            )
+            .await
+    };
+    let refused = send("  ").await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    for part in [
+        "<code>&#60;b&#62;</code> is &#60;odd&#62;",
+        "From <b>from &#60;disk&#62;.md</b>.",
+        " data-draft-keep ",
+    ] {
+        assert!(refused.body.contains(part), "{part}: {}", refused.body);
+    }
+    assert!(!refused.body.contains(" data-draft-uploaded"));
+    assert_eq!(field_of(&refused, "content"), format!("{content}Edited.\n"));
+    let made = send("Field notes").await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let stored = std::fs::read_to_string(
+        server
+            .dir
+            .path()
+            .join("vault/joedocs/notes/Field notes/Field notes.md"),
+    )?;
+    for part in ["status: review", "- web", "- two", "created_by: alice"] {
+        assert!(stored.contains(part), "{part}: {stored}");
+    }
+    assert!(!stored.contains("author"), "{stored}");
+    assert!(
+        stored.ends_with("---\n# Heading\n\nText & [[Backlog]].\nEdited.\n"),
+        "{stored}"
+    );
+    server.stop().await
+}
+
+/// Each field comes from the file when it can be used; the page says why
+/// one was not (JD-159 AMD01-REQ-05).
+#[tokio::test]
+async fn an_uploads_fields_are_checked() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) =
+        start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for name in ["other", "readonly", "hidden"] {
+        let key = name[..2].to_uppercase();
+        let added = server
+            .post_form(
+                "/admin/projects",
+                &alice,
+                Some(&csrf),
+                &[("name", name), ("key", &key)],
+            )
+            .await?;
+        assert_eq!(added.status, 303, "{}", added.body);
+    }
+    {
+        use joedocs::store::{GlobalRole, Role};
+        let mut store = beside(&server)?;
+        store.set_user_role("bob", GlobalRole::NoAccess)?;
+        for (project, role) in [
+            ("joedocs", Role::Writer),
+            ("other", Role::Writer),
+            ("readonly", Role::Reader),
+        ] {
+            store.set_project_role("test", project, "bob", Some(role))?;
+        }
+    }
+    let (bob, csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let sent = async |begun: &str, text: &str| {
+        upload(&server, (&bob, &csrf), (UPLOAD, begun), ("a.md", text)).await
+    };
+    // The project: the file's, where bob may write.
+    let page = sent("joedocs", "---\nproject: other\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"other\" selected>"));
+    assert!(page.body.contains(
+        "The file says project &#34;other&#34;, so it is chosen in place of &#34;joedocs&#34;."
+    ));
+    let page = sent("", "---\nproject: other\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"other\" selected>"));
+    assert!(!page.body.contains("The file says"), "{}", page.body);
+    // Otherwise the one begun in, in the same words for a project that is
+    // hidden, read-only or not there.
+    for name in ["hidden", "readonly", "nowhere"] {
+        let page = sent("joedocs", &format!("---\nproject: {name}\n---\nx")).await?;
+        assert_eq!(page.status, 200, "{name}");
+        assert!(page.body.contains("<option value=\"joedocs\" selected>"));
+        assert!(
+            page.body.contains(&format!(
+                "<p>The file says project &#34;{name}&#34;, where you cannot create documents.</p>"
+            )),
+            "{name}: {}",
+            page.body
+        );
+        let page = sent("", &format!("---\nproject: {name}\n---\nx")).await?;
+        assert!(
+            page.body
+                .contains("<option value=\"\" selected>Choose a project")
+        );
+    }
+    // The type decides the statuses.
+    let page = sent("joedocs", "---\ntype: briefs\nstatus: review\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"briefs\" selected>"));
+    assert!(!page.body.contains("The file says"), "{}", page.body);
+    for doc_type in ["plans", "odd"] {
+        let page = sent("joedocs", &format!("---\ntype: {doc_type}\n---\nx")).await?;
+        assert!(page.body.contains("<option value=\"notes\" selected>"));
+        assert!(page.body.contains(&format!(
+            "The file says type &#34;{doc_type}&#34;, which cannot be created in the browser, so &#34;notes&#34; is chosen."
+        )));
+    }
+    let page = sent("joedocs", "---\nstatus: odd\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"draft\" selected>"));
+    assert!(page.body.contains(
+        "The file says status &#34;odd&#34;, which a new document of type notes cannot start in, so &#34;draft&#34; is chosen."
+    ));
+    // Title: the front matter's, the heading, the file's name.
+    for (text, title) in [
+        ("---\ntitle: Given\n---\n# Own\n", "Given"),
+        ("# Own\n", "Own"),
+        ("x", "a"),
+    ] {
+        assert_eq!(field_of(&sent("joedocs", text).await?, "title"), title);
+    }
+    // A first empty line stays: a text area drops one of its own.
+    let page = sent("joedocs", "---\n---\n\nx").await?;
+    assert!(page.body.contains(">\n\nx</textarea>"), "{}", page.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_upload_is_checked_by_the_server() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |config| {
+            config.server.max_document_bytes = 2000;
+        },
+        fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let post = async |path: &str, name: &str, text: &str| {
+        server
+            .post_form(
+                path,
+                &alice,
+                Some(&csrf),
+                &[
+                    ("project", "joedocs"),
+                    ("type", "notes"),
+                    ("title", "Kept"),
+                    ("chosen_name", name),
+                    ("upload", text),
+                ],
+            )
+            .await
+    };
+    let long = "x".repeat(2001);
+    let refusals = [
+        (
+            "a<b>.txt",
+            "x",
+            "&#34;a&#60;b&#62;.txt&#34; is not a Markdown file",
+        ),
+        ("a.md", long.as_str(), "over the limit of 2000"),
+        ("a.md", "---\ntitle: [\n---\nx", "invalid front matter YAML"),
+        ("a.md", "---\ntitle: x\nx", "is not closed"),
+    ];
+    // The page it would fill, the dialog open on the reason.
+    for (path, heading) in [(UPLOAD, "New document"), (UPLOAD_FILE, "New file")] {
+        for (name, text, why) in refusals
+            .into_iter()
+            .chain([("", "x", "Choose a .md file.")])
+        {
+            let page = post(path, name, text).await?;
+            assert_eq!(page.status, 400, "{path} {why}: {}", page.body);
+            assert!(page.body.contains(&format!("<h1>{heading}</h1>")), "{why}");
+            let dialog = page
+                .body
+                .split("<dialog id=\"upload\" aria-labelledby=\"upload-heading\" open>")
+                .nth(1)
+                .ok_or_else(|| format!("{why}: the dialog is not open: {}", page.body))?;
+            assert!(dialog.contains(why), "{path} {why}: {dialog}");
+            assert!(dialog.contains(&format!("action=\"{path}\"")), "{path}");
+            assert_eq!(field_of(&page, "content"), "", "{why}");
+            // A kept draft is left to come back.
+            assert!(!page.body.contains(" data-draft-keep "), "{why}");
+            assert!(!page.body.contains(" data-draft-uploaded"), "{why}");
+        }
+    }
+
+    // A type agents write, and an admin token's session.
+    let plan = post("/admin/documents/JD-1/files/upload", "a.md", "x").await?;
+    assert_eq!(plan.status, 403, "{}", plan.body);
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    for path in [UPLOAD, UPLOAD_FILE] {
+        let page = upload(
+            &server,
+            (&token, &token_csrf),
+            (path, "joedocs"),
+            ("a.md", "x"),
+        )
+        .await?;
+        assert_eq!(page.status, 403, "{path}: {}", page.body);
+    }
+    server.stop().await
+}
+
+/// Upload file opens the new file page, filled in (JD-159 AMD01-REQ-06).
+#[tokio::test]
+async fn an_uploaded_file_opens_in_the_new_file_page() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let shown = server.get("/admin/documents/JD-3", Some(&alice)).await?;
+    assert!(shown.body.contains(
+        "<button type=\"button\" role=\"menuitem\" commandfor=\"upload\" command=\"show-modal\">Upload file…</button>"
+    ));
+    assert!(
+        shown.body.contains(&format!(
+            "<form method=\"post\" action=\"{UPLOAD_FILE}\" class=\"stack\" data-upload-dialog"
+        )),
+        "{}",
+        shown.body
+    );
+    assert_eq!(server.get(UPLOAD_FILE, Some(&alice)).await?.status, 404);
+    // Not where New file is not offered.
+    let plan = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(!plan.body.contains("data-upload-dialog"));
+
+    let sent = async |text: &str| {
+        upload(
+            &server,
+            (&alice, &csrf),
+            (UPLOAD_FILE, ""),
+            ("field notes.md", text),
+        )
+        .await
+    };
+    for (text, content, left_out) in [
+        (
+            "---\ntitle: T\nstatus: done\nproject: joedocs\ntype: notes\ntags: a\n---\n# Own\n\nText.\n",
+            "# Own\n\nText.\n",
+            "<li><code>title</code> is not needed: the text has its own heading",
+        ),
+        (
+            "---\ntitle: Given\ntags: a\n---\nText.\n",
+            "# Given\n\nText.\n",
+            "",
+        ),
+        ("---\ntags: [a]\n---\nText.\n", "Text.\n", ""),
+    ] {
+        let page = sent(text).await?;
+        assert_eq!(page.status, 200, "{}", page.body);
+        assert!(page.body.contains("<h1>New file</h1>"));
+        assert!(page.body.contains("From <b>field notes.md</b>."));
+        assert!(page.body.contains(" data-draft-uploaded"));
+        assert_eq!(field_of(&page, "path"), "field notes", "{text}");
+        assert_eq!(field_of(&page, "tags"), "a", "{text}");
+        assert_eq!(field_of(&page, "content"), content, "{text}");
+        assert!(page.body.contains(left_out), "{text}: {}", page.body);
+        assert_eq!(page.body.contains("Left out"), !left_out.is_empty());
+    }
+    let folder = server.dir.path().join("vault/joedocs/notes/Backlog");
+    assert!(!folder.join("field notes.md").exists(), "nothing is stored");
+
+    let create = async |path: &str| {
+        server
+            .post_form(
+                "/admin/documents/JD-3/files",
+                &alice,
+                Some(&csrf),
+                &[
+                    ("uploaded", "field notes.md"),
+                    ("left_out", "[\"status\",\"is the document's\"]"),
+                    ("path", path),
+                    ("tags", "a"),
+                    ("content", "# Given\n\nEdited.\n"),
+                ],
+            )
+            .await
+    };
+    for path in ["", "../up"] {
+        let refused = create(path).await?;
+        assert_eq!(refused.status, 400, "{path}: {}", refused.body);
+        for part in [
+            "From <b>field notes.md</b>.",
+            "<code>status</code>",
+            " data-draft-keep ",
+        ] {
+            assert!(refused.body.contains(part), "{path} {part}");
+        }
+        assert_eq!(field_of(&refused, "content"), "# Given\n\nEdited.\n");
+        assert_eq!(field_of(&refused, "path"), path);
+    }
+    let made = create("days/field notes").await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let location = made.header("location").ok_or("no location")?.to_owned();
+    assert!(location.contains("&done=file-created"), "{location}");
+    let stored = std::fs::read_to_string(folder.join("days/field notes.md"))?;
+    assert!(stored.ends_with("---\n# Given\n\nEdited.\n"), "{stored}");
+    assert!(stored.contains("- a\n"), "{stored}");
+    server.stop().await
+}
+
+/// The value of each `kept` field of `page`, and of each `keep` box, with
+/// whether it is ticked.
+fn kept_of(page: &Reply) -> (Vec<String>, Vec<(String, bool)>) {
+    let inputs = |marker: &str| -> Vec<String> {
+        page.body
+            .split(marker)
+            .skip(1)
+            .filter_map(|rest| rest.split('>').next())
+            .map(str::to_owned)
+            .collect()
+    };
+    let value = |tag: &String| {
+        tag.split(" value=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or("")
+            .replace("&#34;", "\"")
+            .replace("&#38;", "&")
+            .replace("&#39;", "'")
+    };
+    (
+        inputs(" name=\"kept\"").iter().map(value).collect(),
+        inputs(" name=\"keep\"")
+            .iter()
+            .map(|tag| (value(tag), tag.contains(" checked")))
+            .collect(),
+    )
+}
+
+/// A file with every key an upload keeps, and what it does not.
+const KEYED: &str = "---
+title: Keyed
+x_team: {team}
+related_documents: [JD-3, src/main.rs]
+related_plans: [JD-1]
+related_ideas: []
+related_issues: [JD-2]
+related_reviews: [JD-9]
+sources: [https://example.org/a?b=1&c=2]
+repository: owner/repo
+pr_reference: owner/repo#12
+confidence: high
+web_research_used: true
+approved_by: me
+approved_at: 2026-12-25
+attention: Look
+superseded_by: JD-1
+target_version: 1.0
+aliases: [Backlog]
+id: JD-1
+revision: 7
+created_by: me
+x_nested: {a: 1}
+x_none:
+author: me
+---
+Text.
+";
+
+/// An upload keeps `x_` keys and a fixed list, checked again on Create
+/// (JD-159 AMD01-REQ-07).
+#[tokio::test]
+async fn an_upload_keeps_informative_keys() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let text = KEYED.replace("{team}", "\"a ${now} & $${client}\"");
+    let keys = [
+        "x_team",
+        "related",
+        "related_plans",
+        "related_ideas",
+        "related_issues",
+        "related_reviews",
+        "sources",
+        "repository",
+        "pr_reference",
+        "confidence",
+        "web_research_used",
+    ];
+    let left_out = [
+        "approved_by",
+        "approved_at",
+        "attention",
+        "superseded_by",
+        "target_version",
+        "aliases",
+        "id",
+        "revision",
+        "created_by",
+        "x_nested",
+        "x_none",
+        "author",
+    ];
+    for (path, create, file) in [
+        (UPLOAD, "/admin/documents", "Keyed/Keyed.md"),
+        (
+            UPLOAD_FILE,
+            "/admin/documents/JD-3/files",
+            "Backlog/keyed.md",
+        ),
+    ] {
+        let page = upload(
+            &server,
+            (&alice, &csrf),
+            (path, "joedocs"),
+            ("keyed.md", &text),
+        )
+        .await?;
+        assert_eq!(page.status, 200, "{}", page.body);
+        let (kept, boxes) = kept_of(&page);
+        assert!(boxes.iter().all(|(_, ticked)| *ticked));
+        let shown: Vec<&str> = boxes.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(shown, keys, "{path}");
+        assert!(page.body.contains("a ${now} &#38; $${client}"));
+        for key in left_out {
+            assert!(
+                page.body.contains(&format!("<li><code>{key}</code> ")),
+                "{path} {key}"
+            );
+        }
+        // Created without `repository`, whose box is cleared.
+        let content = field_of(&page, "content");
+        let mut fields = vec![
+            ("uploaded", "keyed.md"),
+            ("project", "joedocs"),
+            ("type", "notes"),
+            ("status", "draft"),
+            ("title", "Keyed"),
+            ("path", "keyed"),
+            ("tags", ""),
+            ("content", content.as_str()),
+        ];
+        fields.extend(kept.iter().map(|k| ("kept", k.as_str())));
+        fields.extend(
+            shown
+                .iter()
+                .filter(|k| **k != "repository")
+                .map(|k| ("keep", *k)),
+        );
+        let made = server
+            .post_form(create, &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(made.status, 303, "{path}: {}", made.body);
+        let stored =
+            std::fs::read_to_string(server.dir.path().join("vault/joedocs/notes").join(file))?;
+        for part in [
+            "x_team: a ${now} & $${client}\n",
+            "related:\n- JD-3\n- src/main.rs\n",
+            "sources:\n- https://example.org/a?b=1&c=2\n",
+            "confidence: high\n",
+            "web_research_used: true\n",
+            "pr_reference: owner/repo#12\n",
+        ] {
+            assert!(stored.contains(part), "{path} {part}: {stored}");
+        }
+        for absent in ["repository:", "approved", "attention", "aliases", "author"] {
+            assert!(!stored.contains(absent), "{path} {absent}: {stored}");
+        }
+    }
+    server.stop().await
+}
+
+/// A bad value is left out with its reason, and a form changed by hand sets
+/// no other key.
+#[tokio::test]
+async fn a_kept_key_is_checked_twice() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = upload(
+        &server,
+        (&alice, &csrf),
+        (UPLOAD, "joedocs"),
+        (
+            "a.md",
+            "---\nconfidence: sure\nrelated: [JD-1]\nrelated_documents: [JD-2]\nrelated_plans: [nope]\nsources: one\nx_a b: 1\ntags: {a: 1}\n---\nx",
+        ),
+    )
+    .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let (kept, _) = kept_of(&page);
+    assert_eq!(kept, ["[\"related\",[\"JD-1\"]]"]);
+    for part in [
+        "<li><code>confidence</code> must be one of: high, medium, low",
+        "<li><code>related_documents</code> is an old name of related, which the file also has",
+        "<li><code>related_plans</code> must be a list of document IDs",
+        "<li><code>sources</code> must be a list",
+        "<li><code>x_a b</code> ",
+        "<li><code>tags</code> has a value that cannot be used",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+
+    let before = std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count();
+    let documents = [
+        ("project", "joedocs"),
+        ("type", "notes"),
+        ("status", "draft"),
+        ("title", "By hand"),
+    ];
+    for (kept, key, why) in [
+        (
+            "[\"approved_by\",\"me\"]",
+            "approved_by",
+            "is not a key an upload keeps",
+        ),
+        (
+            "[\"attention\",\"Look\"]",
+            "attention",
+            "is not a key an upload keeps",
+        ),
+        (
+            "[\"aliases\",[\"Backlog\"]]",
+            "aliases",
+            "is not a key an upload keeps",
+        ),
+        ("[\"id\",\"JD-1\"]", "id", "is set by JoeDocs"),
+        ("[\"status\",\"done\"]", "status", "is set by JoeDocs"),
+        ("[\"confidence\",\"sure\"]", "confidence", "must be one of"),
+        ("[\"x_deep\",{\"a\":1}]", "x_deep", ""),
+    ] {
+        for (address, extra) in [
+            ("/admin/documents", &documents[..]),
+            ("/admin/documents/JD-3/files", &[("path", "by-hand")][..]),
+        ] {
+            let mut fields = vec![
+                ("uploaded", "a.md"),
+                ("kept", kept),
+                ("keep", key),
+                ("content", "Typed."),
+                ("tags", ""),
+            ];
+            fields.extend(extra);
+            let page = server
+                .post_form(address, &alice, Some(&csrf), &fields)
+                .await?;
+            assert_eq!(page.status, 400, "{address} {kept}: {}", page.body);
+            assert!(
+                page.body.contains(&format!("&#34;{key}&#34; {why}")),
+                "{address} {kept}: {}",
+                page.body
+            );
+            assert_eq!(field_of(&page, "content"), "Typed.");
+            assert_eq!(kept_of(&page).1, [(key.to_owned(), true)]);
+            // A cleared box is kept cleared, and its key is not looked at.
+            fields.retain(|(name, _)| *name != "keep");
+            fields.retain(|(name, _)| !matches!(*name, "title" | "path"));
+            let page = server
+                .post_form(address, &alice, Some(&csrf), &fields)
+                .await?;
+            assert_eq!(page.status, 400, "{address} {kept}");
+            assert!(!page.body.contains(&format!("&#34;{key}&#34; {why}")));
+            assert_eq!(kept_of(&page).1, [(key.to_owned(), false)]);
+        }
+    }
+    assert_eq!(
+        std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count(),
+        before
+    );
+    // Without an upload the page shows none of this.
+    let plain = server.get("/admin/documents/new", Some(&alice)).await?;
+    assert!(!plain.body.contains("kept-keys") && !plain.body.contains("left-out"));
+    server.stop().await
+}
+
+// --- JD-159 STEP-08: resolving an attention flag with a comment -------------
+
+/// A flag with characters HTML must escape.
+const FLAG: &str = "Pick <one>: \"A\" & B?";
+const FLAG_HTML: &str = "Pick &#60;one&#62;: &#34;A&#34; &#38; B?";
+const RESOLVE: &str = "/admin/documents/JD-1/resolve-attention";
+
+/// Sets document `id`'s flag to `text`, or removes it.
+fn set_attention(store: &mut Store, id: &str, text: Option<&str>) -> TestResult<()> {
+    let mut set = joedocs::document::front_matter::Fields::new();
+    let mut remove = Vec::new();
+    match text {
+        Some(text) => {
+            set.insert("attention".to_owned(), text.into());
+        }
+        None => remove.push("attention".to_owned()),
+    }
+    let agent = joedocs::store::Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.change_front_matter(&agent, id, &set, &remove, None)?;
+    Ok(())
+}
+
+/// The server's store opened beside it, as another program writes.
+fn beside(server: &Server) -> TestResult<Store> {
+    let paths = joedocs::store::Paths {
+        home: server.dir.path().join("vault"),
+        state_dir: server.dir.path().join("state"),
+    };
+    Ok(Store::open(
+        paths.clone(),
+        joedocs::store::Settings::from_config(&Config::default()),
+        Box::new(joedocs::history::GitCli::new(paths.git_dir(), &paths.home)),
+        Arc::new(joedocs::clock::SystemClock),
+    )?)
+}
+
+/// [`comments_server`] with JD-1, a plan, flagged.
+async fn attention_server(edit: impl FnOnce(&mut Config)) -> TestResult<(Server, String, String)> {
+    start_with_two_users_configured(edit, |store| {
+        comments_fixture(store)?;
+        set_attention(store, "JD-1", Some(FLAG))
+    })
+    .await
+}
+
+#[tokio::test]
+async fn attention_shows_on_the_document_page() -> TestResult<()> {
+    // Whatever may be edited here: a plan's flag is resolved too (D-06).
+    let (server, alice_initial, _) = attention_server(|config| {
+        config.documents.editable_types = Vec::new();
+    })
+    .await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let notice = segment(
+        &page.body,
+        "<div class=\"notice warn attention-notice\"",
+        "</div>",
+    );
+    assert!(notice.contains(FLAG_HTML), "{notice}");
+    let link = format!("href=\"{RESOLVE}\">Resolve attention with comment</a>");
+    assert!(notice.contains(&link), "{notice}");
+    assert!(
+        page.body.contains(&format!("<a role=\"menuitem\" {link}")),
+        "{}",
+        page.body
+    );
+    // Not on an older revision, nor on a document without a flag.
+    for path in ["/admin/documents/JD-1?version=1", "/admin/documents/JD-2"] {
+        let quiet = server.get(path, Some(&alice)).await?;
+        assert_eq!(quiet.status, 200, "{path}: {}", quiet.body);
+        assert!(!quiet.body.contains("attention-notice"), "{path}");
+        assert!(!quiet.body.contains("resolve-attention"), "{path}");
+    }
+    // An admin token's session reads it, and cannot answer it.
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
+    assert!(page.body.contains("attention-notice"), "{}", page.body);
+    assert!(!page.body.contains("resolve-attention"), "{}", page.body);
+    let refused = server.get(RESOLVE, Some(&token)).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_reader_sees_the_attention_and_cannot_resolve_it() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    set_attention(&mut beside(&server)?, "JD-3", Some("Which?"))?;
+    for (person, (name, level)) in people.iter().zip(ROLE_PEOPLE) {
+        let page = server.get("/admin/documents/JD-3", Some(&person.0)).await?;
+        assert_eq!(page.status, 200, "{name}: {}", page.body);
+        assert!(page.body.contains("attention-notice"), "{name}");
+        assert_eq!(
+            page.body.contains("resolve-attention"),
+            level >= 3,
+            "{name}"
+        );
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn attention_is_resolved_with_a_comment() -> TestResult<()> {
+    let (server, alice_initial, _) = attention_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let before = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    let status = segment(&before.body, "<p class=\"doc-meta\">", "</span>").to_owned();
+    let page = server.get(RESOLVE, Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(field_of(&page, "attention"), FLAG);
+    assert!(
+        page.body
+            .contains(&format!("<form method=\"post\" action=\"{RESOLVE}\"")),
+        "{}",
+        page.body
+    );
+    for part in [
+        "does not approve the document or change its status",
+        "data-max-bytes=",
+        "<textarea id=\"comment-text\" name=\"content\"",
+        "<a class=\"button secondary\" href=\"/admin/documents/JD-1\">Cancel</a>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    // Its draft is not the comment page's.
+    let new = server
+        .get("/admin/documents/JD-1/comments/new", Some(&alice))
+        .await?;
+    let draft = |page: &Reply| segment(&page.body, "data-draft-key=\"", "\" ").to_owned();
+    assert!(
+        draft(&page).contains("/resolve-attention"),
+        "{}",
+        draft(&page)
+    );
+    assert_ne!(draft(&page), draft(&new));
+
+    let sent = server
+        .post_form(
+            RESOLVE,
+            &alice,
+            Some(&csrf),
+            &[
+                ("attention", FLAG),
+                ("content", "Take *A*."),
+                ("draft_sent", "send-1"),
+            ],
+        )
+        .await?;
+    assert_eq!(sent.status, 303, "{}", sent.body);
+    let to = "/admin/documents/JD-1/comments?done=resolved&comment=4&sent=send-1";
+    assert_eq!(sent.header("location"), Some(format!("{to}#c4").as_str()));
+    let tab = server.get(to, Some(&alice)).await?;
+    assert!(
+        tab.body.contains(
+            "<p class=\"notice ok\" role=\"status\">Attention resolved with comment JD-1-4.</p>"
+        ),
+        "{}",
+        tab.body
+    );
+    let comment = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c4\"",
+        "</article>",
+    );
+    let mark = format!("<p class=\"comment-resolved\"><strong>Resolved:</strong> {FLAG_HTML}</p>");
+    let at = comment.find(&mark).ok_or("no mark")?;
+    assert!(
+        at < comment.find("<em>A</em>").ok_or("no body")?,
+        "{comment}"
+    );
+    assert_eq!(tab.body.matches("comment-resolved").count(), 1);
+
+    let after = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(!after.body.contains("attention-notice"), "{}", after.body);
+    assert!(after.body.contains(&status), "{status}");
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.resolve_attention")?,
+        ["ok"]
+    );
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let named: String = conn.query_row(
+        "SELECT document_id FROM audit_log WHERE tool = 'admin:documents.resolve_attention'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(named, "JD-1");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_changed_attention_keeps_the_text_and_shows_the_flag_now() -> TestResult<()> {
+    let (server, alice_initial, _) = attention_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let post = async |flag: &str, text: &str| {
+        let fields = [("attention", flag), ("content", text)];
+        server
+            .post_form(RESOLVE, &alice, Some(&csrf), &fields)
+            .await
+    };
+    let commits_before = commits(&server)?.len();
+    let changed = post("An older flag", "Take <A>.").await?;
+    assert_eq!(changed.status, 409, "{}", changed.body);
+    assert!(changed.body.contains("role=\"alert\""), "{}", changed.body);
+    assert!(
+        changed.body.contains("Take &#60;A&#62;."),
+        "{}",
+        changed.body
+    );
+    assert_eq!(field_of(&changed, "attention"), FLAG);
+    let empty = post(FLAG, " ").await?;
+    assert_eq!(empty.status, 400, "{}", empty.body);
+    assert_eq!(field_of(&empty, "attention"), FLAG);
+    assert_eq!(commits(&server)?.len(), commits_before);
+
+    // Gone meanwhile: the text is kept, and there is nothing to send.
+    set_attention(&mut beside(&server)?, "JD-1", None)?;
+    let gone = post(FLAG, "Take <A>.").await?;
+    assert_eq!(gone.status, 409, "{}", gone.body);
+    assert!(gone.body.contains("Take &#60;A&#62;."), "{}", gone.body);
+    assert!(
+        !gone.body.contains(">Resolve attention</button>"),
+        "{}",
+        gone.body
+    );
+    // Opened without a flag, the page says so and has no form.
+    let page = server.get(RESOLVE, Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("JD-1 has no attention flag"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("comment-text"), "{}", page.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.resolve_attention")?,
+        ["conflict", "invalid_argument", "conflict"]
+    );
+    server.stop().await
+}
+
+// --- JD-159 amendment 03: fixes from the first reviews ----------------------------
+
+/// The path, revision, files and history of `id`.
+fn shape_of(server: &Server, id: &str) -> TestResult<(String, u64, Vec<String>, u64)> {
+    let store = beside(server)?;
+    let info = store.document_info(id)?;
+    Ok((
+        info.path,
+        info.revision,
+        store
+            .list_files(id, None)?
+            .into_iter()
+            .map(|f| f.file)
+            .collect(),
+        store.history(id, 1, 50)?.total,
+    ))
+}
+
+/// Alice, whom the fixtures make an admin, as a `writer` from here on:
+/// what only an admin may do is refused to her.
+async fn alice_as_a_writer(server: &Server, initial: &str) -> TestResult<(String, String)> {
+    beside(server)?.set_user_role("alice", joedocs::store::GlobalRole::Writer)?;
+    let (alice, csrf, _) = signed_in_as(server, "alice", initial).await?;
+    let keys = server.get("/admin/keys", Some(&alice)).await?;
+    assert_eq!(keys.status, 403, "alice is still an admin: {}", keys.body);
+    Ok((alice, csrf))
+}
+
+#[tokio::test]
+async fn a_new_file_never_converts_a_single_file_document() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) = start_with_two_users_configured(
+        |_| {},
+        |store| {
+            use joedocs::store::{Actor, NewDocument};
+            fixture(store)?;
+            let made = store.create(
+                &Actor::new("laptop-key", "claude-code"),
+                NewDocument {
+                    project: "joedocs".into(),
+                    title: "Legacy".into(),
+                    doc_type: Some("notes".into()),
+                    content: "Old.\n".into(),
+                    ..NewDocument::default()
+                },
+            )?;
+            assert_eq!(made.id, "JD-5");
+            Ok(())
+        },
+    )
+    .await?;
+    let (alice, csrf) = alice_as_a_writer(&server, &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let upload_to = "/admin/documents/JD-5/files/upload";
+    let create = async || {
+        server
+            .post_form(
+                "/admin/documents/JD-5/files",
+                &alice,
+                Some(&csrf),
+                &[("path", "extra"), ("content", "x")],
+            )
+            .await
+    };
+    let before = shape_of(&server, "JD-5")?;
+    let page = server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    assert!(!offers_new_file(&page, "JD-5"), "{}", page.body);
+    assert!(!page.body.contains(upload_to), "{}", page.body);
+    for reply in [
+        server
+            .get("/admin/documents/JD-5/files/new", Some(&alice))
+            .await?,
+        create().await?,
+        upload(&server, who, (upload_to, "joedocs"), ("a.md", "x")).await?,
+    ] {
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert!(reply.body.contains("converts it first"), "{}", reply.body);
+    }
+    assert_eq!(shape_of(&server, "JD-5")?, before);
+
+    // Converting it is an admin's, and Alice can add the file after it.
+    let refused = server
+        .post_form("/admin/documents/JD-5/convert", &alice, Some(&csrf), &[])
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(shape_of(&server, "JD-5")?, before);
+    let (bob, bobs_csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let converted = server
+        .post_form("/admin/documents/JD-5/convert", &bob, Some(&bobs_csrf), &[])
+        .await?;
+    assert_eq!(converted.status, 303, "{}", converted.body);
+    let made = create().await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    assert_eq!(shape_of(&server, "JD-5")?.1, before.1 + 2);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn both_uploads_take_the_same_sizes_and_audits() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    for (to, tool) in [
+        (UPLOAD, "admin:web.upload_document"),
+        (UPLOAD_FILE, "admin:web.upload_file"),
+    ] {
+        // Over the 64 KiB of an ordinary form, as sent.
+        for text in ["a".repeat(80 * 1024), "é".repeat(12 * 1024)] {
+            let taken = upload(&server, who, (to, "joedocs"), ("a.md", &text)).await?;
+            assert_eq!(taken.status, 200, "{to}");
+            assert_eq!(field_of(&taken, "content"), text, "{to}");
+        }
+        let nothing: [String; 0] = [];
+        assert_eq!(outcomes_of(&server, tool)?, nothing, "{to}");
+        let refused = upload(&server, who, (to, "joedocs"), ("a.txt", "x")).await?;
+        assert_eq!(refused.status, 400, "{to}: {}", refused.body);
+        assert_eq!(outcomes_of(&server, tool)?, ["invalid_argument"], "{to}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_upload_is_measured_whole_as_the_dialog_does() -> TestResult<()> {
+    const LIMIT: usize = 2000;
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|c| c.server.max_document_bytes = 2000, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    // Mostly front matter, many lines, `extra` bytes over the limit.
+    let file = |extra: usize| {
+        let head = "---\ntitle: T\nx_a: b\n".to_owned() + &"# comment\n".repeat(150);
+        let tail = "---\nText\n";
+        let filler = LIMIT + extra - head.len() - tail.len() - 1;
+        let text = format!("{head}{}\n{tail}", "#".repeat(filler));
+        assert_eq!(text.len(), LIMIT + extra);
+        text
+    };
+    for to in [UPLOAD, UPLOAD_FILE] {
+        for ends in ["\n", "\r\n"] {
+            let at = file(0).replace('\n', ends);
+            let taken = upload(&server, who, (to, "joedocs"), ("a.md", &at)).await?;
+            assert_eq!(taken.status, 200, "{to}: {}", taken.body);
+            let over = file(1).replace('\n', ends);
+            let refused = upload(&server, who, (to, "joedocs"), ("a.md", &over)).await?;
+            assert_eq!(refused.status, 400, "{to}: {}", refused.body);
+            assert!(
+                refused
+                    .body
+                    .contains("is 2001 bytes, over the limit of 2000"),
+                "{to}: {}",
+                refused.body
+            );
+        }
+        // The request's own limit: four times the document's, and 64 KiB.
+        let huge = "a".repeat(4 * LIMIT + 64 * 1024);
+        let refused = upload(&server, who, (to, "joedocs"), ("a.md", &huge)).await?;
+        assert_eq!(refused.status, 413, "{to}: {}", refused.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_unclosed_header_is_refused_and_a_rule_is_not() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    for to in [UPLOAD, UPLOAD_FILE] {
+        for text in [
+            "---\ntitle: x\nText",
+            "---\n\ntitle: x\nText",
+            "---\n# note\nstatus: draft\nText",
+        ] {
+            let refused = upload(&server, who, (to, "joedocs"), ("a.md", text)).await?;
+            assert_eq!(refused.status, 400, "{to} {text}: {}", refused.body);
+            assert!(refused.body.contains("not closed"), "{}", refused.body);
+        }
+        for text in [
+            "---\nText",
+            "---\n\n# Heading\n\nText",
+            "---\n\nNote: this is text",
+        ] {
+            let taken = upload(&server, who, (to, "joedocs"), ("a.md", text)).await?;
+            assert_eq!(taken.status, 200, "{to} {text}: {}", taken.body);
+            assert_eq!(field_of(&taken, "content"), text, "{to}");
+        }
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_pin_from_a_page_of_another_set_changes_nothing() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let pins = pinned(&server, who, &[1]).await?;
+    let both = format!("{alice}; {pins}");
+    let press = async |set: &str, project: &str| {
+        let headers = format!(
+            "Cookie: {both}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\n",
+            server.origin()
+        );
+        server
+            .send(
+                "POST",
+                &format!("/admin/projects/{project}/pin{set}"),
+                &headers,
+                &form(&[("csrf", &csrf), ("pinned", "1")]),
+            )
+            .await
+    };
+    let token = async || {
+        let list = server.get("/admin/projects", Some(&both)).await?;
+        let set = page_set(&list.body)?;
+        // Each button sends its page's token.
+        assert!(
+            list.body
+                .contains(&format!("hx-post=\"/admin/projects/p2/pin?set={set}\"")),
+            "{}",
+            list.body
+        );
+        TestResult::Ok(format!("?set={set}"))
+    };
+    let notice = |reply: &Reply| {
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert!(reply.body.contains("data-set-changed"), "{}", reply.body);
+        assert!(leaves_pins(reply), "{}", reply.head);
+        assert!(!reply.body.contains("nav-pin"), "{}", reply.body);
+    };
+    let all = token().await?;
+    notice(&press("", "p2").await?);
+    server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Work"), ("project", "p2")],
+        )
+        .await?;
+    let account = server.get("/admin/account", Some(&alice)).await?;
+    let id = set_ids(&account.body).pop().ok_or("no set")?;
+    server
+        .post_form(
+            "/admin/account/project-set",
+            &alice,
+            Some(&csrf),
+            &[("set", &id), ("back", "/admin/")],
+        )
+        .await?;
+    // Another set, then the same set with other projects.
+    notice(&press(&all, "p2").await?);
+    let work = token().await?;
+    let changed = server
+        .post_form(
+            &format!("/admin/account/sets/{id}"),
+            &alice,
+            Some(&csrf),
+            &[("name", "Work"), ("project", "p2"), ("project", "p3")],
+        )
+        .await?;
+    assert_eq!(changed.status, 303, "{}", changed.body);
+    notice(&press(&work, "p2").await?);
+    // The page as it is now pins, and a plain form needs no token.
+    let reply = press(&token().await?, "p2").await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(pin_titles(&reply), ["Project 2"]);
+    assert!(pins_cookie(&reply).is_some());
+    let plain = pin(&server, who, &pins, "p2", true).await?;
+    assert_eq!(plain.status, 303, "{}", plain.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn attention_is_resolved_outside_the_active_set() -> TestResult<()> {
+    let (server, alice_initial, _) = attention_server(|_| {}).await?;
+    let (alice, csrf) = alice_as_a_writer(&server, &alice_initial).await?;
+    // An empty set covers no project.
+    server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Nothing")],
+        )
+        .await?;
+    let account = server.get("/admin/account", Some(&alice)).await?;
+    let empty = set_ids(&account.body).pop().ok_or("no set")?;
+    let switched = server
+        .post_form(
+            "/admin/account/project-set",
+            &alice,
+            Some(&csrf),
+            &[("set", &empty), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(switched.status, 303, "{}", switched.body);
+
+    // The document page offers the status change and the resolution.
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("action=\"/admin/documents/JD-1/status\""),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        page.body.matches(&format!("href=\"{RESOLVE}\"")).count(),
+        2,
+        "{}",
+        page.body
+    );
+    let shown = beside(&server)?.document_info("JD-1")?;
+    assert_ne!(shown.status, "review");
+    let moved = server
+        .post_form(
+            "/admin/documents/JD-1/status",
+            &alice,
+            Some(&csrf),
+            &[
+                ("status", "review"),
+                ("revision", &shown.revision.to_string()),
+                ("reason", "Ready."),
+            ],
+        )
+        .await?;
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    assert_eq!(beside(&server)?.document_info("JD-1")?.status, "review");
+    let form_page = server.get(RESOLVE, Some(&alice)).await?;
+    assert_eq!(form_page.status, 200, "{}", form_page.body);
+    // Its editor previews, as the comment page's does.
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-1"),
+                ("content", "Take *A*."),
+            ],
+        )
+        .await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    assert!(preview.body.contains("<em>A</em>"), "{}", preview.body);
+    let sent = server
+        .post_form(
+            RESOLVE,
+            &alice,
+            Some(&csrf),
+            &[("attention", FLAG), ("content", "Take *A*.")],
+        )
+        .await?;
+    assert_eq!(sent.status, 303, "{}", sent.body);
+    let store = beside(&server)?;
+    assert_eq!(store.attention_text("JD-1")?, None);
+    // Editing there stays refused.
+    let edit = server
+        .get("/admin/documents/JD-1/edit", Some(&alice))
+        .await?;
+    assert_eq!(edit.status, 403, "{}", edit.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn resolving_attention_keeps_its_other_refusals() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    set_attention(&mut beside(&server)?, "JD-3", Some("Which?"))?;
+    let before = shape_of(&server, "JD-3")?;
+    let to = "/admin/documents/JD-3/resolve-attention";
+    let fields = [("attention", "Which?"), ("content", "This one.")];
+    for ((cookie, csrf), (name, level)) in people.iter().zip(ROLE_PEOPLE) {
+        if level >= 3 {
+            continue;
+        }
+        for refused in [
+            server.get(to, Some(cookie)).await?,
+            server.post_form(to, cookie, Some(csrf), &fields).await?,
+        ] {
+            assert_eq!(refused.status, 403, "{name}: {}", refused.body);
+        }
+    }
+    let token = server.login().await?;
+    let csrf = server.csrf(&token).await?;
+    let refused = server.post_form(to, &token, Some(&csrf), &fields).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    // A writer the project is hidden from finds no document.
+    beside(&server)?.set_project_role(
+        "test",
+        "joedocs",
+        "will",
+        Some(joedocs::store::Role::NoAccess),
+    )?;
+    let (will, csrf) = people.get(2).ok_or("no will")?;
+    for hidden in [
+        server.get(to, Some(will)).await?,
+        server.post_form(to, will, Some(csrf), &fields).await?,
+    ] {
+        assert_eq!(hidden.status, 404, "{}", hidden.body);
+        assert!(!hidden.body.contains("Which?"), "{}", hidden.body);
+    }
+    assert_eq!(shape_of(&server, "JD-3")?, before);
+    let store = beside(&server)?;
+    assert_eq!(store.attention_text("JD-3")?.as_deref(), Some("Which?"));
     server.stop().await
 }

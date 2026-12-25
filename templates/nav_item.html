@@ -1,0 +1,5 @@
+<li{% if let Some(id) = item.id %} id="{{ id }}"{% endif %}{% if swapped %} hx-swap-oob="true"{% endif %}><a href="{{ item.href }}"{% if item.current %} aria-current="page"{% endif %}{% if let Some(view) = item.remember %} data-remember="{{ view }}"{% endif %}{% if item.stars %} data-stars{% endif %}>{% if let Some(icon) = item.icon %}<svg class="nav-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}<span>{{ item.label }}</span></a>{% if !item.pins.is_empty() %}
+          <ul class="nav-pins" aria-label="Pinned projects">
+            {% for pin in item.pins %}<li><a class="nav-pin" href="/admin/projects/{{ pin.name }}"{% if pin.current %} aria-current="page"{% endif %}><b class="nav-pin-key" aria-hidden="true">{{ pin.key }}</b><span class="nav-pin-title">{{ pin.title }}</span></a></li>
+            {% endfor %}</ul>
+        {% endif %}</li>

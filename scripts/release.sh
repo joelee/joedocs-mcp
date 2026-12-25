@@ -2,21 +2,22 @@
 # Release vX.Y.Z from a merged main (`just release vX.Y.Z [--dry-run]`).
 #
 # Runs in the maintainer's terminal, with their signing key and their `gh`
-# login (a reviewer of the `release` environment). Checks everything first
-# and stops at the first problem, naming the step and the reason. The CI
-# check comes last: it waits for CI on origin/main's head to finish, and
-# re-runs jobs that failed only because no runner picked them up (no step
+# login (a reviewer of the `release` environment). Runs its quick checks
+# first and stops at the first problem, naming the step and the reason. Then
+# it asks for the version typed back, once: that answer approves the whole
+# release, the tag and both of the Release run's `release` deployments (the
+# crates.io publish, then the container images), so it can be left to run.
+# The CI check comes next: it waits for CI on origin/main's head to finish,
+# and re-runs jobs that failed only because no runner picked them up (no step
 # run, no runner), up to 3 attempts in all. Then it signs and pushes the
-# tag, watches the Release run (re-running such jobs the same way until the
+# tag (the signing key may ask for its passphrase here), watches the Release run (re-running such jobs the same way until the
 # first approval GitHub records, made here or in the Actions tab, never
 # after; stopping when such a job leaves the run waiting for an approval, or
 # when its status cannot be read 5 times in a row; offering to cancel the
 # run when its approval gate stalls before the first approval: a `release`
 # deployment waits with no runner and nothing to approve, for 5 minutes),
-# and asks for the version typed back once,
-# which approves both of the run's `release` deployments (the crates.io
-# publish, then the container images). It never deletes or moves a pushed
-# tag. See docs/developer-guide.md, Releasing.
+# and approves both deployments when the run asks, which it does only once
+# its Release gate has passed. It never deletes or moves a pushed tag. See docs/developer-guide.md, Releasing.
 #
 # --dry-run runs every check, reports each one, and prints the commands it
 # would run; it changes nothing (it reads the remote with `git ls-remote`
@@ -221,6 +222,26 @@ else
     fail "advisories" "npm audit --package-lock-only fails (just advisories): no production release while an advisory is active"
 fi
 
+# The maintainer's approval, asked once, before anything is waited for: it
+# covers the tag and both `release` deployments. Every check after it still
+# stops the release.
+short=${remote_main:0:7}
+if $dry; then
+    echo "release: the real run asks here for $version typed back, once; that answer approves the tag and both 'release' deployments"
+else
+    echo
+    echo "release: $tag from $short \"$(git log -1 --format=%s "$remote_main")\". Your answer approves, with no other question:"
+    echo "  - the signed tag, pushed once CI has passed on that commit;"
+    echo "  - the crates.io publish, which cannot be undone, once the Release run's gate has passed;"
+    echo "  - the container images, after the GitHub release."
+    printf 'release: Type %s to release it, or anything else to stop: ' "$version"
+    read -r answer || answer=""
+    if [ "$answer" != "$version" ]; then
+        echo
+        fail "the approval" "not given (you typed \"$answer\", not $version)"
+    fi
+fi
+
 # The jobs of run $1 that failed, were cancelled or timed out, one per line:
 # "true|<name>" when the job ran no step and had no runner (no runner picked
 # it up, so re-running it is safe), "false|<name>" otherwise. Fails when the
@@ -278,14 +299,13 @@ ci_run() {
         --jq '.[0] // empty | "\(.databaseId)|\(.status)|\(.conclusion // "")|\(.attempt)|\(.url)"' 2>/dev/null || true
 }
 
-# 9. CI passed on origin/main's head (last, so every other problem is
-# reported first). A dry run looks once. A real run waits for a run to
+# 9. CI passed on origin/main's head (last, after the approval, so every
+# other problem is reported before it). A dry run looks once. A real run waits for a run to
 # appear (5 minutes) and to finish (an hour per attempt), re-runs the jobs
 # no runner picked up (up to 3 attempts in all), and reads origin/main
 # again before tagging.
 ci_passed=false
 if [ -n "$remote_main" ]; then
-    short=${remote_main:0:7}
     ci=$(ci_run)
     if ! $dry; then
         for _ in $(seq 1 30); do
@@ -396,7 +416,7 @@ if $dry; then
     run git tag -s "$tag" "${remote_main:-HEAD}" -m "JoeDocs $version"
     run git tag -v "$tag"
     run git push origin "$tag"
-    echo "release: would watch the Release run for $tag, re-run jobs no runner picked up until the first approval, and at its first 'release' deployment show the run and ask you to type $version, which approves the crates.io publish and then the container images"
+    echo "release: would watch the Release run for $tag, re-run jobs no runner picked up until the first approval, and approve its two 'release' deployments, the crates.io publish and then the container images, on the version typed back at the start"
     echo "release: would check crates.io, the GitHub release's three archives and SHA256SUMS, and the tap's pull request"
     if [ "$failures" -gt 0 ]; then
         echo "release: dry run: $failures check(s) failed" >&2
@@ -437,9 +457,10 @@ echo "release: watching https://github.com/$repo/actions/runs/$run_id"
 
 # Watch until it waits for an approval, fails or ends. The run asks the
 # `release` environment twice: publish (crates.io), then image-publish (the
-# container images, after the GitHub release). The version typed back once,
-# at the first, approves the release: the second is approved on that answer,
-# and anything past the second is left to the Actions tab. Until the first
+# container images, after the GitHub release). Both are approved on the
+# version typed back at the start, with no other question; the publish job
+# needs the Release gate, so GitHub asks only once it has passed. Anything
+# past the second is left to the Actions tab. Until the first
 # approval, which GitHub records whoever made it (here or in the Actions
 # tab), nothing is published, so jobs no runner picked up are re-run (up to
 # 3 attempts in all) once the run has ended; after it, nothing is re-run
@@ -678,29 +699,16 @@ while true; do
             if [ "$approved" -ge 2 ]; then
                 gh run view "$run_id" -R "$repo" || true
                 pushed "the approval" "the run asks the \"release\" environment a third time, which it should not; approve or reject it in the Actions tab"
-            elif [ "$approvals" = 0 ]; then
-                # The version is typed here once, even when the first
-                # approval was made in the Actions tab.
-                gh run view "$run_id" -R "$repo" || true
-                echo
-                if [ "$approved" = 0 ]; then
-                    waiting_for="the release: the crates.io publish now, and the container images after the GitHub release"
-                else
-                    waiting_for="the container images (the crates.io publish was approved in the Actions tab)"
-                fi
-                printf 'release: the run waits for the "release" environment. Type %s to approve %s: ' "$version" "$waiting_for"
-                read -r answer
-                if [ "$answer" != "$version" ]; then
-                    pushed "the approval" "not approved (you typed \"$answer\"); approve or reject it in the Actions tab"
-                fi
-                comment="Approved with just release $tag"
+            fi
+            gh run view "$run_id" -R "$repo" || true
+            if [ "$approved" = 0 ]; then
+                echo "release: the crates.io publish waits for the \"release\" environment; approving it on the version you typed"
             else
                 echo "release: the container images wait for the \"release\" environment; approving them on the version you typed"
-                comment="Approved with just release $tag (the version typed back at the first approval)"
             fi
             gh api -X POST "repos/$repo/actions/runs/$run_id/pending_deployments" \
                 -F "environment_ids[]=$pending" -f state=approved \
-                -f comment="$comment" >/dev/null
+                -f comment="Approved with just release $tag (the version typed back at the start)" >/dev/null
             approvals=$((approvals + 1))
             echo "release: approved"
             ;;

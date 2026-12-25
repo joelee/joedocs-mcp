@@ -106,6 +106,13 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.5 to 0.7.6
+
+- **No migration.** The database stays at version 18, so 0.7.5 can be installed again over the same store.
+- **One new configuration key,** `admin.web_pinned_projects` (default 3): the most projects a user may pin to the side menu; 0 turns pinning off. 0.7.5 refuses to start with a key it does not know, so take it, or `JOEDOCS__ADMIN__WEB_PINNED_PROJECTS`, out before you go back.
+- **Agents pick up the changed skills when they reload them:** start a new session in each agent. The skills now know that a person may have resolved a document's `attention` flag with a comment.
+- **A comment that resolved a flag has a new front matter key,** `resolved_attention`. 0.7.5 reads such a comment as an ordinary one and leaves the key in its file.
+
 ### 0.7.4 to 0.7.5
 
 - **No migration and no configuration change.** The database stays at version 18, so 0.7.4 can be installed again over the same store.

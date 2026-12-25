@@ -17,6 +17,10 @@
   // Replaces `from`..`to` of `area` with `text`, then selects
   // `select` (offsets into `text`), or puts the cursor after it.
   const insert = (area, from, to, text, select) => {
+    // Waiting for the draft choice after an upload.
+    if (area.readOnly) {
+      return;
+    }
     area.focus();
     area.setSelectionRange(from, to);
     let done = false;
@@ -351,7 +355,9 @@
     let draftBase = editor.dataset.draftBase ?? "";
     // A page showing a refused save keeps its text as the draft even when
     // unchanged: it is not on the server (D-02).
-    const keepAlways = editor.hasAttribute("data-draft-keep");
+    // An uploaded file's text counts as typed too (JD-159 AMD01-D-09).
+    const uploaded = editor.hasAttribute("data-draft-uploaded");
+    const keepAlways = uploaded || editor.hasAttribute("data-draft-keep");
     const projectField = form?.elements.namedItem("project");
     const chosenProject = () =>
       projectField instanceof HTMLSelectElement ? projectField.value : null;
@@ -761,6 +767,9 @@
 
     // The toolbar's buttons and the More menu's items.
     const act = (name, choice = {}) => {
+      if (area.readOnly) {
+        return;
+      }
       if (editor.dataset.view === "preview") {
         setView("write");
       }
@@ -772,6 +781,10 @@
     };
     editor.addEventListener("click", (event) => {
       const target = event.target instanceof Element ? event.target : null;
+      if (area.readOnly && target?.closest("[data-md-menu]")) {
+        event.preventDefault();
+        return;
+      }
       const md = target?.closest("[data-md]");
       if (md instanceof HTMLElement && md.dataset.md) {
         act(md.dataset.md, { level: md.dataset.level, kind: md.dataset.kind });
@@ -805,6 +818,10 @@
         return;
       }
       if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        // A text that cannot be changed has nothing to indent.
+        if (area.readOnly) {
+          return;
+        }
         if (leaving) {
           leaving = false;
           return;
@@ -904,8 +921,36 @@
     const choice = editor.querySelector("[data-draft-choice]");
     const ask = choice?.querySelector("[data-draft-choice-ask]");
     const gone = editor.querySelector("[data-draft-gone]");
+    // An uploaded text under no key yet is kept nowhere, so it cannot be
+    // changed until the user chooses (JD-159 AMD03-D-02).
+    const wait = choice?.querySelector("[data-draft-choice-wait]");
+    const described = area.getAttribute("aria-describedby") ?? "";
+    const setWaiting = (on) => {
+      area.readOnly = on;
+      if (wait instanceof HTMLElement) {
+        wait.hidden = !on;
+        area.setAttribute("aria-describedby", on ? `${wait.id} ${described}` : described);
+      }
+      for (const button of editor.querySelectorAll("[data-md], [data-md-menu]")) {
+        if (on) {
+          button.setAttribute("aria-disabled", "true");
+        } else {
+          button.removeAttribute("aria-disabled");
+        }
+      }
+    };
+    const offer = (key) => {
+      offered = key;
+      setWaiting(draftKey === "");
+      const name = choice.querySelector("[data-draft-choice-project]");
+      if (name) {
+        name.textContent = projectField.value || "(not chosen)";
+      }
+      choice.hidden = false;
+    };
     const closeChoice = () => {
       offered = null;
+      setWaiting(false);
       if (choice instanceof HTMLElement) {
         choice.hidden = true;
       }
@@ -944,14 +989,19 @@
           keepDraft();
         } else if (choice instanceof HTMLElement) {
           // Until the user chooses, the text stays under the old key.
-          offered = next;
-          const name = choice.querySelector("[data-draft-choice-project]");
-          if (name) {
-            name.textContent = projectField.value;
-          }
-          choice.hidden = false;
+          offer(next);
         }
       });
+    }
+    if (choice instanceof HTMLElement) {
+      // An uploaded file's text never replaces a different draft by
+      // itself: until the user chooses, it is kept under no key.
+      const theirs = uploaded ? readDraft(draftKey) : null;
+      if (theirs !== null && theirs.text !== area.value) {
+        const key = draftKey;
+        draftKey = "";
+        offer(key);
+      }
       // Restore it reads the chosen project's draft before the choice
       // closes. When another tab saved or discarded it meanwhile, the
       // text's draft moves to that project, as choosing a project that
@@ -973,7 +1023,7 @@
           if (gone instanceof HTMLElement) {
             const name = gone.querySelector("[data-draft-gone-project]");
             if (name) {
-              name.textContent = projectField.value;
+              name.textContent = projectField.value || "(not chosen)";
             }
             gone.hidden = false;
           }
@@ -1201,6 +1251,186 @@
 
   for (const form of document.querySelectorAll("form[data-edit-stream]")) {
     followChanges(form);
+  }
+
+  // --- Tags as capsules --------------------------------------------------------
+
+  // The Tags field (`templates/tags_field.html`, JD-159 AMD01-REQ-03): a
+  // comma, Tab or Enter turns the typed text into a capsule. The page's own
+  // field stays in the form, hidden, and always holds every tag, the one
+  // being typed too, separated by commas: the server reads what it always
+  // did.
+  const announce = (text) => {
+    const region = document.getElementById("live-region");
+    if (region) {
+      region.textContent = text;
+    }
+  };
+  // The server's rule (`check_tag` in `document/front_matter.rs`); the
+  // samples in `document/tag_samples.json` test both.
+  const TAG = /^[\p{Alphabetic}\p{N}_/-]+$/u;
+  const TAG_RULE = "A tag is letters, digits, _, - or /, and not only digits.";
+  const tagAllowed = (tag) => TAG.test(tag) && !/^[0-9]+$/.test(tag);
+  // Where the pointer is pressed, a capsule waits for its release: it could
+  // move the button under it, and the click would miss.
+  let pressed = false;
+  document.addEventListener("pointerdown", () => { pressed = true; }, true);
+  for (const type of ["pointerup", "pointercancel"]) {
+    document.addEventListener(type, () => { pressed = false; }, true);
+  }
+
+  const setUpTags = (root) => {
+    const field = root.querySelector("input[name=tags]");
+    const hint = root.querySelector(".hint");
+    if (!(field instanceof HTMLInputElement) || !field.form || !hint) {
+      return;
+    }
+    const entry = document.createElement("input");
+    entry.type = "text";
+    entry.id = field.id;
+    entry.autocomplete = "off";
+    entry.autocapitalize = "none";
+    entry.spellcheck = false;
+    field.id = `${entry.id}-sent`;
+    field.type = "hidden";
+    const refused = document.createElement("p");
+    refused.className = "tag-refused";
+    refused.id = `${entry.id}-refused`;
+    refused.hidden = true;
+    entry.setAttribute("aria-describedby", `${refused.id} ${hint.id}`);
+    hint.textContent = "Press comma, Tab or Enter after each tag. Leave it empty for none.";
+    const list = document.createElement("ul");
+    list.setAttribute("role", "list");
+    list.setAttribute("aria-label", "Tags added");
+    const box = document.createElement("div");
+    box.className = "tag-box";
+    box.append(list, entry);
+    field.after(box, refused);
+
+    const tags = [];
+    const store = () => {
+      const typed = entry.value.trim();
+      field.value = [...tags, ...(typed ? [typed] : [])].join(", ");
+    };
+    const check = () => {
+      const bad = tags.filter((tag) => !tagAllowed(tag));
+      refused.hidden = bad.length === 0;
+      refused.textContent = bad.length ? `Not allowed: ${bad.join(", ")}. ${TAG_RULE}` : "";
+      entry.setCustomValidity(bad.length ? `Remove the tags that are not allowed. ${TAG_RULE}` : "");
+      store();
+    };
+    const remove = (tag, item) => {
+      tags.splice(tags.indexOf(tag), 1);
+      item.remove();
+      check();
+      announce(`Tag ${tag} removed`);
+      entry.focus();
+    };
+    // Adds each of `texts` that is not empty or there already, and says so.
+    const add = (texts, quiet = false) => {
+      const said = [];
+      for (const tag of texts.map((text) => text.trim()).filter(Boolean)) {
+        if (tags.includes(tag)) {
+          said.push(`${tag} is already there`);
+          continue;
+        }
+        tags.push(tag);
+        const item = document.createElement("li");
+        const allowed = tagAllowed(tag);
+        item.className = allowed ? "tag" : "tag tag-bad";
+        const name = document.createElement("span");
+        name.textContent = tag;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "\u00d7";
+        button.title = "Remove";
+        button.setAttribute("aria-label", `Remove tag ${tag}${allowed ? "" : ", not allowed"}`);
+        button.addEventListener("click", () => remove(tag, item));
+        item.append(name, button);
+        list.append(item);
+        said.push(allowed ? `Tag ${tag} added` : `Tag ${tag} is not allowed. ${TAG_RULE}`);
+      }
+      check();
+      if (!quiet && said.length) {
+        announce(said.join(". "));
+      }
+    };
+    const take = () => {
+      const typed = entry.value;
+      entry.value = "";
+      add(typed.split(","));
+    };
+    // The comma is taken from the text, not from a key: a phone's keyboard
+    // names none, and a paste has none. A paste of several is taken whole.
+    const split = (pasted) => {
+      if (!entry.value.includes(",")) {
+        store();
+        return;
+      }
+      const parts = entry.value.split(",");
+      entry.value = pasted ? "" : parts.pop().trimStart();
+      add(parts);
+    };
+    entry.addEventListener("input", (event) => {
+      if (event.isComposing) {
+        store();
+      } else {
+        split(event.inputType === "insertFromPaste");
+      }
+    });
+    entry.addEventListener("compositionend", () => split(false));
+    entry.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+      }
+      if ((event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) && entry.value.trim()) {
+        event.preventDefault();
+        take();
+      } else if (event.key === "Backspace" && !entry.value && !event.repeat && tags.length) {
+        event.preventDefault();
+        remove(tags[tags.length - 1], list.lastElementChild);
+      }
+    });
+    let waiting = null;
+    entry.addEventListener("blur", () => {
+      if (!pressed) {
+        take();
+        return;
+      }
+      // A scroll or a gesture on a phone cancels the press instead.
+      waiting?.abort();
+      const ends = new AbortController();
+      waiting = ends;
+      const later = () => {
+        ends.abort();
+        setTimeout(() => {
+          if (document.activeElement !== entry) {
+            take();
+          }
+        });
+      };
+      for (const type of ["pointerup", "pointercancel"]) {
+        document.addEventListener(type, later, { signal: ends.signal });
+      }
+    });
+    box.addEventListener("click", (event) => {
+      if (event.target === box) {
+        entry.focus();
+      }
+    });
+    // Before the page's own checks and busy state.
+    field.form.addEventListener("submit", (event) => {
+      take();
+      if (!entry.checkValidity()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        entry.reportValidity();
+      }
+    }, true);
+    add(field.value.split(","), true);
+  };
+  for (const root of document.querySelectorAll("[data-tags]")) {
+    setUpTags(root);
   }
 
   // --- The create page's statuses --------------------------------------------

@@ -2024,6 +2024,910 @@ async fn firefox_unstar_the_last_or_in_vain() -> TestResult<()> {
     in_browser(Browser::Firefox, "unstar-last", unstar_the_last_or_in_vain).await
 }
 
+// --- JD-159 STEP-04: pinned projects -------------------------------------------
+
+/// Pinning a project adds it to the menu under Projects without a reload,
+/// keeps the focus on the button and says so; a pin over the limit says
+/// which are pinned; folded, the menu shows the project's key.
+async fn pin_projects(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    for n in 1..=4 {
+        let (name, key, title) = (format!("p{n}"), format!("PN{n}"), format!("Project {n}"));
+        cli(
+            dir,
+            &["project", "add", &name, "--key", &key, "--title", &title],
+        )?;
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/projects").await?;
+    s.run("window.joedocsSamePage = true;", &[]).await?;
+    let press = async |n: u8| {
+        s.run(
+            "const b = document.querySelector(`[data-pin=\"p${arguments[0]}\"] button`); b.focus(); b.click();",
+            &[json!(n)],
+        )
+        .await
+    };
+    for (n, pins) in [
+        (3, "Project 3"),
+        (1, "Project 3,Project 1"),
+        (2, "Project 3,Project 1,Project 2"),
+    ] {
+        press(n).await?;
+        s.wait_for(
+            &format!("{pins} in the menu"),
+            &format!(
+                "return window.joedocsSamePage && [...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join() === '{pins}'
+                   && document.activeElement?.getAttribute('aria-label') === 'Unpin Project {n}'
+                   && document.getElementById('live-region').textContent === 'Pinned to the menu';"
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    press(4).await?;
+    s.wait_for(
+        "the refusal beside the button",
+        "const text = document.querySelector('[data-pin=p4] .pin-message')?.textContent ?? '';
+         return text.startsWith('Project 3, Project 1 and Project 2 are pinned')
+           && document.getElementById('live-region').textContent === text
+           && document.activeElement?.getAttribute('aria-label') === 'Pin Project 4'
+           && document.querySelectorAll('#main-nav .nav-pin').length === 3;",
+        WAIT,
+    )
+    .await?;
+    press(1).await?;
+    s.wait_for(
+        "Project 1 out of the menu",
+        "return [...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join() === 'Project 3,Project 2'
+           && document.activeElement?.getAttribute('aria-label') === 'Pin Project 1'
+           && document.getElementById('live-region').textContent === 'Unpinned';",
+        WAIT,
+    )
+    .await?;
+    // Two at once: the second waits for the cookie the first one writes.
+    s.run(
+        "for (const name of ['p3', 'p4']) { document.querySelector(`[data-pin=${name}] button`).click(); }",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "one unpinned and one pinned",
+        "return [...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join() === 'Project 2,Project 4';",
+        WAIT,
+    )
+    .await?;
+    page.goto("/admin/projects/p2").await?;
+    s.window_size(1100, 700).await?;
+    let seen = s
+        .run(
+            "const keys = () => [...document.querySelectorAll('#main-nav .nav-pin-key')].map(e => e.offsetWidth > 0 ? e.textContent : '').join();
+             const current = [...document.querySelectorAll('#main-nav [aria-current=page]')].map(e => e.getAttribute('href')).join();
+             const open = keys();
+             document.querySelector('[data-menu-toggle]').click();
+             return [current, open, keys()];",
+            &[],
+        )
+        .await?;
+    ensure(
+        seen == json!(["/admin/projects/p2", ",", "PN2,PN4"]),
+        || format!("the menu: {seen}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_pin_projects() -> TestResult<()> {
+    in_browser(Browser::Chrome, "pin-projects", pin_projects).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_pin_projects() -> TestResult<()> {
+    in_browser(Browser::Firefox, "pin-projects", pin_projects).await
+}
+
+/// A pin on a page shown under another project set changes nothing (JD-159
+/// AMD03-REQ-08): the reload notice takes the button's place, is said once
+/// and gets the focus on Reload; the menu stays as it was.
+async fn pin_under_another_set(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    for n in 1..=2 {
+        let (name, key, title) = (format!("p{n}"), format!("PN{n}"), format!("Project {n}"));
+        cli(
+            dir,
+            &["project", "add", &name, "--key", &key, "--title", &title],
+        )?;
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let pins =
+        "[...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join()";
+    page.goto("/admin/projects/p1").await?;
+    s.click(&s.find("[data-pin=p1] button").await?).await?;
+    s.wait_for(
+        "the first pin",
+        &format!("return {pins} === 'Project 1';"),
+        WAIT,
+    )
+    .await?;
+    for (n, path) in [(1, "/admin/projects"), (2, "/admin/projects/p2")] {
+        page.goto(path).await?;
+        // As another tab does: a new set, made the active one.
+        s.run(
+            "window.joedocsSet = '';
+             const csrf = document.querySelector('input[name=csrf]').value;
+             const post = (path, fields) => fetch(path, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, ...fields }) });
+             (async () => {
+               await post('/admin/account/sets', { name: `Set ${arguments[0]}` });
+               const account = await (await fetch('/admin/account')).text();
+               const sets = [...account.matchAll(/action=\"\\/admin\\/account\\/sets\\/(s[0-9a-f]+)\"/g)].map((m) => m[1]);
+               const now = document.querySelector('main').dataset.projectSet;
+               const set = sets.find((id) => !now.startsWith(id));
+               await post('/admin/account/project-set', { set, back: '/admin/' });
+               window.joedocsSet = set;
+             })();
+             window.joedocsSaid = [];
+             const region = document.getElementById('live-region');
+             new MutationObserver(() => { if (region.textContent) { window.joedocsSaid.push(region.textContent); } })
+               .observe(region, { childList: true, characterData: true, subtree: true });",
+            &[json!(n)],
+        )
+        .await?;
+        s.wait_for("the other set", "return window.joedocsSet !== '';", WAIT)
+            .await?;
+        let before = s.run(&format!("return {pins};"), &[]).await?;
+        s.run(
+            "const b = document.querySelector('[data-pin=p2] button'); b.focus(); b.click();",
+            &[],
+        )
+        .await?;
+        s.wait_for(
+            "the reload notice, focused and said once",
+            "return document.querySelector('[data-pin=p2]') === null
+               && document.querySelectorAll('main [data-set-changed]').length === 1
+               && document.activeElement?.matches('[data-reload]')
+               && JSON.stringify(window.joedocsSaid) === JSON.stringify(['Your project set changed: reload to continue.']);",
+            WAIT,
+        )
+        .await?;
+        let after = s
+            .run(
+                &format!("return [{pins}, document.documentElement.scrollWidth <= innerWidth];"),
+                &[],
+            )
+            .await?;
+        ensure(after == json!([before, true]), || {
+            format!("{path}: the menu before {before}, after {after}")
+        })?;
+        s.press(ENTER).await?;
+        s.wait_across_pages(
+            "the page under the other set",
+            "return document.readyState === 'complete' && window.joedocsSaid === undefined && document.querySelector('[data-pin=p2]') !== null && document.querySelector('[data-set-changed]') === null;",
+            WAIT,
+        )
+        .await?;
+    }
+    // The hidden heading of the Pin column stays inside the scrolling table.
+    s.window_size(390, 700).await?;
+    page.goto("/admin/projects").await?;
+    let fits = s
+        .run(
+            "return document.documentElement.scrollWidth <= innerWidth;",
+            &[],
+        )
+        .await?;
+    ensure(fits == json!(true), || {
+        "the Projects page scrolls sideways at 390 px".to_owned()
+    })?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_pin_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Chrome, "pin-other-set", pin_under_another_set).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_pin_under_another_set() -> TestResult<()> {
+    in_browser(Browser::Firefox, "pin-other-set", pin_under_another_set).await
+}
+
+// --- JD-159 STEP-05: create a file ----------------------------------------------
+
+/// New file in the Actions menu opens its page with the path focused; what
+/// is typed is kept as a draft, and Create opens the file and drops it.
+async fn create_a_file(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Log", "The log.\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(&s.find("#doc-actions a[href$='/files/new']").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new file page, the path focused",
+        "return location.pathname.endsWith('/files/new') && document.readyState === 'complete' && document.activeElement?.id === 'file-path';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#file-path").await?, "days/one")
+        .await?;
+    s.type_into(&s.find("#document-text").await?, "Day one.")
+        .await?;
+    let draft =
+        format!("localStorage.getItem('joedocs-draft:v2:alice:/admin/documents/{id}/files')");
+    s.wait_for(
+        "the draft",
+        &format!("return ({draft} ?? '').includes('Day one.');"),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the file's page, its draft gone",
+        &format!(
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created days/one')
+               && document.querySelector('main').textContent.includes('Day one.') && {draft} === null;"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_a_file() -> TestResult<()> {
+    in_browser(Browser::Chrome, "create-file", create_a_file).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_a_file() -> TestResult<()> {
+    in_browser(Browser::Firefox, "create-file", create_a_file).await
+}
+
+// --- JD-159 AMD01-03: tags as capsules ------------------------------------------
+
+/// The capsules, what the form sends, what is typed, whether the text entry
+/// has focus, and the message below when a tag is not allowed.
+const TAGS: &str = "
+const entry = document.getElementById('edit-tags');
+const refused = document.querySelector('.tag-refused');
+return [[...document.querySelectorAll('.tag > span')].map((s) => s.textContent).join('|'),
+        new FormData(entry.form).get('tags'), entry.value,
+        document.activeElement === entry, refused.hidden ? '' : refused.textContent];";
+
+async fn tags_are(page: &Page, when: &str, want: Value) -> TestResult<()> {
+    let got = page.session.run(TAGS, &[]).await?;
+    ensure(got == want, || format!("{when}: {got}, not {want}"))
+}
+
+/// A comma, Tab or Enter makes a capsule of the typed text, on the edit,
+/// New document and New file pages; the form sends the same text as ever.
+async fn tags_become_capsules(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document_with(json!({
+            "title": "Tagged", "content": "Text\n", "front_matter": { "tags": ["one", "two"] }
+        }))
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    tags_by_keys_and_buttons(page).await?;
+    tags_pasted_and_composed(page).await?;
+    a_tag_that_is_not_allowed(page).await?;
+    // Create, with a tag still typed: the click lands though the capsule
+    // appears, and the tag is sent.
+    s.type_into(&s.find("#edit-tags").await?, "last").await?;
+    s.pointer_click(
+        &s.find(".document-edit .form-actions button[type=submit]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the page after saving",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Saved');",
+        WAIT,
+    )
+    .await?;
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    let sent = "web, a/b, c-d, x, last";
+    tags_are(
+        page,
+        "saved",
+        json!([sent.replace(", ", "|"), sent, "", false, ""]),
+    )
+    .await?;
+    for path in [
+        "/admin/documents/new?project=demo".to_owned(),
+        format!("/admin/documents/{id}/files/new"),
+    ] {
+        page.goto(&path).await?;
+        editor_ready(page).await?;
+        s.type_into(&s.find("#edit-tags").await?, "web, two,")
+            .await?;
+        tags_are(page, &path, json!(["web|two", "web, two", "", true, ""])).await?;
+    }
+    Ok(())
+}
+
+/// Comma, Tab and Enter add; Backspace and a capsule's button remove.
+async fn tags_by_keys_and_buttons(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    tags_are(
+        page,
+        "opened",
+        json!(["one|two", "one, two", "", false, ""]),
+    )
+    .await?;
+    s.type_into(&s.find("#edit-tags").await?, "web,").await?;
+    tags_are(
+        page,
+        "after a comma",
+        json!(["one|two|web", "one, two, web", "", true, ""]),
+    )
+    .await?;
+    let said = s
+        .run(
+            "return document.getElementById('live-region').textContent;",
+            &[],
+        )
+        .await?;
+    ensure(said == json!("Tag web added"), || format!("said: {said}"))?;
+    s.type_into(&s.find("#edit-tags").await?, "tab").await?;
+    tags_are(
+        page,
+        "typed only",
+        json!(["one|two|web", "one, two, web, tab", "tab", true, ""]),
+    )
+    .await?;
+    s.press(TAB).await?;
+    let four = json!(["one|two|web|tab", "one, two, web, tab", "", true, ""]);
+    tags_are(page, "after Tab", four.clone()).await?;
+    // Already there: not added again.
+    s.type_into(&s.find("#edit-tags").await?, "web").await?;
+    s.press(ENTER).await?;
+    tags_are(page, "a repeated tag", four).await?;
+    // Backspace in the empty entry takes the last away.
+    s.press(BACKSPACE).await?;
+    tags_are(
+        page,
+        "after Backspace",
+        json!(["one|two|web", "one, two, web", "", true, ""]),
+    )
+    .await?;
+    // A capsule's button, by keyboard and by mouse.
+    s.run(
+        "document.querySelector('.tag button[aria-label=\"Remove tag two\"]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    tags_are(
+        page,
+        "a button pressed",
+        json!(["one|web", "one, web", "", true, ""]),
+    )
+    .await?;
+    s.pointer_click(&s.find(".tag button[aria-label='Remove tag one']").await?)
+        .await?;
+    tags_are(
+        page,
+        "a button clicked",
+        json!(["web", "web", "", true, ""]),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn tags_pasted_and_composed(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    // A paste of several is taken whole.
+    s.run(
+        "const e = document.getElementById('edit-tags'); e.value = 'a/b, c-d,web'; e.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));",
+        &[],
+    )
+    .await?;
+    tags_are(
+        page,
+        "a paste",
+        json!(["web|a/b|c-d", "web, a/b, c-d", "", true, ""]),
+    )
+    .await?;
+    // Text being composed is left alone until it is done.
+    s.run(
+        "const e = document.getElementById('edit-tags'); e.value = 'x,'; e.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));",
+        &[],
+    )
+    .await?;
+    tags_are(
+        page,
+        "composing",
+        json!(["web|a/b|c-d", "web, a/b, c-d, x,", "x,", true, ""]),
+    )
+    .await?;
+    s.run(
+        "document.getElementById('edit-tags').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    // Tab in the empty entry moves on.
+    s.press(TAB).await?;
+    tags_are(
+        page,
+        "Tab in an empty entry",
+        json!(["web|a/b|c-d|x", "web, a/b, c-d, x", "", false, ""]),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The page refuses what the server does, and does not send the form.
+async fn a_tag_that_is_not_allowed(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let rule = "Not allowed: 2026. A tag is letters, digits, _, - or /, and not only digits.";
+    s.type_into(&s.find("#edit-tags").await?, "2026,").await?;
+    tags_are(
+        page,
+        "not allowed",
+        json!([
+            "web|a/b|c-d|x|2026",
+            "web, a/b, c-d, x, 2026",
+            "",
+            true,
+            rule
+        ]),
+    )
+    .await?;
+    let stayed = s
+        .run(
+            "window.stayed = true; document.querySelector('form.document-edit').requestSubmit(); return document.querySelector('.tag-bad button').getAttribute('aria-label');",
+            &[],
+        )
+        .await?;
+    ensure(stayed == json!("Remove tag 2026, not allowed"), || {
+        format!("the button: {stayed}")
+    })?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stayed = s
+        .run(
+            "return [window.stayed === true, document.querySelector('form.document-edit button[aria-busy=true]') === null];",
+            &[],
+        )
+        .await?;
+    ensure(stayed == json!([true, true]), || {
+        format!("the form was sent: {stayed}")
+    })?;
+    s.press(BACKSPACE).await?;
+    // The samples `check_tag` is tested with.
+    let samples: Value = serde_json::from_str(include_str!("../src/document/tag_samples.json"))?;
+    let all: Vec<&str> = ["allowed", "refused"]
+        .iter()
+        .flat_map(|kind| samples[*kind].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    let refused = s
+        .run(
+            "const e = document.getElementById('edit-tags'); e.value = arguments[0].join(); e.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+             const bad = [...document.querySelectorAll('.tag-bad > span')].map((x) => x.textContent);
+             for (const tag of arguments[0]) { [...document.querySelectorAll('.tag')].find((x) => x.firstChild.textContent === tag).querySelector('button').click(); }
+             return bad;",
+            &[json!(all)],
+        )
+        .await?;
+    ensure(refused == samples["refused"], || {
+        format!(
+            "the page refuses {refused}, the server {}",
+            samples["refused"]
+        )
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_tags_become_capsules() -> TestResult<()> {
+    in_browser(Browser::Chrome, "tag-capsules", tags_become_capsules).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_tags_become_capsules() -> TestResult<()> {
+    in_browser(Browser::Firefox, "tag-capsules", tags_become_capsules).await
+}
+
+// --- JD-159 STEP-06: upload a document or a file --------------------------------
+
+/// Upload document's dialog refuses a file it cannot send, and opens the
+/// create page from one it can (JD-159 AMD01-REQ-04 to 06).
+async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Log", "The log.\n").await?;
+    let files = tempfile::tempdir()?;
+    let path = |name: &str| files.path().join(name).display().to_string();
+    std::fs::write(
+        path("notes.md"),
+        "---\ntitle: From disk\nproject: demo\ntags: [web]\nowner: me\nx_team: docs\nsources: [https://example.org/a]\n---\nIt was **é**.\n\n```mermaid\ngraph TD; A-->B\n```\n",
+    )?;
+    std::fs::write(path("latin.md"), b"caf\xe9")?;
+    std::fs::write(path("notes.txt"), "Text.")?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let kept = "return JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo') ?? 'null')?.text === 'Kept.';";
+    // A draft kept for the project the file names.
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Kept.")
+        .await?;
+    s.wait_for("the draft kept", kept, WAIT).await?;
+
+    a_refused_file_stays_in_the_dialog(page, files.path()).await?;
+    a_document_from_a_file(page, files.path()).await?;
+
+    a_file_from_a_file(page, files.path(), &id).await?;
+    a_file_without_a_project(page, files.path()).await?;
+    Ok(())
+}
+
+/// A file that names no project previews before one is chosen, on its own
+/// and side by side; choosing one resolves its wiki links (JD-159
+/// AMD02-REQ-01).
+async fn a_file_without_a_project(page: &Page, files: &std::path::Path) -> TestResult<()> {
+    // With one project alone, the page chooses it.
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    std::fs::write(files.join("loose.md"), "It is **bold**, see [[Log]].\n")?;
+    let s = &page.session;
+    page.goto("/admin/documents").await?;
+    s.click(&s.find("[commandfor=upload][command=show-modal]").await?)
+        .await?;
+    s.type_into(
+        &s.find("#upload-file").await?,
+        &files.join("loose.md").display().to_string(),
+    )
+    .await?;
+    s.wait_across_pages(
+        "the create page, no project chosen",
+        "return document.readyState === 'complete' && document.querySelector('.uploaded')?.textContent.includes('loose.md') && document.getElementById('new-project').value === '';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    for view in ["preview", "side"] {
+        choose_view(page, view).await?;
+        s.wait_for(
+            &format!("the text in {view}, its wiki link unresolved"),
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && p.querySelector('strong')?.textContent === 'bold' && p.querySelector('.wikilink.unresolved') !== null;",
+            WAIT,
+        )
+        .await?;
+    }
+    s.run(
+        "const p = document.getElementById('new-project'); p.value = 'demo'; p.dispatchEvent(new Event('change', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the wiki link resolved in the project chosen",
+        "const p = document.querySelector('[data-preview]'); return p.querySelector('a.wikilink, a[href^=\"/admin/documents/\"]')?.textContent.includes('Log') && !p.querySelector('.unresolved');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn a_refused_file_stays_in_the_dialog(
+    page: &Page,
+    files: &std::path::Path,
+) -> TestResult<()> {
+    let s = &page.session;
+    let path = |name: &str| files.join(name).display().to_string();
+    // The dialog refuses a file it cannot send, and stays.
+    page.goto("/admin/documents").await?;
+    let open = s.find("[commandfor=upload][command=show-modal]").await?;
+    s.click(&open).await?;
+    for (file, why) in [
+        ("latin.md", "not text in UTF-8"),
+        ("notes.txt", "is not a Markdown file"),
+    ] {
+        s.type_into(&s.find("#upload-file").await?, &path(file))
+            .await?;
+        s.wait_for(
+            why,
+            &format!("const p = document.querySelector('[data-upload-refused]'); return !p.hidden && p.textContent.includes('{why}') && document.querySelector('#upload:modal') !== null;"),
+            WAIT,
+        )
+        .await?;
+    }
+    // Escape cancels, and forgets the refusal.
+    s.press("\u{e00c}").await?;
+    s.wait_for(
+        "the dialog shut, its button focused",
+        "return !document.getElementById('upload').open && document.querySelector('[data-upload-refused]').hidden && document.activeElement.matches('[commandfor=upload]');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn a_document_from_a_file(page: &Page, files: &std::path::Path) -> TestResult<()> {
+    let s = &page.session;
+    let path = |name: &str| files.join(name).display().to_string();
+    let kept = "return JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo') ?? 'null')?.text === 'Kept.';";
+    // A good one opens the create page, filled in. Its text never replaces
+    // the draft by itself.
+    let upload = async || -> TestResult<()> {
+        page.goto("/admin/documents").await?;
+        s.click(&s.find("[commandfor=upload][command=show-modal]").await?)
+            .await?;
+        s.type_into(&s.find("#upload-file").await?, &path("notes.md"))
+            .await?;
+        s.wait_across_pages(
+            "the create page, filled in, asking about the draft",
+            "return document.readyState === 'complete' && document.querySelector('.uploaded')?.textContent.includes('notes.md')
+               && document.getElementById('new-title').value === 'From disk'
+               && document.getElementById('new-project').value === 'demo'
+               && document.querySelector('.tag')?.textContent.includes('web')
+               && document.getElementById('document-text').value.startsWith('It was **é**.')
+               && !document.querySelector('[data-draft-choice]').hidden
+               && document.querySelector('[data-draft-choice-project]').textContent === 'demo';",
+            WAIT,
+        )
+        .await?;
+        editor_ready(page).await?;
+        s.wait_for(
+            "the page starting on the notice",
+            "return document.activeElement.matches('.uploaded') && scrollY === 0;",
+            WAIT,
+        )
+        .await?;
+        s.wait_for("the draft still kept", kept, WAIT).await?;
+        Ok(())
+    };
+    upload().await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    s.wait_for(
+        "the draft restored",
+        "return document.getElementById('document-text').value === 'Kept.';",
+        WAIT,
+    )
+    .await?;
+    upload().await?;
+    // Create waits for the choice.
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_for(
+        "the choice asked for",
+        "return !document.querySelector('[data-draft-choice-ask]').hidden;",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    s.wait_for(
+        "the file's text kept as the draft",
+        "return Object.keys(localStorage).some(k => k.endsWith('?project=demo') && JSON.parse(localStorage[k]).text?.startsWith('It was **é**.'));",
+        WAIT,
+    )
+    .await?;
+    // The notice's link shows them below the top bar.
+    s.run("scrollTo(0, 0);", &[]).await?;
+    s.click(&s.find(".uploaded a[href='#kept-keys']").await?)
+        .await?;
+    s.wait_for(
+        "the kept keys in view, clear of the top bar",
+        "const r = document.getElementById('kept-keys').getBoundingClientRect(); return scrollY > 0 && r.top >= document.querySelector('.topbar').getBoundingClientRect().bottom && r.top < innerHeight;",
+        WAIT,
+    )
+    .await?;
+    // The keys it keeps: one box cleared.
+    let boxes = s
+        .run(
+            "return [...document.querySelectorAll('[name=keep]')].map((b) => [b.value, b.checked]);",
+            &[],
+        )
+        .await?;
+    ensure(
+        boxes == json!([["x_team", true], ["sources", true]]),
+        || format!("the kept keys: {boxes}"),
+    )?;
+    s.click(&s.find("[name=keep][value=sources]").await?)
+        .await?;
+    s.run("document.getElementById('new-title').value = '';", &[])
+        .await?;
+    s.type_into(&s.find("#new-title").await?, "My own title")
+        .await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new document, its draft gone",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && document.querySelector('h1')?.textContent.includes('My own title')
+           && !Object.keys(localStorage).some(k => k.endsWith('?project=demo'));",
+        WAIT,
+    )
+    .await?;
+    let properties = s
+        .run("return document.querySelector('main').textContent;", &[])
+        .await?;
+    let shows = |text: &str| properties.as_str().is_some_and(|p| p.contains(text));
+    ensure(shows("x_team") && !shows("https://example.org/a"), || {
+        format!("the stored keys: {properties}")
+    })?;
+    Ok(())
+}
+
+/// Upload file, the same way: also after a live update of the page the
+/// dialog is on, and with a draft kept for another new file.
+async fn a_file_from_a_file(page: &Page, files: &std::path::Path, id: &str) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/files/new"))
+        .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Kept file.")
+        .await?;
+    let kept = format!(
+        "return JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents/{id}/files') ?? 'null')?.text === 'Kept file.';"
+    );
+    s.wait_for("the draft kept", &kept, WAIT).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions [commandfor=upload][command=show-modal]")
+            .await?,
+    )
+    .await?;
+    s.type_into(
+        &s.find("#upload-file").await?,
+        &files.join("notes.md").display().to_string(),
+    )
+    .await?;
+    s.wait_across_pages(
+        "the new file page, filled in, asking about the draft",
+        "return document.readyState === 'complete' && document.getElementById('file-path')?.value === 'notes'
+           && document.getElementById('document-text').value.startsWith('# From disk\\n\\nIt was')
+           && document.querySelector('.tag')?.textContent.includes('web')
+           && document.querySelector('.left-out').textContent.includes('project')
+           && !document.querySelector('[data-draft-choice]').hidden;",
+        WAIT,
+    )
+    .await?;
+    s.wait_for("the draft still kept", &kept, WAIT).await?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new file, its draft gone",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created notes;') && document.querySelector('main .markdown').textContent.includes('From disk')
+           && !Object.keys(localStorage).some(k => k.startsWith('joedocs-draft:'));",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_upload_a_document_and_a_file() -> TestResult<()> {
+    in_browser(Browser::Chrome, "upload", upload_a_document_and_a_file).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_upload_a_document_and_a_file() -> TestResult<()> {
+    in_browser(Browser::Firefox, "upload", upload_a_document_and_a_file).await
+}
+
+/// The most a document may hold in `the_dialog_measures_as_the_server`.
+const SMALL_LIMIT: usize = 2000;
+
+/// `size` bytes of Markdown, each line break counted as one, with accented
+/// letters and `eol` ending its lines.
+fn text_of(size: usize, eol: &str) -> String {
+    let mut text = "Café au lait.\n".repeat(40);
+    text.push_str(&"a".repeat(size - text.len()));
+    text.replace('\n', eol)
+}
+
+/// The upload dialog takes a file at the limit and refuses one a byte over
+/// it, as the server measures them: a line break is one byte however the
+/// file writes it, and a byte order mark none (JD-159 AMD04-REQ-01).
+async fn the_dialog_measures_as_the_server(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Log", "The log.\n").await?;
+    let files = tempfile::tempdir()?;
+    let over = SMALL_LIMIT + 1;
+    let huge = 2 * SMALL_LIMIT + 4;
+    for (name, text) in [
+        ("lf.md", text_of(SMALL_LIMIT, "\n")),
+        ("crlf.md", text_of(SMALL_LIMIT, "\r\n")),
+        ("bom.md", format!("\u{feff}{}", text_of(SMALL_LIMIT, "\n"))),
+        ("lf-over.md", text_of(over, "\n")),
+        ("crlf-over.md", text_of(over, "\r\n")),
+        ("huge.md", text_of(huge, "\n")),
+    ] {
+        std::fs::write(files.path().join(name), text)?;
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let choose = async |name: &str| -> TestResult<()> {
+        s.type_into(
+            &s.find("#upload-file").await?,
+            &files.path().join(name).display().to_string(),
+        )
+        .await
+    };
+    let of_a_document = format!("/admin/documents/{id}");
+    for start in ["/admin/documents", of_a_document.as_str()] {
+        let open = async || -> TestResult<()> {
+            page.goto(start).await?;
+            s.run("document.getElementById('upload').showModal();", &[])
+                .await?;
+            Ok(())
+        };
+        open().await?;
+        for (name, size) in [
+            ("lf-over.md", over),
+            ("crlf-over.md", over),
+            ("huge.md", huge),
+        ] {
+            choose(name).await?;
+            s.wait_for(
+                &format!("{name} refused on {start}"),
+                &format!("const p = document.querySelector('[data-upload-refused]'); return !p.hidden && p.textContent === '\"{name}\" is {size} bytes, over the limit of {SMALL_LIMIT}.' && document.querySelector('#upload:modal') !== null;"),
+                WAIT,
+            )
+            .await?;
+        }
+        for name in ["lf.md", "crlf.md", "bom.md"] {
+            open().await?;
+            choose(name).await?;
+            s.wait_across_pages(
+                &format!("the page opened with {name} from {start}"),
+                &format!("return document.readyState === 'complete' && document.querySelector('.uploaded')?.textContent.includes('{name}') && document.getElementById('document-text').value.startsWith('Café au lait.');"),
+                WAIT,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_dialog_measures_as_the_server() -> TestResult<()> {
+    let limit = [("JOEDOCS__SERVER__MAX_DOCUMENT_BYTES", "2000")];
+    in_browser_with(
+        Browser::Chrome,
+        "upload-size",
+        &limit,
+        the_dialog_measures_as_the_server,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_dialog_measures_as_the_server() -> TestResult<()> {
+    let limit = [("JOEDOCS__SERVER__MAX_DOCUMENT_BYTES", "2000")];
+    in_browser_with(
+        Browser::Firefox,
+        "upload-size",
+        &limit,
+        the_dialog_measures_as_the_server,
+    )
+    .await
+}
+
 // --- JD-156 STEP-03: Needs attention sorts by when -----------------------------
 
 /// The Updated column orders by time: as text, "1 h" and "20 min" would
@@ -3241,29 +4145,77 @@ const spoken = () => texts((el) => !el.closest('[aria-hidden=true]'));
 const box = () => { const r = caption().getBoundingClientRect();
   return [r.left, r.top, r.width, r.height]; };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// Holds the page for `ms`, `after` ms from now, as a busy machine does.
+const stall = (after, ms) => { if (ms) { setTimeout(() => {
+  const end = performance.now() + ms;
+  while (performance.now() < end) { /* held */ }
+}, after); } };
 ";
 
 /// Shows `arguments[0]` typed at `arguments[1]` ms a character, and
 /// samples it every frame until `show`'s promise resolves:
-/// `{ text, samples: [[ms, shown, box]], spokenAtStart, resolved,
-/// shownAtResolve }`, times from the call.
+/// `{ text, samples: [[ms, shown, box]], changes: [[ms, shown]],
+/// spokenAtStart, resolved, shownAtResolve }`, times from the call.
+/// `changes` are taken by a `MutationObserver`, so each is the caption the
+/// moment its text changed, however late a frame shows it. With
+/// `arguments[2]`, the page is held for that many ms while it types.
 const TYPED_SAMPLES: &str = r"
 return (async () => {
-  const [text, ms] = arguments;
+  const [text, ms, held] = arguments;
   const t0 = performance.now();
   let resolved = null;
   const typing = JoeDocs.caption.show(text, { type: ms });
   const spokenAtStart = spoken();
   const samples = [[0, shown(), box()]];
+  stall(200, held);
+  const changes = [];
+  const watch = new MutationObserver(() => changes.push([performance.now() - t0, shown()]));
+  watch.observe(caption(), { childList: true, subtree: true, characterData: true });
   typing.then(() => { resolved = [performance.now() - t0, shown()]; });
   while (resolved === null && performance.now() - t0 < 10000) {
     await new Promise((done) => requestAnimationFrame(done));
     samples.push([performance.now() - t0, shown(), box()]);
   }
-  return { text, samples, spokenAtStart, resolved: resolved && resolved[0],
+  watch.disconnect();
+  return { text, samples, changes, spokenAtStart, resolved: resolved && resolved[0],
            shownAtResolve: resolved && resolved[1] };
 })();
 ";
+
+/// Checks `changes` (`[[ms, shown]]`) of a text typed at `ms` a character:
+/// a letter never comes before its time, and a change adds no more letters
+/// than the time since the last one allows, plus one for a timer's
+/// rounding. The script types by the clock, so letters a busy machine held
+/// back come together, and that is no fault. `late` is the longest time
+/// the run went without a frame.
+fn grew_by_the_clock(changes: &Value, ms: f64, late: f64) -> TestResult<()> {
+    #[expect(clippy::cast_precision_loss, reason = "a short text's length")]
+    let letters = |n: usize| n as f64;
+    let (mut last_at, mut last_len) = (0.0, 1);
+    let mut steps = 0;
+    for change in changes.as_array().into_iter().flatten() {
+        let at = change[0].as_f64().unwrap_or(0.0);
+        let len = change[1].as_str().unwrap_or_default().len();
+        if len <= last_len {
+            continue;
+        }
+        steps += 1;
+        // Firefox rounds its clock to 1 ms.
+        ensure(letters(len - 1) <= (at + 1.0) / ms, || {
+            format!("{len} letters after only {at:.0} ms: {changes}")
+        })?;
+        ensure(
+            letters(len - last_len) <= (at - last_at).max(late) / ms + 1.0,
+            || {
+                format!(
+                    "the text did not grow a character at a time: {last_len} to {len} letters, {last_at:.0} to {at:.0} ms: {changes}"
+                )
+            },
+        )?;
+        (last_at, last_len) = (at, len);
+    }
+    ensure(steps > 1, || format!("the text was not typed: {changes}"))
+}
 
 /// `show` with `type` types the text a character at a time at that speed:
 /// each frame shows a longer start of it, it is whole after about
@@ -3271,6 +4223,15 @@ return (async () => {
 /// screen reader is given the whole text from the start, and the promise
 /// resolves once the text is whole.
 async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResult<()> {
+    for held in [0, 700] {
+        typed_a_character_at_a_time(page, held)
+            .await
+            .map_err(|e| format!("held for {held} ms: {e}"))?;
+    }
+    Ok(())
+}
+
+async fn typed_a_character_at_a_time(page: &Page, held: u32) -> TestResult<()> {
     page.goto("/admin/").await?;
     let text = "An agent drafts an idea and puts it to you.";
     let ms = 30.0;
@@ -3278,7 +4239,7 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
         .session
         .run(
             &format!("{TYPED_HELPERS}{TYPED_SAMPLES}"),
-            &[json!(text), json!(30)],
+            &[json!(text), json!(30), json!(held)],
         )
         .await?;
     ensure(out["spokenAtStart"] == json!(text), || {
@@ -3289,8 +4250,11 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
         .ok_or_else(|| format!("no samples in {out}"))?;
     let first_box = &samples[0][2];
     let mut last_len = 0;
-    let mut lengths = Vec::new();
     let mut whole_at = None;
+    // The longest time without a frame: how late this run may have seen a
+    // thing (JD-159 AMD01-REQ-01).
+    let mut last_at = 0.0;
+    let mut late = 0.0_f64;
     for sample in samples {
         let shown = sample[1].as_str().unwrap_or_default();
         ensure(text.starts_with(shown), || {
@@ -3300,9 +4264,9 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
             format!("the shown text got shorter: {shown:?}")
         })?;
         last_len = shown.len();
-        if !lengths.contains(&last_len) {
-            lengths.push(last_len);
-        }
+        let at = sample[0].as_f64().unwrap_or(0.0);
+        late = late.max(at - last_at);
+        last_at = at;
         for (i, (got, want)) in sample[2]
             .as_array()
             .into_iter()
@@ -3327,28 +4291,25 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
             samples[0]
         )
     })?;
-    ensure(lengths.len() * 2 >= text.len(), || {
-        format!("the text did not grow a character at a time: lengths {lengths:?}")
-    })?;
+    grew_by_the_clock(&out["changes"], ms, late)?;
     let whole_at = whole_at.ok_or_else(|| format!("the text was never whole: {out}"))?;
     #[expect(clippy::cast_precision_loss, reason = "a short text's length")]
     let typing = ms * text.len() as f64;
     ensure(
-        whole_at >= 0.8 * typing && whole_at <= typing + 400.0,
+        whole_at >= 0.8 * typing && whole_at <= typing + 400.0 + late,
         || format!("the text was whole after {whole_at:.0} ms, not about {typing:.0} ms"),
     )?;
     let resolved = field(&out, "resolved")?;
     ensure(out["shownAtResolve"] == json!(text), || {
         format!("the promise resolved before the text was whole: {out}")
     })?;
-    // `whole_at` is the first sample that showed the whole text, which can
-    // lag the moment it became whole by a dropped frame or two on a busy CI
-    // runner (Firefox: resolved at 1272 ms, first seen whole at 1295 ms);
-    // `shownAtResolve` above already proves it did not resolve early.
-    ensure(
-        resolved >= whole_at - 50.0 && resolved <= whole_at + 200.0,
-        || format!("the promise resolved at {resolved:.0} ms, the text whole at {whole_at:.0} ms"),
-    )
+    // No lower limit: `whole_at` is the first frame that showed the whole
+    // text, and on a busy machine that frame can come long after the text
+    // became whole, so a resolve "before" it is no fault (JD-158).
+    // `shownAtResolve` above proves the promise did not resolve early.
+    ensure(resolved <= whole_at + 200.0 + late, || {
+        format!("the promise resolved at {resolved:.0} ms, the text whole at {whole_at:.0} ms")
+    })
 }
 
 #[tokio::test]
@@ -3682,7 +4643,7 @@ async fn firefox_the_caption_has_a_lighter_border_and_a_glow() -> TestResult<()>
 /// the caption the moment its text changed.
 const REPLACED: &str = r"
 return (async () => {
-  const [a, b] = arguments;
+  const [a, b, held] = arguments;
   const opacity = () => { const c = caption(); return c ? Number(getComputedStyle(c).opacity) : null; };
   const count = () => document.querySelectorAll('.caption').length;
   JoeDocs.caption.show(a, {});
@@ -3695,6 +4656,8 @@ return (async () => {
   const typing = JoeDocs.caption.show(b, { type: 30 });
   typing.then(() => { resolved = [performance.now() - t0, shown()]; });
   const samples = [[0, shown(), opacity(), count()]];
+  // A fade that makes no progress, as in a browser starved of frames.
+  if (held) { caption().getAnimations().forEach((fade) => fade.pause()); }
   while (resolved === null && performance.now() - t0 < 10000) {
     await new Promise((done) => requestAnimationFrame(done));
     samples.push([performance.now() - t0, shown(), opacity(), count()]);
@@ -3710,11 +4673,23 @@ return (async () => {
 /// texts are never seen together, and the new one's promise resolves once
 /// it is whole.
 async fn a_new_caption_waits_for_the_old_to_fade_out(page: &Page) -> TestResult<()> {
+    for held in [false, true] {
+        replaced_after_the_fade(page, held)
+            .await
+            .map_err(|e| format!("the fade held, {held}: {e}"))?;
+    }
+    Ok(())
+}
+
+async fn replaced_after_the_fade(page: &Page, held: bool) -> TestResult<()> {
     page.goto("/admin/").await?;
     let (a, b) = ("Old words, going away", "New caption, typed in");
     let out = page
         .session
-        .run(&format!("{TYPED_HELPERS}{REPLACED}"), &[json!(a), json!(b)])
+        .run(
+            &format!("{TYPED_HELPERS}{REPLACED}"),
+            &[json!(a), json!(b), json!(held)],
+        )
         .await?;
     let samples = out["samples"]
         .as_array()
@@ -3751,12 +4726,23 @@ async fn a_new_caption_waits_for_the_old_to_fade_out(page: &Page) -> TestResult<
         .flatten()
         .find(|change| change[1].as_str() != Some(a))
         .ok_or_else(|| format!("the caption's text never changed: {out}"))?;
-    ensure(change[2].as_f64().is_some_and(|o| o <= 0.02), || {
-        format!(
-            "the new text went in while the old caption was still seen (opacity {}): {out}",
-            change[2]
-        )
+    // The script waits 300 ms at most for the fade (`fadeOut` in app.js),
+    // so only then may the old caption still be seen: a browser starved of
+    // frames had not drawn it fading (JD-159 AMD01-REQ-01). Firefox rounds
+    // its clock to 1 ms.
+    let gave_up = change[0].as_f64().is_some_and(|at| at >= 299.0);
+    ensure(gave_up || !held, || {
+        format!("the new text did not wait for the held fade: {out}")
     })?;
+    ensure(
+        gave_up || change[2].as_f64().is_some_and(|o| o <= 0.02),
+        || {
+            format!(
+                "the new text went in while the old caption was still seen (opacity {}): {out}",
+                change[2]
+            )
+        },
+    )?;
     ensure(out["shownAtResolve"] == json!(b), || {
         format!("the new caption's promise resolved before it was whole: {out}")
     })
@@ -4051,6 +5037,8 @@ async fn firefox_a_live_update_shows_no_old_caption_picture() -> TestResult<()> 
 
 /// The Tab key, as the driver sends it.
 const TAB: &str = "\u{e004}";
+/// The Backspace key.
+const BACKSPACE: &str = "\u{e003}";
 
 /// Adds a comment to document `id` over MCP, as the test's key, and
 /// returns its ID.
@@ -4099,6 +5087,103 @@ async fn post_by_keyboard(page: &Page, text: &str, comment: &str, number: u64) -
     )
     .await?;
     Ok(())
+}
+
+/// JD-159 REQ-09: a flagged document's notice and Actions menu both open the
+/// page that resolves the flag; Cancel leaves the flag, and sending a
+/// comment removes it and shows the comment, marked.
+async fn resolve_attention_with_a_comment(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    page.server
+        .mcp(
+            "change_document_front_matter",
+            json!({ "document_id": id, "set": { "attention": "Which <option>?" } }),
+        )
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let on_page = "return location.pathname.endsWith('/resolve-attention') && document.activeElement?.id === 'comment-text';";
+    let flagged = format!(
+        "return location.pathname === '/admin/documents/{id}' && document.querySelector('.attention-notice')?.textContent.includes('Which <option>?');"
+    );
+    // From the notice, and back by Cancel.
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.click(&s.find(".attention-notice a").await?).await?;
+    s.wait_across_pages("the page, from the notice", on_page, WAIT)
+        .await?;
+    s.click(&s.find(".form-actions a").await?).await?;
+    s.wait_across_pages("the document, still flagged", &flagged, WAIT)
+        .await?;
+    // From the Actions menu.
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions a[role=\"menuitem\"][href$=\"/resolve-attention\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages("the page, from the menu", on_page, WAIT)
+        .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#comment-text").await?, "Take **one**")
+        .await?;
+    choose_view(page, "preview").await?;
+    s.wait_for(
+        "the comment's preview",
+        "return document.querySelector('[data-preview] strong')?.textContent === 'one';",
+        WAIT,
+    )
+    .await?;
+    s.click(
+        &s.find(".comment-form .form-actions button[type=submit]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the Comments tab at the comment, marked",
+        "return location.hash === '#c1' && document.querySelector('#c1 .comment-resolved')?.textContent.trim() === 'Resolved: Which <option>?' && document.querySelector('#c1 .comment-body strong')?.textContent === 'one';",
+        WAIT,
+    )
+    .await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let notice = s
+        .run(
+            "return document.querySelectorAll('.attention-notice, [href$=\"/resolve-attention\"]').length;",
+            &[],
+        )
+        .await?;
+    ensure(notice == json!(0), || {
+        format!("{notice} signs of the flag are left")
+    })?;
+    // The draft went with the comment.
+    let drafts = s
+        .run(
+            "return Object.keys(localStorage).filter(k => k.includes('resolve-attention')).length;",
+            &[],
+        )
+        .await?;
+    ensure(drafts == json!(0), || format!("{drafts} drafts are left"))
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_resolve_attention_with_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "resolve_attention_with_a_comment",
+        resolve_attention_with_a_comment,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_resolve_attention_with_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "resolve_attention_with_a_comment",
+        resolve_attention_with_a_comment,
+    )
+    .await
 }
 
 /// A signed-in user opens the comment page from the Actions menu, posts by
@@ -6652,6 +7737,8 @@ async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
         .await?;
     s.type_into(&s.find("#edit-tags").await?, "keyboard")
         .await?;
+    // The first Enter makes the tag a capsule, the second creates.
+    s.press(ENTER).await?;
     s.press(ENTER).await?;
     let shown = s
         .wait_across_pages(
@@ -8032,9 +9119,27 @@ async fn each_role_is_offered_only_its_document_actions(page: &Page) -> TestResu
             && items.iter().all(|i| !writes.contains(&i.as_str())),
         || format!("a comment_only user is offered {items:?}"),
     )?;
+    // The tab is there before the first comment, and its button opens the
+    // comment page (JD-159 REQ-03).
     let s = &page.session;
-    page.goto(&format!("/admin/documents/{id}/comments/new"))
-        .await?;
+    s.run(
+        "[...document.querySelectorAll('nav.tabs a')].find(a => a.textContent === 'Comments (0)').click();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "New Comment on the tab",
+        "const a = [...document.querySelectorAll('a.button')].find(a => a.textContent === 'New Comment'); if (!a) return false; a.focus(); return document.activeElement === a;",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the comment page",
+        "return !!document.getElementById('comment-text');",
+        WAIT,
+    )
+    .await?;
     post_by_keyboard(page, "A comment from a commenter", &format!("{id}-1"), 1).await?;
 
     set_alice_roles(page, "writer", None)?;
@@ -9367,6 +10472,314 @@ async fn firefox_the_skills_page_is_reached_and_read() -> TestResult<()> {
         Browser::Firefox,
         "skills",
         the_skills_page_is_reached_and_read,
+    )
+    .await
+}
+
+/// While the choice about an older draft is open after an upload, nothing
+/// changes the text: not typing, a paste, the toolbar, a shortcut or a menu
+/// (JD-159 AMD03-REQ-05). Preview still shows the uploaded text.
+async fn nothing_changes_the_waiting_text(page: &Page, file: &str) -> TestResult<()> {
+    let s = &page.session;
+    editor_ready(page).await?;
+    let area = s.find("#document-text").await?;
+    let before = s
+        .run(
+            "return document.getElementById('document-text').value;",
+            &[],
+        )
+        .await?;
+    ensure(
+        before.as_str().is_some_and(|text| text.contains(file)),
+        || format!("the file's text: {before}"),
+    )?;
+    let state = s
+        .run(
+            "const a = document.getElementById('document-text'); const w = document.querySelector('[data-draft-choice-wait]');
+             return [a.readOnly, w.checkVisibility(), a.getAttribute('aria-describedby').split(' ').includes(w.id)];",
+            &[],
+        )
+        .await?;
+    ensure(state == json!([true, true, true]), || {
+        format!("the text waits, saying so: {state}")
+    })?;
+    s.type_into(&area, "TYPED").await?;
+    s.press_with(CONTROL, "b").await?;
+    s.press_with(CONTROL, "k").await?;
+    s.press(ENTER).await?;
+    s.click(&s.find("[data-toolbar] [data-md=bold]").await?)
+        .await?;
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.click(&s.find("[data-toolbar] [data-md-menu=callout]").await?)
+        .await?;
+    // A paste, a drop, and each action the menus hold.
+    let left = s
+        .run(
+            "const a = document.getElementById('document-text');
+             a.focus(); a.setSelectionRange(0, 0);
+             document.execCommand('insertText', false, 'PASTED');
+             for (const b of document.querySelectorAll('[data-editor] [data-md]')) b.click();
+             return [a.value, document.querySelector('dialog[open], [data-editor] [popover]:popover-open') === null];",
+            &[],
+        )
+        .await?;
+    ensure(left == json!([before, true]), || {
+        format!("the text changed while waiting: {left}")
+    })?;
+    // Tab moves on rather than indenting.
+    s.press(TAB).await?;
+    s.wait_for(
+        "Tab leaves the text",
+        "return document.activeElement?.id !== 'document-text';",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "document.querySelector('[data-view-choice=preview]').click();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "Preview shows the file's text",
+        "return document.querySelector('[data-preview]').getAttribute('aria-busy') === 'false' && document.querySelector('[data-preview]').textContent.includes('From');",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "document.querySelector('[data-view-choice=write]').click();",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Types at the end of the text, and finds it kept when `path` is opened
+/// again.
+async fn typing_is_kept(page: &Page, path: &str, typed: &str) -> TestResult<()> {
+    let s = &page.session;
+    let state = s
+        .run(
+            "const a = document.getElementById('document-text'); a.focus(); a.setSelectionRange(a.value.length, a.value.length); return [a.readOnly, document.querySelectorAll('[data-editor] [aria-disabled]').length];",
+            &[],
+        )
+        .await?;
+    ensure(state == json!([false, 0]), || {
+        format!("the text can be changed again: {state}")
+    })?;
+    s.type_into(&s.find("#document-text").await?, typed).await?;
+    s.wait_for(
+        "the draft kept",
+        &format!("return Object.values(localStorage).some(v => v.includes('{typed}'));"),
+        WAIT,
+    )
+    .await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    let text = s
+        .run(
+            "return document.getElementById('document-text').value;",
+            &[],
+        )
+        .await?;
+    ensure(
+        text.as_str().is_some_and(|text| text.contains(typed)),
+        || format!("{path} opened again: {text}"),
+    )?;
+    Ok(())
+}
+
+/// Keeps `Old draft.` at `path`, then uploads `file` from `from` with the
+/// dialog, which `menu` (when given) holds, and waits for the choice.
+async fn upload_over_a_draft(
+    page: &Page,
+    (path, from): (&str, &str),
+    menu: bool,
+    file: &std::path::Path,
+) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(path).await?;
+    s.run("localStorage.clear();", &[]).await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Old draft.")
+        .await?;
+    s.wait_for(
+        "the old draft kept",
+        "return Object.values(localStorage).some(v => v.includes('Old draft.'));",
+        WAIT,
+    )
+    .await?;
+    page.goto(from).await?;
+    if menu {
+        s.click(&s.find("#doc-actions-button").await?).await?;
+    }
+    s.click(&s.find("[commandfor=upload][command=show-modal]").await?)
+        .await?;
+    s.type_into(&s.find("#upload-file").await?, &file.display().to_string())
+        .await?;
+    s.wait_across_pages(
+        "the page asking about the draft",
+        "return document.readyState === 'complete' && document.querySelector('[data-draft-choice]')?.hidden === false;",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn an_upload_waits_for_the_draft_choice(page: &Page) -> TestResult<()> {
+    let files = tempfile::tempdir()?;
+    let named = files.path().join("a.md");
+    std::fs::write(&named, "---\ntitle: T\nproject: demo\n---\nFrom file.\n")?;
+    let bare = files.path().join("b.md");
+    std::fs::write(&bare, "From a file without a project.\n")?;
+    for (name, key) in [("other", "OTHER"), ("third", "THIRD")] {
+        cli(
+            page.server.dir.path(),
+            &["project", "add", name, "--key", key, "--title", name],
+        )?;
+    }
+    let made = page.server.new_document("Log", "The log.\n").await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let new = "/admin/documents/new?project=demo";
+    let file_page = format!("/admin/documents/{made}/files/new");
+    let document = format!("/admin/documents/{made}");
+    for (path, from, menu) in [
+        (new, "/admin/documents", false),
+        (file_page.as_str(), document.as_str(), true),
+    ] {
+        upload_over_a_draft(page, (path, from), menu, &named).await?;
+        nothing_changes_the_waiting_text(page, "From file.").await?;
+        s.click(&s.find("[data-draft-keep-text]").await?).await?;
+        typing_is_kept(page, path, "AFTER KEEP").await?;
+        upload_over_a_draft(page, (path, from), menu, &named).await?;
+        editor_ready(page).await?;
+        s.click(&s.find("[data-draft-restore]").await?).await?;
+        typing_is_kept(page, path, "AFTER RESTORE").await?;
+    }
+    // Choosing a project that keeps no different draft ends the wait too;
+    // one that keeps another goes on with it.
+    upload_over_a_draft(page, (new, "/admin/documents"), false, &named).await?;
+    editor_ready(page).await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    choose_project(page, "other").await?;
+    nothing_changes_the_waiting_text(page, "From file.").await?;
+    choose_project(page, "third").await?;
+    typing_is_kept(page, "/admin/documents/new?project=third", "AFTER PROJECT").await?;
+
+    // The offered draft gone, with no project chosen (AMD03-REQ-06).
+    upload_over_a_draft(
+        page,
+        ("/admin/documents/new", "/admin/documents"),
+        false,
+        &bare,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.run("localStorage.clear();", &[]).await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    let said = s
+        .run(
+            "const g = document.querySelector('[data-draft-gone]'); return [g.hidden, g.textContent];",
+            &[],
+        )
+        .await?;
+    ensure(
+        said == json!([
+            false,
+            "Project (not chosen) no longer has an unsaved draft: your text is kept for it."
+        ]),
+        || format!("the draft gone: {said}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_upload_waits_for_the_draft_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "upload-choice",
+        an_upload_waits_for_the_draft_choice,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_upload_waits_for_the_draft_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "upload-choice",
+        an_upload_waits_for_the_draft_choice,
+    )
+    .await
+}
+
+/// A press that leaves the Tags field makes the capsule when it ends, by a
+/// release or by the browser cancelling it, and once (JD-159 AMD03-REQ-07).
+async fn a_cancelled_press_makes_the_tag(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    let tags = "return [...document.querySelectorAll('.tag')].map((t) => t.querySelector('span').textContent);";
+    for (ends, typed, wanted) in [
+        ("pointercancel", "one", json!(["one"])),
+        ("pointerup", "two", json!(["one", "two"])),
+    ] {
+        let entry = s.find("#edit-tags").await?;
+        s.type_into(&entry, typed).await?;
+        let during = s
+            .run(
+                "const press = (type) => document.body.dispatchEvent(new PointerEvent(type, { bubbles: true }));
+                 press('pointerdown'); document.activeElement.blur();
+                 const n = document.querySelectorAll('.tag').length;
+                 press(arguments[0]); return n;",
+                &[json!(ends)],
+            )
+            .await?;
+        s.wait_for(
+            "the capsule",
+            &format!(
+                "return document.querySelectorAll('.tag').length === {};",
+                wanted.as_array().map_or(0, Vec::len)
+            ),
+            WAIT,
+        )
+        .await?;
+        let now = s.run(tags, &[]).await?;
+        ensure(
+            now == wanted && during == json!(wanted.as_array().map_or(0, Vec::len) - 1),
+            || format!("after {ends}: {now}, during the press {during}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_cancelled_press_makes_the_tag() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "tag-press",
+        a_cancelled_press_makes_the_tag,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_cancelled_press_makes_the_tag() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "tag-press",
+        a_cancelled_press_makes_the_tag,
     )
     .await
 }

@@ -29,7 +29,9 @@ const BACK_TO_OVERVIEW: &str = "overview";
 /// Links resolved against the store, for the renderer.
 struct StoreResolver<'s> {
     store: &'s Store,
-    project: &'s str,
+    /// The project whose titles wiki links name; `None` before the create
+    /// page's is chosen, when they name nothing (JD-159 AMD02-D-02).
+    project: Option<&'s str>,
     /// The document shown, when it is multi-file: links may name its files.
     folder: Option<&'s str>,
     /// What the reader views: a link to a document of a project hidden
@@ -51,7 +53,9 @@ impl StoreResolver<'_> {
 
 impl Resolver for StoreResolver<'_> {
     fn wiki(&self, target: &str) -> Option<Target> {
-        if let Ok(Some(id)) = self.store.find_by_title(self.project, target) {
+        if let Some(project) = self.project
+            && let Ok(Some(id)) = self.store.find_by_title(project, target)
+        {
             return Some(Target { id, file: None });
         }
         let folder = self.folder?;
@@ -180,7 +184,7 @@ struct DocumentPage<'a> {
     star: Option<String>,
     /// The link map, on the latest revision only (JD-122).
     link_map: Option<LinkMap>,
-    /// The Comments tab, while the document has any comment (JD-137).
+    /// The Comments tab, unless the comments cannot be read (JD-137).
     comments_tab: Option<super::comments::CommentsTab>,
 }
 
@@ -198,10 +202,22 @@ pub(crate) struct Menu {
     /// Add new comment…, to a signed-in user on a multi-file document
     /// (JD-137 REQ-13); the page it opens, when offered.
     pub(crate) comment: Option<String>,
+    /// The document's attention flag, on the latest revision of its main
+    /// page (JD-159 REQ-09): the notice shows it to every reader.
+    pub(crate) attention: Option<String>,
+    /// Resolve attention with comment, on the latest revision of a flagged
+    /// document's main page, to a user `may_write` allows, on every type
+    /// (JD-159 REQ-09); the page it opens, when offered.
+    pub(crate) resolve: Option<String>,
     /// Edit, on the latest revision of a file of an editable type, to a
     /// user `may_write` allows (JD-141 REQ-08); the edit page, when
     /// offered.
     pub(crate) edit: Option<String>,
+    /// New file, on the latest revision, to who may edit the document
+    /// (JD-159 REQ-04); the page it opens, when offered.
+    pub(crate) new_file: Option<String>,
+    /// Upload file's dialog, offered with New file (JD-159 AMD01-REQ-06).
+    pub(crate) upload: Option<super::upload::Dialog>,
     /// Revert to this revision…, on an earlier revision of the main page,
     /// to a user `may_write` allows (JD-141 REQ-10).
     pub(crate) revert: Option<Revert>,
@@ -229,7 +245,21 @@ impl Menu {
         // What the person's role allows here (JD-148 REQ-04).
         let may = |capability| session.roles.allows(&document.project, capability);
         let user = session.admin.user().is_some();
+        let editable =
+            pinned.is_none() && super::editing::may_edit(state, session, document).is_ok();
+        let addable =
+            pinned.is_none() && super::editing::may_add_file(state, session, document).is_ok();
+        let attention = main_latest
+            .then(|| store.attention_text(&document.id))
+            .transpose()
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "cannot read the attention flag of {}", document.id);
+                None
+            })
+            .flatten();
         Self {
+            new_file: addable.then(|| format!("/admin/documents/{}/files/new", document.id)),
+            upload: addable.then(|| super::upload::Dialog::file(store, state, &document.id)),
             revert: pinned
                 .filter(|version| {
                     file.is_none()
@@ -240,8 +270,12 @@ impl Menu {
                     version,
                     latest: document.revision,
                 }),
-            edit: (pinned.is_none() && super::editing::may_edit(state, session, document).is_ok())
-                .then(|| super::editing::edit_href(&document.id, file)),
+            edit: editable.then(|| super::editing::edit_href(&document.id, file)),
+            resolve: (attention.is_some()
+                && document.multifile
+                && super::attention::may_resolve(session, document).is_ok())
+            .then(|| super::attention::page_href(&document.id)),
+            attention,
             comment: (document.multifile && user && may(Capability::Comment))
                 .then(|| format!("/admin/documents/{}/comments/new", document.id)),
             archive: main_latest && may(Capability::Write),
@@ -435,7 +469,7 @@ pub(crate) fn view(
     let view = &session.view;
     let resolver = StoreResolver {
         store,
-        project: &document.project,
+        project: Some(&document.project),
         folder: document.multifile.then_some(document.id.as_str()),
         view,
     };
@@ -547,7 +581,7 @@ pub(crate) fn render_project_file(
     store: &Store,
     state: &WebState,
     view: &SessionView,
-    project: &str,
+    project: Option<&str>,
     markdown: &str,
 ) -> markdown::Rendered {
     let resolver = StoreResolver {
@@ -598,7 +632,7 @@ pub(crate) fn render_markdown(
 ) -> markdown::Rendered {
     let resolver = StoreResolver {
         store,
-        project: &document.project,
+        project: Some(&document.project),
         folder: document.multifile.then_some(document.id.as_str()),
         view,
     };
@@ -662,7 +696,7 @@ pub(crate) fn print(
     let document = &fetched.document;
     let resolver = StoreResolver {
         store,
-        project: &document.project,
+        project: Some(&document.project),
         folder: document.multifile.then_some(document.id.as_str()),
         view,
     };
@@ -843,6 +877,11 @@ fn saved_draft(
             "/admin/documents",
             &format!("?project={}", document.project),
         )),
+        "file-created" => Some(super::editing::draft_key(
+            session,
+            &format!("/admin/documents/{}/files", document.id),
+            "",
+        )),
         _ => None,
     }
 }
@@ -868,6 +907,10 @@ fn notice(
         )),
         "edited" => Some(format!("Saved {id}; it is now at revision {revision}.")),
         "created" => Some(format!("Created {id}.")),
+        "file-created" => Some(format!(
+            "Created {}; {id} is now at revision {revision}.",
+            file?
+        )),
         "reverted" => {
             let version = from?.parse::<u64>().ok()?;
             Some(format!(

@@ -1,15 +1,18 @@
-//! The side menu's icons (JD-103): one inline SVG sprite per page.
+//! The side menu's icons (JD-103), and those of buttons (JD-159): one
+//! inline SVG sprite per page.
 //!
 //! Each icon in `assets/icons/menu_<name>.svg` becomes a `<symbol
 //! id="icon-<name>">`, used by `<use href="#icon-<name>">` beside its menu
 //! item. The icons colour themselves with the `--icon-*` tokens in
 //! `app.css`, which reach an SVG only inside the page (as an `<img>` it
-//! would show its light fallbacks in both themes).
+//! would show its light fallbacks in both themes). A button's icon,
+//! `assets/icons/button_<name>.svg`, is drawn in `currentColor`, its
+//! button's text colour.
 
 use std::sync::LazyLock;
 
 /// Each icon's name (its symbol is `icon-<name>`) and its SVG file.
-const ICONS: [(&str, &str); 10] = [
+const ICONS: [(&str, &str); 12] = [
     ("overview", include_str!("assets/icons/menu_overview.svg")),
     ("board", include_str!("assets/icons/menu_board.svg")),
     ("documents", include_str!("assets/icons/menu_documents.svg")),
@@ -23,6 +26,8 @@ const ICONS: [(&str, &str); 10] = [
         "maintenance",
         include_str!("assets/icons/menu_maintenance.svg"),
     ),
+    ("new", include_str!("assets/icons/button_new.svg")),
+    ("upload", include_str!("assets/icons/button_upload.svg")),
 ];
 
 static SPRITE: LazyLock<String> = LazyLock::new(|| {
@@ -65,6 +70,7 @@ fn symbol(name: &str, svg: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The menu's icons, in its order.
     const NAMES: [&str; 10] = [
         "overview",
         "board",
@@ -77,6 +83,8 @@ mod tests {
         "archive",
         "maintenance",
     ];
+    /// The buttons' icons.
+    const BUTTONS: [&str; 2] = ["new", "upload"];
 
     #[test]
     fn the_sprite_holds_each_icon_once_as_a_symbol() {
@@ -86,7 +94,7 @@ mod tests {
             "{sprite}"
         );
         assert!(sprite.ends_with("</svg>"), "{sprite}");
-        assert_eq!(sprite.matches("<symbol ").count(), 10, "{sprite}");
+        assert_eq!(sprite.matches("<symbol ").count(), 12, "{sprite}");
         assert_eq!(
             sprite.matches("<svg").count(),
             1,
@@ -95,6 +103,13 @@ mod tests {
         for name in NAMES {
             let open = format!("<symbol id=\"icon-{name}\" viewBox=\"0 0 128 128\" fill=\"none\">");
             assert_eq!(sprite.matches(&open).count(), 1, "{name}: {sprite}");
+        }
+        for name in BUTTONS {
+            let open = format!("<symbol id=\"icon-{name}\" viewBox=\"0 0 24 24\" fill=\"none\">");
+            let symbol = sprite.split(&open).nth(1).unwrap_or_default();
+            let symbol = symbol.split("</symbol>").next().unwrap_or_default();
+            assert!(symbol.contains("stroke=\"currentColor\""), "{name}");
+            assert!(!symbol.contains("--icon-"), "{name}");
         }
         let symbols: Vec<&str> = sprite.split("<symbol ").skip(1).collect();
         for symbol in symbols {

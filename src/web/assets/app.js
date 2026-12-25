@@ -1267,13 +1267,22 @@
       location.reload();
     }
   });
+  // The Pin button of project `name`, as it is now.
+  const pinForm = (name) => [...document.querySelectorAll(".pin-form")].find((form) => form.dataset.pin === name);
   // The notice a swap of `target` brought, if any: inside it, or in its
-  // place on the Overview, whose two panels are replaced whole.
-  const setNotice = (target) =>
-    (target.matches(".ov-pair") ? document.getElementById("main") : target)?.querySelector("[data-set-changed]");
+  // place where the target is replaced whole, as the Overview's two panels
+  // and a Pin button are. A Pin button still there got no notice: one on
+  // the page then is another button's.
+  const setNotice = (target) => {
+    if (target.dataset.pin && pinForm(target.dataset.pin)) {
+      return null;
+    }
+    const replaced = target.matches(".ov-pair, [data-pin]");
+    return (replaced ? document.getElementById("main") : target)?.querySelector("[data-set-changed]");
+  };
   document.addEventListener("htmx:after:swap", (event) => {
     const target = event.detail && event.detail.ctx ? event.detail.ctx.target : null;
-    const notice = target instanceof Element ? setNotice(target) : null;
+    const notice = target instanceof HTMLElement ? setNotice(target) : null;
     if (!notice) {
       return;
     }
@@ -1723,6 +1732,86 @@
     }
     form.querySelector("textarea")?.focus();
   });
+
+  // The upload dialog (`templates/upload_dialog.html`, JD-159
+  // AMD01-REQ-04): choosing a file sends it. The script checks its name,
+  // its size and that it is UTF-8, and sends its text as a form field; a
+  // file it refuses stays here, with the reason. The server checks again,
+  // answers with the page filled in, and stores nothing. The listeners are
+  // the document's, as a live update can replace the dialog.
+  {
+    const uploadForm = (target) =>
+      target instanceof Element ? target.closest("dialog")?.querySelector("form[data-upload-dialog]") : null;
+    document.addEventListener("change", async (event) => {
+      const form = uploadForm(event.target);
+      const chooser = event.target;
+      if (!form || chooser.type !== "file") {
+        return;
+      }
+      const refusal = form.querySelector("[data-upload-refused]");
+      const refuse = (text) => {
+        refusal.textContent = text;
+        refusal.hidden = false;
+        chooser.value = "";
+      };
+      const file = chooser.files[0];
+      refusal.hidden = true;
+      if (!file) {
+        return;
+      }
+      if (!/.\.md$/i.test(file.name)) {
+        refuse(`"${file.name}" is not a Markdown file: choose one whose name ends in .md.`);
+        return;
+      }
+      const limit = Number(form.dataset.maxDocumentBytes);
+      const tooLarge = (size) => refuse(`"${file.name}" is ${size} bytes, over the limit of ${limit}.`);
+      // Too large however its lines end, with a byte order mark or not, so
+      // it is not read.
+      if (file.size > 2 * limit + 3) {
+        tooLarge(file.size);
+        return;
+      }
+      let text;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      } catch (error) {
+        refuse(
+          error instanceof TypeError
+            ? `"${file.name}" is not text in UTF-8: save it as UTF-8, then choose it again.`
+            : `"${file.name}" could not be read.`,
+        );
+        return;
+      }
+      // Cancelled, or another file chosen, while this one was read.
+      if (!form.closest("dialog").open || chooser.files[0] !== file) {
+        return;
+      }
+      // As the server counts it (`size_of` in upload.rs): a line break is
+      // one byte, and the decoder dropped the byte order mark.
+      const size = new TextEncoder().encode(text.replaceAll("\r\n", "\n")).length;
+      if (size > limit) {
+        tooLarge(size);
+        return;
+      }
+      // The browser takes the fields before `requestSubmit` returns, so
+      // they are emptied at once.
+      const fields = form.elements;
+      fields.chosen_name.value = file.name;
+      fields.upload.value = text;
+      form.requestSubmit();
+      fields.chosen_name.value = "";
+      fields.upload.value = "";
+      chooser.value = "";
+    });
+    // `close` does not bubble.
+    document.addEventListener("close", (event) => {
+      const form = uploadForm(event.target);
+      if (form) {
+        form.querySelector("[data-upload-refused]").hidden = true;
+        form.querySelector("input[type=file]").value = "";
+      }
+    }, true);
+  }
 
   // A field marked `data-needs-text` needs more than spaces, which
   // `required` accepts (JD-157 LOW-04): the browser says the field's message
@@ -2538,6 +2627,17 @@
     // The reload notice in place of the content: its own handler above
     // announced it and placed focus, so nothing here may say otherwise.
     if (setNotice(region)) {
+      return;
+    }
+    // A project's Pin button (JD-159) replaces itself too, and brings the
+    // menu's Projects item with it. A refused pin says why by the button.
+    if (region.dataset.pin) {
+      const form = pinForm(region.dataset.pin);
+      form?.querySelector(".pin-toggle")?.focus({ preventScroll: true });
+      announce(
+        form?.querySelector(".pin-message")?.textContent ??
+          (form?.querySelector('input[name="pinned"]')?.value === "0" ? "Pinned to the menu" : "Unpinned"),
+      );
       return;
     }
     if (region.classList.contains("ov-pair")) {

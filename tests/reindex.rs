@@ -1020,6 +1020,33 @@ fn comment(store: &mut Store, id: &str, content: &str, reply_to: Option<&str>) -
     Ok(())
 }
 
+/// JD-159 REQ-08: a comment that resolved an attention flag, and the
+/// revision that removed it, rebuild to the same rows.
+#[test]
+fn a_resolved_attention_flag_is_replayed() -> TestResult<()> {
+    let dir = TempDir::new()?;
+    let mut store = open(dir.path())?;
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    let one = create(&mut store, "Plan", "Plan body\n", true)?;
+    let mut flag = joedocs::document::front_matter::Fields::new();
+    flag.insert("attention".to_owned(), "Which option?".into());
+    store.change_front_matter(&actor(), &one, &flag, &[], None)?;
+    let shown = joedocs::store::AttentionShown {
+        document_id: &one,
+        text: "Which option?",
+    };
+    let person = Actor::new("alice", "joedocs-web").with_user("u1");
+    store
+        .resolve_attention(&person, &shown, "Option 2.")?
+        .cleared?;
+    let before = snapshot(dir.path())?;
+    store.reindex()?;
+    assert_eq!(snapshot(dir.path())?, before);
+    assert_eq!(store.attention_text(&one)?, None);
+    assert_eq!(store.check()?.problems(), 0);
+    Ok(())
+}
+
 /// JD-137 STEP-07: comments, and the moves, archive and unarchive that
 /// carry them, rebuild to the same rows, numbers and search entries.
 #[test]

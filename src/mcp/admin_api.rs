@@ -161,6 +161,7 @@ pub(crate) fn classify(error: &store::Error) -> (StatusCode, &'static str) {
         E::RoleRequired(_) => (StatusCode::FORBIDDEN, "role_required"),
         E::AlreadyExists(_) | E::KeyNameRetired(_) => (StatusCode::CONFLICT, "already_exists"),
         E::Conflict { .. }
+        | E::AttentionChanged { .. }
         | E::FileConflict { .. }
         | E::ProjectConflict { .. }
         | E::KeyFileConflict { .. } => (StatusCode::CONFLICT, "conflict"),

@@ -71,6 +71,10 @@
 //! | `POST /admin/documents` | `admin:documents.create` |
 //! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
 //! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
+//! | `POST /admin/documents/upload` | `admin:web.upload_document` |
+//! | `POST /admin/documents/{id}/files/upload` | `admin:web.upload_file` |
+//! | `GET /admin/documents/{id}/files/new` | `admin:web.new_file_page` |
+//! | `POST /admin/documents/{id}/files` | `admin:document.create_file` |
 //! | `POST /admin/documents/{id}/revert` | `admin:documents.revert` |
 //! | `GET /admin/projects/{name}/edit` | `admin:web.project_file_page` |
 //! | `POST /admin/projects/{name}/files` | `admin:projects.file` |
@@ -82,6 +86,7 @@
 //! | `GET /admin/projects/{name}` | `admin:projects.get` |
 //! | `GET /admin/projects/{name}/history` | `admin:projects.history` |
 //! | `GET /admin/projects/{name}/diff` | `admin:projects.diff` |
+//! | `POST /admin/projects/{name}/pin` | `admin:web.pin`, only when refused |
 //! | `POST /admin/projects/{name}/title` | `admin:projects.title` |
 //! | `POST /admin/projects/{name}/fields` | `admin:projects.fields` |
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
@@ -107,6 +112,8 @@
 //! | `POST /admin/documents/{id}/restore-file` | `admin:document.restore_file` |
 //! | `POST /admin/documents/{id}/archive` | `admin:document.archive` |
 //! | `POST /admin/documents/{id}/status` | `admin:documents.status` |
+//! | `GET /admin/documents/{id}/resolve-attention` | `admin:web.resolve_attention_page` |
+//! | `POST /admin/documents/{id}/resolve-attention` | `admin:documents.resolve_attention` |
 //! | `GET /admin/maintenance` | `admin:web.maintenance_page` |
 //! | `POST /admin/maintenance/check` | `admin:check` |
 //! | `POST /admin/maintenance/reindex` | `admin:reindex` |
@@ -124,6 +131,7 @@ mod link_map;
 pub(crate) mod markdown;
 pub(crate) mod markdown_help;
 mod pages;
+mod pins;
 pub mod plantuml;
 mod session;
 pub mod themes;
@@ -182,6 +190,9 @@ pub struct WebOptions {
     /// `admin.web_code_highlighting`: whether pages with a fenced block
     /// naming its language offer highlight.js (JD-141 amendment 01 D-10).
     pub code_highlighting: bool,
+    /// `admin.web_pinned_projects`: the most projects a user may pin to
+    /// the side menu; 0 turns pinning off (JD-159 D-11).
+    pub pinned_projects: usize,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).
@@ -385,6 +396,16 @@ pub(crate) enum Route {
     /// `GET /admin/documents/new[?project=][&type=]`: the create page
     /// (JD-141 REQ-09), matched before a document's address.
     DocumentNew,
+    /// `GET /admin/documents/{id}/files/new` (JD-159 REQ-04).
+    FileNew(String),
+    /// `POST /admin/documents/{id}/files`.
+    FileCreate(String),
+    /// `POST /admin/documents/upload`: the create page filled in from a
+    /// `.md` file; nothing is stored (JD-159 AMD01-REQ-04).
+    Upload,
+    /// `POST /admin/documents/{id}/files/upload`: the new file page filled
+    /// in from a `.md` file; nothing is stored (JD-159 AMD01-REQ-06).
+    FileUpload(String),
     /// `POST /admin/documents`: creates a document.
     DocumentCreate,
     /// `GET /admin/documents/{id}/edit[?file=]`: the edit page (JD-141
@@ -402,6 +423,9 @@ pub(crate) enum Route {
     Project(String),
     ProjectHistory(String),
     ProjectDiff(String),
+    /// `POST /admin/projects/{name}/pin` (JD-159): never audited when it
+    /// succeeds, as a pin is private to its user.
+    ProjectPin(String),
     ProjectTitle(String),
     ProjectFields(String),
     /// `GET /admin/projects/{name}/edit?file=agents|about`: a project
@@ -458,6 +482,11 @@ pub(crate) enum Route {
     /// `POST /admin/documents/{id}/status` (JD-128 D-05): a signed-in
     /// user's Change status.
     DocumentStatus(String),
+    /// `GET /admin/documents/{id}/resolve-attention` (JD-159 REQ-09): the
+    /// page that answers the document's `attention` flag with a comment.
+    AttentionPage(String),
+    /// `POST /admin/documents/{id}/resolve-attention`.
+    AttentionResolve(String),
     FileMove(String),
     FileRestore(String),
     Maintenance,
@@ -541,27 +570,16 @@ impl Route {
             (_, ["documents"]) if get => Self::DocumentsList,
             (_, ["documents"]) if post => Self::DocumentCreate,
             (_, ["documents", "new"]) if get => Self::DocumentNew,
+            (_, ["documents", "upload"]) => Self::from_file(get, post, None, "upload"),
             (_, ["documents", id]) if get && !id.is_empty() => Self::Document(percent_decode(id)),
-            (_, ["documents", id, "history"]) if get && !id.is_empty() => {
-                Self::History(percent_decode(id))
-            }
-            (_, ["documents", id, "edit"]) if get && !id.is_empty() => {
-                Self::DocumentEditPage(percent_decode(id))
-            }
-            (_, ["documents", id, "diff"]) if get && !id.is_empty() => {
-                Self::Diff(percent_decode(id))
-            }
-            (_, ["documents", id, "download"]) if get && !id.is_empty() => {
-                Self::Download(percent_decode(id))
-            }
-            (_, ["documents", id, "print"]) if get && !id.is_empty() => {
-                Self::Print(percent_decode(id))
-            }
-            (_, ["documents", id, "stream"]) if get && !id.is_empty() => {
-                Self::DocumentStream(percent_decode(id))
+            (_, ["documents", id, "files", page]) if !id.is_empty() => {
+                Self::from_file(get, post, Some(id), page)
             }
             (_, ["documents", id, "comments", rest @ ..]) if !id.is_empty() => {
                 Self::comment(get, post, percent_decode(id), rest)
+            }
+            (_, ["documents", id, page]) if get && !id.is_empty() => {
+                Self::document_page(page, percent_decode(id))
             }
             (_, ["diagrams", file]) if get => match file.strip_suffix(".svg") {
                 Some(key) if plantuml::is_key(key) => Self::Diagram(key.to_owned()),
@@ -601,6 +619,20 @@ impl Route {
         }
     }
 
+    /// A page at `/admin/documents/{id}/{page}`.
+    fn document_page(page: &str, id: String) -> Self {
+        match page {
+            "history" => Self::History(id),
+            "edit" => Self::DocumentEditPage(id),
+            "diff" => Self::Diff(id),
+            "download" => Self::Download(id),
+            "print" => Self::Print(id),
+            "stream" => Self::DocumentStream(id),
+            "resolve-attention" => Self::AttentionPage(id),
+            _ => Self::Unknown,
+        }
+    }
+
     /// A form posted to `/admin/documents/{id}/{action}`.
     fn document_action(action: &str, id: String) -> Self {
         match action {
@@ -608,9 +640,11 @@ impl Route {
             "star" => Self::Star(id),
             "archive" => Self::DocumentArchive(id),
             "status" => Self::DocumentStatus(id),
+            "resolve-attention" => Self::AttentionResolve(id),
             "move-file" => Self::FileMove(id),
             "restore-file" => Self::FileRestore(id),
             "edit" => Self::DocumentEdit(id),
+            "files" => Self::FileCreate(id),
             "revert" => Self::DocumentRevert(id),
             _ => Self::Unknown,
         }
@@ -657,6 +691,7 @@ impl Route {
             (["history"], true, _) => Self::ProjectHistory(name),
             (["diff"], true, _) => Self::ProjectDiff(name),
             (["title"], _, true) => Self::ProjectTitle(name),
+            (["pin"], _, true) => Self::ProjectPin(name),
             (["fields"], _, true) => Self::ProjectFields(name),
             (["edit"], true, _) => Self::ProjectFileEditPage(name),
             (["files"], _, true) => Self::ProjectFileWrite(name),
@@ -667,6 +702,17 @@ impl Route {
             (["keys"], _, true) => Self::ProjectKeyGrant(name),
             (["keys", "remove"], _, true) => Self::ProjectKeyUngrant(name),
             (["roles"], _, true) => Self::ProjectRole(name),
+            _ => Self::Unknown,
+        }
+    }
+
+    /// A page that makes a file of document `id`, or, without one, a
+    /// document (JD-159): `new` or `upload`.
+    fn from_file(get: bool, post: bool, id: Option<&str>, page: &str) -> Self {
+        match (id.map(percent_decode), page) {
+            (Some(id), "new") if get => Self::FileNew(id),
+            (Some(id), "upload") if post => Self::FileUpload(id),
+            (None, "upload") if post => Self::Upload,
             _ => Self::Unknown,
         }
     }
@@ -758,8 +804,13 @@ impl Route {
             | Self::CommentEdit(..) => Need::OnDocument(Comment),
             Self::DocumentEditPage(_)
             | Self::DocumentEdit(_)
+            | Self::FileNew(_)
+            | Self::FileCreate(_)
+            | Self::FileUpload(_)
             | Self::DocumentRevert(_)
             | Self::DocumentStatus(_)
+            | Self::AttentionPage(_)
+            | Self::AttentionResolve(_)
             | Self::DocumentArchive(_)
             | Self::ArchiveRestore(_) => Need::OnDocument(Write),
             Self::CommentRemove(..)
@@ -767,9 +818,10 @@ impl Route {
             | Self::DocumentConvert(_)
             | Self::FileMove(_)
             | Self::FileRestore(_) => Need::OnDocument(ManageProject),
-            Self::Project(_) | Self::ProjectHistory(_) | Self::ProjectDiff(_) => {
-                Need::OnProject(Read)
-            }
+            Self::Project(_)
+            | Self::ProjectHistory(_)
+            | Self::ProjectDiff(_)
+            | Self::ProjectPin(_) => Need::OnProject(Read),
             Self::ProjectTitle(_)
             | Self::ProjectFields(_)
             | Self::ProjectFileEditPage(_)
@@ -781,7 +833,7 @@ impl Route {
             | Self::ProjectKeyGrant(_)
             | Self::ProjectKeyUngrant(_)
             | Self::ProjectRole(_) => Need::OnProject(ManageProject),
-            Self::DocumentNew => Need::Anywhere(Write),
+            Self::DocumentNew | Self::Upload => Need::Anywhere(Write),
             Self::DocumentCreate => Need::OnFormProject(Write),
             // The comment page's preview is the least of the editors'.
             Self::Preview => Need::OnFormProject(Comment),
@@ -807,14 +859,31 @@ impl Route {
             | Self::CommentRestore(id, _)
             | Self::DocumentEditPage(id)
             | Self::DocumentEdit(id)
+            | Self::FileNew(id)
+            | Self::FileCreate(id)
+            | Self::FileUpload(id)
             | Self::DocumentRevert(id)
             | Self::ArchiveRestore(id)
             | Self::DocumentConvert(id)
             | Self::Star(id)
             | Self::DocumentArchive(id)
             | Self::DocumentStatus(id)
+            | Self::AttentionPage(id)
+            | Self::AttentionResolve(id)
             | Self::FileMove(id)
             | Self::FileRestore(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The document the route's audit row names: the one whose attention
+    /// flag is resolved, by a comment and a revision (JD-159 STEP-08).
+    fn audited_document(&self) -> Option<String> {
+        match self {
+            Self::AttentionResolve(id) => id
+                .parse::<crate::document::DocumentId>()
+                .ok()
+                .map(|id| id.to_string()),
             _ => None,
         }
     }
@@ -825,6 +894,7 @@ impl Route {
             Self::Project(name)
             | Self::ProjectHistory(name)
             | Self::ProjectDiff(name)
+            | Self::ProjectPin(name)
             | Self::ProjectTitle(name)
             | Self::ProjectFields(name)
             | Self::ProjectFileEditPage(name)
@@ -908,6 +978,10 @@ impl Route {
             Self::SearchSuggest => "admin:documents.suggest",
             Self::Preview => "admin:web.preview",
             Self::DocumentNew => "admin:web.new_page",
+            Self::Upload => "admin:web.upload_document",
+            Self::FileUpload(_) => "admin:web.upload_file",
+            Self::FileNew(_) => "admin:web.new_file_page",
+            Self::FileCreate(_) => "admin:document.create_file",
             Self::DocumentCreate => "admin:documents.create",
             Self::DocumentEditPage(_) => "admin:web.edit_page",
             Self::DocumentEdit(_) => "admin:documents.update",
@@ -917,6 +991,7 @@ impl Route {
             Self::Project(_) => "admin:projects.get",
             Self::ProjectHistory(_) => "admin:projects.history",
             Self::ProjectDiff(_) => "admin:projects.diff",
+            Self::ProjectPin(_) => "admin:web.pin",
             Self::ProjectTitle(_) => "admin:projects.title",
             Self::ProjectFields(_) => "admin:projects.fields",
             Self::ProjectFileEditPage(_) => "admin:web.project_file_page",
@@ -944,6 +1019,8 @@ impl Route {
             Self::Star(_) => "admin:web.star",
             Self::DocumentArchive(_) => "admin:document.archive",
             Self::DocumentStatus(_) => "admin:documents.status",
+            Self::AttentionPage(_) => "admin:web.resolve_attention_page",
+            Self::AttentionResolve(_) => "admin:documents.resolve_attention",
             Self::FileMove(_) => "admin:document.move_file",
             Self::FileRestore(_) => "admin:document.restore_file",
             Self::Maintenance => "admin:web.maintenance_page",
@@ -963,6 +1040,9 @@ impl Route {
             Self::Preview
                 | Self::DocumentEdit(_)
                 | Self::DocumentCreate
+                | Self::FileCreate(_)
+                | Self::Upload
+                | Self::FileUpload(_)
                 | Self::ProjectFileWrite(_)
         )
     }
@@ -978,7 +1058,22 @@ impl Route {
         }
     }
 
-    /// Whether only a refused request is audited: a star, and a user's
+    /// Whether a `GET` of this route is a page a person opens, not a part
+    /// of one, a stream or a file (JD-159 D-22).
+    const fn opens_page(&self) -> bool {
+        !matches!(
+            self,
+            Self::BoardPreview(_)
+                | Self::SearchSuggest
+                | Self::Download(_)
+                | Self::BoardStream
+                | Self::DocumentStream(_)
+                | Self::Diagram(_)
+                | Self::Unknown
+        )
+    }
+
+    /// Whether only a refused request is audited: a star, a pin, and a user's
     /// own project sets, are private to the user, and every admin reads
     /// the audit log (JD-84 D-04; JD-100 D-14); a suggestion is asked for
     /// at every keystroke (JD-112 D-06).
@@ -986,8 +1081,11 @@ impl Route {
         matches!(
             self,
             Self::Star(_)
+                | Self::ProjectPin(_)
                 | Self::SearchSuggest
                 | Self::Preview
+                | Self::Upload
+                | Self::FileUpload(_)
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme
                 | Self::SetCreate
@@ -1099,9 +1197,26 @@ impl WebRequest {
         out
     }
 
-    /// Whether htmx sent it.
+    /// Its headers.
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+
+    /// Whether htmx sent the request.
     pub(crate) fn is_htmx(&self) -> bool {
         session::text(&self.headers, "hx-request") == Some("true")
+    }
+
+    /// Whether a person opened `route`'s page with this request: not a
+    /// form, a part of a page htmx or a script asked for, or a script's own
+    /// refresh. Browsers say what a request is for (`Sec-Fetch-Dest`) on
+    /// HTTPS and on this computer.
+    fn opened_by_a_person(&self, route: &Route) -> bool {
+        self.method == Method::GET
+            && route.opens_page()
+            && !self.is_htmx()
+            && Use::of(self) == Use::Counted
+            && session::text(&self.headers, "sec-fetch-dest").is_none_or(|dest| dest == "document")
     }
 
     /// Whether htmx asked for part of a page: a region to swap in. A
@@ -1166,6 +1281,9 @@ pub(crate) struct Session {
     /// How its pages look: a user's own themes, else the server's
     /// defaults (JD-105).
     pub(crate) look: assets::Look,
+    /// The projects the user pinned to the side menu; none for an admin
+    /// token (JD-159 D-22).
+    pub(crate) pins: pins::Pins,
 }
 
 /// A refused or failed request: its status, its audit outcome, and the page
@@ -1455,7 +1573,7 @@ async fn run(
                 who.as_ref(),
                 route.operation(),
                 outcome,
-                target.as_deref(),
+                (target.as_deref(), route.audited_document().as_deref()),
             );
         }
         result.unwrap_or_else(|refused| refused.into_response(&look))
@@ -1661,6 +1779,13 @@ fn handle(
                 Some(session.admin.clone()),
                 checked_route(store, &session, route, request)
                     .and_then(|()| pages::page(store, state, route, request, &session))
+                    .map(|page| {
+                        if request.opened_by_a_person(route) {
+                            session.pins.kept_up(page, &request.headers, &store.now())
+                        } else {
+                            page
+                        }
+                    })
                     .map_err(|refused| refused.looking(&session.look)),
             ),
             Err(refusal) => {
@@ -1854,6 +1979,16 @@ fn open_session(
             let roles = store
                 .roles(&admin)
                 .map_err(|error| WebError::from_store(&error))?;
+            let pins = match &admin {
+                Admin::User(user) => pins::Pins::of_user(
+                    store,
+                    &request.headers,
+                    &user.id,
+                    state.options.pinned_projects,
+                )
+                .map_err(|error| WebError::from_store(&error))?,
+                Admin::Token(_) => pins::Pins::default(),
+            };
             let (view, look) = match &admin {
                 Admin::User(user) => (
                     pages::view::SessionView::of_user(store, &user.id, &roles)
@@ -1878,6 +2013,7 @@ fn open_session(
                 roles,
                 path: request.path.clone(),
                 look,
+                pins,
             })
         }
         (Err(error), cookie) => {
@@ -1937,19 +2073,19 @@ fn secured(mut response: Response, csp: &HeaderValue) -> Response {
 
 /// Writes the audit row for a page request.
 fn write_audit(store: &Store, who: Option<&Admin>, tool: &str, outcome: &str) {
-    write_audit_on(store, who, tool, outcome, None);
+    write_audit_on(store, who, tool, outcome, (None, None));
 }
 
 /// Writes the audit row for a page request that acted on the API key with
-/// ID `target_key_id`.
+/// ID `target_key_id`, or on `document_id`.
 fn write_audit_on(
     store: &Store,
     who: Option<&Admin>,
     tool: &str,
     outcome: &str,
-    target_key_id: Option<&str>,
+    (target_key_id, document_id): (Option<&str>, Option<&str>),
 ) {
-    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, target_key_id, None) {
+    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, target_key_id, document_id) {
         tracing::error!(%error, "cannot write the web interface audit entry");
     }
 }

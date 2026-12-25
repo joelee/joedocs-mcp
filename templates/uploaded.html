@@ -1,0 +1,7 @@
+{# What an uploaded file filled in, above the form (JD-159 AMD01-REQ-05). The
+   page starts on it, not on Title, which would scroll it away on a phone. #}
+<div class="notice uploaded" role="group" aria-label="The uploaded file" tabindex="-1"{% if error.is_none() %} autofocus{% endif %}>
+  <p>From <b>{{ uploaded.name }}</b>. Check the fields and the text, then press Create: nothing is stored until then.</p>
+  {% for note in uploaded.notes %}<p>{{ note }}</p>{% endfor %}
+  {% if !uploaded.kept.is_empty() || !uploaded.left_out.is_empty() %}<p><a href="#kept-keys">See what is kept of its front matter</a>, below the tags.</p>{% endif %}
+</div>

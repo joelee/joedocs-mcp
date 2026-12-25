@@ -56,7 +56,11 @@ pub fn clear_setup_cookies() -> [&'static str; 2] {
     ]
 }
 
-fn named_cookie(headers: &HeaderMap, secure: &str, plain_name: &str) -> Option<SecretString> {
+pub(crate) fn named_cookie(
+    headers: &HeaderMap,
+    secure: &str,
+    plain_name: &str,
+) -> Option<SecretString> {
     let mut plain = None;
     for value in headers.get_all(header::COOKIE) {
         let Ok(value) = value.to_str() else { continue };
@@ -194,6 +198,14 @@ pub fn is_https(headers: &HeaderMap) -> bool {
         return origin.starts_with("https://");
     }
     text(headers, "x-forwarded-proto").is_some_and(|p| p.eq_ignore_ascii_case("https"))
+}
+
+/// Whether the browser's session with this server is over HTTPS: a request
+/// that says so, or one carrying the session cookie's HTTPS name. A plain
+/// `GET` has no `Origin`, and not every proxy names the protocol.
+#[must_use]
+pub fn over_https(headers: &HeaderMap) -> bool {
+    is_https(headers) || named_cookie(headers, SECURE_COOKIE, "").is_some()
 }
 
 /// Whether the request's `Host` is a loopback name.

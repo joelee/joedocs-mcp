@@ -1,0 +1,19 @@
+{# The upload dialog (JD-159 AMD01-REQ-04): it asks for the file and nothing
+   else. `app.js` checks the file, reads it and sends its text; the next
+   page shows it in the editor. The server sends it open when it refuses a
+   file. #}
+<dialog id="upload" aria-labelledby="upload-heading"{% if upload.error.is_some() %} open{% endif %}>
+  <form method="post" action="{{ upload.action }}" class="stack" data-upload-dialog data-busy="Reading the file…" data-max-bytes="{{ upload.max_bytes }}" data-max-document-bytes="{{ upload.max_document_bytes }}">
+    <h2 id="upload-heading">{{ upload.heading }}</h2>
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <input type="hidden" name="project" value="{{ upload.project }}">
+    <input type="hidden" name="chosen_name" value="" autocomplete="off">
+    <textarea name="upload" aria-label="The file's text" autocomplete="off" hidden></textarea>
+    <label for="upload-file">Markdown file</label>
+    <input type="file" id="upload-file" accept=".md,text/markdown" aria-describedby="upload-file-hint" autofocus>
+    <p class="hint" id="upload-file-hint">A <code>.md</code> file in UTF-8. It opens in the editor, where you can change it. Nothing is stored until you press Create.</p>
+    <p class="notice error" role="alert" data-upload-refused{% if upload.error.is_none() %} hidden{% endif %}>{% if let Some(text) = upload.error %}{{ text }}{% endif %}</p>
+    <p class="notice error" role="alert" data-too-long hidden></p>
+    <div class="dialog-actions"><button type="button" class="secondary" commandfor="upload" command="close">Cancel</button></div>
+  </form>
+</dialog>

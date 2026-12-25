@@ -13,13 +13,14 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
+use super::super::pins::Pins;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::render_project_file;
 use super::history::{DiffLine, classify};
-use super::{Chrome, Section, link};
+use super::{Chrome, NavItem, Section, link};
 use crate::store::{
     AgentsNotice, Capability, FieldChange, KeyChange, KeyScope, PreviewedKeyFix, ProjectFields,
-    ProjectFieldsChange, ProjectFile, ProjectFiles, ProjectKeyFix, STARRED, Store,
+    ProjectFieldsChange, ProjectFile, ProjectFiles, ProjectKeyFix, ProjectRow, STARRED, Store,
 };
 
 /// One project in the table.
@@ -29,6 +30,8 @@ pub(crate) struct ProjectLine {
     pub(crate) title: String,
     pub(crate) live: u64,
     pub(crate) archived: u64,
+    /// The Pin button, for a user while pinning is on (JD-159 REQ-01).
+    pub(crate) pin: Option<String>,
 }
 
 /// What the Add project form holds.
@@ -46,6 +49,8 @@ struct ProjectsPage<'a> {
     assets: Urls,
     chrome: Chrome<'a>,
     projects: Vec<ProjectLine>,
+    /// Whether the rows have a Pin button.
+    pins: bool,
     notice: Option<String>,
     error: Option<String>,
     form: AddForm,
@@ -136,6 +141,7 @@ fn page(
         projects: projects
             .into_iter()
             .map(|p| ProjectLine {
+                pin: pin_button(session, &session.pins, &p, true, None),
                 archived: archived(&p.name),
                 live: p.documents,
                 name: p.name,
@@ -143,12 +149,150 @@ fn page(
                 title: p.title,
             })
             .collect(),
+        pins: session.pins.on(),
         notice,
         open: error.is_some(),
         error,
         form,
     };
     Ok(render(status, &page))
+}
+
+/// The Pin button of a project (JD-159 REQ-01). Its requests wait for one
+/// another (`hx-sync`): each reads the cookie the last one wrote.
+#[derive(Template)]
+#[template(path = "pin.html")]
+struct PinButton<'a> {
+    name: &'a str,
+    title: &'a str,
+    csrf: &'a str,
+    /// The page's set token (JD-159 AMD03-REQ-08).
+    set_token: Option<String>,
+    pinned: bool,
+    /// Whether it is in the Projects list, where a plain form goes back to.
+    from_list: bool,
+    /// Why the last press was refused.
+    message: Option<&'a str>,
+}
+
+/// The reply to htmx: the button, and the menu's Projects item with the
+/// pins as they are now, unless nothing changed.
+#[derive(Template)]
+#[template(path = "pin_reply.html")]
+struct PinReply {
+    button: String,
+    item: Option<NavItem>,
+}
+
+/// `project`'s Pin button with `pins` as they are now; `None` for an admin
+/// token's session and while pinning is off.
+fn pin_button(
+    session: &Session,
+    pins: &Pins,
+    project: &ProjectRow,
+    from_list: bool,
+    message: Option<&str>,
+) -> Option<String> {
+    pins.on()
+        .then(|| {
+            PinButton {
+                name: &project.name,
+                title: &project.title,
+                csrf: &session.csrf,
+                set_token: super::view::page_token(session),
+                pinned: pins.has(project.id),
+                from_list,
+                message,
+            }
+            .render()
+            .ok()
+        })
+        .flatten()
+}
+
+/// `POST /admin/projects/{name}/pin` with `pinned=1` (pin) or `0` (unpin),
+/// by a signed-in user (`403 user_required` for an admin token's session).
+/// The pins are the browser's, in a cookie, and nothing is stored. htmx
+/// gets the button and the menu's item back; a plain form goes back to the
+/// project, or to the list (`from=list`). A pin over the limit is refused,
+/// naming the pinned projects (JD-159 D-02). A page shown under another
+/// project set gets the reload notice in the button's place, and nothing
+/// changes: its menu would show the new set's pins (AMD03-REQ-08).
+pub(crate) fn pin(
+    store: &Store,
+    request: &WebRequest,
+    session: &Session,
+    name: &str,
+) -> Result<Response, WebError> {
+    let user = session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let invalid =
+        |message: &str| WebError::new(StatusCode::BAD_REQUEST, "invalid_argument", message);
+    if !session.pins.on() {
+        return Err(invalid("pinning is off on this server"));
+    }
+    if request.is_htmx() && super::view::check(request, session)? == super::view::SetCheck::Changed
+    {
+        return Ok(super::view::changed());
+    }
+    let on = match request.form("pinned") {
+        Some("1") => true,
+        Some("0") => false,
+        _ => return Err(invalid("pinned must be 1 or 0")),
+    };
+    let project = store
+        .project(name)
+        .map_err(|e| WebError::from_store(&e))?
+        .ok_or_else(|| {
+            WebError::from_store(&crate::store::Error::ProjectNotFound(name.to_owned()))
+        })?;
+    let from_list = request.form("from") == Some("list");
+    let page = if from_list {
+        Section::Projects.href().to_owned()
+    } else {
+        format!("{}/{}", Section::Projects.href(), project.name)
+    };
+    let changed = if on {
+        session.pins.with(&project, &session.view)
+    } else {
+        Ok(session.pins.without(project.id))
+    };
+    let pins = match changed {
+        Ok(pins) => pins,
+        Err(full) => {
+            let refused = WebError::new(StatusCode::CONFLICT, "conflict", full.to_string());
+            if !request.is_htmx() {
+                return Err(refused.with_link("Refused", (&page, "Back"), None));
+            }
+            let message = full.to_string();
+            let reply = PinReply {
+                button: pin_button(session, &session.pins, &project, from_list, Some(&message))
+                    .unwrap_or_default(),
+                item: None,
+            };
+            return Err(refused.with_page(render(StatusCode::CONFLICT, &reply)));
+        }
+    };
+    let reply = if request.is_htmx() {
+        render(
+            StatusCode::OK,
+            &PinReply {
+                button: pin_button(session, &pins, &project, from_list, None).unwrap_or_default(),
+                item: Some(NavItem::of(
+                    Section::Projects,
+                    session,
+                    Section::Projects,
+                    &page,
+                    &pins,
+                )),
+            },
+        )
+    } else {
+        redirect(&page)
+    };
+    Ok(pins.written(reply, request.headers(), &user.id, &store.now()))
 }
 
 /// One of the project's own files on its page.
@@ -232,7 +376,9 @@ pub(crate) fn diff_href(project: &str, file: ProjectFile, from: u64, to: u64) ->
 struct ProjectPage<'a> {
     /// New document in the Actions menu, to a user `may_write` allows
     /// here while any type is editable (JD-141 REQ-09).
-    new_href: Option<String>,
+    new_in: Option<&'a str>,
+    /// Upload document's dialog, to who is offered New document (JD-159).
+    upload: Option<super::upload::Dialog>,
     /// The project admin's actions (JD-148 REQ-04): Edit AGENTS.md and
     /// Edit ABOUT.md (JD-141 REQ-11), the title, fields, key file and its
     /// fixes, and Mark reviewed, to a user with the role here.
@@ -240,6 +386,8 @@ struct ProjectPage<'a> {
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
+    /// The Pin button, for a user while pinning is on (JD-159 REQ-01).
+    pin: Option<String>,
     files: &'a ProjectFiles,
     archived: u64,
     /// Its live documents that need attention (as the Board lights them).
@@ -584,7 +732,7 @@ fn project_page(
     ]
     .into_iter()
     .map(|(file, slug, text)| {
-        let render = |text| render_project_file(store, state, &session.view, name, text);
+        let render = |text| render_project_file(store, state, &session.view, Some(name), text);
         let rendered = text.map(render);
         needs_pele |= rendered.as_ref().is_some_and(|r| r.needs_pele);
         FilePanel {
@@ -596,15 +744,17 @@ fn project_page(
     })
     .collect();
     let (rename_old, rename_new) = outcome.rename.unwrap_or_default();
+    let creates = !state.options.editable_types.is_empty()
+        && super::editing::may_write(session, name).is_ok();
     let page = ProjectPage {
-        new_href: (!state.options.editable_types.is_empty()
-            && super::editing::may_write(session, name).is_ok())
-        .then(|| format!("/admin/documents/new?project={name}")),
+        new_in: creates.then_some(name),
+        upload: creates.then(|| super::upload::Dialog::document(store, state, name)),
         manage: manage && super::editing::may(session, name, Capability::ManageProject).is_ok(),
         title: &files.project.title,
         assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Projects, "")
             .draft_done(outcome.draft_done.clone(), outcome.draft_sent.as_deref()),
+        pin: pin_button(session, &session.pins, &files.project, false, None),
         files,
         archived,
         attention,

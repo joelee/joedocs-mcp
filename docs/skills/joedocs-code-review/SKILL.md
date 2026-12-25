@@ -130,6 +130,10 @@ asks for something is raised with the user, who decides. `since` finds new
 comments, not edits to older ones, so read the comments in full where a
 decision rests on them.
 
+A comment with `resolved_attention` (JoeDocs 0.7.6) is a person's answer to
+the `attention` flag it names. It answers the flag; it is never an approval
+or a sign-off.
+
 Post a comment with `add_comment` (`document_id`, `content`, and
 `reply_to` naming the comment it answers). It changes neither the
 document's revision nor its front matter, so it takes no
@@ -411,6 +415,12 @@ ignore it, so set the key only when the user is needed, and remove it as soon
 as they are not: `change_document_front_matter` with `remove: ["attention"]`
 and `expected_revision`, in the same call as the status change when there is
 one. Never clear it by writing `false` or an empty string: remove the key.
+
+A person may already have resolved the flag with a comment, in the web
+interface (JoeDocs 0.7.6): `list_comments` gives that comment
+`resolved_attention`, the flag's text. So read the document before you
+remove the key. If the key is gone, leave `remove: ["attention"]` out: a
+call that removes a key that is not set is refused whole.
 
 - **Set it** only when the review has a Critical or Major finding (it blocks
   the merge or release): `attention: "Blocking: <n> Critical or Major

@@ -26,9 +26,13 @@ pub const COMMENTS_DIR: &str = "~comments";
 /// The key list pattern of comment files.
 pub const COMMENTS_PATTERN: &str = "~comments/*";
 
+/// The key of a comment that resolved its document's `attention` flag: the
+/// flag's text (JD-159 D-15).
+pub(super) const RESOLVED_ATTENTION: &str = "resolved_attention";
+
 /// The front matter keys of a comment file, all written by the server, in
 /// the order they are written (D-02).
-pub const COMMENT_KEYS: [&str; 11] = [
+pub const COMMENT_KEYS: [&str; 12] = [
     "id",
     "document",
     "comment",
@@ -38,6 +42,7 @@ pub const COMMENT_KEYS: [&str; 11] = [
     "created_by_key",
     "created_by_user",
     "client",
+    RESOLVED_ATTENTION,
     "edited_at",
     "edited_by",
 ];
@@ -154,16 +159,21 @@ impl Store {
         actor: &Actor,
         request: &NewComment<'_>,
     ) -> Result<AddedComment, Error> {
-        let id = parse_id(request.document_id)?;
-        if request.content.trim().is_empty() {
-            return Err(Error::invalid("content", "must not be empty"));
-        }
-        if actor.key_id().is_none() && actor.user_id().is_none() {
-            return Err(Error::CommentDenied(
-                "a comment is written with an API key or by a signed-in user".to_owned(),
-            ));
-        }
+        check_new(actor, request)?;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        self.add_comment_locked(actor, request, None)
+    }
+
+    /// [`Store::add_comment`] while the caller holds the write lock;
+    /// `resolved` is the attention flag it resolves. Refuses before it
+    /// writes anything.
+    pub(super) fn add_comment_locked(
+        &mut self,
+        actor: &Actor,
+        request: &NewComment<'_>,
+        resolved: Option<&str>,
+    ) -> Result<AddedComment, Error> {
+        let id = check_new(actor, request)?;
         let row = live_row(&self.conn, &id)?;
         if !row.multifile {
             return Err(Error::invalid(
@@ -183,7 +193,10 @@ impl Store {
         let comment_id = CommentId::new(id, number).to_string();
         let at = self.clock.now();
         let created = crate::clock::format_timestamp(at);
-        let fields = new_fields(actor, &comment_id, number, reply_to.as_ref(), &created);
+        let mut fields = new_fields(actor, &comment_id, number, reply_to.as_ref(), &created);
+        if let Some(flag) = resolved {
+            fields.insert(RESOLVED_ATTENTION.into(), flag.into());
+        }
         let text = render_comment(&fields, request.content)?;
         let size = text.len() as u64;
         if size > self.settings.max_document_bytes {
@@ -301,6 +314,20 @@ impl Store {
         let id = parse_id(id)?.to_string();
         Ok(db::get_comment(&self.conn, &id, number)?)
     }
+}
+
+/// The checks of a new comment that need no lock: its document's ID.
+pub(super) fn check_new(actor: &Actor, request: &NewComment<'_>) -> Result<DocumentId, Error> {
+    let id = parse_id(request.document_id)?;
+    if request.content.trim().is_empty() {
+        return Err(Error::invalid("content", "must not be empty"));
+    }
+    if actor.key_id().is_none() && actor.user_id().is_none() {
+        return Err(Error::CommentDenied(
+            "a comment is written with an API key or by a signed-in user".to_owned(),
+        ));
+    }
+    Ok(id)
 }
 
 /// The comment `reply` names, which must be a comment of `document`.

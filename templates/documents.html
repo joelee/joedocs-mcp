@@ -4,9 +4,10 @@
 {% block content %}
 <div class="page-head{% if new_href.is_some() %} page-head-action{% endif %}">
   <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Documents</h1>
-  {% if let Some(href) = new_href %}<a class="button" href="{{ href }}">New document</a>{% endif %}
+  {% if let Some(href) = new_href %}<div class="head-buttons"><button type="button" class="secondary" commandfor="upload" command="show-modal" aria-label="Upload document" title="Upload document"><svg class="button-icon" aria-hidden="true" focusable="false"><use href="#icon-upload"/></svg>Upload</button> <a class="button" href="{{ href }}" aria-label="New document" title="New document"><svg class="button-icon" aria-hidden="true" focusable="false"><use href="#icon-new"/></svg>New</a></div>{% endif %}
 </div>
 
+{% if let Some(upload) = upload %}{% include "upload_dialog.html" %}{% endif %}
 {% if panel.empty %}
 <p class="empty">No projects yet. <a href="/admin/projects">Add one</a> to start.</p>
 {% else %}

@@ -574,6 +574,19 @@ mod tests {
         try_apply(set, remove).unwrap_err().0
     }
 
+    /// The samples the Tags field's own check is tested with too, in
+    /// `tests/browser.rs` (JD-159 AMD01-REQ-03).
+    #[test]
+    fn the_tag_samples_are_allowed_or_refused() {
+        let samples: Value = serde_json::from_str(include_str!("tag_samples.json")).unwrap();
+        for (kind, allowed) in [("allowed", true), ("refused", false)] {
+            for tag in samples[kind].as_array().unwrap() {
+                let tag = tag.as_str().unwrap();
+                assert_eq!(check_tag(tag).is_ok(), allowed, "{tag}");
+            }
+        }
+    }
+
     #[test]
     fn render_orders_header_then_obsidian_then_custom_keys() {
         let extra =

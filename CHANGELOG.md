@@ -4,6 +4,35 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-25
+
+Working with documents in the browser: pin projects to the side menu, add a file to a document, upload a document or a file from a `.md` file, always find the Comments tab, and answer a document's attention flag with a comment. No migration, and one new configuration key, `admin.web_pinned_projects`. See [upgrading](docs/upgrading.md#075-to-076).
+
+### Added
+
+- **Pin projects to the side menu** (JD-159): a signed-in user pins a project from its page or from the Projects list, and it shows under Projects in the menu, in the order pinned, until they unpin it. `admin.web_pinned_projects` sets the most a user may pin (default 3, up to 10; 0 turns pinning off), and a pin over it is refused, naming the pinned projects. The pins are kept in the browser, in a cookie of their own that outlives signing out and is deleted when a different user signs in there.
+- **New file** (JD-159): a document's Actions menu adds a file to it from the browser, for the types `documents.editable_types` lists and the people who may edit it, with the path, the Markdown editor and tags on a page of its own.
+- **Upload document** and **Upload file** (JD-159): create a document, or a file in one, from a `.md` file. Upload document asks for the file in a dialog, then opens the New document page with its text in the editor and its project, type, status, title and tags filled in from its front matter, saying what could not be used; Upload file does the same with the New file page. The file's `x_` keys and informative ones, such as `related` and `sources`, are kept, each with a box to leave it out, and every other key is left out with the reason. Nothing is stored until Create.
+- **Tags as capsules** (JD-159): on the edit, New document and New file pages a comma, Tab or Enter turns a typed tag into a capsule with a button to remove it, and a tag JoeDocs does not allow is marked before the save.
+- **Resolve attention with comment** (JD-159): a document's page shows its `attention` flag in a notice, and a writer answers it there, or from the Actions menu, with a comment that also removes the flag, on every document type. It approves nothing and leaves the status as it is.
+- `list_comments` gives `resolved_attention` on a comment with which a person resolved the document's `attention` flag (JD-159): the flag's text.
+
+### Changed
+
+- The skills know that a person may have resolved an `attention` flag with a comment (JD-159): they read the document before they remove the key, and never take such a comment as an approval or a sign-off.
+- **The Comments tab is always there** (JD-159): every document shows it, `Comments (0)` before the first comment, on its page, its files' pages and its History, and the tab has a **New Comment** button for everyone who may comment.
+- **`just release` asks first** (JD-159): it asks for the version typed back once, after its quick checks and before it waits for CI. That answer approves the signed tag, the crates.io publish and the container images. Every check after it still stops the release.
+
+### Fixed
+
+- **The New document page previews before a project is chosen** (JD-159): Preview and Side by side said "the server refused the preview (400)" until one was. The text now shows at once; its wiki links resolve when a project is chosen.
+- **A comment previews outside the active project set** (JD-159): the comment page opens there, but its Preview was refused (`403`).
+- **`joedocs serve` stops cleanly from its first moment** (JD-159): a `SIGTERM` or Ctrl-C just after it started could kill it instead of shutting it down, as it began to listen for them only after it began to answer. It now does so before it prints its address.
+
+### Tests
+
+- The browser tests of the typed caption, and of a caption that replaces another, no longer fail on a busy machine (JD-158, JD-159): they allow for a browser that draws late, and still catch a caption that shows its whole text at once or does not wait for the old one to fade.
+
 ## [0.7.5] - 2026-12-24
 
 The web interface, easier to use: a Skills page, an app on Android's home screen, unstarring from the Overview, how long ago each document that needs attention changed, a right panel that scrolls on its own, and Change status without the status workflow. Agents now say which model they are when they create a document. The reference is now one file per section. No migration and no configuration change. See [upgrading](docs/upgrading.md#074-to-075).
@@ -903,7 +932,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...HEAD
+[0.7.6]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/joelee/joedocs-mcp/compare/v0.7.2...v0.7.3

@@ -1028,21 +1028,28 @@ impl Store {
         request: &Revision<'_>,
         edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<(Changed, Vec<super::Relinked>), Error> {
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        self.revise_locked(actor, request, edit)
+    }
+
+    /// [`Store::revise_with`] while the caller holds the write lock.
+    fn revise_locked(
+        &mut self,
+        actor: &Actor,
+        request: &Revision<'_>,
+        edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
+    ) -> Result<(Changed, Vec<super::Relinked>), Error> {
         let Revision {
             id,
-            expected,
             action,
             ref summary,
-            ref reason,
             relink,
-            whole_document,
+            ..
         } = *request;
-        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         // Under the write lock (JD-124 AMD01-REQ-06), as is a restore's
         // key list (JD-131).
         let guard = self.revision_guard(id, action)?;
-        let id = parse_id(id)?;
-        let restore_keys = self.restore_key_list(&id.to_string(), action)?;
+        let restore_keys = self.restore_key_list(&parse_id(id)?.to_string(), action)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let Self {
@@ -1053,26 +1060,8 @@ impl Store {
             ..
         } = self;
         let tx = conn.transaction()?;
-        let mut row = live_row(&tx, &id)?;
-        if let Some(expected) = expected {
-            check_revision(&row, expected, action, whole_document)?;
-        }
-        let text = read_verified(&paths.home, &row)?;
-        if row.multifile {
-            super::files::verify_files(&tx, &paths.home, &row)?;
-            super::comments::verify_comments(&tx, &paths.home, &row)?;
-        }
-        let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
-        super::legacy_keys::refuse_main(&row, &parsed.fields)?;
-        let mut draft = Draft {
-            title: row.title.clone(),
-            doc_type: row.doc_type.clone(),
-            status: row.status.clone(),
-            extra: front_matter::extras(&parsed.fields),
-            body: parsed.body.to_owned(),
-        };
         let vars = (actor, now.as_str(), guard.as_ref(), restore_keys.as_deref());
-        edit_checked(&mut draft, settings, vars, reason.as_deref(), edit)?;
+        let (mut row, draft) = checked_draft(&tx, &paths.home, settings, request, vars, edit)?;
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
         } else {
@@ -1132,6 +1121,95 @@ impl Store {
         let relinked = super::relink::refreshed(relinked);
         Ok((changed, relinked))
     }
+
+    /// Whether [`Store::remove_key_locked`] with these would be refused:
+    /// every check it makes, writing nothing. The caller holds the write
+    /// lock.
+    pub(super) fn check_key_removal(
+        &self,
+        actor: &Actor,
+        id: &str,
+        key: &str,
+    ) -> Result<(), Error> {
+        let guard = self.revision_guard(id, Action::FrontMatter)?;
+        let now = self.now();
+        let vars = (actor, now.as_str(), guard.as_ref(), None);
+        let request = Revision::front_matter(id, None);
+        let (mut row, draft) = checked_draft(
+            &self.conn,
+            &self.paths.home,
+            &self.settings,
+            &request,
+            vars,
+            |draft, settings, vars| {
+                apply_front_matter(draft, &Fields::new(), &[key.to_owned()], settings, vars)
+            },
+        )?;
+        next_main_revision(&mut row, draft.status, &now, actor);
+        render_main(
+            &self.settings,
+            &row,
+            &draft.extra,
+            &draft.body,
+            actor.key_id(),
+        )?;
+        Ok(())
+    }
+
+    /// Removes `key` from the main file's front matter in one revision,
+    /// whatever revision the document is at. The caller holds the write
+    /// lock.
+    pub(super) fn remove_key_locked(
+        &mut self,
+        actor: &Actor,
+        id: &str,
+        key: &str,
+        summary: &str,
+    ) -> Result<Changed, Error> {
+        let request = Revision::front_matter(id, tidy_line(Some(summary)));
+        self.revise_locked(actor, &request, |draft, settings, vars| {
+            apply_front_matter(draft, &Fields::new(), &[key.to_owned()], settings, vars)
+        })
+        .map(|(changed, _)| changed)
+    }
+}
+
+/// The live document `request` revises and its next text: read, checked
+/// against the index with every other file of it, then changed by `edit`
+/// under the key list and the status workflow. Writes nothing.
+fn checked_draft(
+    conn: &Connection,
+    home: &Path,
+    settings: &Settings,
+    request: &Revision<'_>,
+    vars: (
+        &Actor,
+        &str,
+        Option<&super::key_files::KeyGuard>,
+        Option<&crate::document::keys::KeyList>,
+    ),
+    edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
+) -> Result<(DocumentRow, Draft), Error> {
+    let row = live_row(conn, &parse_id(request.id)?)?;
+    if let Some(expected) = request.expected {
+        check_revision(&row, expected, request.action, request.whole_document)?;
+    }
+    let text = read_verified(home, &row)?;
+    if row.multifile {
+        super::files::verify_files(conn, home, &row)?;
+        super::comments::verify_comments(conn, home, &row)?;
+    }
+    let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
+    super::legacy_keys::refuse_main(&row, &parsed.fields)?;
+    let mut draft = Draft {
+        title: row.title.clone(),
+        doc_type: row.doc_type.clone(),
+        status: row.status.clone(),
+        extra: front_matter::extras(&parsed.fields),
+        body: parsed.body.to_owned(),
+    };
+    edit_checked(&mut draft, settings, vars, request.reason.as_deref(), edit)?;
+    Ok((row, draft))
 }
 
 /// Where `row` goes after its title or type changed from `old_path`.
@@ -1181,6 +1259,52 @@ struct Revision<'a> {
     whole_document: bool,
 }
 
+impl<'a> Revision<'a> {
+    /// A change to the main file's front matter, at any revision.
+    fn front_matter(id: &'a str, summary: Option<String>) -> Self {
+        Self {
+            id,
+            expected: None,
+            action: Action::FrontMatter,
+            reason: summary.clone(),
+            summary,
+            relink: false,
+            whole_document: false,
+        }
+    }
+}
+
+/// `row`'s main file with `extra` and `body`, written with `key`
+/// ([`write_revision`]), its size checked.
+fn render_main(
+    settings: &Settings,
+    row: &DocumentRow,
+    extra: &Fields,
+    body: &str,
+    key: Option<&str>,
+) -> Result<String, Error> {
+    // The key writing this revision, or none (JD-108 D-07).
+    let mut extra = extra.clone();
+    match key {
+        Some(key) => {
+            extra.insert("updated_by_key".to_owned(), key.into());
+        }
+        None => {
+            extra.shift_remove("updated_by_key");
+        }
+    }
+    let text = front_matter::render(&header(row), &extra, body)
+        .map_err(|e| Error::invalid("front_matter", e.0))?;
+    let size = text.len() as u64;
+    if size > settings.max_document_bytes {
+        return Err(Error::TooLarge {
+            size,
+            limit: settings.max_document_bytes,
+        });
+    }
+    Ok(text)
+}
+
 /// Renders `row` with `extra` and `body` (`updated_by_key` set to `key`, the
 /// writing API key's ID, or removed when there is none), checks the size, saves and
 /// indexes the row (inserting it when there is no `old_path`), and writes
@@ -1200,26 +1324,7 @@ pub(super) fn write_revision(
     old_path: Option<&str>,
     key: Option<&str>,
 ) -> Result<(DocumentRow, Fields, Journal), Error> {
-    // The key writing this revision, or none (JD-108 D-07).
-    let mut extra = extra.clone();
-    match key {
-        Some(key) => {
-            extra.insert("updated_by_key".to_owned(), key.into());
-        }
-        None => {
-            extra.shift_remove("updated_by_key");
-        }
-    }
-    let header = header(&row);
-    let text = front_matter::render(&header, &extra, body)
-        .map_err(|e| Error::invalid("front_matter", e.0))?;
-    let size = text.len() as u64;
-    if size > settings.max_document_bytes {
-        return Err(Error::TooLarge {
-            size,
-            limit: settings.max_document_bytes,
-        });
-    }
+    let text = render_main(settings, &row, extra, body, key)?;
     row.content_sha256 = sha256(text.as_bytes());
     if old_path.is_some() {
         db::save_document(conn, &row)?;

@@ -10,6 +10,7 @@ use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{
     highlight_src, href, refused, render_markdown, render_project_file, with_pele_policy,
 };
+use super::upload::{Dialog, Place, Uploaded};
 use super::{Chrome, Section, actor, link};
 use crate::document::front_matter;
 use crate::store::{self, Capability, DocumentInfo, ProjectFile, ProjectWrite, Store};
@@ -37,9 +38,9 @@ pub(crate) struct Editor<'a> {
     /// (AMD01-D-01): the revision a page opened at, a comment's `shown`
     /// hash, or empty where the form has none.
     pub(crate) base: String,
-    /// Whether the page shows a refused save, whose text is kept as the
-    /// draft at once (AMD01-D-02).
-    pub(crate) keep: bool,
+    /// Where the page's text comes from, which says how it is kept as the
+    /// draft.
+    pub(crate) origin: Origin,
     /// The diff page of the text, without its `from`, which a stale
     /// draft's notice links from the draft's base (AMD01-D-03); none where
     /// the base is not a revision.
@@ -78,6 +79,29 @@ pub(crate) fn send_id(value: Option<&str>) -> Option<&str> {
     })
 }
 
+/// Where an editor's text comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// What is stored, or an empty text: a kept draft comes back over it.
+    Stored,
+    /// A refused save: kept as the draft at once (JD-141 AMD01-D-02).
+    Refused,
+    /// An uploaded file: kept as the draft at once, but never over a
+    /// different draft without the user's choice (JD-159 AMD01-D-09).
+    Uploaded,
+}
+
+impl Origin {
+    /// The editor's attribute that tells `editor.js`.
+    pub(crate) const fn attribute(self) -> &'static str {
+        match self {
+            Self::Stored => "",
+            Self::Refused => " data-draft-keep",
+            Self::Uploaded => " data-draft-uploaded",
+        }
+    }
+}
+
 impl<'a> Editor<'a> {
     /// The editor of a form, its draft kept under `draft` ([`draft_key`]),
     /// its text sent as `content`.
@@ -97,7 +121,7 @@ impl<'a> Editor<'a> {
             document: None,
             draft,
             base: String::new(),
-            keep: false,
+            origin: Origin::Stored,
             diff: None,
             projects: None,
             rows: 16,
@@ -153,7 +177,18 @@ impl<'a> Editor<'a> {
     /// The editor of a page that shows a refused save when `refused`: its
     /// text is kept as the draft at once.
     pub(crate) const fn refused(mut self, refused: bool) -> Self {
-        self.keep = refused;
+        if refused {
+            self.origin = Origin::Refused;
+        }
+        self
+    }
+
+    /// The editor of a page that shows an uploaded file's text when
+    /// `uploaded`.
+    pub(crate) const fn uploaded(mut self, uploaded: bool) -> Self {
+        if uploaded {
+            self.origin = Origin::Uploaded;
+        }
         self
     }
 }
@@ -191,6 +226,33 @@ pub(crate) fn may(
     project: &str,
     capability: Capability,
 ) -> Result<(), WebError> {
+    sees(session, project)?;
+    if !session.view.covers(project) {
+        return Err(WebError::forbidden(
+            "This project is outside your project set: switch to a set that has it, or to All Projects.",
+        ));
+    }
+    allows(session, project, capability)
+}
+
+/// As [`may`], in the session's project set or not: what a person does on
+/// a document opened by its address, such as a comment, a status change or
+/// resolving its attention flag (JD-159 AMD03-D-05).
+///
+/// # Errors
+///
+/// As [`may`], but for the project set's `403 forbidden`.
+pub(crate) fn may_in_any_set(
+    session: &Session,
+    project: &str,
+    capability: Capability,
+) -> Result<(), WebError> {
+    sees(session, project)?;
+    allows(session, project, capability)
+}
+
+/// A signed-in user, and a project not hidden from them.
+fn sees(session: &Session, project: &str) -> Result<(), WebError> {
     if session.admin.user().is_none() {
         return Err(super::users::user_required());
     }
@@ -199,13 +261,25 @@ pub(crate) fn may(
             project.to_owned(),
         )));
     }
-    if !session.view.covers(project) {
-        return Err(WebError::forbidden(
-            "This project is outside your project set: switch to a set that has it, or to All Projects.",
-        ));
-    }
+    Ok(())
+}
+
+/// A role on `project` that has `capability`.
+fn allows(session: &Session, project: &str, capability: Capability) -> Result<(), WebError> {
     if !session.roles.allows(project, capability) {
         return Err(super::super::role_required(capability, Some(project)));
+    }
+    Ok(())
+}
+
+/// Whether `session` may do what `capability` names on some project: a
+/// signed-in user with a role that has it (JD-159 AMD02-D-03).
+fn may_somewhere(session: &Session, capability: Capability) -> Result<(), WebError> {
+    if session.admin.user().is_none() {
+        return Err(super::users::user_required());
+    }
+    if !session.roles.allows_anywhere(capability) {
+        return Err(super::super::role_required(capability, None));
     }
     Ok(())
 }
@@ -223,37 +297,46 @@ pub(crate) fn with_editor_policy(
 
 /// `POST /admin/preview`: `content` rendered as the page of `document`
 /// (and `file`) would render it, or, without a document, as `project`'s
-/// own files are, as an HTML fragment (JD-141 REQ-05). Audited only when
-/// refused.
+/// own files are, as an HTML fragment (JD-141 REQ-05). The create page may
+/// ask before a project is chosen: its wiki links are then unresolved
+/// (JD-159 AMD02-REQ-01). Audited only when refused.
 pub(crate) fn preview(
     store: &Store,
     state: &WebState,
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
-    let project = request
-        .form("project")
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| {
-            WebError::new(
+    let project = request.form("project").filter(|p| !p.is_empty());
+    let document = request.form("document").filter(|d| !d.is_empty());
+    // The comment page's preview is the least of the editors' (JD-148).
+    if let Some(project) = project {
+        let known = super::view::projects(store, session)?;
+        if !known.iter().any(|p| p.name == project) {
+            return Err(WebError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("No project is named {project}."),
+            ));
+        }
+        // A document is commented on outside the project set too.
+        if document.is_some() {
+            may_in_any_set(session, project, Capability::Comment)?;
+        } else {
+            may(session, project, Capability::Comment)?;
+        }
+    } else {
+        may_somewhere(session, Capability::Comment)?;
+    }
+    let content = request.form("content").unwrap_or_default();
+    let rendered = match (document, project) {
+        (Some(_), None) => {
+            return Err(WebError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_argument",
-                "Say which project the text is for (project).",
-            )
-        })?;
-    let known = super::view::projects(store, session)?;
-    if !known.iter().any(|p| p.name == project) {
-        return Err(WebError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            format!("No project is named {project}."),
-        ));
-    }
-    // The comment page's preview is the least of the editors' (JD-148).
-    may(session, project, Capability::Comment)?;
-    let content = request.form("content").unwrap_or_default();
-    let rendered = match request.form("document").filter(|d| !d.is_empty()) {
-        Some(id) => {
+                "Say which project the document is in (project).",
+            ));
+        }
+        (Some(id), Some(project)) => {
             // A document in a project hidden from the person, live or
             // archived, answers as a missing one, before it is read
             // (JD-148 AMD01-REQ-04).
@@ -279,7 +362,7 @@ pub(crate) fn preview(
             }
             render_markdown(store, state, &session.view, &document, content)
         }
-        None => render_project_file(store, state, &session.view, project, content),
+        (None, project) => render_project_file(store, state, &session.view, project, content),
     };
     let highlight = highlight_src(&rendered);
     let mut response = (StatusCode::OK, rendered.html).into_response();
@@ -356,11 +439,14 @@ mod tests {
             .based_on("7")
             .refused(true);
         assert_eq!(editor.draft, "k");
-        assert_eq!((editor.base.as_str(), editor.keep), ("7", true));
+        assert_eq!(
+            (editor.base.as_str(), editor.origin.attribute()),
+            ("7", " data-draft-keep")
+        );
         assert_eq!(editor.document, Some("JD-1"));
         assert_eq!((editor.name, editor.rows), ("content", 10));
         let plain = Editor::new("t", "Text", "", "joedocs", String::new());
-        assert_eq!((plain.base.as_str(), plain.keep), ("", false));
+        assert_eq!((plain.base.as_str(), plain.origin.attribute()), ("", ""));
         assert_eq!(plain.document, None);
     }
 }
@@ -385,6 +471,33 @@ pub(crate) fn may_edit(
             "Documents of type \"{}\" cannot be edited in the browser: the server's documents.editable_types does not list it.",
             document.doc_type
         )));
+    }
+    Ok(())
+}
+
+/// Whether `session` may add a file to `document` in the browser (JD-159
+/// REQ-04): [`may_edit`], and a multi-file document. The store would
+/// convert a single-file one first, which is a project admin's action
+/// (AMD03-D-01).
+///
+/// # Errors
+///
+/// As [`may_edit`], and `400 invalid_argument` for a single-file document.
+pub(crate) fn may_add_file(
+    state: &WebState,
+    session: &Session,
+    document: &DocumentInfo,
+) -> Result<(), WebError> {
+    may_edit(state, session, document)?;
+    if !document.multifile {
+        return Err(WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!(
+                "{} is a single-file document from before 0.7.0, which cannot take more files: a project admin converts it first",
+                document.id
+            ),
+        ));
     }
     Ok(())
 }
@@ -547,7 +660,7 @@ fn tags_text(fields: &front_matter::Fields) -> String {
 }
 
 /// The tags in the edit page's field: comma-separated, trimmed, each once.
-fn parse_tags(text: &str) -> Vec<String> {
+pub(crate) fn parse_tags(text: &str) -> Vec<String> {
     // A set beside the list keeps the parse linear: it runs while the
     // store is locked (JD-147 MED-05).
     let mut seen = std::collections::HashSet::new();
@@ -717,35 +830,46 @@ struct NewPage<'a> {
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
-    /// The session's projects, by name and title.
-    projects: Vec<(String, String)>,
-    project: &'a str,
-    /// The editable types.
-    types: &'a [String],
-    doc_type: &'a str,
-    /// The statuses a new document of each editable type may start in,
-    /// as JSON for the page's script, and those of the type chosen.
-    starts: String,
-    /// The server's default status, which a change of type picks when
-    /// the new type allows it.
-    default_status: String,
-    statuses: Vec<String>,
-    status: &'a str,
+    choices: &'a Choices,
     doc_title: &'a str,
     tags: &'a str,
+    /// What an uploaded file filled in (JD-159 AMD01-REQ-05).
+    uploaded: Option<&'a Uploaded>,
+    /// The upload dialog, open with why a file was refused.
+    upload: Option<Dialog>,
     editor: Editor<'a>,
     error: Option<String>,
     max_bytes: usize,
 }
 
+/// Why the create page or the new file page is shown: a new one by default.
+#[derive(Default)]
+pub(crate) struct Shown<'a> {
+    /// A Create was refused.
+    pub(crate) refusal: Option<&'a WebError>,
+    /// A file filled the page in; also after a refused Create of it.
+    pub(crate) uploaded: Option<&'a Uploaded>,
+    /// A file was refused, which its dialog says.
+    pub(crate) file_refusal: Option<&'a WebError>,
+}
+
+impl Shown<'_> {
+    fn status(&self) -> StatusCode {
+        self.refusal
+            .or(self.file_refusal)
+            .map_or(StatusCode::OK, |r| r.status)
+    }
+}
+
 /// What the create page shows in its fields.
-struct NewForm<'a> {
-    project: &'a str,
-    doc_type: &'a str,
-    title: &'a str,
-    status: &'a str,
-    tags: &'a str,
-    content: &'a str,
+#[derive(Default)]
+pub(crate) struct NewForm<'a> {
+    pub(crate) project: &'a str,
+    pub(crate) doc_type: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) status: &'a str,
+    pub(crate) tags: &'a str,
+    pub(crate) content: &'a str,
 }
 
 /// The statuses a new document of `doc_type` may start in: the workflow's
@@ -759,13 +883,33 @@ fn starting_statuses(store: &Store, doc_type: &str) -> Vec<String> {
     }
 }
 
-fn new_form_page(
+/// The Project, Type and Status fields of a new document
+/// (`templates/new_fields.html`), on the create page.
+pub(crate) struct Choices {
+    /// The projects the user may write in, by name and title.
+    pub(crate) projects: Vec<(String, String)>,
+    pub(crate) project: String,
+    /// The editable types.
+    pub(crate) types: Vec<String>,
+    pub(crate) doc_type: String,
+    /// The statuses a new document of each editable type may start in,
+    /// as JSON for the page's script, and those of the type chosen.
+    pub(crate) starts: String,
+    /// The server's default status, which a change of type picks when
+    /// the new type allows it.
+    pub(crate) default_status: String,
+    pub(crate) statuses: Vec<String>,
+    pub(crate) status: String,
+}
+
+/// The choices for a form with this `(project, type, status)`; without a
+/// type, the first editable one is chosen.
+pub(crate) fn choices(
     store: &Store,
     state: &WebState,
     session: &Session,
-    form: &NewForm<'_>,
-    refusal: Option<&WebError>,
-) -> Result<Response, WebError> {
+    (project, doc_type, status): (&str, &str, &str),
+) -> Result<Choices, WebError> {
     let projects = super::view::projects(store, session)?;
     // The projects the user may write in (JD-147 MED-04).
     let projects: Vec<(String, String)> = session
@@ -779,8 +923,8 @@ fn new_form_page(
     // project not offered leaves "Choose a project" selected, so the
     // browser never picks one.
     let project = match projects.as_slice() {
-        [(only, _)] if form.project.is_empty() => only.clone(),
-        _ if projects.iter().any(|(name, _)| name == form.project) => form.project.to_owned(),
+        [(only, _)] if project.is_empty() => only.clone(),
+        _ if projects.iter().any(|(name, _)| name == project) => project.to_owned(),
         _ => String::new(),
     };
     let types = &state.options.editable_types;
@@ -788,45 +932,79 @@ fn new_form_page(
         .iter()
         .map(|t| (t.as_str(), starting_statuses(store, t)))
         .collect();
-    let statuses = starting_statuses(store, form.doc_type);
+    let doc_type = match types.first() {
+        Some(first) if doc_type.is_empty() => first,
+        _ => doc_type,
+    };
+    let statuses = starting_statuses(store, doc_type);
     let default_status = store.settings().default_status.clone();
     // The status asked for, else the server's default, else the first.
     let status = statuses
         .iter()
-        .find(|s| *s == form.status)
+        .find(|s| *s == status)
         .or_else(|| statuses.iter().find(|s| **s == default_status))
         .or_else(|| statuses.first())
-        .map_or("", String::as_str);
+        .cloned()
+        .unwrap_or_default();
+    Ok(Choices {
+        projects,
+        project,
+        types: types.clone(),
+        doc_type: doc_type.to_owned(),
+        starts: serde_json::to_string(&starts).unwrap_or_default(),
+        default_status,
+        statuses,
+        status,
+    })
+}
+
+pub(crate) fn new_form_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    form: &NewForm<'_>,
+    shown: &Shown<'_>,
+) -> Result<Response, WebError> {
+    let choices = choices(
+        store,
+        state,
+        session,
+        (form.project, form.doc_type, form.status),
+    )?;
     let editor = Editor::new(
         "document-text",
         "Text",
         form.content,
-        &project,
-        draft_key(session, "/admin/documents", &format!("?project={project}")),
+        &choices.project,
+        draft_key(
+            session,
+            "/admin/documents",
+            &format!("?project={}", choices.project),
+        ),
     )
     .drafts_per_project(draft_key(session, "/admin/documents", "?project="))
     .optional()
     .unfocused()
-    .refused(refusal.is_some());
+    .refused(shown.refusal.is_some())
+    .uploaded(shown.uploaded.is_some() && shown.refusal.is_none());
+    let upload = shown
+        .file_refusal
+        .map(|refusal| Dialog::document(store, state, form.project).refused(refusal));
+    let status = shown.status();
     let page = NewPage {
         title: "New document",
         assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Documents, ""),
-        projects,
-        project: &project,
-        types,
-        doc_type: form.doc_type,
-        starts: serde_json::to_string(&starts).unwrap_or_default(),
-        default_status: default_status.clone(),
-        statuses: statuses.clone(),
-        status,
+        choices: &choices,
         doc_title: form.title,
         tags: form.tags,
+        uploaded: shown.uploaded,
+        upload,
         editor,
-        error: refusal.map(|r| r.message.clone()),
+        error: shown.refusal.map(|r| r.message.clone()),
         max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
     };
-    Ok(render(refusal.map_or(StatusCode::OK, |r| r.status), &page))
+    Ok(render(status, &page))
 }
 
 /// `GET /admin/documents/new[?project=][&type=]`: the create page, for a
@@ -853,12 +1031,9 @@ pub(crate) fn new_page(
     let form = NewForm {
         project: request.query("project").unwrap_or(""),
         doc_type,
-        title: "",
-        status: "",
-        tags: "",
-        content: "",
+        ..NewForm::default()
     };
-    new_form_page(store, state, session, &form, None)
+    new_form_page(store, state, session, &form, &Shown::default())
 }
 
 /// `POST /admin/documents` with `project`, `type`, `title`, `status`,
@@ -884,7 +1059,8 @@ pub(crate) fn create(
         tags: request.form("tags").unwrap_or(""),
         content: &content,
     };
-    match create_document(store, state, session, &form) {
+    let uploaded = Uploaded::of(request);
+    match create_document(store, state, session, &form, uploaded.as_ref()) {
         Ok(id) => Ok(redirect(&link(
             &format!("/admin/documents/{id}"),
             &[
@@ -893,7 +1069,12 @@ pub(crate) fn create(
             ],
         ))),
         Err(refusal) => {
-            let page = new_form_page(store, state, session, &form, Some(&refusal))?;
+            let shown = Shown {
+                refusal: Some(&refusal),
+                uploaded: uploaded.as_ref(),
+                file_refusal: None,
+            };
+            let page = new_form_page(store, state, session, &form, &shown)?;
             Err(refusal.with_page(page))
         }
     }
@@ -905,6 +1086,7 @@ fn create_document(
     state: &WebState,
     session: &Session,
     form: &NewForm<'_>,
+    uploaded: Option<&Uploaded>,
 ) -> Result<String, WebError> {
     if form.project.is_empty() {
         return Err(WebError::new(
@@ -925,7 +1107,12 @@ fn create_document(
             form.doc_type
         )));
     }
-    let mut front_matter = front_matter::Fields::new();
+    let mut front_matter = match uploaded {
+        Some(uploaded) => {
+            uploaded.front_matter(&Place::new(store, form.project, form.doc_type, None)?)?
+        }
+        None => front_matter::Fields::new(),
+    };
     let tags = parse_tags(form.tags);
     if !tags.is_empty() {
         front_matter.insert("tags".to_owned(), tags.into());
@@ -946,6 +1133,171 @@ fn create_document(
         )
         .map_err(|e| WebError::from_store(&e))?;
     Ok(created.id)
+}
+
+// --- New file (JD-159 REQ-04) --------------------------------------------------
+
+/// The new file page (`templates/file_new.html`).
+#[derive(Template)]
+#[template(path = "file_new.html")]
+struct NewFilePage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    document: &'a DocumentInfo,
+    path: &'a str,
+    tags: &'a str,
+    /// What an uploaded file filled in (JD-159 AMD01-REQ-06).
+    uploaded: Option<&'a Uploaded>,
+    /// The upload dialog, open with why a file was refused.
+    upload: Option<Dialog>,
+    editor: Editor<'a>,
+    error: Option<String>,
+    max_bytes: usize,
+}
+
+/// What the new file page shows in its fields.
+#[derive(Default)]
+pub(crate) struct FileForm<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) tags: &'a str,
+    pub(crate) content: &'a str,
+}
+
+pub(crate) fn file_form_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    document: &DocumentInfo,
+    form: &FileForm<'_>,
+    shown: &Shown<'_>,
+) -> Response {
+    let action = format!("/admin/documents/{}/files", document.id);
+    let editor = Editor::new(
+        "document-text",
+        "Text",
+        form.content,
+        &document.project,
+        draft_key(session, &action, ""),
+    )
+    .of_document(&document.id)
+    .optional()
+    .unfocused()
+    .refused(shown.refusal.is_some())
+    .uploaded(shown.uploaded.is_some() && shown.refusal.is_none());
+    let page = NewFilePage {
+        title: "New file",
+        assets: assets::urls(&session.look),
+        chrome: Chrome::new(session, Section::Documents, ""),
+        document,
+        path: form.path,
+        tags: form.tags,
+        uploaded: shown.uploaded,
+        upload: shown
+            .file_refusal
+            .map(|refusal| Dialog::file(store, state, &document.id).refused(refusal)),
+        editor,
+        error: shown.refusal.map(|r| r.message.clone()),
+        max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
+    };
+    render(shown.status(), &page)
+}
+
+/// `GET /admin/documents/{id}/files/new`: the new file page, for who may
+/// add one ([`may_add_file`]).
+pub(crate) fn new_file_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    may_add_file(state, session, &document)?;
+    Ok(file_form_page(
+        store,
+        state,
+        session,
+        &document,
+        &FileForm::default(),
+        &Shown::default(),
+    ))
+}
+
+/// `POST /admin/documents/{id}/files` with `path`, `tags` and `content`:
+/// adds the file as the user, in one revision, then opens it. A refusal
+/// shows the page again with the text kept.
+pub(crate) fn create_file(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    may_add_file(state, session, &document)?;
+    let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
+    let form = FileForm {
+        path: request.form("path").unwrap_or("").trim(),
+        tags: request.form("tags").unwrap_or(""),
+        content: &content,
+    };
+    let uploaded = Uploaded::of(request);
+    match add_file(store, session, &document, &form, uploaded.as_ref()) {
+        Ok(file) => Ok(redirect(&link(
+            &format!("/admin/documents/{}", document.id),
+            &[
+                ("file", Some(&file)),
+                ("done", Some("file-created")),
+                ("sent", send_id(request.form("draft_sent"))),
+            ],
+        ))),
+        Err(refusal) => {
+            let shown = Shown {
+                refusal: Some(&refusal),
+                uploaded: uploaded.as_ref(),
+                file_refusal: None,
+            };
+            let page = file_form_page(store, state, session, &document, &form, &shown);
+            Err(refusal.with_page(page))
+        }
+    }
+}
+
+/// Adds the file `form` describes to `document`: its path as stored.
+fn add_file(
+    store: &mut Store,
+    session: &Session,
+    document: &DocumentInfo,
+    form: &FileForm<'_>,
+    uploaded: Option<&Uploaded>,
+) -> Result<String, WebError> {
+    let mut front_matter = match uploaded {
+        Some(uploaded) => uploaded.front_matter(&Place::new(
+            store,
+            &document.project,
+            &document.doc_type,
+            Some(form.path),
+        )?)?,
+        None => front_matter::Fields::new(),
+    };
+    let tags = parse_tags(form.tags);
+    if !tags.is_empty() {
+        front_matter.insert("tags".to_owned(), tags.into());
+    }
+    let created = store
+        .create_file(
+            &actor(session),
+            &store::NewFile {
+                document_id: document.id.clone(),
+                file: form.path.to_owned(),
+                content: form.content.to_owned(),
+                front_matter,
+                expected_revision: None,
+                summary: None,
+            },
+        )
+        .map_err(|e| WebError::from_store(&e))?;
+    Ok(created.file.unwrap_or_else(|| form.path.to_owned()))
 }
 
 // --- Revert (JD-141 REQ-10) ----------------------------------------------------

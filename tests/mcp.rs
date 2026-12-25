@@ -4040,3 +4040,51 @@ async fn with_the_extension_off_nothing_is_declared_and_the_tools_still_serve() 
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
+
+/// JD-159 REQ-10: `list_comments` names the attention flag a person
+/// resolved with a comment, on that live comment only.
+#[tokio::test]
+async fn list_comments_names_the_attention_flag_resolved() -> TestResult<()> {
+    let server = start_with(|_| Ok(())).await?;
+    let client = server.client(&server.writer).await?;
+    ok(
+        &client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": "Roadmap", "content": "# Roadmap\n",
+               "front_matter": {"planner_model": "unknown", "attention": "Which option?"}}),
+    )
+    .await?;
+    ok(
+        &client,
+        "add_comment",
+        json!({"document_id": "JD-1", "content": "An ordinary one."}),
+    )
+    .await?;
+    let mut web = store(&server.root)?;
+    let shown = joedocs::store::AttentionShown {
+        document_id: "JD-1",
+        text: "Which option?",
+    };
+    let person = Actor::new("alice", "joedocs-web").with_user("u1");
+    web.resolve_attention(&person, &shown, "Option 2.")?
+        .cleared?;
+
+    let listed = ok(&client, "list_comments", json!({"document_id": "JD-1"})).await?;
+    let comments = listed["comments"].as_array().ok_or("not a list")?;
+    assert!(comments[0].get("resolved_attention").is_none(), "{listed}");
+    assert_eq!(comments[1]["resolved_attention"], "Which option?");
+    assert_eq!(comments[1]["content"], "Option 2.");
+    let read = ok(&client, "get_document", json!({"document_id": "JD-1"})).await?;
+    let text = read["markdown"].as_str().ok_or("no text")?;
+    assert!(!text.contains("attention:"), "{text}");
+    assert!(text.contains("status: draft"), "{text}");
+
+    web.remove_comment(&Actor::new("ops", "joedocs-cli"), "JD-1-2", "wrong")?;
+    let listed = ok(&client, "list_comments", json!({"document_id": "JD-1"})).await?;
+    assert_eq!(listed["comments"][1]["removed"], true);
+    assert!(
+        listed["comments"][1].get("resolved_attention").is_none(),
+        "{listed}"
+    );
+    Ok(())
+}
