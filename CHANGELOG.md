@@ -26,6 +26,7 @@ Working with documents in the browser: pin projects to the side menu, add a file
 ### Fixed
 
 - **The New document page previews before a project is chosen** (JD-159): Preview and Side by side said "the server refused the preview (400)" until one was. The text now shows at once; its wiki links resolve when a project is chosen.
+- **A comment previews outside the active project set** (JD-159): the comment page opens there, but its Preview was refused (`403`).
 
 ### Tests
 
