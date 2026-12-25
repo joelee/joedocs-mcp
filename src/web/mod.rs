@@ -1042,6 +1042,7 @@ impl Route {
                 | Self::DocumentCreate
                 | Self::FileCreate(_)
                 | Self::Upload
+                | Self::FileUpload(_)
                 | Self::ProjectFileWrite(_)
         )
     }
@@ -1084,6 +1085,7 @@ impl Route {
                 | Self::SearchSuggest
                 | Self::Preview
                 | Self::Upload
+                | Self::FileUpload(_)
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme
                 | Self::SetCreate

@@ -24356,3 +24356,95 @@ async fn a_new_file_never_converts_a_single_file_document() -> TestResult<()> {
     assert_eq!(shape_of(&server, "JD-5")?.1, before.1 + 2);
     server.stop().await
 }
+
+#[tokio::test]
+async fn both_uploads_take_the_same_sizes_and_audits() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    for (to, tool) in [
+        (UPLOAD, "admin:web.upload_document"),
+        (UPLOAD_FILE, "admin:web.upload_file"),
+    ] {
+        // Over the 64 KiB of an ordinary form, as sent.
+        for text in ["a".repeat(80 * 1024), "é".repeat(12 * 1024)] {
+            let taken = upload(&server, who, (to, "joedocs"), ("a.md", &text)).await?;
+            assert_eq!(taken.status, 200, "{to}");
+            assert_eq!(field_of(&taken, "content"), text, "{to}");
+        }
+        let nothing: [String; 0] = [];
+        assert_eq!(outcomes_of(&server, tool)?, nothing, "{to}");
+        let refused = upload(&server, who, (to, "joedocs"), ("a.txt", "x")).await?;
+        assert_eq!(refused.status, 400, "{to}: {}", refused.body);
+        assert_eq!(outcomes_of(&server, tool)?, ["invalid_argument"], "{to}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_upload_is_measured_whole_as_the_dialog_does() -> TestResult<()> {
+    const LIMIT: usize = 2000;
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|c| c.server.max_document_bytes = 2000, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    // Mostly front matter, many lines, `extra` bytes over the limit.
+    let file = |extra: usize| {
+        let head = "---\ntitle: T\nx_a: b\n".to_owned() + &"# comment\n".repeat(150);
+        let tail = "---\nText\n";
+        let filler = LIMIT + extra - head.len() - tail.len() - 1;
+        let text = format!("{head}{}\n{tail}", "#".repeat(filler));
+        assert_eq!(text.len(), LIMIT + extra);
+        text
+    };
+    for to in [UPLOAD, UPLOAD_FILE] {
+        for ends in ["\n", "\r\n"] {
+            let at = file(0).replace('\n', ends);
+            let taken = upload(&server, who, (to, "joedocs"), ("a.md", &at)).await?;
+            assert_eq!(taken.status, 200, "{to}: {}", taken.body);
+            let over = file(1).replace('\n', ends);
+            let refused = upload(&server, who, (to, "joedocs"), ("a.md", &over)).await?;
+            assert_eq!(refused.status, 400, "{to}: {}", refused.body);
+            assert!(
+                refused
+                    .body
+                    .contains("is 2001 bytes, over the limit of 2000"),
+                "{to}: {}",
+                refused.body
+            );
+        }
+        // The request's own limit: four times the document's, and 64 KiB.
+        let huge = "a".repeat(4 * LIMIT + 64 * 1024);
+        let refused = upload(&server, who, (to, "joedocs"), ("a.md", &huge)).await?;
+        assert_eq!(refused.status, 413, "{to}: {}", refused.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_unclosed_header_is_refused_and_a_rule_is_not() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    for to in [UPLOAD, UPLOAD_FILE] {
+        for text in [
+            "---\ntitle: x\nText",
+            "---\n\ntitle: x\nText",
+            "---\n# note\nstatus: draft\nText",
+        ] {
+            let refused = upload(&server, who, (to, "joedocs"), ("a.md", text)).await?;
+            assert_eq!(refused.status, 400, "{to} {text}: {}", refused.body);
+            assert!(refused.body.contains("not closed"), "{}", refused.body);
+        }
+        for text in [
+            "---\nText",
+            "---\n\n# Heading\n\nText",
+            "---\n\nNote: this is text",
+        ] {
+            let taken = upload(&server, who, (to, "joedocs"), ("a.md", text)).await?;
+            assert_eq!(taken.status, 200, "{to} {text}: {}", taken.body);
+            assert_eq!(field_of(&taken, "content"), text, "{to}");
+        }
+    }
+    server.stop().await
+}

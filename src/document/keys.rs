@@ -880,6 +880,16 @@ impl KeyList {
         rules
     }
 
+    /// Whether `name` is a key in any place: of every file, of a type's main
+    /// file, or of a pattern of its sub-files.
+    #[must_use]
+    pub fn names(&self, name: &str) -> bool {
+        self.common.contains_key(name)
+            || self.types.values().any(|t| {
+                t.keys.contains_key(name) || t.files.values().any(|specs| specs.contains_key(name))
+            })
+    }
+
     /// The keys allowed in the main file of a document of `doc_type`
     /// (`file` `None`), or in its sub-file at `file` (its path inside the
     /// folder, without `.md`).

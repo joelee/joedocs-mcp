@@ -97,7 +97,9 @@ fn stem(name: &str) -> Option<&str> {
 
 /// Splits `text` at its front matter: the YAML, and the body after it.
 /// `None` when it has none: a first line that is not `---`, or a `---`
-/// rule, which no `---` line closes and no `key:` line follows.
+/// rule, which no `---` line closes and no `key:` line follows. After blank
+/// lines or `#` lines only a key `JoeDocs` knows counts, as "Note: ..." may
+/// well follow a rule there (AMD03-D-03).
 fn front_matter_of(text: &str) -> Result<Option<(&str, &str)>, String> {
     let Some(rest) = text
         .split_once('\n')
@@ -112,18 +114,35 @@ fn front_matter_of(text: &str) -> Result<Option<(&str, &str)>, String> {
         }
         at += line.len();
     }
-    let keyed = rest.lines().next().is_some_and(|line| {
-        line.split_once(':').is_some_and(|(key, _)| {
-            !key.is_empty()
-                && key
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
-        })
+    let gap = |line: &str| line.trim().is_empty() || line.starts_with('#');
+    let first = rest.lines().enumerate().find(|(_, line)| !gap(line));
+    let keyed = first.and_then(|(at, line)| {
+        let (key, _) = line.split_once(':')?;
+        let named = !key.is_empty()
+            && key
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+        named.then_some((at, key))
     });
-    if keyed {
+    if keyed.is_some_and(|(at, key)| at == 0 || known_key(key)) {
         return Err("its front matter is not closed with a --- line".to_owned());
     }
     Ok(None)
+}
+
+/// Whether `key` is one a `JoeDocs` file has: a key every document has, one
+/// on the built-in list, or an `x_` key.
+fn known_key(key: &str) -> bool {
+    ["title", "project", "type", "status", "tags"].contains(&key)
+        || key.starts_with(CUSTOM_PREFIX)
+        || KeyList::built_in().is_ok_and(|list| list.names(key))
+}
+
+/// The size of a file received as `text`, as the dialog measured it: each
+/// line break counts as one byte, for a form sends every one as two
+/// (AMD03-D-04).
+fn size_of(text: &str) -> usize {
+    text.len() - text.matches("\r\n").count()
 }
 
 /// Reads the text of an uploaded file.
@@ -504,14 +523,14 @@ fn chosen<'a>(store: &Store, request: &'a WebRequest) -> Result<(&'a str, Upload
         )));
     }
     let limit = store.settings().max_document_bytes;
-    let upload = read(request.form("upload").unwrap_or(""))
-        .map_err(|why| invalid(format!("\"{name}\" cannot be used: {why}.")))?;
-    if upload.body.len() as u64 > limit {
+    let text = request.form("upload").unwrap_or("");
+    let size = size_of(text);
+    if size as u64 > limit {
         return Err(invalid(format!(
-            "\"{name}\" is {} bytes, over the limit of {limit} (server.max_document_bytes).",
-            upload.body.len()
+            "\"{name}\" is {size} bytes, over the limit of {limit} (server.max_document_bytes)."
         )));
     }
+    let upload = read(text).map_err(|why| invalid(format!("\"{name}\" cannot be used: {why}.")))?;
     Ok((name, upload))
 }
 
@@ -766,6 +785,9 @@ mod tests {
             "---\n\nText under a rule.\n",
             "---\nText between\n---\nrules.\n",
             "---\n- a\n- b\n---\nx\n",
+            "---\n\nNote: text under a rule.\n",
+            "---\n# Heading: one\nNote: text\n",
+            "---\n\n# Title: a heading\n",
             "Text\n---\ntitle: x\n---\n",
             "---",
             "",
@@ -780,6 +802,10 @@ mod tests {
             ("---\ntitle: [\n---\nx\n", "invalid front matter"),
             ("---\ntitle: a: b\n---\nx\n", "invalid front matter"),
             ("---\ntitle: x\nText\n", "not closed"),
+            ("---\nNote: x\nText\n", "not closed"),
+            ("---\n\ntitle: x\nText\n", "not closed"),
+            ("---\n# a comment\n\nrelated_plans: [JD-1]\n", "not closed"),
+            ("---\n\nx_mine: 1\n", "not closed"),
             ("a\0b", "not a text file"),
         ] {
             let error = read(text).unwrap_err();
