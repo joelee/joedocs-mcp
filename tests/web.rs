@@ -6982,7 +6982,7 @@ async fn each_menu_item_has_its_icon_from_one_sprite_per_page() -> TestResult<()
         assert_eq!(page.status, 200, "{path}");
         let body = &page.body;
         assert_eq!(body.matches("<svg class=\"sprite\"").count(), 1, "{path}");
-        assert_eq!(body.matches("<symbol id=\"icon-").count(), 10, "{path}");
+        assert_eq!(body.matches("<symbol id=\"icon-").count(), 12, "{path}");
         let sprite = body.find("<svg class=\"sprite\"").ok_or("no sprite")?;
         let shell = body.find("<div class=\"shell\">").ok_or("no shell")?;
         assert!(sprite < shell, "{path}: the sprite comes first");
