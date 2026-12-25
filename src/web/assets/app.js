@@ -1764,8 +1764,11 @@
         return;
       }
       const limit = Number(form.dataset.maxDocumentBytes);
-      if (file.size > limit) {
-        refuse(`"${file.name}" is ${file.size} bytes, over the limit of ${limit}.`);
+      const tooLarge = (size) => refuse(`"${file.name}" is ${size} bytes, over the limit of ${limit}.`);
+      // Too large however its lines end, with a byte order mark or not, so
+      // it is not read.
+      if (file.size > 2 * limit + 3) {
+        tooLarge(file.size);
         return;
       }
       let text;
@@ -1781,6 +1784,13 @@
       }
       // Cancelled, or another file chosen, while this one was read.
       if (!form.closest("dialog").open || chooser.files[0] !== file) {
+        return;
+      }
+      // As the server counts it (`size_of` in upload.rs): a line break is
+      // one byte, and the decoder dropped the byte order mark.
+      const size = new TextEncoder().encode(text.replaceAll("\r\n", "\n")).length;
+      if (size > limit) {
+        tooLarge(size);
         return;
       }
       // The browser takes the fields before `requestSubmit` returns, so

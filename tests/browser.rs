@@ -2828,6 +2828,106 @@ async fn firefox_upload_a_document_and_a_file() -> TestResult<()> {
     in_browser(Browser::Firefox, "upload", upload_a_document_and_a_file).await
 }
 
+/// The most a document may hold in `the_dialog_measures_as_the_server`.
+const SMALL_LIMIT: usize = 2000;
+
+/// `size` bytes of Markdown, each line break counted as one, with accented
+/// letters and `eol` ending its lines.
+fn text_of(size: usize, eol: &str) -> String {
+    let mut text = "Café au lait.\n".repeat(40);
+    text.push_str(&"a".repeat(size - text.len()));
+    text.replace('\n', eol)
+}
+
+/// The upload dialog takes a file at the limit and refuses one a byte over
+/// it, as the server measures them: a line break is one byte however the
+/// file writes it, and a byte order mark none (JD-159 AMD04-REQ-01).
+async fn the_dialog_measures_as_the_server(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Log", "The log.\n").await?;
+    let files = tempfile::tempdir()?;
+    let over = SMALL_LIMIT + 1;
+    let huge = 2 * SMALL_LIMIT + 4;
+    for (name, text) in [
+        ("lf.md", text_of(SMALL_LIMIT, "\n")),
+        ("crlf.md", text_of(SMALL_LIMIT, "\r\n")),
+        ("bom.md", format!("\u{feff}{}", text_of(SMALL_LIMIT, "\n"))),
+        ("lf-over.md", text_of(over, "\n")),
+        ("crlf-over.md", text_of(over, "\r\n")),
+        ("huge.md", text_of(huge, "\n")),
+    ] {
+        std::fs::write(files.path().join(name), text)?;
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let choose = async |name: &str| -> TestResult<()> {
+        s.type_into(
+            &s.find("#upload-file").await?,
+            &files.path().join(name).display().to_string(),
+        )
+        .await
+    };
+    let of_a_document = format!("/admin/documents/{id}");
+    for start in ["/admin/documents", of_a_document.as_str()] {
+        let open = async || -> TestResult<()> {
+            page.goto(start).await?;
+            s.run("document.getElementById('upload').showModal();", &[])
+                .await?;
+            Ok(())
+        };
+        open().await?;
+        for (name, size) in [
+            ("lf-over.md", over),
+            ("crlf-over.md", over),
+            ("huge.md", huge),
+        ] {
+            choose(name).await?;
+            s.wait_for(
+                &format!("{name} refused on {start}"),
+                &format!("const p = document.querySelector('[data-upload-refused]'); return !p.hidden && p.textContent === '\"{name}\" is {size} bytes, over the limit of {SMALL_LIMIT}.' && document.querySelector('#upload:modal') !== null;"),
+                WAIT,
+            )
+            .await?;
+        }
+        for name in ["lf.md", "crlf.md", "bom.md"] {
+            open().await?;
+            choose(name).await?;
+            s.wait_across_pages(
+                &format!("the page opened with {name} from {start}"),
+                &format!("return document.readyState === 'complete' && document.querySelector('.uploaded')?.textContent.includes('{name}') && document.getElementById('document-text').value.startsWith('Café au lait.');"),
+                WAIT,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_dialog_measures_as_the_server() -> TestResult<()> {
+    let limit = [("JOEDOCS__SERVER__MAX_DOCUMENT_BYTES", "2000")];
+    in_browser_with(
+        Browser::Chrome,
+        "upload-size",
+        &limit,
+        the_dialog_measures_as_the_server,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_dialog_measures_as_the_server() -> TestResult<()> {
+    let limit = [("JOEDOCS__SERVER__MAX_DOCUMENT_BYTES", "2000")];
+    in_browser_with(
+        Browser::Firefox,
+        "upload-size",
+        &limit,
+        the_dialog_measures_as_the_server,
+    )
+    .await
+}
+
 // --- JD-156 STEP-03: Needs attention sorts by when -----------------------------
 
 /// The Updated column orders by time: as text, "1 h" and "20 min" would
