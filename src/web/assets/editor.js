@@ -17,6 +17,10 @@
   // Replaces `from`..`to` of `area` with `text`, then selects
   // `select` (offsets into `text`), or puts the cursor after it.
   const insert = (area, from, to, text, select) => {
+    // Waiting for the draft choice after an upload.
+    if (area.readOnly) {
+      return;
+    }
     area.focus();
     area.setSelectionRange(from, to);
     let done = false;
@@ -763,6 +767,9 @@
 
     // The toolbar's buttons and the More menu's items.
     const act = (name, choice = {}) => {
+      if (area.readOnly) {
+        return;
+      }
       if (editor.dataset.view === "preview") {
         setView("write");
       }
@@ -774,6 +781,10 @@
     };
     editor.addEventListener("click", (event) => {
       const target = event.target instanceof Element ? event.target : null;
+      if (area.readOnly && target?.closest("[data-md-menu]")) {
+        event.preventDefault();
+        return;
+      }
       const md = target?.closest("[data-md]");
       if (md instanceof HTMLElement && md.dataset.md) {
         act(md.dataset.md, { level: md.dataset.level, kind: md.dataset.kind });
@@ -807,6 +818,10 @@
         return;
       }
       if (event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        // A text that cannot be changed has nothing to indent.
+        if (area.readOnly) {
+          return;
+        }
         if (leaving) {
           leaving = false;
           return;
@@ -906,8 +921,27 @@
     const choice = editor.querySelector("[data-draft-choice]");
     const ask = choice?.querySelector("[data-draft-choice-ask]");
     const gone = editor.querySelector("[data-draft-gone]");
+    // An uploaded text under no key yet is kept nowhere, so it cannot be
+    // changed until the user chooses (JD-159 AMD03-D-02).
+    const wait = choice?.querySelector("[data-draft-choice-wait]");
+    const described = area.getAttribute("aria-describedby") ?? "";
+    const setWaiting = (on) => {
+      area.readOnly = on;
+      if (wait instanceof HTMLElement) {
+        wait.hidden = !on;
+        area.setAttribute("aria-describedby", on ? `${wait.id} ${described}` : described);
+      }
+      for (const button of editor.querySelectorAll("[data-md], [data-md-menu]")) {
+        if (on) {
+          button.setAttribute("aria-disabled", "true");
+        } else {
+          button.removeAttribute("aria-disabled");
+        }
+      }
+    };
     const offer = (key) => {
       offered = key;
+      setWaiting(draftKey === "");
       const name = choice.querySelector("[data-draft-choice-project]");
       if (name) {
         name.textContent = projectField.value || "(not chosen)";
@@ -916,6 +950,7 @@
     };
     const closeChoice = () => {
       offered = null;
+      setWaiting(false);
       if (choice instanceof HTMLElement) {
         choice.hidden = true;
       }
@@ -963,8 +998,9 @@
       // itself: until the user chooses, it is kept under no key.
       const theirs = uploaded ? readDraft(draftKey) : null;
       if (theirs !== null && theirs.text !== area.value) {
-        offer(draftKey);
+        const key = draftKey;
         draftKey = "";
+        offer(key);
       }
       // Restore it reads the chosen project's draft before the choice
       // closes. When another tab saved or discarded it meanwhile, the
@@ -987,7 +1023,7 @@
           if (gone instanceof HTMLElement) {
             const name = gone.querySelector("[data-draft-gone-project]");
             if (name) {
-              name.textContent = projectField.value;
+              name.textContent = projectField.value || "(not chosen)";
             }
             gone.hidden = false;
           }
@@ -1355,17 +1391,27 @@
         remove(tags[tags.length - 1], list.lastElementChild);
       }
     });
+    let waiting = null;
     entry.addEventListener("blur", () => {
       if (!pressed) {
         take();
         return;
       }
-      const later = () => setTimeout(() => {
-        if (document.activeElement !== entry) {
-          take();
-        }
-      });
-      document.addEventListener("pointerup", later, { once: true });
+      // A scroll or a gesture on a phone cancels the press instead.
+      waiting?.abort();
+      const ends = new AbortController();
+      waiting = ends;
+      const later = () => {
+        ends.abort();
+        setTimeout(() => {
+          if (document.activeElement !== entry) {
+            take();
+          }
+        });
+      };
+      for (const type of ["pointerup", "pointercancel"]) {
+        document.addEventListener(type, later, { signal: ends.signal });
+      }
     });
     box.addEventListener("click", (event) => {
       if (event.target === box) {

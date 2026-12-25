@@ -10267,3 +10267,311 @@ async fn firefox_the_skills_page_is_reached_and_read() -> TestResult<()> {
     )
     .await
 }
+
+/// While the choice about an older draft is open after an upload, nothing
+/// changes the text: not typing, a paste, the toolbar, a shortcut or a menu
+/// (JD-159 AMD03-REQ-05). Preview still shows the uploaded text.
+async fn nothing_changes_the_waiting_text(page: &Page, file: &str) -> TestResult<()> {
+    let s = &page.session;
+    editor_ready(page).await?;
+    let area = s.find("#document-text").await?;
+    let before = s
+        .run(
+            "return document.getElementById('document-text').value;",
+            &[],
+        )
+        .await?;
+    ensure(
+        before.as_str().is_some_and(|text| text.contains(file)),
+        || format!("the file's text: {before}"),
+    )?;
+    let state = s
+        .run(
+            "const a = document.getElementById('document-text'); const w = document.querySelector('[data-draft-choice-wait]');
+             return [a.readOnly, w.checkVisibility(), a.getAttribute('aria-describedby').split(' ').includes(w.id)];",
+            &[],
+        )
+        .await?;
+    ensure(state == json!([true, true, true]), || {
+        format!("the text waits, saying so: {state}")
+    })?;
+    s.type_into(&area, "TYPED").await?;
+    s.press_with(CONTROL, "b").await?;
+    s.press_with(CONTROL, "k").await?;
+    s.press(ENTER).await?;
+    s.click(&s.find("[data-toolbar] [data-md=bold]").await?)
+        .await?;
+    s.click(&s.find("[data-toolbar] [data-md=quick]").await?)
+        .await?;
+    s.click(&s.find("[data-toolbar] [data-md-menu=callout]").await?)
+        .await?;
+    // A paste, a drop, and each action the menus hold.
+    let left = s
+        .run(
+            "const a = document.getElementById('document-text');
+             a.focus(); a.setSelectionRange(0, 0);
+             document.execCommand('insertText', false, 'PASTED');
+             for (const b of document.querySelectorAll('[data-editor] [data-md]')) b.click();
+             return [a.value, document.querySelector('dialog[open], [data-editor] [popover]:popover-open') === null];",
+            &[],
+        )
+        .await?;
+    ensure(left == json!([before, true]), || {
+        format!("the text changed while waiting: {left}")
+    })?;
+    // Tab moves on rather than indenting.
+    s.press(TAB).await?;
+    s.wait_for(
+        "Tab leaves the text",
+        "return document.activeElement?.id !== 'document-text';",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "document.querySelector('[data-view-choice=preview]').click();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "Preview shows the file's text",
+        "return document.querySelector('[data-preview]').getAttribute('aria-busy') === 'false' && document.querySelector('[data-preview]').textContent.includes('From');",
+        WAIT,
+    )
+    .await?;
+    s.run(
+        "document.querySelector('[data-view-choice=write]').click();",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Types at the end of the text, and finds it kept when `path` is opened
+/// again.
+async fn typing_is_kept(page: &Page, path: &str, typed: &str) -> TestResult<()> {
+    let s = &page.session;
+    let state = s
+        .run(
+            "const a = document.getElementById('document-text'); a.focus(); a.setSelectionRange(a.value.length, a.value.length); return [a.readOnly, document.querySelectorAll('[data-editor] [aria-disabled]').length];",
+            &[],
+        )
+        .await?;
+    ensure(state == json!([false, 0]), || {
+        format!("the text can be changed again: {state}")
+    })?;
+    s.type_into(&s.find("#document-text").await?, typed).await?;
+    s.wait_for(
+        "the draft kept",
+        &format!("return Object.values(localStorage).some(v => v.includes('{typed}'));"),
+        WAIT,
+    )
+    .await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    let text = s
+        .run(
+            "return document.getElementById('document-text').value;",
+            &[],
+        )
+        .await?;
+    ensure(
+        text.as_str().is_some_and(|text| text.contains(typed)),
+        || format!("{path} opened again: {text}"),
+    )?;
+    Ok(())
+}
+
+/// Keeps `Old draft.` at `path`, then uploads `file` from `from` with the
+/// dialog, which `menu` (when given) holds, and waits for the choice.
+async fn upload_over_a_draft(
+    page: &Page,
+    (path, from): (&str, &str),
+    menu: bool,
+    file: &std::path::Path,
+) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(path).await?;
+    s.run("localStorage.clear();", &[]).await?;
+    page.goto(path).await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Old draft.")
+        .await?;
+    s.wait_for(
+        "the old draft kept",
+        "return Object.values(localStorage).some(v => v.includes('Old draft.'));",
+        WAIT,
+    )
+    .await?;
+    page.goto(from).await?;
+    if menu {
+        s.click(&s.find("#doc-actions-button").await?).await?;
+    }
+    s.click(&s.find("[commandfor=upload][command=show-modal]").await?)
+        .await?;
+    s.type_into(&s.find("#upload-file").await?, &file.display().to_string())
+        .await?;
+    s.wait_across_pages(
+        "the page asking about the draft",
+        "return document.readyState === 'complete' && document.querySelector('[data-draft-choice]')?.hidden === false;",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn an_upload_waits_for_the_draft_choice(page: &Page) -> TestResult<()> {
+    let files = tempfile::tempdir()?;
+    let named = files.path().join("a.md");
+    std::fs::write(&named, "---\ntitle: T\nproject: demo\n---\nFrom file.\n")?;
+    let bare = files.path().join("b.md");
+    std::fs::write(&bare, "From a file without a project.\n")?;
+    for (name, key) in [("other", "OTHER"), ("third", "THIRD")] {
+        cli(
+            page.server.dir.path(),
+            &["project", "add", name, "--key", key, "--title", name],
+        )?;
+    }
+    let made = page.server.new_document("Log", "The log.\n").await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let new = "/admin/documents/new?project=demo";
+    let file_page = format!("/admin/documents/{made}/files/new");
+    let document = format!("/admin/documents/{made}");
+    for (path, from, menu) in [
+        (new, "/admin/documents", false),
+        (file_page.as_str(), document.as_str(), true),
+    ] {
+        upload_over_a_draft(page, (path, from), menu, &named).await?;
+        nothing_changes_the_waiting_text(page, "From file.").await?;
+        s.click(&s.find("[data-draft-keep-text]").await?).await?;
+        typing_is_kept(page, path, "AFTER KEEP").await?;
+        upload_over_a_draft(page, (path, from), menu, &named).await?;
+        editor_ready(page).await?;
+        s.click(&s.find("[data-draft-restore]").await?).await?;
+        typing_is_kept(page, path, "AFTER RESTORE").await?;
+    }
+    // Choosing a project that keeps no different draft ends the wait too;
+    // one that keeps another goes on with it.
+    upload_over_a_draft(page, (new, "/admin/documents"), false, &named).await?;
+    editor_ready(page).await?;
+    s.run(
+        "localStorage.setItem(arguments[0], JSON.stringify({ v: 2, text: 'Earlier other', base: '', at: 1 }));",
+        &[json!(create_key("other"))],
+    )
+    .await?;
+    choose_project(page, "other").await?;
+    nothing_changes_the_waiting_text(page, "From file.").await?;
+    choose_project(page, "third").await?;
+    typing_is_kept(page, "/admin/documents/new?project=third", "AFTER PROJECT").await?;
+
+    // The offered draft gone, with no project chosen (AMD03-REQ-06).
+    upload_over_a_draft(
+        page,
+        ("/admin/documents/new", "/admin/documents"),
+        false,
+        &bare,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.run("localStorage.clear();", &[]).await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    let said = s
+        .run(
+            "const g = document.querySelector('[data-draft-gone]'); return [g.hidden, g.textContent];",
+            &[],
+        )
+        .await?;
+    ensure(
+        said == json!([
+            false,
+            "Project (not chosen) no longer has an unsaved draft: your text is kept for it."
+        ]),
+        || format!("the draft gone: {said}"),
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_upload_waits_for_the_draft_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "upload-choice",
+        an_upload_waits_for_the_draft_choice,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_upload_waits_for_the_draft_choice() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "upload-choice",
+        an_upload_waits_for_the_draft_choice,
+    )
+    .await
+}
+
+/// A press that leaves the Tags field makes the capsule when it ends, by a
+/// release or by the browser cancelling it, and once (JD-159 AMD03-REQ-07).
+async fn a_cancelled_press_makes_the_tag(page: &Page) -> TestResult<()> {
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    let tags = "return [...document.querySelectorAll('.tag')].map((t) => t.querySelector('span').textContent);";
+    for (ends, typed, wanted) in [
+        ("pointercancel", "one", json!(["one"])),
+        ("pointerup", "two", json!(["one", "two"])),
+    ] {
+        let entry = s.find("#edit-tags").await?;
+        s.type_into(&entry, typed).await?;
+        let during = s
+            .run(
+                "const press = (type) => document.body.dispatchEvent(new PointerEvent(type, { bubbles: true }));
+                 press('pointerdown'); document.activeElement.blur();
+                 const n = document.querySelectorAll('.tag').length;
+                 press(arguments[0]); return n;",
+                &[json!(ends)],
+            )
+            .await?;
+        s.wait_for(
+            "the capsule",
+            &format!(
+                "return document.querySelectorAll('.tag').length === {};",
+                wanted.as_array().map_or(0, Vec::len)
+            ),
+            WAIT,
+        )
+        .await?;
+        let now = s.run(tags, &[]).await?;
+        ensure(
+            now == wanted && during == json!(wanted.as_array().map_or(0, Vec::len) - 1),
+            || format!("after {ends}: {now}, during the press {during}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_cancelled_press_makes_the_tag() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "tag-press",
+        a_cancelled_press_makes_the_tag,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_cancelled_press_makes_the_tag() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "tag-press",
+        a_cancelled_press_makes_the_tag,
+    )
+    .await
+}

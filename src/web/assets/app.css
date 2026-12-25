@@ -1300,6 +1300,8 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .editor-toolbar > button { background: transparent; color: var(--text); border-color: transparent; min-width: 2.5rem; min-height: 2.5rem; padding: 0 var(--space-2); font-weight: 600; line-height: 1; }
 .editor-toolbar > button:hover, .editor-toolbar > button:focus-visible { background: var(--accent-soft); border-color: var(--accent); outline: none; }
 .editor-toolbar > button[aria-pressed="true"] { border-color: var(--accent); }
+.editor [data-md][aria-disabled="true"], .editor [data-md-menu][aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.editor-panes > textarea:read-only { background: var(--surface-2); }
 .editor-toolbar > .editor-views { margin-left: auto; font-weight: 400; }
 .editor-toolbar > .editor-more-button { display: none; }
 .editor-panes { display: grid; gap: var(--space-2); min-width: 0; }
