@@ -24301,9 +24301,19 @@ fn shape_of(server: &Server, id: &str) -> TestResult<(String, u64, Vec<String>, 
     ))
 }
 
+/// Alice, whom the fixtures make an admin, as a `writer` from here on:
+/// what only an admin may do is refused to her.
+async fn alice_as_a_writer(server: &Server, initial: &str) -> TestResult<(String, String)> {
+    beside(server)?.set_user_role("alice", joedocs::store::GlobalRole::Writer)?;
+    let (alice, csrf, _) = signed_in_as(server, "alice", initial).await?;
+    let keys = server.get("/admin/keys", Some(&alice)).await?;
+    assert_eq!(keys.status, 403, "alice is still an admin: {}", keys.body);
+    Ok((alice, csrf))
+}
+
 #[tokio::test]
 async fn a_new_file_never_converts_a_single_file_document() -> TestResult<()> {
-    let (server, alice_initial, _) = start_with_two_users_configured(
+    let (server, alice_initial, bob_initial) = start_with_two_users_configured(
         |_| {},
         |store| {
             use joedocs::store::{Actor, NewDocument};
@@ -24323,7 +24333,7 @@ async fn a_new_file_never_converts_a_single_file_document() -> TestResult<()> {
         },
     )
     .await?;
-    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let (alice, csrf) = alice_as_a_writer(&server, &alice_initial).await?;
     let who = (alice.as_str(), csrf.as_str());
     let upload_to = "/admin/documents/JD-5/files/upload";
     let create = async || {
@@ -24352,7 +24362,17 @@ async fn a_new_file_never_converts_a_single_file_document() -> TestResult<()> {
     }
     assert_eq!(shape_of(&server, "JD-5")?, before);
 
-    beside(&server)?.convert(&joedocs::store::Actor::new("root", "test"), "JD-5")?;
+    // Converting it is an admin's, and Alice can add the file after it.
+    let refused = server
+        .post_form("/admin/documents/JD-5/convert", &alice, Some(&csrf), &[])
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert_eq!(shape_of(&server, "JD-5")?, before);
+    let (bob, bobs_csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let converted = server
+        .post_form("/admin/documents/JD-5/convert", &bob, Some(&bobs_csrf), &[])
+        .await?;
+    assert_eq!(converted.status, 303, "{}", converted.body);
     let made = create().await?;
     assert_eq!(made.status, 303, "{}", made.body);
     assert_eq!(shape_of(&server, "JD-5")?.1, before.1 + 2);
@@ -24536,7 +24556,7 @@ async fn a_pin_from_a_page_of_another_set_changes_nothing() -> TestResult<()> {
 #[tokio::test]
 async fn attention_is_resolved_outside_the_active_set() -> TestResult<()> {
     let (server, alice_initial, _) = attention_server(|_| {}).await?;
-    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let (alice, csrf) = alice_as_a_writer(&server, &alice_initial).await?;
     // An empty set covers no project.
     server
         .post_form(
@@ -24573,6 +24593,22 @@ async fn attention_is_resolved_outside_the_active_set() -> TestResult<()> {
         "{}",
         page.body
     );
+    let shown = beside(&server)?.document_info("JD-1")?;
+    assert_ne!(shown.status, "review");
+    let moved = server
+        .post_form(
+            "/admin/documents/JD-1/status",
+            &alice,
+            Some(&csrf),
+            &[
+                ("status", "review"),
+                ("revision", &shown.revision.to_string()),
+                ("reason", "Ready."),
+            ],
+        )
+        .await?;
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    assert_eq!(beside(&server)?.document_info("JD-1")?.status, "review");
     let form_page = server.get(RESOLVE, Some(&alice)).await?;
     assert_eq!(form_page.status, 200, "{}", form_page.body);
     // Its editor previews, as the comment page's does.
