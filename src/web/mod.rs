@@ -82,6 +82,7 @@
 //! | `GET /admin/projects/{name}` | `admin:projects.get` |
 //! | `GET /admin/projects/{name}/history` | `admin:projects.history` |
 //! | `GET /admin/projects/{name}/diff` | `admin:projects.diff` |
+//! | `POST /admin/projects/{name}/pin` | `admin:web.pin`, only when refused |
 //! | `POST /admin/projects/{name}/title` | `admin:projects.title` |
 //! | `POST /admin/projects/{name}/fields` | `admin:projects.fields` |
 //! | `POST /admin/projects/{name}/agents-reviewed` | `admin:projects.agents_reviewed` |
@@ -124,6 +125,7 @@ mod link_map;
 pub(crate) mod markdown;
 pub(crate) mod markdown_help;
 mod pages;
+mod pins;
 pub mod plantuml;
 mod session;
 pub mod themes;
@@ -182,6 +184,9 @@ pub struct WebOptions {
     /// `admin.web_code_highlighting`: whether pages with a fenced block
     /// naming its language offer highlight.js (JD-141 amendment 01 D-10).
     pub code_highlighting: bool,
+    /// `admin.web_pinned_projects`: the most projects a user may pin to
+    /// the side menu; 0 turns pinning off (JD-159 D-11).
+    pub pinned_projects: usize,
 }
 
 /// The Board's settings, from `[documents]` and `[admin]` (JD-47).
@@ -402,6 +407,9 @@ pub(crate) enum Route {
     Project(String),
     ProjectHistory(String),
     ProjectDiff(String),
+    /// `POST /admin/projects/{name}/pin` (JD-159): never audited when it
+    /// succeeds, as a pin is private to its user.
+    ProjectPin(String),
     ProjectTitle(String),
     ProjectFields(String),
     /// `GET /admin/projects/{name}/edit?file=agents|about`: a project
@@ -657,6 +665,7 @@ impl Route {
             (["history"], true, _) => Self::ProjectHistory(name),
             (["diff"], true, _) => Self::ProjectDiff(name),
             (["title"], _, true) => Self::ProjectTitle(name),
+            (["pin"], _, true) => Self::ProjectPin(name),
             (["fields"], _, true) => Self::ProjectFields(name),
             (["edit"], true, _) => Self::ProjectFileEditPage(name),
             (["files"], _, true) => Self::ProjectFileWrite(name),
@@ -767,9 +776,10 @@ impl Route {
             | Self::DocumentConvert(_)
             | Self::FileMove(_)
             | Self::FileRestore(_) => Need::OnDocument(ManageProject),
-            Self::Project(_) | Self::ProjectHistory(_) | Self::ProjectDiff(_) => {
-                Need::OnProject(Read)
-            }
+            Self::Project(_)
+            | Self::ProjectHistory(_)
+            | Self::ProjectDiff(_)
+            | Self::ProjectPin(_) => Need::OnProject(Read),
             Self::ProjectTitle(_)
             | Self::ProjectFields(_)
             | Self::ProjectFileEditPage(_)
@@ -825,6 +835,7 @@ impl Route {
             Self::Project(name)
             | Self::ProjectHistory(name)
             | Self::ProjectDiff(name)
+            | Self::ProjectPin(name)
             | Self::ProjectTitle(name)
             | Self::ProjectFields(name)
             | Self::ProjectFileEditPage(name)
@@ -917,6 +928,7 @@ impl Route {
             Self::Project(_) => "admin:projects.get",
             Self::ProjectHistory(_) => "admin:projects.history",
             Self::ProjectDiff(_) => "admin:projects.diff",
+            Self::ProjectPin(_) => "admin:web.pin",
             Self::ProjectTitle(_) => "admin:projects.title",
             Self::ProjectFields(_) => "admin:projects.fields",
             Self::ProjectFileEditPage(_) => "admin:web.project_file_page",
@@ -978,7 +990,22 @@ impl Route {
         }
     }
 
-    /// Whether only a refused request is audited: a star, and a user's
+    /// Whether a `GET` of this route is a page a person opens, not a part
+    /// of one, a stream or a file (JD-159 D-22).
+    const fn opens_page(&self) -> bool {
+        !matches!(
+            self,
+            Self::BoardPreview(_)
+                | Self::SearchSuggest
+                | Self::Download(_)
+                | Self::BoardStream
+                | Self::DocumentStream(_)
+                | Self::Diagram(_)
+                | Self::Unknown
+        )
+    }
+
+    /// Whether only a refused request is audited: a star, a pin, and a user's
     /// own project sets, are private to the user, and every admin reads
     /// the audit log (JD-84 D-04; JD-100 D-14); a suggestion is asked for
     /// at every keystroke (JD-112 D-06).
@@ -986,6 +1013,7 @@ impl Route {
         matches!(
             self,
             Self::Star(_)
+                | Self::ProjectPin(_)
                 | Self::SearchSuggest
                 | Self::Preview
                 | Self::ProjectSetSwitch
@@ -1099,9 +1127,26 @@ impl WebRequest {
         out
     }
 
-    /// Whether htmx sent it.
+    /// Its headers.
+    pub(crate) fn headers(&self) -> &HeaderMap {
+        &self.headers
+    }
+
+    /// Whether htmx sent the request.
     pub(crate) fn is_htmx(&self) -> bool {
         session::text(&self.headers, "hx-request") == Some("true")
+    }
+
+    /// Whether a person opened `route`'s page with this request: not a
+    /// form, a part of a page htmx or a script asked for, or a script's own
+    /// refresh. Browsers say what a request is for (`Sec-Fetch-Dest`) on
+    /// HTTPS and on this computer.
+    fn opened_by_a_person(&self, route: &Route) -> bool {
+        self.method == Method::GET
+            && route.opens_page()
+            && !self.is_htmx()
+            && Use::of(self) == Use::Counted
+            && session::text(&self.headers, "sec-fetch-dest").is_none_or(|dest| dest == "document")
     }
 
     /// Whether htmx asked for part of a page: a region to swap in. A
@@ -1166,6 +1211,9 @@ pub(crate) struct Session {
     /// How its pages look: a user's own themes, else the server's
     /// defaults (JD-105).
     pub(crate) look: assets::Look,
+    /// The projects the user pinned to the side menu; none for an admin
+    /// token (JD-159 D-22).
+    pub(crate) pins: pins::Pins,
 }
 
 /// A refused or failed request: its status, its audit outcome, and the page
@@ -1661,6 +1709,13 @@ fn handle(
                 Some(session.admin.clone()),
                 checked_route(store, &session, route, request)
                     .and_then(|()| pages::page(store, state, route, request, &session))
+                    .map(|page| {
+                        if request.opened_by_a_person(route) {
+                            session.pins.kept_up(page, &request.headers, &store.now())
+                        } else {
+                            page
+                        }
+                    })
                     .map_err(|refused| refused.looking(&session.look)),
             ),
             Err(refusal) => {
@@ -1854,6 +1909,16 @@ fn open_session(
             let roles = store
                 .roles(&admin)
                 .map_err(|error| WebError::from_store(&error))?;
+            let pins = match &admin {
+                Admin::User(user) => pins::Pins::of_user(
+                    store,
+                    &request.headers,
+                    &user.id,
+                    state.options.pinned_projects,
+                )
+                .map_err(|error| WebError::from_store(&error))?,
+                Admin::Token(_) => pins::Pins::default(),
+            };
             let (view, look) = match &admin {
                 Admin::User(user) => (
                     pages::view::SessionView::of_user(store, &user.id, &roles)
@@ -1878,6 +1943,7 @@ fn open_session(
                 roles,
                 path: request.path.clone(),
                 look,
+                pins,
             })
         }
         (Err(error), cookie) => {

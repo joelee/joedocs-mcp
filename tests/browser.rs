@@ -2024,6 +2024,110 @@ async fn firefox_unstar_the_last_or_in_vain() -> TestResult<()> {
     in_browser(Browser::Firefox, "unstar-last", unstar_the_last_or_in_vain).await
 }
 
+// --- JD-159 STEP-04: pinned projects -------------------------------------------
+
+/// Pinning a project adds it to the menu under Projects without a reload,
+/// keeps the focus on the button and says so; a pin over the limit says
+/// which are pinned; folded, the menu shows the project's key.
+async fn pin_projects(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    for n in 1..=4 {
+        let (name, key, title) = (format!("p{n}"), format!("PN{n}"), format!("Project {n}"));
+        cli(
+            dir,
+            &["project", "add", &name, "--key", &key, "--title", &title],
+        )?;
+    }
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto("/admin/projects").await?;
+    s.run("window.joedocsSamePage = true;", &[]).await?;
+    let press = async |n: u8| {
+        s.run(
+            "const b = document.querySelector(`[data-pin=\"p${arguments[0]}\"] button`); b.focus(); b.click();",
+            &[json!(n)],
+        )
+        .await
+    };
+    for (n, pins) in [
+        (3, "Project 3"),
+        (1, "Project 3,Project 1"),
+        (2, "Project 3,Project 1,Project 2"),
+    ] {
+        press(n).await?;
+        s.wait_for(
+            &format!("{pins} in the menu"),
+            &format!(
+                "return window.joedocsSamePage && [...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join() === '{pins}'
+                   && document.activeElement?.getAttribute('aria-label') === 'Unpin Project {n}'
+                   && document.getElementById('live-region').textContent === 'Pinned to the menu';"
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    press(4).await?;
+    s.wait_for(
+        "the refusal beside the button",
+        "const text = document.querySelector('[data-pin=p4] .pin-message')?.textContent ?? '';
+         return text.startsWith('Project 3, Project 1 and Project 2 are pinned')
+           && document.getElementById('live-region').textContent === text
+           && document.activeElement?.getAttribute('aria-label') === 'Pin Project 4'
+           && document.querySelectorAll('#main-nav .nav-pin').length === 3;",
+        WAIT,
+    )
+    .await?;
+    press(1).await?;
+    s.wait_for(
+        "Project 1 out of the menu",
+        "return [...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join() === 'Project 3,Project 2'
+           && document.activeElement?.getAttribute('aria-label') === 'Pin Project 1'
+           && document.getElementById('live-region').textContent === 'Unpinned';",
+        WAIT,
+    )
+    .await?;
+    // Two at once: the second waits for the cookie the first one writes.
+    s.run(
+        "for (const name of ['p3', 'p4']) { document.querySelector(`[data-pin=${name}] button`).click(); }",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "one unpinned and one pinned",
+        "return [...document.querySelectorAll('#main-nav .nav-pin-title')].map(e => e.textContent).join() === 'Project 2,Project 4';",
+        WAIT,
+    )
+    .await?;
+    page.goto("/admin/projects/p2").await?;
+    s.window_size(1100, 700).await?;
+    let seen = s
+        .run(
+            "const keys = () => [...document.querySelectorAll('#main-nav .nav-pin-key')].map(e => e.offsetWidth > 0 ? e.textContent : '').join();
+             const current = [...document.querySelectorAll('#main-nav [aria-current=page]')].map(e => e.getAttribute('href')).join();
+             const open = keys();
+             document.querySelector('[data-menu-toggle]').click();
+             return [current, open, keys()];",
+            &[],
+        )
+        .await?;
+    ensure(
+        seen == json!(["/admin/projects/p2", ",", "PN2,PN4"]),
+        || format!("the menu: {seen}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_pin_projects() -> TestResult<()> {
+    in_browser(Browser::Chrome, "pin-projects", pin_projects).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_pin_projects() -> TestResult<()> {
+    in_browser(Browser::Firefox, "pin-projects", pin_projects).await
+}
+
 // --- JD-156 STEP-03: Needs attention sorts by when -----------------------------
 
 /// The Updated column orders by time: as text, "1 h" and "20 min" would

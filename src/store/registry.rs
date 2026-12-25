@@ -84,6 +84,15 @@ impl Store {
             .ok_or_else(|| Error::ProjectNotFound(name.to_owned()))
     }
 
+    /// The project with row ID `id`, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors.
+    pub fn project_by_id(&self, id: i64) -> Result<Option<ProjectRow>, Error> {
+        Ok(db::find_project_by_id(&self.conn, id)?)
+    }
+
     /// Every project, by name.
     ///
     /// # Errors

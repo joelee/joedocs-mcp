@@ -6262,7 +6262,8 @@ async fn tables_that_show_every_row_sort_in_the_browser_and_paged_ones_do_not() 
         }
     };
     let projects = page("/admin/projects").await?;
-    assert_sortable(table_after(&projects, "<main")?, &[]);
+    // The column of Pin buttons, its header for screen readers only.
+    assert_sortable(table_after(&projects, "<main")?, &[""]);
     let keys = page("/admin/keys").await?;
     assert_sortable(table_after(&keys, "<main")?, &["Grants"]);
     let users = page("/admin/users").await?;
@@ -22599,5 +22600,475 @@ async fn a_skills_page_shows_its_text_and_writes_nothing() -> TestResult<()> {
         .post_form("/admin/skills", &cookie, Some(&csrf), &[])
         .await?;
     assert_eq!(posted.status, 404, "{}", posted.body);
+    server.stop().await
+}
+
+// --- JD-159 STEP-04: pinned projects ------------------------------------------
+
+/// Six projects, `p1` to `p6`, titled "Project 1" and so on; `P1` has a
+/// document.
+fn pins_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument};
+    for n in 1..=6 {
+        store.add_project(
+            &format!("p{n}"),
+            &format!("P{n}"),
+            Some(&format!("Project {n}")),
+        )?;
+    }
+    store.create(
+        &Actor::new("laptop-key", "claude-code"),
+        NewDocument {
+            project: "p1".into(),
+            doc_type: Some("notes".into()),
+            title: "A note".into(),
+            content: "# A note\n".into(),
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+/// The pins the menu of `page` draws: `(address, title, current)`.
+fn menu_pins(page: &Reply) -> Vec<(String, String, bool)> {
+    page.body
+        .split("<a class=\"nav-pin\" href=\"")
+        .skip(1)
+        .filter_map(|rest| {
+            let tag = rest.split('>').next()?;
+            let title = segment(rest, "<span class=\"nav-pin-title\">", "</span>");
+            Some((
+                tag.split('"').next()?.to_owned(),
+                title.rsplit('>').next()?.to_owned(),
+                tag.contains("aria-current=\"page\""),
+            ))
+        })
+        .collect()
+}
+
+/// The titles of [`menu_pins`].
+fn pin_titles(page: &Reply) -> Vec<String> {
+    menu_pins(page).into_iter().map(|(_, t, _)| t).collect()
+}
+
+/// The pins cookie `reply` sets, as `name=value`.
+fn pins_cookie(reply: &Reply) -> Option<String> {
+    set_cookie(reply, "joedocs_pins")
+}
+
+/// Whether `reply` says nothing about the pins cookie.
+fn leaves_pins(reply: &Reply) -> bool {
+    !reply.cookies().iter().any(|c| c.contains("joedocs_pins="))
+}
+
+/// Pins (or unpins) `project` as `session`, with the pins `pins` so far.
+async fn pin(
+    server: &Server,
+    (session, csrf): (&str, &str),
+    pins: &str,
+    project: &str,
+    on: bool,
+) -> TestResult<Reply> {
+    server
+        .post_form(
+            &format!("/admin/projects/{project}/pin"),
+            &format!("{session}; {pins}"),
+            Some(csrf),
+            &[("pinned", if on { "1" } else { "0" })],
+        )
+        .await
+}
+
+/// `p<n>` pinned for each of `projects`, in order: the pins cookie.
+async fn pinned(server: &Server, who: (&str, &str), projects: &[u8]) -> TestResult<String> {
+    let mut pins = "x=y".to_owned();
+    for n in projects {
+        let reply = pin(server, who, &pins, &format!("p{n}"), true).await?;
+        assert_eq!(reply.status, 303, "{}", reply.body);
+        pins = pins_cookie(&reply).ok_or("no pins cookie")?;
+    }
+    Ok(pins)
+}
+
+#[tokio::test]
+async fn pinned_projects_show_in_the_menu_in_order() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let home = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(pin_titles(&home), [] as [&str; 0]);
+    // Each project's page and its row in the list offer Pin.
+    let page = server.get("/admin/projects/p2", Some(&alice)).await?;
+    assert!(
+        page.body.contains("aria-label=\"Pin Project 2\""),
+        "{}",
+        page.body
+    );
+    let list = server.get("/admin/projects", Some(&alice)).await?;
+    for n in 1..=6 {
+        assert!(
+            list.body
+                .contains(&format!("aria-label=\"Pin Project {n}\"")),
+            "{n}"
+        );
+    }
+
+    // The route needs the CSRF token.
+    let refused = server
+        .post_form("/admin/projects/p2/pin", &alice, None, &[("pinned", "1")])
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    assert!(leaves_pins(&refused));
+
+    // Pinned: back to the project's page, with a cookie of 400 days.
+    let reply = pin(&server, who, "x=y", "p2", true).await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    assert_eq!(reply.header("location"), Some("/admin/projects/p2"));
+    let cookie = reply
+        .cookies()
+        .into_iter()
+        .find(|c| c.starts_with("joedocs_pins="))
+        .ok_or("no pins cookie")?;
+    assert!(
+        cookie.ends_with("; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000"),
+        "{cookie}"
+    );
+    assert!(
+        !cookie.contains("p2") && !cookie.contains("Project"),
+        "{cookie}"
+    );
+
+    let pins = pinned(&server, who, &[2, 1]).await?;
+    let both = format!("{alice}; {pins}");
+    let page = server.get("/admin/projects/p1", Some(&both)).await?;
+    assert_eq!(
+        menu_pins(&page),
+        [
+            (
+                "/admin/projects/p2".to_owned(),
+                "Project 2".to_owned(),
+                false
+            ),
+            (
+                "/admin/projects/p1".to_owned(),
+                "Project 1".to_owned(),
+                true
+            ),
+        ]
+    );
+    // The open pinned project is the current page, in place of Projects.
+    assert!(
+        page.body.contains("<a href=\"/admin/projects\">"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("aria-label=\"Unpin Project 1\""));
+    let page = server.get("/admin/projects/p3", Some(&both)).await?;
+    assert!(
+        page.body
+            .contains("<a href=\"/admin/projects\" aria-current=\"page\">"),
+        "{}",
+        page.body
+    );
+
+    // Unpinned.
+    let reply = pin(&server, who, &pins, "p2", false).await?;
+    let pins = pins_cookie(&reply).ok_or("no pins cookie")?;
+    let home = server
+        .get("/admin/", Some(&format!("{alice}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&home), ["Project 1"]);
+    // The last one: nothing is left to keep.
+    let reply = pin(&server, who, &pins, "p1", false).await?;
+    assert!(
+        reply
+            .cookies()
+            .iter()
+            .any(|c| c.starts_with("joedocs_pins=;") && c.contains("Max-Age=0")),
+        "{}",
+        reply.head
+    );
+    // A pin is private to its user, so it is not in the audit log.
+    assert_eq!(outcomes_of(&server, "admin:web.pin")?, ["forbidden"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_pin_over_the_limit_is_refused_and_names_the_pinned() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let pins = pinned(&server, who, &[3, 1, 2]).await?;
+    let refused = pin(&server, who, &pins, "p4", true).await?;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(
+        refused
+            .body
+            .contains("Project 3, Project 1 and Project 2 are pinned, and 3 is the most"),
+        "{}",
+        refused.body
+    );
+    assert!(leaves_pins(&refused), "{}", refused.head);
+    // One already pinned is no new pin.
+    let again = pin(&server, who, &pins, "p1", true).await?;
+    assert_eq!(again.status, 303, "{}", again.body);
+    assert_eq!(pins_cookie(&again).as_deref(), Some(pins.as_str()));
+
+    // htmx gets the button with the message, or with the menu's item.
+    let headers = format!(
+        "Cookie: {alice}; {pins}\r\nOrigin: {}\r\nSec-Fetch-Site: same-origin\r\nHX-Request: true\r\n",
+        server.origin()
+    );
+    let reply = server
+        .send(
+            "POST",
+            "/admin/projects/p4/pin",
+            &headers,
+            &form(&[("csrf", &csrf), ("pinned", "1")]),
+        )
+        .await?;
+    assert_eq!(reply.status, 409, "{}", reply.body);
+    assert!(
+        reply.body.contains("class=\"pin-message\"") && !reply.body.contains("hx-swap-oob"),
+        "{}",
+        reply.body
+    );
+    let reply = server
+        .send(
+            "POST",
+            "/admin/projects/p1/pin",
+            &headers,
+            &form(&[("csrf", &csrf), ("pinned", "0")]),
+        )
+        .await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert!(
+        reply.body.contains("aria-label=\"Pin Project 1\"")
+            && reply.body.contains("hx-swap-oob=\"true\""),
+        "{}",
+        reply.body
+    );
+    assert_eq!(pin_titles(&reply), ["Project 3", "Project 2"]);
+    assert!(!reply.body.contains("<html"));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_pin_limit_of_zero_turns_pinning_off() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |config| config.admin.web_pinned_projects = 0,
+        pins_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for path in ["/admin/projects", "/admin/projects/p1"] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert!(!page.body.contains("/pin\""), "{path}: {}", page.body);
+    }
+    let refused = pin(&server, (&alice, &csrf), "x=y", "p1", true).await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(leaves_pins(&refused));
+    server.stop().await
+}
+
+#[tokio::test]
+async fn pins_the_person_may_not_view_are_not_drawn() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) =
+        start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // A second active admin, so alice's global role may be lowered.
+    signed_in_as(&server, "bob", &bob_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let pins = pinned(&server, who, &[1, 2, 3]).await?;
+    let both = format!("{alice}; {pins}");
+    // Outside the active set: not drawn, and still counted.
+    server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Work"), ("project", "p2"), ("project", "p4")],
+        )
+        .await?;
+    let account = server.get("/admin/account", Some(&alice)).await?;
+    let set = set_ids(&account.body).pop().ok_or("no set")?;
+    let switched = server
+        .post_form(
+            "/admin/account/project-set",
+            &alice,
+            Some(&csrf),
+            &[("set", &set), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(switched.status, 303, "{}", switched.body);
+    let home = server.get("/admin/", Some(&both)).await?;
+    assert_eq!(pin_titles(&home), ["Project 2"], "{set}");
+    let refused = pin(&server, who, &pins, "p4", true).await?;
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert!(refused.body.contains("Project 1, Project 2 and Project 3"));
+
+    // Hidden from the person: neither drawn nor counted, nor named. An ID
+    // that names no project is nothing either.
+    {
+        use joedocs::store::{GlobalRole, Role};
+        let root = server.dir.path();
+        let paths = Paths {
+            home: root.join("vault"),
+            state_dir: root.join("state"),
+        };
+        let mut store = Store::open(
+            paths.clone(),
+            Settings::from_config(&Config::default()),
+            Box::new(GitCli::new(paths.git_dir(), &paths.home)),
+            Arc::new(FixedClock::at(1_793_000_100)),
+        )?;
+        store.set_user_role("alice", GlobalRole::Reader)?;
+        store.set_project_role("bob", "p1", "alice", Some(Role::NoAccess))?;
+        store.set_project_role("bob", "p3", "alice", Some(Role::NoAccess))?;
+    }
+    let odd = format!("{alice}; {pins}.99999");
+    let home = server.get("/admin/", Some(&odd)).await?;
+    assert_eq!(home.status, 200);
+    assert_eq!(pin_titles(&home), ["Project 2"]);
+    for hint in ["Project 1", "Project 3", "/p1", "/p3", "99999"] {
+        assert!(!home.body.contains(hint), "{hint}");
+    }
+    let hidden = pin(&server, who, &pins, "p1", false).await?;
+    assert_eq!(hidden.status, 404, "{}", hidden.body);
+    let reply = pin(&server, who, &format!("{pins}.99999"), "p4", true).await?;
+    assert_eq!(reply.status, 303, "{}", reply.body);
+    let kept = pins_cookie(&reply).ok_or("no pins cookie")?;
+    assert!(!kept.contains("99999"), "{kept}");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn pins_survive_signing_out_and_belong_to_one_user() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) =
+        start_with_two_users_configured(|_| {}, pins_fixture).await?;
+    let (alice, csrf, secret) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let pins = pinned(&server, (&alice, &csrf), &[1, 2]).await?;
+    // Signing out, and the pages without a session, leave the cookie.
+    let out = server
+        .post_form(
+            "/admin/logout",
+            &format!("{alice}; {pins}"),
+            Some(&csrf),
+            &[],
+        )
+        .await?;
+    assert_eq!(out.status, 303);
+    assert!(leaves_pins(&out), "{}", out.head);
+    let login = server.get("/admin/login", Some(&pins)).await?;
+    assert!(leaves_pins(&login), "{}", login.head);
+    let sent_away = server.get("/admin/", Some(&pins)).await?;
+    assert!(leaves_pins(&sent_away), "{}", sent_away.head);
+    // The same user again: the pins are back.
+    let again = server
+        .post_public(
+            "/admin/sign-in",
+            Some(&pins),
+            &[
+                ("user", "alice"),
+                ("password", USER_PASSWORD),
+                ("code", &code_for(&server, &secret)),
+            ],
+        )
+        .await?;
+    assert_eq!(again.status, 303, "{}", again.body);
+    assert!(leaves_pins(&again), "{}", again.head);
+    let alice = set_cookie(&again, "joedocs_session").ok_or("no session cookie")?;
+    let home = server
+        .get("/admin/", Some(&format!("{alice}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&home), ["Project 1", "Project 2"]);
+    assert!(leaves_pins(&home), "{}", home.head);
+
+    // Another user: no pins drawn, and the cookie is deleted.
+    let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let home = server
+        .get("/admin/", Some(&format!("{bob}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&home), [] as [&str; 0]);
+    let cleared: Vec<_> = home
+        .cookies()
+        .into_iter()
+        .filter(|c| c.contains("joedocs_pins=;") && c.contains("Max-Age=0"))
+        .collect();
+    assert_eq!(cleared.len(), 2, "{}", home.head);
+
+    // An admin token's session: no pins, no button, the cookie left alone.
+    let token = server.login().await?;
+    let list = server
+        .get("/admin/projects", Some(&format!("{token}; {pins}")))
+        .await?;
+    assert_eq!(pin_titles(&list), [] as [&str; 0]);
+    assert!(!list.body.contains("/pin\""), "{}", list.body);
+    assert!(leaves_pins(&list), "{}", list.head);
+    let csrf = server.csrf(&token).await?;
+    let refused = pin(&server, (&token, &csrf), &pins, "p1", true).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_pins_cookie_is_renewed_once_a_day_by_a_page_opened() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |config| {
+            config.admin.auth_session_lifetime_expiry = 168;
+            config.admin.auth_session_idle_expiry = 72;
+        },
+        pins_fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let pins = pinned(&server, (&alice, &csrf), &[2, 1]).await?;
+    let both = format!("{alice}; {pins}");
+    let page = server.get("/admin/", Some(&both)).await?;
+    assert!(leaves_pins(&page), "{}", page.head);
+    server.clock.advance(24 * 3600);
+    // Not by a part of a page, a script's refresh, a preview or a download.
+    for (path, header) in [
+        ("/admin/documents", "HX-Request: true\r\n"),
+        ("/admin/board", "X-JoeDocs-Refresh: auto\r\n"),
+        ("/admin/board/preview/P1-1", ""),
+        ("/admin/documents/P1-1/download", ""),
+        ("/admin/search/suggest?q=note", ""),
+        ("/admin/board", "Sec-Fetch-Dest: empty\r\n"),
+    ] {
+        let reply = server
+            .send("GET", path, &format!("Cookie: {both}\r\n{header}"), "")
+            .await?;
+        assert!(leaves_pins(&reply), "{path} {header}: {}", reply.head);
+    }
+    let page = server
+        .send(
+            "GET",
+            "/admin/",
+            &format!("Cookie: {both}\r\nSec-Fetch-Dest: document\r\n"),
+            "",
+        )
+        .await?;
+    let renewed = pins_cookie(&page).ok_or("not renewed")?;
+    assert_ne!(renewed, pins);
+    let both = format!("{alice}; {renewed}");
+    let page = server.get("/admin/", Some(&both)).await?;
+    assert_eq!(pin_titles(&page), ["Project 2", "Project 1"]);
+    assert!(leaves_pins(&page), "{}", page.head);
+
+    // A cookie that makes no sense draws nothing and is no error.
+    for bad in [
+        "joedocs_pins=",
+        "joedocs_pins=nonsense",
+        "joedocs_pins=a.b.c.d",
+        "joedocs_pins=....",
+        "joedocs_pins=<script>",
+    ] {
+        let page = server
+            .get("/admin/", Some(&format!("{alice}; {bad}")))
+            .await?;
+        assert_eq!(page.status, 200, "{bad}");
+        assert_eq!(pin_titles(&page), [] as [&str; 0], "{bad}");
+    }
     server.stop().await
 }

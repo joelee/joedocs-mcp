@@ -2535,6 +2535,17 @@
       announce(toggle?.getAttribute("aria-pressed") === "true" ? "Starred" : "Star removed");
       return;
     }
+    // A project's Pin button (JD-159) replaces itself too, and brings the
+    // menu's Projects item with it. A refused pin says why by the button.
+    if (region.dataset.pin) {
+      const form = [...document.querySelectorAll(".pin-form")].find((el) => el.dataset.pin === region.dataset.pin);
+      form?.querySelector(".pin-toggle")?.focus({ preventScroll: true });
+      announce(
+        form?.querySelector(".pin-message")?.textContent ??
+          (form?.querySelector('input[name="pinned"]')?.value === "0" ? "Pinned to the menu" : "Unpinned"),
+      );
+      return;
+    }
     // The reload notice in place of the content: its own handler above
     // announced it and placed focus, so nothing here may say otherwise.
     if (setNotice(region)) {

@@ -7,7 +7,7 @@
     <p class="crumbs"><a href="/admin/projects">Projects</a> / {{ files.project.name }}</p>
     <button type="button" class="secondary doc-actions" id="project-actions-button" popovertarget="project-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
   </div>
-  <h1>{{ files.project.title }}</h1>
+  <div class="doc-title"><h1>{{ files.project.title }}</h1>{% if let Some(button) = pin %}{{ button|safe }}{% endif %}</div>
   <div class="pop-menu" id="project-actions" popover role="menu" aria-label="Project actions" data-menu>
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>

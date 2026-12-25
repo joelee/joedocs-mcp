@@ -429,6 +429,7 @@ mod tests {
                 },
                 manifest: "/admin/assets/0/manifest.webmanifest".into(),
             },
+            pins: crate::web::pins::Pins::default(),
         }
     }
 

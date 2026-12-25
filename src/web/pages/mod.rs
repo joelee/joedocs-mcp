@@ -30,6 +30,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::assets::Urls;
+use super::pins::Pins;
 use super::{Route, Session, WebError, WebRequest, WebState};
 use crate::store::Store;
 
@@ -179,6 +180,62 @@ pub(crate) struct NavItem {
     /// The Documents link of a session with stars (`data-stars`): only then
     /// does the remembered view keep "Only starred" (JD-84 amendment 01).
     pub(crate) stars: bool,
+    /// Its element ID, when a reply may replace it: Projects, with the
+    /// pins under it (JD-159).
+    pub(crate) id: Option<&'static str>,
+    /// The user's pinned projects, under Projects.
+    pub(crate) pins: Vec<NavPin>,
+}
+
+/// A pinned project in the menu, under Projects (JD-159 REQ-01).
+pub(crate) struct NavPin {
+    pub(crate) name: String,
+    pub(crate) key: String,
+    pub(crate) title: String,
+    /// Whether the page is this project's, or one under it.
+    pub(crate) current: bool,
+}
+
+impl NavItem {
+    /// `section`'s item for `session`, with `current` the page's section
+    /// and `path` its address, and `pins` the user's pinned projects.
+    pub(crate) fn of(
+        section: Section,
+        session: &Session,
+        current: Section,
+        path: &str,
+        pins: &Pins,
+    ) -> Self {
+        let pins: Vec<NavPin> = if section == Section::Projects {
+            pins.drawn(&session.view)
+                .map(|pin| {
+                    let page = format!("{}/{}", section.href(), pin.name);
+                    let under = path.strip_prefix(&page);
+                    NavPin {
+                        current: current == section
+                            && under.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+                        name: pin.name.clone(),
+                        key: pin.key.clone(),
+                        title: pin.title.clone(),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            href: section.href(),
+            label: section.label(),
+            icon: section.icon(),
+            // An open pinned project is the current page, not Projects.
+            current: section == current && !pins.iter().any(|pin| pin.current),
+            remember: section.remembers(),
+            stars: matches!(section, Section::Documents | Section::Board)
+                && session.admin.user().is_some(),
+            id: (section == Section::Projects).then_some("nav-projects"),
+            pins,
+        }
+    }
 }
 
 /// One choice in the username menu's project set switch.
@@ -266,15 +323,7 @@ impl<'a> Chrome<'a> {
             nav: Section::ALL
                 .iter()
                 .filter(|s| s.offered_to(&session.roles))
-                .map(|s| NavItem {
-                    href: s.href(),
-                    label: s.label(),
-                    icon: s.icon(),
-                    current: *s == section,
-                    remember: s.remembers(),
-                    stars: matches!(s, Section::Documents | Section::Board)
-                        && session.admin.user().is_some(),
-                })
+                .map(|s| NavItem::of(*s, session, section, &session.path, &session.pins))
                 .collect(),
         }
     }
@@ -424,6 +473,7 @@ pub(crate) fn page(
         Route::Project(name) => projects::project(store, state, request, session, name),
         Route::ProjectHistory(name) => projects::history(store, session, name),
         Route::ProjectDiff(name) => projects::diff(store, request, session, name),
+        Route::ProjectPin(name) => projects::pin(store, request, session, name),
         Route::ProjectTitle(name) => projects::title(store, state, request, session, name),
         Route::ProjectFields(name) => projects::fields(store, state, request, session, name),
         Route::AgentsReviewed(name) => projects::reviewed(store, request, session, name),

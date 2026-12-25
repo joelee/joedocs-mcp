@@ -471,7 +471,7 @@ mod tests {
         assert_eq!(resolved.config, Config::default());
         assert_eq!(resolved.file, None);
         assert!(resolved.sources.values().all(|s| *s == Source::Default));
-        assert_eq!(resolved.sources.len(), 62);
+        assert_eq!(resolved.sources.len(), 63);
     }
 
     #[test]
@@ -683,6 +683,17 @@ mod tests {
         let env = MapEnv::new().with("MY_APP__ADMIN__WEB_UI", "true");
         let err = resolve_with(&env, &MemFs::new()).unwrap_err();
         assert!(err.to_string().contains("admin.web_ui"), "{err}");
+    }
+
+    /// JD-159 D-11: three projects may be pinned, with an override.
+    #[test]
+    fn the_pin_limit_has_an_override() {
+        let env = MapEnv::new().with("MY_APP__ADMIN__WEB_PINNED_PROJECTS", "5");
+        let resolved = resolve_with(&env, &MemFs::new()).unwrap();
+        assert_eq!(resolved.config.admin.web_pinned_projects, 5);
+        let env = MapEnv::new().with("MY_APP__ADMIN__WEB_PINNED_PROJECTS", "11");
+        let err = resolve_with(&env, &MemFs::new()).unwrap_err();
+        assert!(err.to_string().contains("web_pinned_projects"), "{err}");
     }
 
     /// JD-141 amendment 01 D-10: code highlighting is on by default, with

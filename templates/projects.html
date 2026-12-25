@@ -17,7 +17,7 @@
 <div class="table-wrap">
   <table data-sortable>
     <thead>
-      <tr><th scope="col" data-sort>Name</th><th scope="col" data-sort>Key</th><th scope="col" data-sort>Title</th><th scope="col" data-sort class="num">Documents</th><th scope="col" data-sort class="num">Archived</th></tr>
+      <tr><th scope="col" data-sort>Name</th><th scope="col" data-sort>Key</th><th scope="col" data-sort>Title</th><th scope="col" data-sort class="num">Documents</th><th scope="col" data-sort class="num">Archived</th>{% if pins %}<th scope="col"><span class="visually-hidden">Pin</span></th>{% endif %}</tr>
     </thead>
     <tbody>
       {% for project in projects %}
@@ -27,6 +27,7 @@
         <td>{{ project.title }}</td>
         <td class="num">{{ project.live }}</td>
         <td class="num">{% if project.archived > 0 %}<a href="/admin/archive?project={{ project.name }}">{{ project.archived }}</a>{% else %}0{% endif %}</td>
+        {% if let Some(button) = project.pin %}<td class="pin-cell">{{ button|safe }}</td>{% endif %}
       </tr>
       {% endfor %}
     </tbody>

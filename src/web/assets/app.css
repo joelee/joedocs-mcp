@@ -236,6 +236,13 @@ main:focus { outline: none; }
 }
 .sidenav a:hover { background: var(--nav-hover); }
 .sidenav a[aria-current="page"] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+/* The projects a user pinned (JD-159), under Projects and indented to its
+   label. A pin's key shows in place of its title only while the menu is
+   folded. */
+.sidenav ul.nav-pins { padding-top: 2px; }
+.sidenav a.nav-pin { padding-left: calc(var(--space-3) + 24px + var(--space-2)); }
+.sidenav a.nav-pin > .nav-pin-title { white-space: normal; overflow-wrap: anywhere; }
+.nav-pin-key { display: none; }
 /* The menu's own summary never shows: on wide screens the list is always
    there, and on narrow ones the top bar's "JoeDocs menu" button (JD-103)
    opens it. */
@@ -270,6 +277,12 @@ main:focus { outline: none; }
   :root[data-menu="collapsed"] .nav-menu { overflow: visible; max-height: none; }
   :root[data-menu="collapsed"] .sidenav a { position: relative; justify-content: center; gap: 0; padding: 6px; }
   :root[data-menu="collapsed"] .sidenav a > span { max-width: 0; opacity: 0; }
+  :root[data-menu="collapsed"] .sidenav a.nav-pin { padding: 6px 1px; min-height: 36px; align-items: center; }
+  :root[data-menu="collapsed"] .nav-pin-key {
+    display: block; max-width: 100%; overflow: hidden; text-overflow: clip; white-space: nowrap;
+    font-size: 0.7rem; line-height: 1.2; letter-spacing: -0.02em;
+  }
+  :root[data-menu="collapsed"] .sidenav a.nav-pin > .nav-pin-title { height: 0; }
   :root[data-menu="collapsed"] .sidenav a:is(:hover, :focus-visible) > span {
     position: absolute; left: calc(100% + var(--space-2)); top: 50%; transform: translateY(-50%); z-index: 6;
     max-width: none; opacity: 1; overflow: visible;
@@ -277,6 +290,7 @@ main:focus { outline: none; }
     background: var(--surface); color: var(--text); border: 1px solid var(--border);
     box-shadow: 0 2px 8px rgb(0 0 0 / 0.15); font-weight: 400;
   }
+  :root[data-menu="collapsed"] .sidenav a.nav-pin:is(:hover, :focus-visible) > .nav-pin-title { height: auto; white-space: nowrap; }
   /* The column's width and the labels' fade move briefly; app.js adds
      .menu-ready once the stored choice is applied, so a page never
      animates as it loads. */
@@ -383,6 +397,11 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
   .nav-menu { position: static; max-height: none; overflow-y: visible; }
   .sidenav ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: var(--space-1); padding-bottom: var(--space-2); }
   .sidenav a { padding: var(--space-2); min-height: 44px; display: flex; align-items: center; }
+  /* Projects takes a row of its own once it has pins, which fill the rows
+     under it. */
+  .sidenav li:has(> .nav-pins) { grid-column: 1 / -1; }
+  .sidenav ul.nav-pins { padding: var(--space-1) 0 0 calc(24px + var(--space-2)); }
+  .sidenav a.nav-pin { padding-left: var(--space-2); }
   main { padding: var(--space-4); }
 }
 
@@ -591,6 +610,11 @@ pre.token { background: var(--surface); white-space: pre-wrap; overflow-wrap: an
 .doc-title { display: flex; align-items: center; gap: var(--space-2); }
 .doc-title h1 { margin: 0; }
 .star-form { margin: 0; }
+/* A project's Pin button (JD-159), beside its title and in the list. */
+.pin-form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
+.pin-toggle { padding: var(--space-1) var(--space-3); font-size: var(--text-sm); }
+.pin-message { color: var(--bad); font-size: var(--text-sm); max-width: 28rem; }
+.pin-cell { width: 1%; }
 .star-toggle { background: none; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); font-size: 1.5rem; line-height: 1; padding: var(--space-1); min-width: 2.25rem; min-height: 2.25rem; cursor: pointer; }
 .star-toggle:hover, .star-toggle:focus-visible { border-color: var(--border); color: var(--text); }
 .star-toggle[aria-pressed="true"], .star-on { color: var(--warn); }
