@@ -198,6 +198,13 @@ pub(crate) struct Menu {
     /// Add new comment…, to a signed-in user on a multi-file document
     /// (JD-137 REQ-13); the page it opens, when offered.
     pub(crate) comment: Option<String>,
+    /// The document's attention flag, on the latest revision of its main
+    /// page (JD-159 REQ-09): the notice shows it to every reader.
+    pub(crate) attention: Option<String>,
+    /// Resolve attention with comment, on the latest revision of a flagged
+    /// document's main page, to a user `may_write` allows, on every type
+    /// (JD-159 REQ-09); the page it opens, when offered.
+    pub(crate) resolve: Option<String>,
     /// Edit, on the latest revision of a file of an editable type, to a
     /// user `may_write` allows (JD-141 REQ-08); the edit page, when
     /// offered.
@@ -236,6 +243,14 @@ impl Menu {
         let user = session.admin.user().is_some();
         let editable =
             pinned.is_none() && super::editing::may_edit(state, session, document).is_ok();
+        let attention = main_latest
+            .then(|| store.attention_text(&document.id))
+            .transpose()
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "cannot read the attention flag of {}", document.id);
+                None
+            })
+            .flatten();
         Self {
             new_file: (editable && document.multifile)
                 .then(|| format!("/admin/documents/{}/files/new", document.id)),
@@ -252,6 +267,11 @@ impl Menu {
                     latest: document.revision,
                 }),
             edit: editable.then(|| super::editing::edit_href(&document.id, file)),
+            resolve: (attention.is_some()
+                && document.multifile
+                && super::editing::may_write(session, &document.project).is_ok())
+            .then(|| super::attention::page_href(&document.id)),
+            attention,
             comment: (document.multifile && user && may(Capability::Comment))
                 .then(|| format!("/admin/documents/{}/comments/new", document.id)),
             archive: main_latest && may(Capability::Write),

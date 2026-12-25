@@ -114,6 +114,8 @@
 //! | `POST /admin/documents/{id}/restore-file` | `admin:document.restore_file` |
 //! | `POST /admin/documents/{id}/archive` | `admin:document.archive` |
 //! | `POST /admin/documents/{id}/status` | `admin:documents.status` |
+//! | `GET /admin/documents/{id}/resolve-attention` | `admin:web.resolve_attention_page` |
+//! | `POST /admin/documents/{id}/resolve-attention` | `admin:documents.resolve_attention` |
 //! | `GET /admin/maintenance` | `admin:web.maintenance_page` |
 //! | `POST /admin/maintenance/check` | `admin:check` |
 //! | `POST /admin/maintenance/reindex` | `admin:reindex` |
@@ -486,6 +488,11 @@ pub(crate) enum Route {
     /// `POST /admin/documents/{id}/status` (JD-128 D-05): a signed-in
     /// user's Change status.
     DocumentStatus(String),
+    /// `GET /admin/documents/{id}/resolve-attention` (JD-159 REQ-09): the
+    /// page that answers the document's `attention` flag with a comment.
+    AttentionPage(String),
+    /// `POST /admin/documents/{id}/resolve-attention`.
+    AttentionResolve(String),
     FileMove(String),
     FileRestore(String),
     Maintenance,
@@ -571,29 +578,14 @@ impl Route {
             (_, ["documents", "new"]) if get => Self::DocumentNew,
             (_, ["documents", "upload"]) => Self::from_file(get, post, None, "upload"),
             (_, ["documents", id]) if get && !id.is_empty() => Self::Document(percent_decode(id)),
-            (_, ["documents", id, "history"]) if get && !id.is_empty() => {
-                Self::History(percent_decode(id))
-            }
-            (_, ["documents", id, "edit"]) if get && !id.is_empty() => {
-                Self::DocumentEditPage(percent_decode(id))
-            }
-            (_, ["documents", id, "diff"]) if get && !id.is_empty() => {
-                Self::Diff(percent_decode(id))
-            }
-            (_, ["documents", id, "download"]) if get && !id.is_empty() => {
-                Self::Download(percent_decode(id))
-            }
-            (_, ["documents", id, "print"]) if get && !id.is_empty() => {
-                Self::Print(percent_decode(id))
-            }
-            (_, ["documents", id, "stream"]) if get && !id.is_empty() => {
-                Self::DocumentStream(percent_decode(id))
-            }
             (_, ["documents", id, "files", page]) if !id.is_empty() => {
                 Self::from_file(get, post, Some(id), page)
             }
             (_, ["documents", id, "comments", rest @ ..]) if !id.is_empty() => {
                 Self::comment(get, post, percent_decode(id), rest)
+            }
+            (_, ["documents", id, page]) if get && !id.is_empty() => {
+                Self::document_page(page, percent_decode(id))
             }
             (_, ["diagrams", file]) if get => match file.strip_suffix(".svg") {
                 Some(key) if plantuml::is_key(key) => Self::Diagram(key.to_owned()),
@@ -633,6 +625,20 @@ impl Route {
         }
     }
 
+    /// A page at `/admin/documents/{id}/{page}`.
+    fn document_page(page: &str, id: String) -> Self {
+        match page {
+            "history" => Self::History(id),
+            "edit" => Self::DocumentEditPage(id),
+            "diff" => Self::Diff(id),
+            "download" => Self::Download(id),
+            "print" => Self::Print(id),
+            "stream" => Self::DocumentStream(id),
+            "resolve-attention" => Self::AttentionPage(id),
+            _ => Self::Unknown,
+        }
+    }
+
     /// A form posted to `/admin/documents/{id}/{action}`.
     fn document_action(action: &str, id: String) -> Self {
         match action {
@@ -640,6 +646,7 @@ impl Route {
             "star" => Self::Star(id),
             "archive" => Self::DocumentArchive(id),
             "status" => Self::DocumentStatus(id),
+            "resolve-attention" => Self::AttentionResolve(id),
             "move-file" => Self::FileMove(id),
             "restore-file" => Self::FileRestore(id),
             "edit" => Self::DocumentEdit(id),
@@ -811,6 +818,8 @@ impl Route {
             | Self::FileUploadPreview(_)
             | Self::DocumentRevert(_)
             | Self::DocumentStatus(_)
+            | Self::AttentionPage(_)
+            | Self::AttentionResolve(_)
             | Self::DocumentArchive(_)
             | Self::ArchiveRestore(_) => Need::OnDocument(Write),
             Self::CommentRemove(..)
@@ -869,8 +878,22 @@ impl Route {
             | Self::Star(id)
             | Self::DocumentArchive(id)
             | Self::DocumentStatus(id)
+            | Self::AttentionPage(id)
+            | Self::AttentionResolve(id)
             | Self::FileMove(id)
             | Self::FileRestore(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The document the route's audit row names: the one whose attention
+    /// flag is resolved, by a comment and a revision (JD-159 STEP-08).
+    fn audited_document(&self) -> Option<String> {
+        match self {
+            Self::AttentionResolve(id) => id
+                .parse::<crate::document::DocumentId>()
+                .ok()
+                .map(|id| id.to_string()),
             _ => None,
         }
     }
@@ -1008,6 +1031,8 @@ impl Route {
             Self::Star(_) => "admin:web.star",
             Self::DocumentArchive(_) => "admin:document.archive",
             Self::DocumentStatus(_) => "admin:documents.status",
+            Self::AttentionPage(_) => "admin:web.resolve_attention_page",
+            Self::AttentionResolve(_) => "admin:documents.resolve_attention",
             Self::FileMove(_) => "admin:document.move_file",
             Self::FileRestore(_) => "admin:document.restore_file",
             Self::Maintenance => "admin:web.maintenance_page",
@@ -1560,7 +1585,7 @@ async fn run(
                 who.as_ref(),
                 route.operation(),
                 outcome,
-                target.as_deref(),
+                (target.as_deref(), route.audited_document().as_deref()),
             );
         }
         result.unwrap_or_else(|refused| refused.into_response(&look))
@@ -2060,19 +2085,19 @@ fn secured(mut response: Response, csp: &HeaderValue) -> Response {
 
 /// Writes the audit row for a page request.
 fn write_audit(store: &Store, who: Option<&Admin>, tool: &str, outcome: &str) {
-    write_audit_on(store, who, tool, outcome, None);
+    write_audit_on(store, who, tool, outcome, (None, None));
 }
 
 /// Writes the audit row for a page request that acted on the API key with
-/// ID `target_key_id`.
+/// ID `target_key_id`, or on `document_id`.
 fn write_audit_on(
     store: &Store,
     who: Option<&Admin>,
     tool: &str,
     outcome: &str,
-    target_key_id: Option<&str>,
+    (target_key_id, document_id): (Option<&str>, Option<&str>),
 ) {
-    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, target_key_id, None) {
+    if let Err(error) = store.audit_admin(who, CLIENT, tool, outcome, target_key_id, document_id) {
         tracing::error!(%error, "cannot write the web interface audit entry");
     }
 }

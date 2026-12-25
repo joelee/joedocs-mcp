@@ -20433,6 +20433,21 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     (3, "GET", "/admin/documents/JD-2/edit", &[], 200),
     (
         3,
+        "GET",
+        "/admin/documents/JD-3/resolve-attention",
+        &[],
+        200,
+    ),
+    // Allowed, and refused by the flag, which JD-3 has not.
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/resolve-attention",
+        &[("attention", "Which?"), ("content", "Yes.")],
+        409,
+    ),
+    (
+        3,
         "POST",
         "/admin/documents/JD-2/status",
         &[
@@ -23615,6 +23630,247 @@ async fn an_uploads_links_resolve_in_the_project_chosen() -> TestResult<()> {
         again.body.contains("/admin/documents/OT-1"),
         "{}",
         again.body
+    );
+    server.stop().await
+}
+
+// --- JD-159 STEP-08: resolving an attention flag with a comment -------------
+
+/// A flag with characters HTML must escape.
+const FLAG: &str = "Pick <one>: \"A\" & B?";
+const FLAG_HTML: &str = "Pick &#60;one&#62;: &#34;A&#34; &#38; B?";
+const RESOLVE: &str = "/admin/documents/JD-1/resolve-attention";
+
+/// Sets document `id`'s flag to `text`, or removes it.
+fn set_attention(store: &mut Store, id: &str, text: Option<&str>) -> TestResult<()> {
+    let mut set = joedocs::document::front_matter::Fields::new();
+    let mut remove = Vec::new();
+    match text {
+        Some(text) => {
+            set.insert("attention".to_owned(), text.into());
+        }
+        None => remove.push("attention".to_owned()),
+    }
+    let agent = joedocs::store::Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.change_front_matter(&agent, id, &set, &remove, None)?;
+    Ok(())
+}
+
+/// The server's store opened beside it, as another program writes.
+fn beside(server: &Server) -> TestResult<Store> {
+    let paths = joedocs::store::Paths {
+        home: server.dir.path().join("vault"),
+        state_dir: server.dir.path().join("state"),
+    };
+    Ok(Store::open(
+        paths.clone(),
+        joedocs::store::Settings::from_config(&Config::default()),
+        Box::new(joedocs::history::GitCli::new(paths.git_dir(), &paths.home)),
+        Arc::new(joedocs::clock::SystemClock),
+    )?)
+}
+
+/// [`comments_server`] with JD-1, a plan, flagged.
+async fn attention_server(edit: impl FnOnce(&mut Config)) -> TestResult<(Server, String, String)> {
+    start_with_two_users_configured(edit, |store| {
+        comments_fixture(store)?;
+        set_attention(store, "JD-1", Some(FLAG))
+    })
+    .await
+}
+
+#[tokio::test]
+async fn attention_shows_on_the_document_page() -> TestResult<()> {
+    // Whatever may be edited here: a plan's flag is resolved too (D-06).
+    let (server, alice_initial, _) = attention_server(|config| {
+        config.documents.editable_types = Vec::new();
+    })
+    .await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    let notice = segment(
+        &page.body,
+        "<div class=\"notice warn attention-notice\"",
+        "</div>",
+    );
+    assert!(notice.contains(FLAG_HTML), "{notice}");
+    let link = format!("href=\"{RESOLVE}\">Resolve attention with comment</a>");
+    assert!(notice.contains(&link), "{notice}");
+    assert!(
+        page.body.contains(&format!("<a role=\"menuitem\" {link}")),
+        "{}",
+        page.body
+    );
+    // Not on an older revision, nor on a document without a flag.
+    for path in ["/admin/documents/JD-1?version=1", "/admin/documents/JD-2"] {
+        let quiet = server.get(path, Some(&alice)).await?;
+        assert_eq!(quiet.status, 200, "{path}: {}", quiet.body);
+        assert!(!quiet.body.contains("attention-notice"), "{path}");
+        assert!(!quiet.body.contains("resolve-attention"), "{path}");
+    }
+    // An admin token's session reads it, and cannot answer it.
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
+    assert!(page.body.contains("attention-notice"), "{}", page.body);
+    assert!(!page.body.contains("resolve-attention"), "{}", page.body);
+    let refused = server.get(RESOLVE, Some(&token)).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_reader_sees_the_attention_and_cannot_resolve_it() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    set_attention(&mut beside(&server)?, "JD-3", Some("Which?"))?;
+    for (person, (name, level)) in people.iter().zip(ROLE_PEOPLE) {
+        let page = server.get("/admin/documents/JD-3", Some(&person.0)).await?;
+        assert_eq!(page.status, 200, "{name}: {}", page.body);
+        assert!(page.body.contains("attention-notice"), "{name}");
+        assert_eq!(
+            page.body.contains("resolve-attention"),
+            level >= 3,
+            "{name}"
+        );
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn attention_is_resolved_with_a_comment() -> TestResult<()> {
+    let (server, alice_initial, _) = attention_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let before = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    let status = segment(&before.body, "<p class=\"doc-meta\">", "</span>").to_owned();
+    let page = server.get(RESOLVE, Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(field_of(&page, "attention"), FLAG);
+    assert!(
+        page.body
+            .contains(&format!("<form method=\"post\" action=\"{RESOLVE}\"")),
+        "{}",
+        page.body
+    );
+    for part in [
+        "does not approve the document or change its status",
+        "data-max-bytes=",
+        "<textarea id=\"comment-text\" name=\"content\"",
+        "<a class=\"button secondary\" href=\"/admin/documents/JD-1\">Cancel</a>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    // Its draft is not the comment page's.
+    let new = server
+        .get("/admin/documents/JD-1/comments/new", Some(&alice))
+        .await?;
+    let draft = |page: &Reply| segment(&page.body, "data-draft-key=\"", "\" ").to_owned();
+    assert!(
+        draft(&page).contains("/resolve-attention"),
+        "{}",
+        draft(&page)
+    );
+    assert_ne!(draft(&page), draft(&new));
+
+    let sent = server
+        .post_form(
+            RESOLVE,
+            &alice,
+            Some(&csrf),
+            &[
+                ("attention", FLAG),
+                ("content", "Take *A*."),
+                ("draft_sent", "send-1"),
+            ],
+        )
+        .await?;
+    assert_eq!(sent.status, 303, "{}", sent.body);
+    let to = "/admin/documents/JD-1/comments?done=resolved&comment=4&sent=send-1";
+    assert_eq!(sent.header("location"), Some(format!("{to}#c4").as_str()));
+    let tab = server.get(to, Some(&alice)).await?;
+    assert!(
+        tab.body.contains(
+            "<p class=\"notice ok\" role=\"status\">Attention resolved with comment JD-1-4.</p>"
+        ),
+        "{}",
+        tab.body
+    );
+    let comment = segment(
+        &tab.body,
+        "<article class=\"comment\" id=\"c4\"",
+        "</article>",
+    );
+    let mark = format!("<p class=\"comment-resolved\"><strong>Resolved:</strong> {FLAG_HTML}</p>");
+    let at = comment.find(&mark).ok_or("no mark")?;
+    assert!(
+        at < comment.find("<em>A</em>").ok_or("no body")?,
+        "{comment}"
+    );
+    assert_eq!(tab.body.matches("comment-resolved").count(), 1);
+
+    let after = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert!(!after.body.contains("attention-notice"), "{}", after.body);
+    assert!(after.body.contains(&status), "{status}");
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.resolve_attention")?,
+        ["ok"]
+    );
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let named: String = conn.query_row(
+        "SELECT document_id FROM audit_log WHERE tool = 'admin:documents.resolve_attention'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(named, "JD-1");
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_changed_attention_keeps_the_text_and_shows_the_flag_now() -> TestResult<()> {
+    let (server, alice_initial, _) = attention_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let post = async |flag: &str, text: &str| {
+        let fields = [("attention", flag), ("content", text)];
+        server
+            .post_form(RESOLVE, &alice, Some(&csrf), &fields)
+            .await
+    };
+    let commits_before = commits(&server)?.len();
+    let changed = post("An older flag", "Take <A>.").await?;
+    assert_eq!(changed.status, 409, "{}", changed.body);
+    assert!(changed.body.contains("role=\"alert\""), "{}", changed.body);
+    assert!(
+        changed.body.contains("Take &#60;A&#62;."),
+        "{}",
+        changed.body
+    );
+    assert_eq!(field_of(&changed, "attention"), FLAG);
+    let empty = post(FLAG, " ").await?;
+    assert_eq!(empty.status, 400, "{}", empty.body);
+    assert_eq!(field_of(&empty, "attention"), FLAG);
+    assert_eq!(commits(&server)?.len(), commits_before);
+
+    // Gone meanwhile: the text is kept, and there is nothing to send.
+    set_attention(&mut beside(&server)?, "JD-1", None)?;
+    let gone = post(FLAG, "Take <A>.").await?;
+    assert_eq!(gone.status, 409, "{}", gone.body);
+    assert!(gone.body.contains("Take &#60;A&#62;."), "{}", gone.body);
+    assert!(
+        !gone.body.contains(">Resolve attention</button>"),
+        "{}",
+        gone.body
+    );
+    // Opened without a flag, the page says so and has no form.
+    let page = server.get(RESOLVE, Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("JD-1 has no attention flag"),
+        "{}",
+        page.body
+    );
+    assert!(!page.body.contains("comment-text"), "{}", page.body);
+    assert_eq!(
+        outcomes_of(&server, "admin:documents.resolve_attention")?,
+        ["conflict", "invalid_argument", "conflict"]
     );
     server.stop().await
 }

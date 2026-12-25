@@ -2,6 +2,7 @@
 //! Askama structs of its templates.
 
 mod archive;
+mod attention;
 mod audit;
 mod board;
 mod comments;
@@ -410,6 +411,8 @@ fn editor_page(
         Route::CommentEditPage(id, n) => comments::edit_page(store, session, id, *n),
         Route::CommentAdd(id) => comments::add(store, request, session, id),
         Route::CommentEdit(id, n) => comments::edit(store, request, session, id, *n),
+        Route::AttentionPage(id) => attention::open(store, session, id),
+        Route::AttentionResolve(id) => attention::resolve(store, request, session, id),
         Route::Preview => editing::preview(store, state, request, session),
         Route::DocumentNew => editing::new_page(store, state, request, session),
         Route::DocumentCreate => editing::create(store, state, request, session),
@@ -453,6 +456,8 @@ pub(crate) fn page(
         | Route::CommentEditPage(..)
         | Route::CommentAdd(_)
         | Route::CommentEdit(..)
+        | Route::AttentionPage(_)
+        | Route::AttentionResolve(_)
         | Route::Preview
         | Route::DocumentNew
         | Route::Upload

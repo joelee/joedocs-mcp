@@ -5,7 +5,7 @@
   <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a> / Comments</p>
   <h1>{{ document.title }}</h1>
   <p class="doc-meta"><span>{{ tab.live }} {% if tab.live == 1 %}comment{% else %}comments{% endif %}</span></p>
-  {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
+  {% if let Some(message) = notice %}<p class="notice {{ notice_kind }}" role="status">{{ message }}</p>{% endif %}
 </div>
 
 <nav class="tabs" aria-label="View">
@@ -46,6 +46,7 @@
   <article class="comment" id="c{{ comment.number }}" aria-label="Comment {{ comment.id }} by {{ comment.author }}">
     <p class="comment-head"><a href="#c{{ comment.number }}" class="comment-id"><code>{{ comment.id }}</code></a> <span class="comment-author">{{ comment.author }}</span> <span class="hint">({{ comment.client }})</span> <time datetime="{{ comment.created }}">{{ comment.created }}</time>{% if let Some((at, by)) = comment.edited %} <span class="hint">edited <time datetime="{{ at }}">{{ at }}</time> by {{ by }}</span>{% endif %}</p>
     {% if let Some(reply) = comment.reply %}<p class="comment-reply hint">{% if reply.removed %}Reply to a removed comment, {% else %}Reply to {% endif %}<a href="#c{{ reply.number }}"><code>{{ reply.id }}</code></a></p>{% endif %}
+    {% if let Some(text) = comment.resolved %}<p class="comment-resolved"><strong>Resolved:</strong> {{ text }}</p>{% endif %}
     <div class="markdown comment-body"{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ comment.html|safe }}</div>
     <div class="comment-actions">
       {% if writes %}<a href="{{ tab.href }}/new?reply_to={{ comment.id }}">Reply</a>{% endif %}

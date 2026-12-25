@@ -4352,6 +4352,103 @@ async fn post_by_keyboard(page: &Page, text: &str, comment: &str, number: u64) -
     Ok(())
 }
 
+/// JD-159 REQ-09: a flagged document's notice and Actions menu both open the
+/// page that resolves the flag; Cancel leaves the flag, and sending a
+/// comment removes it and shows the comment, marked.
+async fn resolve_attention_with_a_comment(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    page.server
+        .mcp(
+            "change_document_front_matter",
+            json!({ "document_id": id, "set": { "attention": "Which <option>?" } }),
+        )
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    let on_page = "return location.pathname.endsWith('/resolve-attention') && document.activeElement?.id === 'comment-text';";
+    let flagged = format!(
+        "return location.pathname === '/admin/documents/{id}' && document.querySelector('.attention-notice')?.textContent.includes('Which <option>?');"
+    );
+    // From the notice, and back by Cancel.
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.click(&s.find(".attention-notice a").await?).await?;
+    s.wait_across_pages("the page, from the notice", on_page, WAIT)
+        .await?;
+    s.click(&s.find(".form-actions a").await?).await?;
+    s.wait_across_pages("the document, still flagged", &flagged, WAIT)
+        .await?;
+    // From the Actions menu.
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions a[role=\"menuitem\"][href$=\"/resolve-attention\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages("the page, from the menu", on_page, WAIT)
+        .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#comment-text").await?, "Take **one**")
+        .await?;
+    choose_view(page, "preview").await?;
+    s.wait_for(
+        "the comment's preview",
+        "return document.querySelector('[data-preview] strong')?.textContent === 'one';",
+        WAIT,
+    )
+    .await?;
+    s.click(
+        &s.find(".comment-form .form-actions button[type=submit]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the Comments tab at the comment, marked",
+        "return location.hash === '#c1' && document.querySelector('#c1 .comment-resolved')?.textContent.trim() === 'Resolved: Which <option>?' && document.querySelector('#c1 .comment-body strong')?.textContent === 'one';",
+        WAIT,
+    )
+    .await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let notice = s
+        .run(
+            "return document.querySelectorAll('.attention-notice, [href$=\"/resolve-attention\"]').length;",
+            &[],
+        )
+        .await?;
+    ensure(notice == json!(0), || {
+        format!("{notice} signs of the flag are left")
+    })?;
+    // The draft went with the comment.
+    let drafts = s
+        .run(
+            "return Object.keys(localStorage).filter(k => k.includes('resolve-attention')).length;",
+            &[],
+        )
+        .await?;
+    ensure(drafts == json!(0), || format!("{drafts} drafts are left"))
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_resolve_attention_with_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "resolve_attention_with_a_comment",
+        resolve_attention_with_a_comment,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_resolve_attention_with_a_comment() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "resolve_attention_with_a_comment",
+        resolve_attention_with_a_comment,
+    )
+    .await
+}
+
 /// A signed-in user opens the comment page from the Actions menu, posts by
 /// keyboard, then replies: Reply carries `reply_to`.
 async fn add_and_reply_from_the_document_page(page: &Page) -> TestResult<()> {

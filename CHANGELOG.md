@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **Pin projects to the side menu** (JD-159): a signed-in user pins a project from its page or from the Projects list, and it shows under Projects in the menu, in the order pinned, until they unpin it. `admin.web_pinned_projects` sets the most a user may pin (default 3, up to 10; 0 turns pinning off), and a pin over it is refused, naming the pinned projects. The pins are kept in the browser, in a cookie of their own that outlives signing out and is deleted when a different user signs in there.
 - **New file** (JD-159): a document's Actions menu adds a file to it from the browser, for the types `documents.editable_types` lists and the people who may edit it, with the path, the Markdown editor and tags on a page of its own.
 - **Upload document** and **Upload file** (JD-159): create a document, or a file in one, from a `.md` file. The title, tags and status come from its front matter, every other key is listed and left out, and the text is previewed before anything is stored.
+- **Resolve attention with comment** (JD-159): a document's page shows its `attention` flag in a notice, and a writer answers it there, or from the Actions menu, with a comment that also removes the flag, on every document type. It approves nothing and leaves the status as it is.
 - `list_comments` gives `resolved_attention` on a comment with which a person resolved the document's `attention` flag (JD-159): the flag's text.
 
 ### Changed

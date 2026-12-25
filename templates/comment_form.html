@@ -2,23 +2,36 @@
 {% block scripts %}<script src="{{ assets.editor|safe }}" defer></script>{% endblock %}
 {% block content %}
 <div class="page-head doc-head">
-  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="/admin/documents/{{ document.id }}"><code>{{ document.id }}</code></a> / <a href="{{ back_href }}">Comments</a></p>
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="/admin/documents/{{ document.id }}"><code>{{ document.id }}</code></a> / {% if resolving.is_some() %}Resolve attention{% else %}<a href="{{ back_href }}">Comments</a>{% endif %}</p>
   <h1>{{ heading }}</h1>
   <p class="doc-meta"><span>{{ document.title }}</span></p>
 </div>
 {% if let Some(target) = reply %}<p>Replying to <a href="{{ back_href }}#c{{ target.number }}"><code>{{ target.id }}</code></a> by {{ target.author }}.</p>{% endif %}
+{% if let Some(target) = resolving %}
+{% if let Some(flag) = target.flag %}
+<div class="notice warn attention-notice"><p><strong>Needs attention:</strong> {{ flag }}</p></div>
+<p>Your comment answers this and removes the flag. It does not approve the document or change its status.</p>
+{% else if target.form %}
+<p>{{ document.id }} has no attention flag now. Your text is kept below: copy it to <a href="/admin/documents/{{ document.id }}/comments/new">an ordinary comment</a> if it is still wanted.</p>
+{% else %}
+<p>{{ document.id }} has no attention flag: there is nothing to resolve. <a href="{{ back_href }}">Back to the document</a>.</p>
+{% endif %}
+{% endif %}
 {% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+{% if self.has_form() %}
 <form method="post" action="{{ action }}" class="stack comment-form" data-busy="Saving…" data-max-bytes="{{ max_bytes }}">
   <p class="notice error" role="alert" data-too-long hidden></p>
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
   {% if let Some(target) = reply %}<input type="hidden" name="reply_to" value="{{ target.id }}">{% endif %}
+  {% if let Some(flag) = self.flag() %}<input type="hidden" name="attention" value="{{ flag }}">{% endif %}
   {% if let Some(hash) = shown %}<input type="hidden" name="shown" value="{{ hash }}">{% endif %}
   {% include "markdown_editor.html" %}
   <div class="form-actions">
-    <button type="submit">{{ submit }}</button>
+    {% if self.sendable() %}<button type="submit">{{ submit }}</button>{% endif %}
     <a class="button secondary" href="{{ back_href }}">Cancel</a>
   </div>
 </form>
 {% include "markdown_picker.html" %}
 {% include "markdown_help.html" %}
+{% endif %}
 {% endblock %}

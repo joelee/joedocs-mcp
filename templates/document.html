@@ -16,6 +16,7 @@
   </p>
   {% if facts.current %}<p class="hint" data-facts="current">The title and status shown are the document's current ones: a file of a multi-file document does not record them.</p>{% endif %}
   {% if let Some(message) = notice %}<p class="notice {{ notice_kind }}" role="status">{{ message }}{% if notice_kind == "warn" %} <code>joedocs check</code> lists it; rename it, then run <code>joedocs document convert --all</code>.{% endif %}</p>{% endif %}
+  {% if let Some(text) = menu.attention %}<div class="notice warn attention-notice"><p><strong>Needs attention:</strong> {{ text }}</p>{% if let Some(href) = menu.resolve %}<p><a href="{{ href }}">Resolve attention with comment</a></p>{% endif %}</div>{% endif %}
   <div class="pop-menu" id="doc-actions" popover role="menu" aria-label="Document actions" data-menu>
     <a role="menuitem" href="{{ print_href }}" target="_blank" rel="noopener">Print</a>
     <a role="menuitem" href="{{ download_href }}" download>Download (.md)</a>
@@ -27,6 +28,7 @@
     {% if let Some(href) = menu.upload_file %}<a role="menuitem" href="{{ href }}">Upload file</a>{% endif %}
     {% if menu.revert.is_some() %}<button type="button" role="menuitem" commandfor="revert-dialog" command="show-modal">Revert to this revision…</button>{% endif %}
     {% if let Some(href) = menu.comment %}<a role="menuitem" href="{{ href }}">Add new comment…</a>{% endif %}
+    {% if let Some(href) = menu.resolve %}<a role="menuitem" href="{{ href }}">Resolve attention with comment</a>{% endif %}
     {% if !menu.statuses.is_empty() %}<button type="button" role="menuitem" commandfor="status-dialog" command="show-modal">Change status</button>{% endif %}
     {% if menu.archive %}<button type="button" role="menuitem" commandfor="archive-dialog" command="show-modal" class="menu-danger">Archive document</button>{% endif %}
   </div>
