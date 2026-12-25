@@ -60,6 +60,9 @@ mod roles;
 #[path = "session_expiry_tests.rs"]
 mod session_expiry;
 
+#[path = "attention_tests.rs"]
+mod attention;
+
 #[path = "user_email_tests.rs"]
 mod user_email;
 
@@ -68,6 +71,8 @@ mod user_email;
 struct Flaky {
     git: GitCli,
     fail: Arc<AtomicBool>,
+    /// How many more commits succeed.
+    commits_left: Arc<std::sync::atomic::AtomicUsize>,
     /// How many times `log` was called.
     logs: Arc<std::sync::atomic::AtomicUsize>,
     /// Whether `head` fails.
@@ -96,7 +101,10 @@ impl History for Flaky {
         self.git.head()
     }
     fn commit(&self, commit: &Commit) -> Result<String, HistoryError> {
-        if self.fail.load(Ordering::SeqCst) {
+        let left = self
+            .commits_left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if self.fail.load(Ordering::SeqCst) || left.is_err() {
             return Err(HistoryError::Failed {
                 command: "commit".into(),
                 stderr: "injected".into(),
@@ -132,6 +140,8 @@ struct Fixture {
     paths: Paths,
     clock: Arc<FixedClock>,
     fail: Arc<AtomicBool>,
+    /// How many more commits succeed; no limit unless a test sets one.
+    commits_left: Arc<std::sync::atomic::AtomicUsize>,
     /// How many times the store's history was logged in full.
     logs: Arc<std::sync::atomic::AtomicUsize>,
     /// Makes the history's `head` fail.
@@ -160,6 +170,7 @@ fn fixture() -> Fixture {
     );
     let clock = Arc::new(FixedClock::at(1_793_000_000));
     let fail = Arc::new(AtomicBool::new(false));
+    let commits_left = Arc::new(std::sync::atomic::AtomicUsize::new(usize::MAX));
     let logs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let fail_head = Arc::new(AtomicBool::new(false));
     let heads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -167,6 +178,7 @@ fn fixture() -> Fixture {
     let history = Flaky {
         git: git_for(&paths),
         fail: Arc::clone(&fail),
+        commits_left: Arc::clone(&commits_left),
         logs: Arc::clone(&logs),
         fail_head: Arc::clone(&fail_head),
         heads: Arc::clone(&heads),
@@ -185,6 +197,7 @@ fn fixture() -> Fixture {
         paths,
         clock,
         fail,
+        commits_left,
         logs,
         fail_head,
         heads,

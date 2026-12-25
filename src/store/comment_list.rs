@@ -1,7 +1,7 @@
 //! Listing a document's comments, a page at a time (JD-137 D-08).
 
 use super::comment_changes::read_comment;
-use super::comments::comment_path;
+use super::comments::{RESOLVED_ATTENTION, comment_path};
 use super::documents::{integrity, live_row, parse_id};
 use super::{Error, Store};
 use crate::db::{self, CommentRow};
@@ -35,6 +35,9 @@ pub struct ListedComment {
     pub reply_to: Option<String>,
     /// Its text; `None` for a removed comment.
     pub content: Option<String>,
+    /// The attention flag it resolved (JD-159 D-15), on a live comment
+    /// that did.
+    pub resolved_attention: Option<String>,
 }
 
 /// One page of a document's comments.
@@ -86,18 +89,23 @@ impl Store {
             .skip(skip)
             .take(take)
             .map(|comment| {
-                let content = if comment.removed_at.is_some() {
-                    None
+                let (content, resolved_attention) = if comment.removed_at.is_some() {
+                    (None, None)
                 } else {
                     let path = comment_path(&row, comment.number);
                     let text = read_comment(&self.paths.home, &row, &comment, &path)?;
                     let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
-                    Some(parsed.body.to_owned())
+                    let resolved = parsed.fields.get(RESOLVED_ATTENTION);
+                    (
+                        Some(parsed.body.to_owned()),
+                        resolved.and_then(|v| v.as_str()).map(str::to_owned),
+                    )
                 };
                 Ok(ListedComment {
                     id: format!("{}-{}", row.id, comment.number),
                     reply_to: comment.reply_to.map(|n| format!("{}-{n}", row.id)),
                     content,
+                    resolved_attention,
                     row: comment,
                 })
             })

@@ -193,9 +193,11 @@
 │       ├── relink.rs       Rewriting the links to a renamed document (rewrite_links)
 │       ├── journal.rs      Undoable vault file writes
 │       ├── comments.rs     Comments (JD-137): CommentId, the comment file and its commit, adding one under the write lock
+│       ├── attention.rs    Resolving a document's attention flag with a comment (JD-159)
 │       ├── comment_changes.rs Editing (its author only), removing and restoring a comment
 │       ├── comment_list.rs Listing a document's comments a page at a time (list_comments)
 │       ├── comment_replay.rs Replaying comment commits in reindex, through moves and archives
+│       ├── attention_tests.rs Store tests of resolving an attention flag (a module of tests.rs)
 │       ├── comments_tests.rs Store tests of comments (a module of tests.rs)
 │       ├── variables.rs    The server-filled ${...} variables in front matter (JD-102)
 │       ├── tests.rs        Store unit tests (temp vault, real git)

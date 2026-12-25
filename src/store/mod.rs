@@ -21,6 +21,7 @@
 mod admin_files;
 mod admin_tokens;
 mod archive;
+mod attention;
 mod audit;
 mod backup;
 mod check;
@@ -72,6 +73,7 @@ pub use admin_tokens::{
     AdminRefusal, CreatedAdminToken, LOCK_SECONDS, MAX_FAILED_LOGINS, OpenedSession, WebSession,
 };
 pub use archive::ArchivedInfo;
+pub use attention::{AttentionShown, ResolvedAttention};
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use check::CheckReport;
@@ -214,6 +216,18 @@ pub enum Error {
         file_revision: u64,
         /// Current document revision.
         current: u64,
+    },
+    /// The attention flag a person answered is not the one the document has
+    /// now (JD-159 D-17).
+    #[error(
+        "document {id}: its attention flag {}; read the document again",
+        .now.as_ref().map_or_else(|| "is already gone".to_owned(), |text| format!("changed, and now says \"{text}\""))
+    )]
+    AttentionChanged {
+        /// Document ID.
+        id: String,
+        /// The flag's text now, if there is one.
+        now: Option<String>,
     },
     /// A project's files changed since the client read them.
     #[error(
@@ -386,6 +400,7 @@ impl Error {
                 | Self::CommentRemoved(_)
                 | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
+                | Self::AttentionChanged { .. }
                 | Self::ProjectConflict { .. }
                 | Self::KeyFileConflict { .. }
                 | Self::FrontMatterKey { .. }

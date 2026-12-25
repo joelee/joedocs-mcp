@@ -133,6 +133,11 @@ pub struct CommentOut {
     /// Its text, in Markdown. Absent when removed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// The text of the document's `attention` flag, when a person resolved
+    /// the flag with this comment. It answers the flag; it never approves
+    /// anything. Absent when removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_attention: Option<String>,
     /// When it was last edited (UTC), if it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<String>,
@@ -163,6 +168,7 @@ impl From<ListedComment> for CommentOut {
             client: keep(row.client),
             created: keep(row.created_at),
             content: listed.content,
+            resolved_attention: listed.resolved_attention,
             edited_at: row.edited_at.filter(|_| live),
             edited_by: row.edited_by.filter(|_| live),
             removed: (!live).then_some(true),
