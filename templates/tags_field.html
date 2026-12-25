@@ -1,0 +1,8 @@
+{# The Tags field of the edit, New document and New file pages (JD-159
+   AMD01-REQ-03). `editor.js` turns it into capsules; what is sent stays
+   this text, separated by commas. #}
+<div class="stack" data-tags>
+  <label for="edit-tags">Tags</label>
+  <input type="text" id="edit-tags" name="tags" value="{{ tags }}" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="edit-tags-hint">
+  <p class="hint" id="edit-tags-hint">Separated by commas. Leave it empty for none.</p>
+</div>

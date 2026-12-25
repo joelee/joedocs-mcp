@@ -2185,6 +2185,258 @@ async fn firefox_create_a_file() -> TestResult<()> {
     in_browser(Browser::Firefox, "create-file", create_a_file).await
 }
 
+// --- JD-159 AMD01-03: tags as capsules ------------------------------------------
+
+/// The capsules, what the form sends, what is typed, whether the text entry
+/// has focus, and the message below when a tag is not allowed.
+const TAGS: &str = "
+const entry = document.getElementById('edit-tags');
+const refused = document.querySelector('.tag-refused');
+return [[...document.querySelectorAll('.tag > span')].map((s) => s.textContent).join('|'),
+        new FormData(entry.form).get('tags'), entry.value,
+        document.activeElement === entry, refused.hidden ? '' : refused.textContent];";
+
+async fn tags_are(page: &Page, when: &str, want: Value) -> TestResult<()> {
+    let got = page.session.run(TAGS, &[]).await?;
+    ensure(got == want, || format!("{when}: {got}, not {want}"))
+}
+
+/// A comma, Tab or Enter makes a capsule of the typed text, on the edit,
+/// New document and New file pages; the form sends the same text as ever.
+async fn tags_become_capsules(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let id = server
+        .new_document_with(json!({
+            "title": "Tagged", "content": "Text\n", "front_matter": { "tags": ["one", "two"] }
+        }))
+        .await?;
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    tags_by_keys_and_buttons(page).await?;
+    tags_pasted_and_composed(page).await?;
+    a_tag_that_is_not_allowed(page).await?;
+    // Create, with a tag still typed: the click lands though the capsule
+    // appears, and the tag is sent.
+    s.type_into(&s.find("#edit-tags").await?, "last").await?;
+    s.pointer_click(
+        &s.find(".document-edit .form-actions button[type=submit]")
+            .await?,
+    )
+    .await?;
+    s.wait_across_pages(
+        "the page after saving",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Saved');",
+        WAIT,
+    )
+    .await?;
+    page.goto(&format!("/admin/documents/{id}/edit")).await?;
+    editor_ready(page).await?;
+    let sent = "web, a/b, c-d, x, last";
+    tags_are(
+        page,
+        "saved",
+        json!([sent.replace(", ", "|"), sent, "", false, ""]),
+    )
+    .await?;
+    for path in [
+        "/admin/documents/new?project=demo".to_owned(),
+        format!("/admin/documents/{id}/files/new"),
+    ] {
+        page.goto(&path).await?;
+        editor_ready(page).await?;
+        s.type_into(&s.find("#edit-tags").await?, "web, two,")
+            .await?;
+        tags_are(page, &path, json!(["web|two", "web, two", "", true, ""])).await?;
+    }
+    Ok(())
+}
+
+/// Comma, Tab and Enter add; Backspace and a capsule's button remove.
+async fn tags_by_keys_and_buttons(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    tags_are(
+        page,
+        "opened",
+        json!(["one|two", "one, two", "", false, ""]),
+    )
+    .await?;
+    s.type_into(&s.find("#edit-tags").await?, "web,").await?;
+    tags_are(
+        page,
+        "after a comma",
+        json!(["one|two|web", "one, two, web", "", true, ""]),
+    )
+    .await?;
+    let said = s
+        .run(
+            "return document.getElementById('live-region').textContent;",
+            &[],
+        )
+        .await?;
+    ensure(said == json!("Tag web added"), || format!("said: {said}"))?;
+    s.type_into(&s.find("#edit-tags").await?, "tab").await?;
+    tags_are(
+        page,
+        "typed only",
+        json!(["one|two|web", "one, two, web, tab", "tab", true, ""]),
+    )
+    .await?;
+    s.press(TAB).await?;
+    let four = json!(["one|two|web|tab", "one, two, web, tab", "", true, ""]);
+    tags_are(page, "after Tab", four.clone()).await?;
+    // Already there: not added again.
+    s.type_into(&s.find("#edit-tags").await?, "web").await?;
+    s.press(ENTER).await?;
+    tags_are(page, "a repeated tag", four).await?;
+    // Backspace in the empty entry takes the last away.
+    s.press(BACKSPACE).await?;
+    tags_are(
+        page,
+        "after Backspace",
+        json!(["one|two|web", "one, two, web", "", true, ""]),
+    )
+    .await?;
+    // A capsule's button, by keyboard and by mouse.
+    s.run(
+        "document.querySelector('.tag button[aria-label=\"Remove tag two\"]').focus();",
+        &[],
+    )
+    .await?;
+    s.press(ENTER).await?;
+    tags_are(
+        page,
+        "a button pressed",
+        json!(["one|web", "one, web", "", true, ""]),
+    )
+    .await?;
+    s.pointer_click(&s.find(".tag button[aria-label='Remove tag one']").await?)
+        .await?;
+    tags_are(
+        page,
+        "a button clicked",
+        json!(["web", "web", "", true, ""]),
+    )
+    .await?;
+    Ok(())
+}
+
+async fn tags_pasted_and_composed(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    // A paste of several is taken whole.
+    s.run(
+        "const e = document.getElementById('edit-tags'); e.value = 'a/b, c-d,web'; e.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));",
+        &[],
+    )
+    .await?;
+    tags_are(
+        page,
+        "a paste",
+        json!(["web|a/b|c-d", "web, a/b, c-d", "", true, ""]),
+    )
+    .await?;
+    // Text being composed is left alone until it is done.
+    s.run(
+        "const e = document.getElementById('edit-tags'); e.value = 'x,'; e.dispatchEvent(new InputEvent('input', { bubbles: true, isComposing: true }));",
+        &[],
+    )
+    .await?;
+    tags_are(
+        page,
+        "composing",
+        json!(["web|a/b|c-d", "web, a/b, c-d, x,", "x,", true, ""]),
+    )
+    .await?;
+    s.run(
+        "document.getElementById('edit-tags').dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    // Tab in the empty entry moves on.
+    s.press(TAB).await?;
+    tags_are(
+        page,
+        "Tab in an empty entry",
+        json!(["web|a/b|c-d|x", "web, a/b, c-d, x", "", false, ""]),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The page refuses what the server does, and does not send the form.
+async fn a_tag_that_is_not_allowed(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let rule = "Not allowed: 2026. A tag is letters, digits, _, - or /, and not only digits.";
+    s.type_into(&s.find("#edit-tags").await?, "2026,").await?;
+    tags_are(
+        page,
+        "not allowed",
+        json!([
+            "web|a/b|c-d|x|2026",
+            "web, a/b, c-d, x, 2026",
+            "",
+            true,
+            rule
+        ]),
+    )
+    .await?;
+    let stayed = s
+        .run(
+            "window.stayed = true; document.querySelector('form.document-edit').requestSubmit(); return document.querySelector('.tag-bad button').getAttribute('aria-label');",
+            &[],
+        )
+        .await?;
+    ensure(stayed == json!("Remove tag 2026, not allowed"), || {
+        format!("the button: {stayed}")
+    })?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stayed = s
+        .run(
+            "return [window.stayed === true, document.querySelector('form.document-edit button[aria-busy=true]') === null];",
+            &[],
+        )
+        .await?;
+    ensure(stayed == json!([true, true]), || {
+        format!("the form was sent: {stayed}")
+    })?;
+    s.press(BACKSPACE).await?;
+    // The samples `check_tag` is tested with.
+    let samples: Value = serde_json::from_str(include_str!("../src/document/tag_samples.json"))?;
+    let all: Vec<&str> = ["allowed", "refused"]
+        .iter()
+        .flat_map(|kind| samples[*kind].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    let refused = s
+        .run(
+            "const e = document.getElementById('edit-tags'); e.value = arguments[0].join(); e.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }));
+             const bad = [...document.querySelectorAll('.tag-bad > span')].map((x) => x.textContent);
+             for (const tag of arguments[0]) { [...document.querySelectorAll('.tag')].find((x) => x.firstChild.textContent === tag).querySelector('button').click(); }
+             return bad;",
+            &[json!(all)],
+        )
+        .await?;
+    ensure(refused == samples["refused"], || {
+        format!(
+            "the page refuses {refused}, the server {}",
+            samples["refused"]
+        )
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_tags_become_capsules() -> TestResult<()> {
+    in_browser(Browser::Chrome, "tag-capsules", tags_become_capsules).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_tags_become_capsules() -> TestResult<()> {
+    in_browser(Browser::Firefox, "tag-capsules", tags_become_capsules).await
+}
+
 // --- JD-159 STEP-06: upload a document or a file --------------------------------
 
 /// A chosen file is read, checked and previewed; its title can be changed
@@ -4385,6 +4637,8 @@ async fn firefox_a_live_update_shows_no_old_caption_picture() -> TestResult<()> 
 
 /// The Tab key, as the driver sends it.
 const TAB: &str = "\u{e004}";
+/// The Backspace key.
+const BACKSPACE: &str = "\u{e003}";
 
 /// Adds a comment to document `id` over MCP, as the test's key, and
 /// returns its ID.
@@ -7083,6 +7337,8 @@ async fn create_from_the_documents_page(page: &Page) -> TestResult<()> {
         .await?;
     s.type_into(&s.find("#edit-tags").await?, "keyboard")
         .await?;
+    // The first Enter makes the tag a capsule, the second creates.
+    s.press(ENTER).await?;
     s.press(ENTER).await?;
     let shown = s
         .wait_across_pages(

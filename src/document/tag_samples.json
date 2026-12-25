@@ -1,0 +1,4 @@
+{
+  "allowed": ["plan", "2026-plan", "area/web", "café", "日本語", "٣", "a_b", "_", "/", "-1", "½"],
+  "refused": ["2026", "two words", "c++", "#web", "a.b", "a&b", "“quoted”", "café!"]
+}

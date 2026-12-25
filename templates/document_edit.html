@@ -15,11 +15,7 @@
   {% if let Some(name) = file %}<input type="hidden" name="file" value="{{ name }}">{% endif %}
   {% include "markdown_editor.html" %}
   <div class="edit-fields">
-    <div class="stack">
-      <label for="edit-tags">Tags</label>
-      <input type="text" id="edit-tags" name="tags" value="{{ tags }}" autocomplete="off" spellcheck="false" aria-describedby="edit-tags-hint">
-      <p class="hint" id="edit-tags-hint">Separated by commas. Leave it empty for none.</p>
-    </div>
+    {% include "tags_field.html" %}
     {% if !statuses.is_empty() %}
     <div class="stack">
       <label for="edit-status">Status</label>

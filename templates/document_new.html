@@ -15,11 +15,7 @@
     <input type="text" id="new-title" name="title" value="{{ doc_title }}" required maxlength="200" autocomplete="off" autofocus>
   </div>
   {% include "markdown_editor.html" %}
-  <div class="stack">
-    <label for="edit-tags">Tags</label>
-    <input type="text" id="edit-tags" name="tags" value="{{ tags }}" autocomplete="off" spellcheck="false" aria-describedby="edit-tags-hint">
-    <p class="hint" id="edit-tags-hint">Separated by commas. Leave it empty for none.</p>
-  </div>
+  {% include "tags_field.html" %}
   <div class="form-actions">
     <button type="submit">Create</button>
     <a class="button secondary" href="/admin/documents">Cancel</a>

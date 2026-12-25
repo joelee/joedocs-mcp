@@ -1287,6 +1287,176 @@
     });
   }
 
+  // --- Tags as capsules --------------------------------------------------------
+
+  // The Tags field (`templates/tags_field.html`, JD-159 AMD01-REQ-03): a
+  // comma, Tab or Enter turns the typed text into a capsule. The page's own
+  // field stays in the form, hidden, and always holds every tag, the one
+  // being typed too, separated by commas: the server reads what it always
+  // did.
+  const announce = (text) => {
+    const region = document.getElementById("live-region");
+    if (region) {
+      region.textContent = text;
+    }
+  };
+  // The server's rule (`check_tag` in `document/front_matter.rs`); the
+  // samples in `document/tag_samples.json` test both.
+  const TAG = /^[\p{Alphabetic}\p{N}_/-]+$/u;
+  const TAG_RULE = "A tag is letters, digits, _, - or /, and not only digits.";
+  const tagAllowed = (tag) => TAG.test(tag) && !/^[0-9]+$/.test(tag);
+  // Where the pointer is pressed, a capsule waits for its release: it could
+  // move the button under it, and the click would miss.
+  let pressed = false;
+  document.addEventListener("pointerdown", () => { pressed = true; }, true);
+  for (const type of ["pointerup", "pointercancel"]) {
+    document.addEventListener(type, () => { pressed = false; }, true);
+  }
+
+  const setUpTags = (root) => {
+    const field = root.querySelector("input[name=tags]");
+    const hint = root.querySelector(".hint");
+    if (!(field instanceof HTMLInputElement) || !field.form || !hint) {
+      return;
+    }
+    const entry = document.createElement("input");
+    entry.type = "text";
+    entry.id = field.id;
+    entry.autocomplete = "off";
+    entry.autocapitalize = "none";
+    entry.spellcheck = false;
+    field.id = `${entry.id}-sent`;
+    field.type = "hidden";
+    const refused = document.createElement("p");
+    refused.className = "tag-refused";
+    refused.id = `${entry.id}-refused`;
+    refused.hidden = true;
+    entry.setAttribute("aria-describedby", `${refused.id} ${hint.id}`);
+    hint.textContent = "Press comma, Tab or Enter after each tag. Leave it empty for none.";
+    const list = document.createElement("ul");
+    list.setAttribute("role", "list");
+    list.setAttribute("aria-label", "Tags added");
+    const box = document.createElement("div");
+    box.className = "tag-box";
+    box.append(list, entry);
+    field.after(box, refused);
+
+    const tags = [];
+    const store = () => {
+      const typed = entry.value.trim();
+      field.value = [...tags, ...(typed ? [typed] : [])].join(", ");
+    };
+    const check = () => {
+      const bad = tags.filter((tag) => !tagAllowed(tag));
+      refused.hidden = bad.length === 0;
+      refused.textContent = bad.length ? `Not allowed: ${bad.join(", ")}. ${TAG_RULE}` : "";
+      entry.setCustomValidity(bad.length ? `Remove the tags that are not allowed. ${TAG_RULE}` : "");
+      store();
+    };
+    const remove = (tag, item) => {
+      tags.splice(tags.indexOf(tag), 1);
+      item.remove();
+      check();
+      announce(`Tag ${tag} removed`);
+      entry.focus();
+    };
+    // Adds each of `texts` that is not empty or there already, and says so.
+    const add = (texts, quiet = false) => {
+      const said = [];
+      for (const tag of texts.map((text) => text.trim()).filter(Boolean)) {
+        if (tags.includes(tag)) {
+          said.push(`${tag} is already there`);
+          continue;
+        }
+        tags.push(tag);
+        const item = document.createElement("li");
+        const allowed = tagAllowed(tag);
+        item.className = allowed ? "tag" : "tag tag-bad";
+        const name = document.createElement("span");
+        name.textContent = tag;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = "\u00d7";
+        button.title = "Remove";
+        button.setAttribute("aria-label", `Remove tag ${tag}${allowed ? "" : ", not allowed"}`);
+        button.addEventListener("click", () => remove(tag, item));
+        item.append(name, button);
+        list.append(item);
+        said.push(allowed ? `Tag ${tag} added` : `Tag ${tag} is not allowed. ${TAG_RULE}`);
+      }
+      check();
+      if (!quiet && said.length) {
+        announce(said.join(". "));
+      }
+    };
+    const take = () => {
+      const typed = entry.value;
+      entry.value = "";
+      add(typed.split(","));
+    };
+    // The comma is taken from the text, not from a key: a phone's keyboard
+    // names none, and a paste has none. A paste of several is taken whole.
+    const split = (pasted) => {
+      if (!entry.value.includes(",")) {
+        store();
+        return;
+      }
+      const parts = entry.value.split(",");
+      entry.value = pasted ? "" : parts.pop().trimStart();
+      add(parts);
+    };
+    entry.addEventListener("input", (event) => {
+      if (event.isComposing) {
+        store();
+      } else {
+        split(event.inputType === "insertFromPaste");
+      }
+    });
+    entry.addEventListener("compositionend", () => split(false));
+    entry.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+      }
+      if ((event.key === "Enter" || (event.key === "Tab" && !event.shiftKey)) && entry.value.trim()) {
+        event.preventDefault();
+        take();
+      } else if (event.key === "Backspace" && !entry.value && !event.repeat && tags.length) {
+        event.preventDefault();
+        remove(tags[tags.length - 1], list.lastElementChild);
+      }
+    });
+    entry.addEventListener("blur", () => {
+      if (!pressed) {
+        take();
+        return;
+      }
+      const later = () => setTimeout(() => {
+        if (document.activeElement !== entry) {
+          take();
+        }
+      });
+      document.addEventListener("pointerup", later, { once: true });
+    });
+    box.addEventListener("click", (event) => {
+      if (event.target === box) {
+        entry.focus();
+      }
+    });
+    // Before the page's own checks and busy state.
+    field.form.addEventListener("submit", (event) => {
+      take();
+      if (!entry.checkValidity()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        entry.reportValidity();
+      }
+    }, true);
+    add(field.value.split(","), true);
+  };
+  for (const root of document.querySelectorAll("[data-tags]")) {
+    setUpTags(root);
+  }
+
   // --- The create page's statuses --------------------------------------------
 
   // The create page (JD-141 REQ-09) offers, as Status, the statuses a new
