@@ -1203,6 +1203,90 @@
     followChanges(form);
   }
 
+  // --- The upload page ---------------------------------------------------------
+
+  // The upload page (JD-159 REQ-05): the script reads the chosen file,
+  // checks its name, size and that it is UTF-8, and sends its text as a
+  // form field to the preview, which the server answers with the page
+  // filled in. The server checks again, and stores nothing until Create.
+  const uploadForm = document.querySelector("form[data-upload]");
+  if (uploadForm instanceof HTMLFormElement) {
+    const fields = uploadForm.elements;
+    const chooser = document.getElementById("upload-file");
+    const refusal = uploadForm.querySelector("[data-upload-refused]");
+    const previewButton = uploadForm.querySelector("[data-upload-preview]");
+    const refuse = (text) => {
+      refusal.textContent = text;
+      refusal.hidden = false;
+      chooser.value = "";
+    };
+    // Sends the form to the preview. The browser takes the fields before
+    // `requestSubmit` returns, so they go back at once: a send stopped as
+    // too long leaves the page as it was.
+    const show = (name, text, busy) => {
+      const body = fields.content.value;
+      const create = uploadForm.dataset.busy;
+      if (name) {
+        fields.chosen_name.value = name;
+        fields.upload.value = text;
+        fields.content.value = "";
+      }
+      uploadForm.dataset.busy = busy;
+      uploadForm.requestSubmit(previewButton);
+      uploadForm.dataset.busy = create;
+      fields.chosen_name.value = "";
+      fields.upload.value = "";
+      fields.content.value = body;
+    };
+    chooser.addEventListener("change", async () => {
+      const file = chooser.files[0];
+      refusal.hidden = true;
+      if (!file) {
+        return;
+      }
+      if (!/.\.md$/i.test(file.name)) {
+        refuse(`"${file.name}" is not a Markdown file: choose one whose name ends in .md.`);
+        return;
+      }
+      const limit = Number(uploadForm.dataset.maxDocumentBytes);
+      if (file.size > limit) {
+        refuse(`"${file.name}" is ${file.size} bytes, over the limit of ${limit}.`);
+        return;
+      }
+      let text;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      } catch (error) {
+        refuse(
+          error instanceof TypeError
+            ? `"${file.name}" is not text in UTF-8: save it as UTF-8, then choose it again.`
+            : `"${file.name}" could not be read.`,
+        );
+        return;
+      }
+      show(file.name, text, "Reading the file…");
+      chooser.value = "";
+    });
+    // Links resolve in the project, so another project renders again.
+    document.getElementById("new-project")?.addEventListener("change", () => {
+      if (fields.file_name.value) {
+        show("", "", "Rendering again…");
+      }
+    });
+    // The note names the type it was written for.
+    document.getElementById("new-type")?.addEventListener("change", () => {
+      uploadForm.querySelector("[data-status-note]")?.remove();
+    });
+    // The heading Title adds above a file's text follows what is typed.
+    // (A page shows a text's headings one level down.)
+    const heading = uploadForm.querySelector("[data-upload-heading]");
+    const title = uploadForm.querySelector("[data-upload-title]");
+    title?.addEventListener("input", () => {
+      const text = title.value.trim();
+      heading?.replaceChildren(...(text ? [Object.assign(document.createElement("h2"), { textContent: text })] : []));
+    });
+  }
+
   // --- The create page's statuses --------------------------------------------
 
   // The create page (JD-141 REQ-09) offers, as Status, the statuses a new

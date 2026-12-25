@@ -71,6 +71,10 @@
 //! | `POST /admin/documents` | `admin:documents.create` |
 //! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
 //! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
+//! | `GET /admin/documents/upload` | `admin:web.upload_page` |
+//! | `POST /admin/documents/upload` | `admin:web.upload_preview` |
+//! | `GET /admin/documents/{id}/files/upload` | `admin:web.upload_file_page` |
+//! | `POST /admin/documents/{id}/files/upload` | `admin:web.upload_file_preview` |
 //! | `GET /admin/documents/{id}/files/new` | `admin:web.new_file_page` |
 //! | `POST /admin/documents/{id}/files` | `admin:document.create_file` |
 //! | `POST /admin/documents/{id}/revert` | `admin:documents.revert` |
@@ -396,6 +400,16 @@ pub(crate) enum Route {
     FileNew(String),
     /// `POST /admin/documents/{id}/files`.
     FileCreate(String),
+    /// `GET /admin/documents/upload[?project=]`: a document from a `.md`
+    /// file (JD-159 REQ-05).
+    Upload,
+    /// `POST /admin/documents/upload`: its preview; nothing is stored.
+    UploadPreview,
+    /// `GET /admin/documents/{id}/files/upload`: a file from a `.md` file
+    /// (JD-159 REQ-07).
+    FileUpload(String),
+    /// `POST /admin/documents/{id}/files/upload`: its preview.
+    FileUploadPreview(String),
     /// `POST /admin/documents`: creates a document.
     DocumentCreate,
     /// `GET /admin/documents/{id}/edit[?file=]`: the edit page (JD-141
@@ -555,6 +569,7 @@ impl Route {
             (_, ["documents"]) if get => Self::DocumentsList,
             (_, ["documents"]) if post => Self::DocumentCreate,
             (_, ["documents", "new"]) if get => Self::DocumentNew,
+            (_, ["documents", "upload"]) => Self::from_file(get, post, None, "upload"),
             (_, ["documents", id]) if get && !id.is_empty() => Self::Document(percent_decode(id)),
             (_, ["documents", id, "history"]) if get && !id.is_empty() => {
                 Self::History(percent_decode(id))
@@ -574,8 +589,8 @@ impl Route {
             (_, ["documents", id, "stream"]) if get && !id.is_empty() => {
                 Self::DocumentStream(percent_decode(id))
             }
-            (_, ["documents", id, "files", "new"]) if get && !id.is_empty() => {
-                Self::FileNew(percent_decode(id))
+            (_, ["documents", id, "files", page]) if !id.is_empty() => {
+                Self::from_file(get, post, Some(id), page)
             }
             (_, ["documents", id, "comments", rest @ ..]) if !id.is_empty() => {
                 Self::comment(get, post, percent_decode(id), rest)
@@ -690,6 +705,19 @@ impl Route {
         }
     }
 
+    /// A page that makes a file of document `id`, or, without one, a
+    /// document (JD-159): `new` or `upload`.
+    fn from_file(get: bool, post: bool, id: Option<&str>, page: &str) -> Self {
+        match (id.map(percent_decode), page) {
+            (Some(id), "new") if get => Self::FileNew(id),
+            (Some(id), "upload") if get => Self::FileUpload(id),
+            (Some(id), "upload") if post => Self::FileUploadPreview(id),
+            (None, "upload") if get => Self::Upload,
+            (None, "upload") if post => Self::UploadPreview,
+            _ => Self::Unknown,
+        }
+    }
+
     /// A route under `/admin/documents/{id}/comments` (JD-137 D-15).
     fn comment(get: bool, post: bool, id: String, rest: &[&str]) -> Self {
         let number = |text: &str| text.parse::<u64>().ok().filter(|n| *n > 0);
@@ -779,6 +807,8 @@ impl Route {
             | Self::DocumentEdit(_)
             | Self::FileNew(_)
             | Self::FileCreate(_)
+            | Self::FileUpload(_)
+            | Self::FileUploadPreview(_)
             | Self::DocumentRevert(_)
             | Self::DocumentStatus(_)
             | Self::DocumentArchive(_)
@@ -803,7 +833,7 @@ impl Route {
             | Self::ProjectKeyGrant(_)
             | Self::ProjectKeyUngrant(_)
             | Self::ProjectRole(_) => Need::OnProject(ManageProject),
-            Self::DocumentNew => Need::Anywhere(Write),
+            Self::DocumentNew | Self::Upload | Self::UploadPreview => Need::Anywhere(Write),
             Self::DocumentCreate => Need::OnFormProject(Write),
             // The comment page's preview is the least of the editors'.
             Self::Preview => Need::OnFormProject(Comment),
@@ -831,6 +861,8 @@ impl Route {
             | Self::DocumentEdit(id)
             | Self::FileNew(id)
             | Self::FileCreate(id)
+            | Self::FileUpload(id)
+            | Self::FileUploadPreview(id)
             | Self::DocumentRevert(id)
             | Self::ArchiveRestore(id)
             | Self::DocumentConvert(id)
@@ -933,6 +965,10 @@ impl Route {
             Self::SearchSuggest => "admin:documents.suggest",
             Self::Preview => "admin:web.preview",
             Self::DocumentNew => "admin:web.new_page",
+            Self::Upload => "admin:web.upload_page",
+            Self::UploadPreview => "admin:web.upload_preview",
+            Self::FileUpload(_) => "admin:web.upload_file_page",
+            Self::FileUploadPreview(_) => "admin:web.upload_file_preview",
             Self::FileNew(_) => "admin:web.new_file_page",
             Self::FileCreate(_) => "admin:document.create_file",
             Self::DocumentCreate => "admin:documents.create",
@@ -992,6 +1028,8 @@ impl Route {
                 | Self::DocumentEdit(_)
                 | Self::DocumentCreate
                 | Self::FileCreate(_)
+                | Self::UploadPreview
+                | Self::FileUploadPreview(_)
                 | Self::ProjectFileWrite(_)
         )
     }
@@ -1033,6 +1071,8 @@ impl Route {
                 | Self::ProjectPin(_)
                 | Self::SearchSuggest
                 | Self::Preview
+                | Self::UploadPreview
+                | Self::FileUploadPreview(_)
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme
                 | Self::SetCreate

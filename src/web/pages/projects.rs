@@ -365,9 +365,9 @@ pub(crate) fn diff_href(project: &str, file: ProjectFile, from: u64, to: u64) ->
 #[derive(Template)]
 #[template(path = "project.html")]
 struct ProjectPage<'a> {
-    /// New document in the Actions menu, to a user `may_write` allows
+    /// New document and Upload document in the Actions menu, to a user `may_write` allows
     /// here while any type is editable (JD-141 REQ-09).
-    new_href: Option<String>,
+    new_in: Option<&'a str>,
     /// The project admin's actions (JD-148 REQ-04): Edit AGENTS.md and
     /// Edit ABOUT.md (JD-141 REQ-11), the title, fields, key file and its
     /// fixes, and Mark reviewed, to a user with the role here.
@@ -734,9 +734,9 @@ fn project_page(
     .collect();
     let (rename_old, rename_new) = outcome.rename.unwrap_or_default();
     let page = ProjectPage {
-        new_href: (!state.options.editable_types.is_empty()
+        new_in: (!state.options.editable_types.is_empty()
             && super::editing::may_write(session, name).is_ok())
-        .then(|| format!("/admin/documents/new?project={name}")),
+        .then_some(name),
         manage: manage && super::editing::may(session, name, Capability::ManageProject).is_ok(),
         title: &files.project.title,
         assets: assets::urls(&session.look),

@@ -9499,8 +9499,8 @@ fn listed_ids(body: &str) -> Vec<String> {
         .filter(|t| t.name == "a")
         .filter_map(|t| t.get("href").map(str::to_owned))
         .filter_map(|href| href.strip_prefix("/admin/documents/").map(str::to_owned))
-        // The create page (`new`, beside the title) is no document.
-        .filter(|id| !id.contains('/') && !id.contains('?') && id != "new")
+        // The create and upload pages, beside the title, are no documents.
+        .filter(|id| !id.contains('/') && !id.contains('?') && id != "new" && id != "upload")
         .fold(Vec::new(), |mut ids, id| {
             if ids.last() != Some(&id) {
                 ids.push(id);
@@ -20451,6 +20451,22 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     ),
     (3, "POST", "/admin/archive/JD-4/restore", &[], 303),
     (3, "GET", "/admin/documents/JD-3/files/new", &[], 200),
+    (3, "GET", "/admin/documents/upload", &[], 200),
+    (
+        3,
+        "POST",
+        "/admin/documents/upload",
+        &[("chosen_name", "a.md"), ("upload", "Text.")],
+        200,
+    ),
+    (3, "GET", "/admin/documents/JD-3/files/upload", &[], 200),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/files/upload",
+        &[("chosen_name", "a.md"), ("upload", "Text.")],
+        200,
+    ),
     (
         3,
         "POST",
@@ -23229,5 +23245,376 @@ async fn a_refused_new_file_keeps_the_text() -> TestResult<()> {
         )
         .await?;
     assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+// --- JD-159 STEP-06: upload a document or a file --------------------------------
+
+/// The value of the page's field `name`: a hidden field, a text field or a
+/// text area, its entities read back.
+fn field_of(page: &Reply, name: &str) -> String {
+    let marker = format!(" name=\"{name}\"");
+    let Some(at) = page.body.find(&marker) else {
+        return format!("no field {name}");
+    };
+    let rest = &page.body[at..];
+    let tag = &rest[..rest.find('>').unwrap_or(rest.len())];
+    let raw = if let Some((_, value)) = tag.split_once(" value=\"") {
+        value.split('"').next().unwrap_or("")
+    } else {
+        let text = &rest[tag.len() + 1..];
+        text[..text.find("</textarea>").unwrap_or(0)]
+            .strip_prefix('\n')
+            .unwrap_or("no line break after the tag")
+    };
+    raw.replace("&#60;", "<")
+        .replace("&#62;", ">")
+        .replace("&#34;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#38;", "&")
+}
+
+/// The fields the browser sends from the upload page `page`, with
+/// `changes` in place of its own.
+fn upload_form<'a>(page: &Reply, changes: &[(&'a str, &str)]) -> Vec<(&'a str, String)> {
+    let mut fields: Vec<(&str, String)> = [
+        "from",
+        "file_name",
+        "wanted_status",
+        "title",
+        "tags",
+        "content",
+    ]
+    .into_iter()
+    .map(|name| (name, field_of(page, name)))
+    .collect();
+    for (name, value) in changes {
+        fields.retain(|(n, _)| n != name);
+        fields.push((name, (*value).to_owned()));
+    }
+    fields
+}
+
+const UPLOADED: &str = "\u{feff}---\r\ntitle: Field notes\r\ntags: [web, two]\r\nstatus: review\r\nauthor: <me>\r\nid: JD-9\r\n---\r\n# Heading\r\n\r\nText & [[Backlog]].\r\n";
+
+#[tokio::test]
+async fn an_uploaded_document_is_previewed_then_created() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let list = server.get("/admin/documents", Some(&alice)).await?;
+    assert!(
+        list.body
+            .contains("href=\"/admin/documents/upload\">Upload document</a>")
+    );
+    let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    assert!(project.body.contains(
+        "<a role=\"menuitem\" href=\"/admin/documents/upload?project=joedocs\">Upload document</a>"
+    ));
+    let page = server
+        .get("/admin/documents/upload?project=joedocs", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("<button type=\"submit\" disabled>Create")
+    );
+
+    let before = std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count();
+    let preview = server
+        .post_form(
+            "/admin/documents/upload",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("type", "notes"),
+                ("chosen_name", "from disk.md"),
+                ("upload", UPLOADED),
+            ],
+        )
+        .await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    assert_eq!(field_of(&preview, "title"), "Field notes");
+    assert_eq!(field_of(&preview, "tags"), "web, two");
+    assert_eq!(
+        field_of(&preview, "content"),
+        "# Heading\n\nText & [[Backlog]].\n"
+    );
+    for part in [
+        "Preview of from disk.md",
+        "<code>author</code>, <code>id</code>",
+        "<option value=\"review\" selected>",
+        "/admin/documents/JD-3",
+        ">Create</button>",
+    ] {
+        assert!(preview.body.contains(part), "{part}: {}", preview.body);
+    }
+    // Nothing is stored before Create.
+    assert_eq!(
+        std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count(),
+        before
+    );
+    assert_eq!(outcomes_of(&server, "admin:web.upload_preview")?.len(), 0);
+
+    // A refused Create keeps the text, the fields and the left-out keys.
+    let send = async |changes: &[(&'static str, &str)]| {
+        let fields = upload_form(&preview, changes);
+        let mut fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        fields.extend([("type", "notes"), ("status", "review"), ("left_out", "<b>")]);
+        server
+            .post_form("/admin/documents", &alice, Some(&csrf), &fields)
+            .await
+    };
+    let refused = send(&[("project", "joedocs"), ("title", "  ")]).await?;
+    assert_eq!(refused.status, 400, "{}", refused.body);
+    assert!(refused.body.contains("<code>&#60;b&#62;</code>"));
+    assert_eq!(field_of(&refused, "content"), field_of(&preview, "content"));
+    assert_eq!(field_of(&refused, "tags"), "web, two");
+    assert_eq!(send(&[("project", "")]).await?.status, 400);
+    assert_eq!(
+        send(&[("project", "joedocs"), ("file_name", "")])
+            .await?
+            .status,
+        400
+    );
+
+    let made = send(&[("project", "joedocs")]).await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let location = made.header("location").ok_or("no location")?.to_owned();
+    assert!(location.ends_with("?done=uploaded"), "{location}");
+    let shown = server.get(&location, Some(&alice)).await?;
+    assert!(shown.body.contains("Created JD-"), "{}", shown.body);
+    // The create page's own draft is left alone.
+    assert!(
+        !shown
+            .body
+            .contains("joedocs-draft:v2:alice:/admin/documents?project")
+    );
+    let stored = std::fs::read_to_string(
+        server
+            .dir
+            .path()
+            .join("vault/joedocs/notes/Field notes/Field notes.md"),
+    )?;
+    for part in ["status: review", "- web", "- two", "created_by: alice"] {
+        assert!(stored.contains(part), "{part}: {stored}");
+    }
+    assert!(!stored.contains("author"), "{stored}");
+    assert!(
+        stored.ends_with("---\n# Heading\n\nText & [[Backlog]].\n"),
+        "{stored}"
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_upload_is_checked_by_the_server() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |config| {
+            config.server.max_document_bytes = 2000;
+        },
+        fixture,
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let post = async |path: &str, name: &str, text: &str| {
+        server
+            .post_form(
+                path,
+                &alice,
+                Some(&csrf),
+                &[
+                    ("project", "joedocs"),
+                    ("type", "notes"),
+                    ("title", "Kept"),
+                    ("chosen_name", name),
+                    ("upload", text),
+                ],
+            )
+            .await
+    };
+    let long = "x".repeat(2001);
+    for path in [
+        "/admin/documents/upload",
+        "/admin/documents/JD-3/files/upload",
+    ] {
+        for (name, text, why) in [
+            (
+                "a<b>.txt",
+                "x",
+                "&#34;a&#60;b&#62;.txt&#34; is not a Markdown file",
+            ),
+            ("a.md", long.as_str(), "over the limit of 2000"),
+            ("a.md", "---\ntitle: [\n---\nx", "invalid front matter YAML"),
+            ("a.md", "---\ntitle: x\nx", "is not closed"),
+        ] {
+            let page = post(path, name, text).await?;
+            assert_eq!(page.status, 400, "{path} {name}: {}", page.body);
+            assert!(page.body.contains(why), "{path} {why}: {}", page.body);
+            assert_eq!(field_of(&page, "title"), "Kept", "{path} {why}");
+            assert!(page.body.contains(" disabled>Create"), "{path} {why}");
+        }
+    }
+    // A status a new document may not start in: the default, and why.
+    let page = post(
+        "/admin/documents/upload",
+        "a.md",
+        "---\nstatus: odd\n---\nx",
+    )
+    .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body.contains("The file says status &#34;odd&#34;"),
+        "{}",
+        page.body
+    );
+    assert!(page.body.contains("<option value=\"draft\" selected>"));
+
+    // A type agents write, and an admin token's session.
+    let plan = post("/admin/documents/JD-1/files/upload", "a.md", "x").await?;
+    assert_eq!(plan.status, 403, "{}", plan.body);
+    let token = server.login().await?;
+    for path in [
+        "/admin/documents/upload",
+        "/admin/documents/JD-3/files/upload",
+    ] {
+        let page = server.get(path, Some(&token)).await?;
+        assert_eq!(page.status, 403, "{path}: {}", page.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_uploaded_file_is_named_and_titled() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let shown = server.get("/admin/documents/JD-3", Some(&alice)).await?;
+    assert!(shown.body.contains(
+        "<a role=\"menuitem\" href=\"/admin/documents/JD-3/files/upload\">Upload file</a>"
+    ));
+    let preview = async |text: &str| {
+        server
+            .post_form(
+                "/admin/documents/JD-3/files/upload",
+                &alice,
+                Some(&csrf),
+                &[("chosen_name", "field notes.md"), ("upload", text)],
+            )
+            .await
+    };
+    let titled = preview("---\ntitle: T\nstatus: done\ntags: a\n---\n# Own\n\nText.\n").await?;
+    assert_eq!(field_of(&titled, "title"), "Own");
+    assert!(titled.body.contains(" readonly"), "{}", titled.body);
+    assert!(
+        titled
+            .body
+            .contains("<code>title</code>, <code>status</code>")
+    );
+    assert!(titled.body.contains("placeholder=\"field notes\""));
+    let plain = preview("---\ntitle: Given\n---\nText.\n").await?;
+    assert_eq!(field_of(&plain, "title"), "Given");
+    assert!(!plain.body.contains(" readonly"), "{}", plain.body);
+    assert!(plain.body.contains(">Given</h2>"), "{}", plain.body);
+
+    let create = async |page: &Reply, changes: &[(&'static str, &str)]| {
+        let fields = upload_form(page, changes);
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        server
+            .post_form("/admin/documents/JD-3/files", &alice, Some(&csrf), &fields)
+            .await
+    };
+    let folder = server.dir.path().join("vault/joedocs/notes/Backlog");
+    for (page, changes, file, end) in [
+        (&titled, vec![], "field notes.md", "---\n# Own\n\nText.\n"),
+        (
+            &plain,
+            vec![("filename", "days/one.md")],
+            "days/one.md",
+            "---\n# Given\n\nText.\n",
+        ),
+        (
+            &plain,
+            vec![("filename", "two"), ("title", "")],
+            "two.md",
+            "---\nText.\n",
+        ),
+    ] {
+        let made = create(page, &changes).await?;
+        assert_eq!(made.status, 303, "{file}: {}", made.body);
+        let location = made.header("location").ok_or("no location")?.to_owned();
+        assert!(location.ends_with("&done=file-uploaded"), "{location}");
+        let shown = server.get(&location, Some(&alice)).await?;
+        assert!(shown.body.contains("Created "), "{}", shown.body);
+        let stored = std::fs::read_to_string(folder.join(file))?;
+        assert!(stored.ends_with(end), "{file}: {stored}");
+    }
+    for (filename, status) in [
+        ("", 409),
+        ("ITEMS/one", 409),
+        ("../up", 400),
+        ("Backlog", 400),
+    ] {
+        let refused = create(&titled, &[("filename", filename)]).await?;
+        assert_eq!(refused.status, status, "{filename}: {}", refused.body);
+        assert_eq!(field_of(&refused, "content"), "# Own\n\nText.\n");
+        assert_eq!(field_of(&refused, "filename"), filename);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_uploads_links_resolve_in_the_project_chosen() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let preview = server
+        .post_form(
+            "/admin/documents/upload",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("chosen_name", "a.md"),
+                ("upload", UPLOADED),
+            ],
+        )
+        .await?;
+    assert!(
+        preview.body.contains("/admin/documents/JD-3"),
+        "{}",
+        preview.body
+    );
+    let added = server
+        .post_form(
+            "/admin/projects",
+            &alice,
+            Some(&csrf),
+            &[("name", "other"), ("key", "OT")],
+        )
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let made = server
+        .post_form(
+            "/admin/documents",
+            &alice,
+            Some(&csrf),
+            &new_form("other", "notes", "Backlog", "draft", "Another."),
+        )
+        .await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    // Another project renders the same text again: the link is to its own
+    // Backlog, and what was typed stays.
+    let again = upload_form(&preview, &[("title", "Typed"), ("project", "other")]);
+    let again: Vec<(&str, &str)> = again.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    let again = server
+        .post_form("/admin/documents/upload", &alice, Some(&csrf), &again)
+        .await?;
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(field_of(&again, "title"), "Typed");
+    assert_eq!(field_of(&again, "content"), field_of(&preview, "content"));
+    assert!(
+        again.body.contains("/admin/documents/OT-1"),
+        "{}",
+        again.body
+    );
     server.stop().await
 }

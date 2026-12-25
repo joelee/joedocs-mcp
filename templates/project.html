@@ -11,7 +11,8 @@
   <div class="pop-menu" id="project-actions" popover role="menu" aria-label="Project actions" data-menu>
     <a role="menuitem" href="/admin/board?project={{ files.project.name }}">View board</a>
     <a role="menuitem" href="/admin/documents?project={{ files.project.name }}">View document list</a>
-    {% if let Some(href) = new_href %}<a role="menuitem" href="{{ href }}">New document</a>{% endif %}
+    {% if let Some(name) = new_in %}<a role="menuitem" href="/admin/documents/new?project={{ name }}">New document</a>
+    <a role="menuitem" href="/admin/documents/upload?project={{ name }}">Upload document</a>{% endif %}
     {% if manage %}<a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=agents">Edit AGENTS.md</a>
     <a role="menuitem" href="/admin/projects/{{ files.project.name }}/edit?file=about">Edit ABOUT.md</a>{% endif %}
     {% if chrome.server_admin || manage %}<button type="button" role="menuitem" commandfor="project-title" command="show-modal">Change title</button>

@@ -4,7 +4,7 @@
 {% block content %}
 <div class="page-head{% if new_href.is_some() %} page-head-action{% endif %}">
   <h1>{% if let Some(icon) = chrome.section_icon %}<svg class="title-icon" aria-hidden="true" focusable="false"><use href="#icon-{{ icon }}"/></svg>{% endif %}Documents</h1>
-  {% if let Some(href) = new_href %}<a class="button" href="{{ href }}">New document</a>{% endif %}
+  {% if let Some(href) = new_href %}<div class="head-buttons"><a class="button secondary" href="/admin/documents/upload">Upload document</a> <a class="button" href="{{ href }}">New document</a></div>{% endif %}
 </div>
 
 {% if panel.empty %}

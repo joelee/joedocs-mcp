@@ -547,7 +547,7 @@ fn tags_text(fields: &front_matter::Fields) -> String {
 }
 
 /// The tags in the edit page's field: comma-separated, trimmed, each once.
-fn parse_tags(text: &str) -> Vec<String> {
+pub(crate) fn parse_tags(text: &str) -> Vec<String> {
     // A set beside the list keeps the parse linear: it runs while the
     // store is locked (JD-147 MED-05).
     let mut seen = std::collections::HashSet::new();
@@ -717,20 +717,7 @@ struct NewPage<'a> {
     title: &'a str,
     assets: Urls,
     chrome: Chrome<'a>,
-    /// The session's projects, by name and title.
-    projects: Vec<(String, String)>,
-    project: &'a str,
-    /// The editable types.
-    types: &'a [String],
-    doc_type: &'a str,
-    /// The statuses a new document of each editable type may start in,
-    /// as JSON for the page's script, and those of the type chosen.
-    starts: String,
-    /// The server's default status, which a change of type picks when
-    /// the new type allows it.
-    default_status: String,
-    statuses: Vec<String>,
-    status: &'a str,
+    choices: &'a Choices,
     doc_title: &'a str,
     tags: &'a str,
     editor: Editor<'a>,
@@ -739,13 +726,13 @@ struct NewPage<'a> {
 }
 
 /// What the create page shows in its fields.
-struct NewForm<'a> {
-    project: &'a str,
-    doc_type: &'a str,
-    title: &'a str,
-    status: &'a str,
-    tags: &'a str,
-    content: &'a str,
+pub(crate) struct NewForm<'a> {
+    pub(crate) project: &'a str,
+    pub(crate) doc_type: &'a str,
+    pub(crate) title: &'a str,
+    pub(crate) status: &'a str,
+    pub(crate) tags: &'a str,
+    pub(crate) content: &'a str,
 }
 
 /// The statuses a new document of `doc_type` may start in: the workflow's
@@ -759,13 +746,33 @@ fn starting_statuses(store: &Store, doc_type: &str) -> Vec<String> {
     }
 }
 
-fn new_form_page(
+/// The Project, Type and Status fields of a new document
+/// (`templates/new_fields.html`), on the create and upload pages.
+pub(crate) struct Choices {
+    /// The projects the user may write in, by name and title.
+    pub(crate) projects: Vec<(String, String)>,
+    pub(crate) project: String,
+    /// The editable types.
+    pub(crate) types: Vec<String>,
+    pub(crate) doc_type: String,
+    /// The statuses a new document of each editable type may start in,
+    /// as JSON for the page's script, and those of the type chosen.
+    pub(crate) starts: String,
+    /// The server's default status, which a change of type picks when
+    /// the new type allows it.
+    pub(crate) default_status: String,
+    pub(crate) statuses: Vec<String>,
+    pub(crate) status: String,
+}
+
+/// The choices for a form with this `(project, type, status)`; without a
+/// type, the first editable one is chosen.
+pub(crate) fn choices(
     store: &Store,
     state: &WebState,
     session: &Session,
-    form: &NewForm<'_>,
-    refusal: Option<&WebError>,
-) -> Result<Response, WebError> {
+    (project, doc_type, status): (&str, &str, &str),
+) -> Result<Choices, WebError> {
     let projects = super::view::projects(store, session)?;
     // The projects the user may write in (JD-147 MED-04).
     let projects: Vec<(String, String)> = session
@@ -779,8 +786,8 @@ fn new_form_page(
     // project not offered leaves "Choose a project" selected, so the
     // browser never picks one.
     let project = match projects.as_slice() {
-        [(only, _)] if form.project.is_empty() => only.clone(),
-        _ if projects.iter().any(|(name, _)| name == form.project) => form.project.to_owned(),
+        [(only, _)] if project.is_empty() => only.clone(),
+        _ if projects.iter().any(|(name, _)| name == project) => project.to_owned(),
         _ => String::new(),
     };
     let types = &state.options.editable_types;
@@ -788,21 +795,55 @@ fn new_form_page(
         .iter()
         .map(|t| (t.as_str(), starting_statuses(store, t)))
         .collect();
-    let statuses = starting_statuses(store, form.doc_type);
+    let doc_type = match types.first() {
+        Some(first) if doc_type.is_empty() => first,
+        _ => doc_type,
+    };
+    let statuses = starting_statuses(store, doc_type);
     let default_status = store.settings().default_status.clone();
     // The status asked for, else the server's default, else the first.
     let status = statuses
         .iter()
-        .find(|s| *s == form.status)
+        .find(|s| *s == status)
         .or_else(|| statuses.iter().find(|s| **s == default_status))
         .or_else(|| statuses.first())
-        .map_or("", String::as_str);
+        .cloned()
+        .unwrap_or_default();
+    Ok(Choices {
+        projects,
+        project,
+        types: types.clone(),
+        doc_type: doc_type.to_owned(),
+        starts: serde_json::to_string(&starts).unwrap_or_default(),
+        default_status,
+        statuses,
+        status,
+    })
+}
+
+fn new_form_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    form: &NewForm<'_>,
+    refusal: Option<&WebError>,
+) -> Result<Response, WebError> {
+    let choices = choices(
+        store,
+        state,
+        session,
+        (form.project, form.doc_type, form.status),
+    )?;
     let editor = Editor::new(
         "document-text",
         "Text",
         form.content,
-        &project,
-        draft_key(session, "/admin/documents", &format!("?project={project}")),
+        &choices.project,
+        draft_key(
+            session,
+            "/admin/documents",
+            &format!("?project={}", choices.project),
+        ),
     )
     .drafts_per_project(draft_key(session, "/admin/documents", "?project="))
     .optional()
@@ -812,14 +853,7 @@ fn new_form_page(
         title: "New document",
         assets: assets::urls(&session.look),
         chrome: Chrome::new(session, Section::Documents, ""),
-        projects,
-        project: &project,
-        types,
-        doc_type: form.doc_type,
-        starts: serde_json::to_string(&starts).unwrap_or_default(),
-        default_status: default_status.clone(),
-        statuses: statuses.clone(),
-        status,
+        choices: &choices,
         doc_title: form.title,
         tags: form.tags,
         editor,
@@ -870,6 +904,9 @@ pub(crate) fn create(
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
+    if super::upload::sent(request) {
+        return super::upload::create(store, state, request, session, None);
+    }
     session
         .admin
         .user()
@@ -900,7 +937,7 @@ pub(crate) fn create(
 }
 
 /// Checks the create page's fields and creates the document: its ID.
-fn create_document(
+pub(crate) fn create_document(
     store: &mut Store,
     state: &WebState,
     session: &Session,
@@ -967,10 +1004,10 @@ struct NewFilePage<'a> {
 
 /// What the new file page shows in its fields.
 #[derive(Default)]
-struct FileForm<'a> {
-    path: &'a str,
-    tags: &'a str,
-    content: &'a str,
+pub(crate) struct FileForm<'a> {
+    pub(crate) path: &'a str,
+    pub(crate) tags: &'a str,
+    pub(crate) content: &'a str,
 }
 
 fn file_form_page(
@@ -1035,6 +1072,9 @@ pub(crate) fn create_file(
     session: &Session,
     id: &str,
 ) -> Result<Response, WebError> {
+    if super::upload::sent(request) {
+        return super::upload::create(store, state, request, session, Some(id));
+    }
     let document = store.document_info(id).map_err(|e| refused(&e))?;
     may_edit(state, session, &document)?;
     let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
@@ -1060,7 +1100,7 @@ pub(crate) fn create_file(
 }
 
 /// Adds the file `form` describes to `document`: its path as stored.
-fn add_file(
+pub(crate) fn add_file(
     store: &mut Store,
     session: &Session,
     document: &DocumentInfo,

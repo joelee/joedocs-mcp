@@ -21,6 +21,7 @@ mod projects;
 mod search;
 pub(crate) mod setup;
 mod skills;
+mod upload;
 mod user;
 pub(crate) mod users;
 pub(crate) mod view;
@@ -412,6 +413,10 @@ fn editor_page(
         Route::Preview => editing::preview(store, state, request, session),
         Route::DocumentNew => editing::new_page(store, state, request, session),
         Route::DocumentCreate => editing::create(store, state, request, session),
+        Route::Upload => upload::open(store, state, request, session, None),
+        Route::UploadPreview => upload::preview(store, state, request, session, None),
+        Route::FileUpload(id) => upload::open(store, state, request, session, Some(id)),
+        Route::FileUploadPreview(id) => upload::preview(store, state, request, session, Some(id)),
         Route::FileNew(id) => editing::new_file_page(store, state, session, id),
         Route::FileCreate(id) => editing::create_file(store, state, request, session, id),
         Route::DocumentEditPage(id) => editing::edit_page(store, state, request, session, id),
@@ -450,6 +455,10 @@ pub(crate) fn page(
         | Route::CommentEdit(..)
         | Route::Preview
         | Route::DocumentNew
+        | Route::Upload
+        | Route::UploadPreview
+        | Route::FileUpload(_)
+        | Route::FileUploadPreview(_)
         | Route::FileNew(_)
         | Route::FileCreate(_)
         | Route::DocumentCreate

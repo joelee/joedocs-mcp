@@ -1328,6 +1328,9 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .qpick-meta { grid-column: 2; color: var(--muted); font-size: var(--text-sm); }
 /* A page head with an action beside its title (Documents: New document). */
 .page-head-action { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+/* The button the upload page's script sends the preview with (JD-159). */
+[data-upload-preview][hidden] { display: none; }
+.head-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 /* The create page's project, type and status sit in a row over 720 px. */
 .new-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }
 /* The edit page's tags and status sit side by side over 720 px. */

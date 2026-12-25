@@ -205,6 +205,8 @@ pub(crate) struct Menu {
     /// New file, on the latest revision, to who may edit the document
     /// (JD-159 REQ-04); the page it opens, when offered.
     pub(crate) new_file: Option<String>,
+    /// Upload file, offered with New file (JD-159 REQ-07).
+    pub(crate) upload_file: Option<String>,
     /// Revert to this revision…, on an earlier revision of the main page,
     /// to a user `may_write` allows (JD-141 REQ-10).
     pub(crate) revert: Option<Revert>,
@@ -237,6 +239,8 @@ impl Menu {
         Self {
             new_file: (editable && document.multifile)
                 .then(|| format!("/admin/documents/{}/files/new", document.id)),
+            upload_file: (editable && document.multifile)
+                .then(|| format!("/admin/documents/{}/files/upload", document.id)),
             revert: pinned
                 .filter(|version| {
                     file.is_none()
@@ -878,8 +882,8 @@ fn notice(
             "Restored {id} from the archive at revision {revision}, as a single-file document: it could not be converted to multi-file."
         )),
         "edited" => Some(format!("Saved {id}; it is now at revision {revision}.")),
-        "created" => Some(format!("Created {id}.")),
-        "file-created" => Some(format!(
+        "created" | "uploaded" => Some(format!("Created {id}.")),
+        "file-created" | "file-uploaded" => Some(format!(
             "Created {}; {id} is now at revision {revision}.",
             file?
         )),

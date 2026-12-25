@@ -2185,6 +2185,97 @@ async fn firefox_create_a_file() -> TestResult<()> {
     in_browser(Browser::Firefox, "create-file", create_a_file).await
 }
 
+// --- JD-159 STEP-06: upload a document or a file --------------------------------
+
+/// A chosen file is read, checked and previewed; its title can be changed
+/// before Create. On Upload file, Title shows as the heading it adds.
+async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Log", "The log.\n").await?;
+    let files = tempfile::tempdir()?;
+    let path = |name: &str| files.path().join(name).display().to_string();
+    std::fs::write(
+        path("notes.md"),
+        "---\ntitle: From disk\ntags: [web]\nowner: me\n---\nIt was **é**.\n\n```mermaid\ngraph TD; A-->B\n```\n",
+    )?;
+    std::fs::write(path("latin.md"), b"caf\xe9")?;
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/documents/upload?project=demo").await?;
+    let s = &page.session;
+    s.type_into(&s.find("#upload-file").await?, &path("latin.md"))
+        .await?;
+    s.wait_for(
+        "the refusal of a file that is not UTF-8",
+        "const p = document.querySelector('[data-upload-refused]'); return !p.hidden && p.textContent.includes('not text in UTF-8') && document.querySelector('.upload-preview') === null;",
+        WAIT,
+    )
+    .await?;
+    s.type_into(&s.find("#upload-file").await?, &path("notes.md"))
+        .await?;
+    s.wait_across_pages(
+        "the preview, its diagram drawn",
+        "return document.readyState === 'complete' && document.querySelector('.upload-preview strong')?.textContent === 'é'
+           && document.querySelector('.upload-preview svg') !== null
+           && document.getElementById('new-title').value === 'From disk'
+           && document.querySelector('.upload-preview .notice').textContent.includes('owner');",
+        WAIT,
+    )
+    .await?;
+    s.run("document.getElementById('new-title').value = '';", &[])
+        .await?;
+    s.type_into(&s.find("#new-title").await?, "My own title")
+        .await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new document",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && document.querySelector('h1')?.textContent.includes('My own title');",
+        WAIT,
+    )
+    .await?;
+
+    page.goto(&format!("/admin/documents/{id}/files/upload"))
+        .await?;
+    s.type_into(&s.find("#upload-file").await?, &path("notes.md"))
+        .await?;
+    s.wait_across_pages(
+        "the file's preview, Title its heading",
+        "return document.readyState === 'complete' && document.querySelector('[data-upload-heading] h2')?.textContent.trim().startsWith('From disk');",
+        WAIT,
+    )
+    .await?;
+    s.run("document.getElementById('new-title').value = '';", &[])
+        .await?;
+    s.type_into(&s.find("#new-title").await?, "Named again")
+        .await?;
+    s.wait_for(
+        "the heading following Title",
+        "return document.querySelector('[data-upload-heading]').textContent.trim() === 'Named again';",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new file",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created notes;') && document.querySelector('main .markdown').textContent.includes('Named again');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_upload_a_document_and_a_file() -> TestResult<()> {
+    in_browser(Browser::Chrome, "upload", upload_a_document_and_a_file).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_upload_a_document_and_a_file() -> TestResult<()> {
+    in_browser(Browser::Firefox, "upload", upload_a_document_and_a_file).await
+}
+
 // --- JD-156 STEP-03: Needs attention sorts by when -----------------------------
 
 /// The Updated column orders by time: as text, "1 h" and "20 min" would

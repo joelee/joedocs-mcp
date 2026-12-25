@@ -173,7 +173,7 @@ struct DocumentsPage<'a> {
     panel: Panel,
     view: View,
     results: DocumentsResults,
-    /// New document, to a signed-in user while any type is editable
+    /// New document and Upload document, to a signed-in user while any type is editable
     /// (JD-141 REQ-09).
     new_href: Option<&'static str>,
 }
