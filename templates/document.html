@@ -23,6 +23,7 @@
     {% if menu.offer == Offer::Convert %}<button type="button" role="menuitem" commandfor="convert-dialog" command="show-modal">Convert to multi-file</button>{% endif %}
     {% if menu.offer == Offer::Move %}<button type="button" role="menuitem" commandfor="move-dialog" command="show-modal">Move this file</button>{% endif %}
     {% if let Some(href) = menu.edit %}<a role="menuitem" href="{{ href }}">Edit</a>{% endif %}
+    {% if let Some(href) = menu.new_file %}<a role="menuitem" href="{{ href }}">New file</a>{% endif %}
     {% if menu.revert.is_some() %}<button type="button" role="menuitem" commandfor="revert-dialog" command="show-modal">Revert to this revision…</button>{% endif %}
     {% if let Some(href) = menu.comment %}<a role="menuitem" href="{{ href }}">Add new comment…</a>{% endif %}
     {% if !menu.statuses.is_empty() %}<button type="button" role="menuitem" commandfor="status-dialog" command="show-modal">Change status</button>{% endif %}

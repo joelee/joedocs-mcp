@@ -2128,6 +2128,63 @@ async fn firefox_pin_projects() -> TestResult<()> {
     in_browser(Browser::Firefox, "pin-projects", pin_projects).await
 }
 
+// --- JD-159 STEP-05: create a file ----------------------------------------------
+
+/// New file in the Actions menu opens its page with the path focused; what
+/// is typed is kept as a draft, and Create opens the file and drops it.
+async fn create_a_file(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Log", "The log.\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let s = &page.session;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(&s.find("#doc-actions a[href$='/files/new']").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new file page, the path focused",
+        "return location.pathname.endsWith('/files/new') && document.readyState === 'complete' && document.activeElement?.id === 'file-path';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#file-path").await?, "days/one")
+        .await?;
+    s.type_into(&s.find("#document-text").await?, "Day one.")
+        .await?;
+    let draft =
+        format!("localStorage.getItem('joedocs-draft:v2:alice:/admin/documents/{id}/files')");
+    s.wait_for(
+        "the draft",
+        &format!("return ({draft} ?? '').includes('Day one.');"),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the file's page, its draft gone",
+        &format!(
+            "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created days/one')
+               && document.querySelector('main').textContent.includes('Day one.') && {draft} === null;"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_create_a_file() -> TestResult<()> {
+    in_browser(Browser::Chrome, "create-file", create_a_file).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_create_a_file() -> TestResult<()> {
+    in_browser(Browser::Firefox, "create-file", create_a_file).await
+}
+
 // --- JD-156 STEP-03: Needs attention sorts by when -----------------------------
 
 /// The Updated column orders by time: as text, "1 h" and "20 min" would

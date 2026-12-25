@@ -71,6 +71,8 @@
 //! | `POST /admin/documents` | `admin:documents.create` |
 //! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
 //! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
+//! | `GET /admin/documents/{id}/files/new` | `admin:web.new_file_page` |
+//! | `POST /admin/documents/{id}/files` | `admin:document.create_file` |
 //! | `POST /admin/documents/{id}/revert` | `admin:documents.revert` |
 //! | `GET /admin/projects/{name}/edit` | `admin:web.project_file_page` |
 //! | `POST /admin/projects/{name}/files` | `admin:projects.file` |
@@ -390,6 +392,10 @@ pub(crate) enum Route {
     /// `GET /admin/documents/new[?project=][&type=]`: the create page
     /// (JD-141 REQ-09), matched before a document's address.
     DocumentNew,
+    /// `GET /admin/documents/{id}/files/new` (JD-159 REQ-04).
+    FileNew(String),
+    /// `POST /admin/documents/{id}/files`.
+    FileCreate(String),
     /// `POST /admin/documents`: creates a document.
     DocumentCreate,
     /// `GET /admin/documents/{id}/edit[?file=]`: the edit page (JD-141
@@ -568,6 +574,9 @@ impl Route {
             (_, ["documents", id, "stream"]) if get && !id.is_empty() => {
                 Self::DocumentStream(percent_decode(id))
             }
+            (_, ["documents", id, "files", "new"]) if get && !id.is_empty() => {
+                Self::FileNew(percent_decode(id))
+            }
             (_, ["documents", id, "comments", rest @ ..]) if !id.is_empty() => {
                 Self::comment(get, post, percent_decode(id), rest)
             }
@@ -619,6 +628,7 @@ impl Route {
             "move-file" => Self::FileMove(id),
             "restore-file" => Self::FileRestore(id),
             "edit" => Self::DocumentEdit(id),
+            "files" => Self::FileCreate(id),
             "revert" => Self::DocumentRevert(id),
             _ => Self::Unknown,
         }
@@ -767,6 +777,8 @@ impl Route {
             | Self::CommentEdit(..) => Need::OnDocument(Comment),
             Self::DocumentEditPage(_)
             | Self::DocumentEdit(_)
+            | Self::FileNew(_)
+            | Self::FileCreate(_)
             | Self::DocumentRevert(_)
             | Self::DocumentStatus(_)
             | Self::DocumentArchive(_)
@@ -817,6 +829,8 @@ impl Route {
             | Self::CommentRestore(id, _)
             | Self::DocumentEditPage(id)
             | Self::DocumentEdit(id)
+            | Self::FileNew(id)
+            | Self::FileCreate(id)
             | Self::DocumentRevert(id)
             | Self::ArchiveRestore(id)
             | Self::DocumentConvert(id)
@@ -919,6 +933,8 @@ impl Route {
             Self::SearchSuggest => "admin:documents.suggest",
             Self::Preview => "admin:web.preview",
             Self::DocumentNew => "admin:web.new_page",
+            Self::FileNew(_) => "admin:web.new_file_page",
+            Self::FileCreate(_) => "admin:document.create_file",
             Self::DocumentCreate => "admin:documents.create",
             Self::DocumentEditPage(_) => "admin:web.edit_page",
             Self::DocumentEdit(_) => "admin:documents.update",
@@ -975,6 +991,7 @@ impl Route {
             Self::Preview
                 | Self::DocumentEdit(_)
                 | Self::DocumentCreate
+                | Self::FileCreate(_)
                 | Self::ProjectFileWrite(_)
         )
     }

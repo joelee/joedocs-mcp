@@ -412,6 +412,8 @@ fn editor_page(
         Route::Preview => editing::preview(store, state, request, session),
         Route::DocumentNew => editing::new_page(store, state, request, session),
         Route::DocumentCreate => editing::create(store, state, request, session),
+        Route::FileNew(id) => editing::new_file_page(store, state, session, id),
+        Route::FileCreate(id) => editing::create_file(store, state, request, session, id),
         Route::DocumentEditPage(id) => editing::edit_page(store, state, request, session, id),
         Route::DocumentEdit(id) => editing::edit(store, state, request, session, id),
         Route::ProjectFileEditPage(name) => {
@@ -448,6 +450,8 @@ pub(crate) fn page(
         | Route::CommentEdit(..)
         | Route::Preview
         | Route::DocumentNew
+        | Route::FileNew(_)
+        | Route::FileCreate(_)
         | Route::DocumentCreate
         | Route::DocumentEditPage(_)
         | Route::DocumentEdit(_)

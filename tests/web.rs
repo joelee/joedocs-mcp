@@ -20450,6 +20450,14 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         303,
     ),
     (3, "POST", "/admin/archive/JD-4/restore", &[], 303),
+    (3, "GET", "/admin/documents/JD-3/files/new", &[], 200),
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/files",
+        &[("path", "items/two"), ("content", "Two.")],
+        303,
+    ),
     (
         3,
         "POST",
@@ -23070,5 +23078,156 @@ async fn the_pins_cookie_is_renewed_once_a_day_by_a_page_opened() -> TestResult<
         assert_eq!(page.status, 200, "{bad}");
         assert_eq!(pin_titles(&page), [] as [&str; 0], "{bad}");
     }
+    server.stop().await
+}
+
+// --- JD-159 STEP-05: create a sub-file ------------------------------------------
+
+/// The Actions menu's address for a new file of `id`, when `page` has it.
+fn offers_new_file(page: &Reply, id: &str) -> bool {
+    page.body.contains(&format!(
+        "<a role=\"menuitem\" href=\"/admin/documents/{id}/files/new\">New file</a>"
+    ))
+}
+
+#[tokio::test]
+async fn a_user_creates_a_file_in_a_document() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // Offered on the latest revision of an editable type, its files' pages
+    // included; never on an earlier one, nor on a plan.
+    for (path, id, offered) in [
+        ("/admin/documents/JD-3", "JD-3", true),
+        ("/admin/documents/JD-3?file=items/one", "JD-3", true),
+        ("/admin/documents/JD-3?version=1", "JD-3", false),
+        ("/admin/documents/JD-1", "JD-1", false),
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert_eq!(offers_new_file(&page, id), offered, "{path}");
+    }
+    let page = server
+        .get("/admin/documents/JD-3/files/new", Some(&alice))
+        .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for part in [
+        "<h1>New file</h1>",
+        "<label for=\"file-path\">File path</label>",
+        "data-document=\"JD-3\"",
+        "data-draft-key=\"joedocs-draft:v2:alice:/admin/documents/JD-3/files\"",
+        "<label for=\"edit-tags\">Tags</label>",
+        ">Create</button>",
+    ] {
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+
+    let made = server
+        .post_form(
+            "/admin/documents/JD-3/files",
+            &alice,
+            Some(&csrf),
+            &[
+                ("path", " items/two.md "),
+                ("tags", "web, two"),
+                ("content", "Item two.\r\nMore.\r\n"),
+                ("draft_sent", "abc-1"),
+            ],
+        )
+        .await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    let location = made.header("location").ok_or("no location")?.to_owned();
+    assert_eq!(
+        location,
+        "/admin/documents/JD-3?file=items%2Ftwo&done=file-created&sent=abc-1"
+    );
+    let page = server.get(&location, Some(&alice)).await?;
+    assert!(
+        page.body
+            .contains("Created items/two; JD-3 is now at revision 3."),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("joedocs-draft:v2:alice:/admin/documents/JD-3/files")
+    );
+    let stored = std::fs::read_to_string(
+        server
+            .dir
+            .path()
+            .join("vault/joedocs/notes/Backlog/items/two.md"),
+    )?;
+    for part in ["created_by: alice", "- web", "- two", "client: joedocs-web"] {
+        assert!(stored.contains(part), "{part}: {stored}");
+    }
+    assert!(stored.ends_with("Item two.\nMore.\n"), "{stored}");
+    assert_eq!(outcomes_of(&server, "admin:document.create_file")?, ["ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_refused_new_file_keeps_the_text() -> TestResult<()> {
+    let (server, alice_initial, _) =
+        start_with_two_users_configured(|config| config.documents.max_files = 2, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let post = async |id: &str, path: &str| {
+        server
+            .post_form(
+                &format!("/admin/documents/{id}/files"),
+                &alice,
+                Some(&csrf),
+                &[("path", path), ("tags", "kept"), ("content", "My <text>.")],
+            )
+            .await
+    };
+    let kept = |reply: &Reply, status: u16, path: &str| {
+        assert_eq!(reply.status, status, "{path}: {}", reply.body);
+        for part in [
+            "My &#60;text&#62;.</textarea>",
+            "name=\"tags\" value=\"kept\"",
+            "data-draft-keep",
+            "class=\"notice error\" role=\"alert\"",
+        ] {
+            assert!(reply.body.contains(part), "{path}: {part}: {}", reply.body);
+        }
+        assert!(
+            reply
+                .body
+                .contains(&format!("name=\"path\" value=\"{path}\"")),
+            "{path}: {}",
+            reply.body
+        );
+    };
+    for (path, status) in [
+        ("", 400),
+        ("ITEMS/One", 409),
+        ("Backlog", 400),
+        ("../up", 400),
+        ("~comments/3", 400),
+        ("a//b", 400),
+    ] {
+        kept(&post("JD-3", path).await?, status, path);
+    }
+    // One more fills it; the next is one too many.
+    assert_eq!(post("JD-3", "items/two").await?.status, 303);
+    kept(&post("JD-3", "items/three").await?, 400, "items/three");
+    // A type agents write, by address, and an admin token's session.
+    let plan = post("JD-1", "extra").await?;
+    assert_eq!(plan.status, 403, "{}", plan.body);
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let page = server
+        .get("/admin/documents/JD-3/files/new", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    let refused = server
+        .post_form(
+            "/admin/documents/JD-3/files",
+            &token,
+            Some(&token_csrf),
+            &[("path", "x"), ("content", "x")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
     server.stop().await
 }

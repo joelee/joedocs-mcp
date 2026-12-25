@@ -202,6 +202,9 @@ pub(crate) struct Menu {
     /// user `may_write` allows (JD-141 REQ-08); the edit page, when
     /// offered.
     pub(crate) edit: Option<String>,
+    /// New file, on the latest revision, to who may edit the document
+    /// (JD-159 REQ-04); the page it opens, when offered.
+    pub(crate) new_file: Option<String>,
     /// Revert to this revision…, on an earlier revision of the main page,
     /// to a user `may_write` allows (JD-141 REQ-10).
     pub(crate) revert: Option<Revert>,
@@ -229,7 +232,11 @@ impl Menu {
         // What the person's role allows here (JD-148 REQ-04).
         let may = |capability| session.roles.allows(&document.project, capability);
         let user = session.admin.user().is_some();
+        let editable =
+            pinned.is_none() && super::editing::may_edit(state, session, document).is_ok();
         Self {
+            new_file: (editable && document.multifile)
+                .then(|| format!("/admin/documents/{}/files/new", document.id)),
             revert: pinned
                 .filter(|version| {
                     file.is_none()
@@ -240,8 +247,7 @@ impl Menu {
                     version,
                     latest: document.revision,
                 }),
-            edit: (pinned.is_none() && super::editing::may_edit(state, session, document).is_ok())
-                .then(|| super::editing::edit_href(&document.id, file)),
+            edit: editable.then(|| super::editing::edit_href(&document.id, file)),
             comment: (document.multifile && user && may(Capability::Comment))
                 .then(|| format!("/admin/documents/{}/comments/new", document.id)),
             archive: main_latest && may(Capability::Write),
@@ -843,6 +849,11 @@ fn saved_draft(
             "/admin/documents",
             &format!("?project={}", document.project),
         )),
+        "file-created" => Some(super::editing::draft_key(
+            session,
+            &format!("/admin/documents/{}/files", document.id),
+            "",
+        )),
         _ => None,
     }
 }
@@ -868,6 +879,10 @@ fn notice(
         )),
         "edited" => Some(format!("Saved {id}; it is now at revision {revision}.")),
         "created" => Some(format!("Created {id}.")),
+        "file-created" => Some(format!(
+            "Created {}; {id} is now at revision {revision}.",
+            file?
+        )),
         "reverted" => {
             let version = from?.parse::<u64>().ok()?;
             Some(format!(

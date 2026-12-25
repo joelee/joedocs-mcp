@@ -948,6 +948,145 @@ fn create_document(
     Ok(created.id)
 }
 
+// --- New file (JD-159 REQ-04) --------------------------------------------------
+
+/// The new file page (`templates/file_new.html`).
+#[derive(Template)]
+#[template(path = "file_new.html")]
+struct NewFilePage<'a> {
+    title: &'a str,
+    assets: Urls,
+    chrome: Chrome<'a>,
+    document: &'a DocumentInfo,
+    path: &'a str,
+    tags: &'a str,
+    editor: Editor<'a>,
+    error: Option<String>,
+    max_bytes: usize,
+}
+
+/// What the new file page shows in its fields.
+#[derive(Default)]
+struct FileForm<'a> {
+    path: &'a str,
+    tags: &'a str,
+    content: &'a str,
+}
+
+fn file_form_page(
+    state: &WebState,
+    session: &Session,
+    document: &DocumentInfo,
+    form: &FileForm<'_>,
+    refusal: Option<&WebError>,
+) -> Response {
+    let action = format!("/admin/documents/{}/files", document.id);
+    let editor = Editor::new(
+        "document-text",
+        "Text",
+        form.content,
+        &document.project,
+        draft_key(session, &action, ""),
+    )
+    .of_document(&document.id)
+    .optional()
+    .unfocused()
+    .refused(refusal.is_some());
+    let page = NewFilePage {
+        title: "New file",
+        assets: assets::urls(&session.look),
+        chrome: Chrome::new(session, Section::Documents, ""),
+        document,
+        path: form.path,
+        tags: form.tags,
+        editor,
+        error: refusal.map(|r| r.message.clone()),
+        max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
+    };
+    render(refusal.map_or(StatusCode::OK, |r| r.status), &page)
+}
+
+/// `GET /admin/documents/{id}/files/new`: the new file page, for who may
+/// edit the document ([`may_edit`]).
+pub(crate) fn new_file_page(
+    store: &Store,
+    state: &WebState,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    may_edit(state, session, &document)?;
+    Ok(file_form_page(
+        state,
+        session,
+        &document,
+        &FileForm::default(),
+        None,
+    ))
+}
+
+/// `POST /admin/documents/{id}/files` with `path`, `tags` and `content`:
+/// adds the file as the user, in one revision, then opens it. A refusal
+/// shows the page again with the text kept.
+pub(crate) fn create_file(
+    store: &mut Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+    id: &str,
+) -> Result<Response, WebError> {
+    let document = store.document_info(id).map_err(|e| refused(&e))?;
+    may_edit(state, session, &document)?;
+    let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
+    let form = FileForm {
+        path: request.form("path").unwrap_or("").trim(),
+        tags: request.form("tags").unwrap_or(""),
+        content: &content,
+    };
+    match add_file(store, session, &document, &form) {
+        Ok(file) => Ok(redirect(&link(
+            &format!("/admin/documents/{}", document.id),
+            &[
+                ("file", Some(&file)),
+                ("done", Some("file-created")),
+                ("sent", send_id(request.form("draft_sent"))),
+            ],
+        ))),
+        Err(refusal) => {
+            let page = file_form_page(state, session, &document, &form, Some(&refusal));
+            Err(refusal.with_page(page))
+        }
+    }
+}
+
+/// Adds the file `form` describes to `document`: its path as stored.
+fn add_file(
+    store: &mut Store,
+    session: &Session,
+    document: &DocumentInfo,
+    form: &FileForm<'_>,
+) -> Result<String, WebError> {
+    let mut front_matter = front_matter::Fields::new();
+    let tags = parse_tags(form.tags);
+    if !tags.is_empty() {
+        front_matter.insert("tags".to_owned(), tags.into());
+    }
+    let created = store
+        .create_file(
+            &actor(session),
+            &store::NewFile {
+                document_id: document.id.clone(),
+                file: form.path.to_owned(),
+                content: form.content.to_owned(),
+                front_matter,
+                expected_revision: None,
+                summary: None,
+            },
+        )
+        .map_err(|e| WebError::from_store(&e))?;
+    Ok(created.file.unwrap_or_else(|| form.path.to_owned()))
+}
+
 // --- Revert (JD-141 REQ-10) ----------------------------------------------------
 
 /// `POST /admin/documents/{id}/revert` with `version`, `revision` (the

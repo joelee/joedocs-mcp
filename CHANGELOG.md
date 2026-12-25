@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Added
 
 - **Pin projects to the side menu** (JD-159): a signed-in user pins a project from its page or from the Projects list, and it shows under Projects in the menu, in the order pinned, until they unpin it. `admin.web_pinned_projects` sets the most a user may pin (default 3, up to 10; 0 turns pinning off), and a pin over it is refused, naming the pinned projects. The pins are kept in the browser, in a cookie of their own that outlives signing out and is deleted when a different user signs in there.
+- **New file** (JD-159): a document's Actions menu adds a file to it from the browser, for the types `documents.editable_types` lists and the people who may edit it, with the path, the Markdown editor and tags on a page of its own.
 
 ### Changed
 
