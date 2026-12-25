@@ -7,12 +7,14 @@
   <p class="doc-meta"><span>{{ document.title }}</span><span>{{ document.doc_type }}</span><span>revision {{ document.revision }}</span></p>
 </div>
 {% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+{% if let Some(uploaded) = uploaded %}{% include "uploaded.html" %}{% endif %}
 <form method="post" action="/admin/documents/{{ document.id }}/files" class="stack document-edit" data-busy="Creating…" data-max-bytes="{{ max_bytes }}">
   <p class="notice error" role="alert" data-too-long hidden></p>
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+  {% if let Some(uploaded) = uploaded %}<input type="hidden" name="uploaded" value="{{ uploaded.name }}" autocomplete="off">{% for key in uploaded.left_out %}<input type="hidden" name="left_out" value="{{ key }}" autocomplete="off">{% endfor %}{% endif %}
   <div class="stack">
     <label for="file-path">File path</label>
-    <input type="text" id="file-path" name="path" value="{{ path }}" required maxlength="400" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="file-path-hint" autofocus>
+    <input type="text" id="file-path" name="path" value="{{ path }}" required maxlength="400" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="file-path-hint"{% if uploaded.is_none() || error.is_some() %} autofocus{% endif %}>
     <p class="hint" id="file-path-hint">Its place in the document's folder, such as <code>meetings/2026-12-25</code>. Folders are made as needed, and <code>.md</code> may be left out.</p>
   </div>
   {% include "markdown_editor.html" %}
@@ -24,4 +26,5 @@
 </form>
 {% include "markdown_picker.html" %}
 {% include "markdown_help.html" %}
+{% if let Some(upload) = upload %}{% include "upload_dialog.html" %}{% endif %}
 {% endblock %}

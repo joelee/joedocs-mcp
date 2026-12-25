@@ -1370,8 +1370,6 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .uploaded:focus { outline: none; }
 .uploaded p { margin: 0; }
 .uploaded p + p { margin-top: var(--space-2); }
-/* The button the upload page's script sends the preview with (JD-159). */
-[data-upload-preview][hidden] { display: none; }
 .head-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 /* The create page's project, type and status sit in a row over 720 px. */
 .new-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-3); align-items: start; }

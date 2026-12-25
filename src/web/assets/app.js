@@ -1728,17 +1728,23 @@
   // AMD01-REQ-04): choosing a file sends it. The script checks its name,
   // its size and that it is UTF-8, and sends its text as a form field; a
   // file it refuses stays here, with the reason. The server checks again,
-  // answers with the page filled in, and stores nothing.
-  for (const form of document.querySelectorAll("form[data-upload-dialog]")) {
-    const chooser = form.querySelector("input[type=file]");
-    const refusal = form.querySelector("[data-upload-refused]");
-    const dialog = form.closest("dialog");
-    const refuse = (text) => {
-      refusal.textContent = text;
-      refusal.hidden = false;
-      chooser.value = "";
-    };
-    chooser.addEventListener("change", async () => {
+  // answers with the page filled in, and stores nothing. The listeners are
+  // the document's, as a live update can replace the dialog.
+  {
+    const uploadForm = (target) =>
+      target instanceof Element ? target.closest("dialog")?.querySelector("form[data-upload-dialog]") : null;
+    document.addEventListener("change", async (event) => {
+      const form = uploadForm(event.target);
+      const chooser = event.target;
+      if (!form || chooser.type !== "file") {
+        return;
+      }
+      const refusal = form.querySelector("[data-upload-refused]");
+      const refuse = (text) => {
+        refusal.textContent = text;
+        refusal.hidden = false;
+        chooser.value = "";
+      };
       const file = chooser.files[0];
       refusal.hidden = true;
       if (!file) {
@@ -1765,7 +1771,7 @@
         return;
       }
       // Cancelled, or another file chosen, while this one was read.
-      if (!dialog.open || chooser.files[0] !== file) {
+      if (!form.closest("dialog").open || chooser.files[0] !== file) {
         return;
       }
       // The browser takes the fields before `requestSubmit` returns, so
@@ -1778,10 +1784,14 @@
       fields.upload.value = "";
       chooser.value = "";
     });
-    dialog.addEventListener("close", () => {
-      refusal.hidden = true;
-      chooser.value = "";
-    });
+    // `close` does not bubble.
+    document.addEventListener("close", (event) => {
+      const form = uploadForm(event.target);
+      if (form) {
+        form.querySelector("[data-upload-refused]").hidden = true;
+        form.querySelector("input[type=file]").value = "";
+      }
+    }, true);
   }
 
   // A field marked `data-needs-text` needs more than spaces, which

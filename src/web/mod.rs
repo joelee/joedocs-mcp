@@ -72,8 +72,7 @@
 //! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
 //! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
 //! | `POST /admin/documents/upload` | `admin:web.upload_document` |
-//! | `GET /admin/documents/{id}/files/upload` | `admin:web.upload_file_page` |
-//! | `POST /admin/documents/{id}/files/upload` | `admin:web.upload_file_preview` |
+//! | `POST /admin/documents/{id}/files/upload` | `admin:web.upload_file` |
 //! | `GET /admin/documents/{id}/files/new` | `admin:web.new_file_page` |
 //! | `POST /admin/documents/{id}/files` | `admin:document.create_file` |
 //! | `POST /admin/documents/{id}/revert` | `admin:documents.revert` |
@@ -404,11 +403,9 @@ pub(crate) enum Route {
     /// `POST /admin/documents/upload`: the create page filled in from a
     /// `.md` file; nothing is stored (JD-159 AMD01-REQ-04).
     Upload,
-    /// `GET /admin/documents/{id}/files/upload`: a file from a `.md` file
-    /// (JD-159 REQ-07).
+    /// `POST /admin/documents/{id}/files/upload`: the new file page filled
+    /// in from a `.md` file; nothing is stored (JD-159 AMD01-REQ-06).
     FileUpload(String),
-    /// `POST /admin/documents/{id}/files/upload`: its preview.
-    FileUploadPreview(String),
     /// `POST /admin/documents`: creates a document.
     DocumentCreate,
     /// `GET /admin/documents/{id}/edit[?file=]`: the edit page (JD-141
@@ -714,8 +711,7 @@ impl Route {
     fn from_file(get: bool, post: bool, id: Option<&str>, page: &str) -> Self {
         match (id.map(percent_decode), page) {
             (Some(id), "new") if get => Self::FileNew(id),
-            (Some(id), "upload") if get => Self::FileUpload(id),
-            (Some(id), "upload") if post => Self::FileUploadPreview(id),
+            (Some(id), "upload") if post => Self::FileUpload(id),
             (None, "upload") if post => Self::Upload,
             _ => Self::Unknown,
         }
@@ -811,7 +807,6 @@ impl Route {
             | Self::FileNew(_)
             | Self::FileCreate(_)
             | Self::FileUpload(_)
-            | Self::FileUploadPreview(_)
             | Self::DocumentRevert(_)
             | Self::DocumentStatus(_)
             | Self::AttentionPage(_)
@@ -867,7 +862,6 @@ impl Route {
             | Self::FileNew(id)
             | Self::FileCreate(id)
             | Self::FileUpload(id)
-            | Self::FileUploadPreview(id)
             | Self::DocumentRevert(id)
             | Self::ArchiveRestore(id)
             | Self::DocumentConvert(id)
@@ -985,8 +979,7 @@ impl Route {
             Self::Preview => "admin:web.preview",
             Self::DocumentNew => "admin:web.new_page",
             Self::Upload => "admin:web.upload_document",
-            Self::FileUpload(_) => "admin:web.upload_file_page",
-            Self::FileUploadPreview(_) => "admin:web.upload_file_preview",
+            Self::FileUpload(_) => "admin:web.upload_file",
             Self::FileNew(_) => "admin:web.new_file_page",
             Self::FileCreate(_) => "admin:document.create_file",
             Self::DocumentCreate => "admin:documents.create",
@@ -1049,7 +1042,6 @@ impl Route {
                 | Self::DocumentCreate
                 | Self::FileCreate(_)
                 | Self::Upload
-                | Self::FileUploadPreview(_)
                 | Self::ProjectFileWrite(_)
         )
     }
@@ -1092,7 +1084,6 @@ impl Route {
                 | Self::SearchSuggest
                 | Self::Preview
                 | Self::Upload
-                | Self::FileUploadPreview(_)
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme
                 | Self::SetCreate

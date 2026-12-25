@@ -2440,8 +2440,7 @@ async fn firefox_tags_become_capsules() -> TestResult<()> {
 // --- JD-159 STEP-06: upload a document or a file --------------------------------
 
 /// Upload document's dialog refuses a file it cannot send, and opens the
-/// create page from one it can (JD-159 AMD01-REQ-04 and 05). On Upload file,
-/// Title shows as the heading it adds.
+/// create page from one it can (JD-159 AMD01-REQ-04 to 06).
 async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
     let id = page.server.new_document("Log", "The log.\n").await?;
     let files = tempfile::tempdir()?;
@@ -2465,34 +2464,7 @@ async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
     a_refused_file_stays_in_the_dialog(page, files.path()).await?;
     a_document_from_a_file(page, files.path()).await?;
 
-    page.goto(&format!("/admin/documents/{id}/files/upload"))
-        .await?;
-    s.type_into(&s.find("#upload-file").await?, &path("notes.md"))
-        .await?;
-    s.wait_across_pages(
-        "the file's preview, Title its heading",
-        "return document.readyState === 'complete' && document.querySelector('[data-upload-heading] h2')?.textContent.trim().startsWith('From disk');",
-        WAIT,
-    )
-    .await?;
-    s.run("document.getElementById('new-title').value = '';", &[])
-        .await?;
-    s.type_into(&s.find("#new-title").await?, "Named again")
-        .await?;
-    s.wait_for(
-        "the heading following Title",
-        "return document.querySelector('[data-upload-heading]').textContent.trim() === 'Named again';",
-        WAIT,
-    )
-    .await?;
-    s.click(&s.find(".form-actions button[type=submit]").await?)
-        .await?;
-    s.wait_across_pages(
-        "the new file",
-        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created notes;') && document.querySelector('main .markdown').textContent.includes('Named again');",
-        WAIT,
-    )
-    .await?;
+    a_file_from_a_file(page, files.path(), &id).await?;
     Ok(())
 }
 
@@ -2599,6 +2571,55 @@ async fn a_document_from_a_file(page: &Page, files: &std::path::Path) -> TestRes
         "the new document, its draft gone",
         "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && document.querySelector('h1')?.textContent.includes('My own title')
            && !Object.keys(localStorage).some(k => k.endsWith('?project=demo'));",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Upload file, the same way: also after a live update of the page the
+/// dialog is on, and with a draft kept for another new file.
+async fn a_file_from_a_file(page: &Page, files: &std::path::Path, id: &str) -> TestResult<()> {
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{id}/files/new"))
+        .await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Kept file.")
+        .await?;
+    let kept = format!(
+        "return JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents/{id}/files') ?? 'null')?.text === 'Kept file.';"
+    );
+    s.wait_for("the draft kept", &kept, WAIT).await?;
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("#doc-actions [commandfor=upload][command=show-modal]")
+            .await?,
+    )
+    .await?;
+    s.type_into(
+        &s.find("#upload-file").await?,
+        &files.join("notes.md").display().to_string(),
+    )
+    .await?;
+    s.wait_across_pages(
+        "the new file page, filled in, asking about the draft",
+        "return document.readyState === 'complete' && document.getElementById('file-path')?.value === 'notes'
+           && document.getElementById('document-text').value.startsWith('# From disk\\n\\nIt was')
+           && document.querySelector('.tag')?.textContent.includes('web')
+           && document.querySelector('.uploaded').textContent.includes('project')
+           && !document.querySelector('[data-draft-choice]').hidden;",
+        WAIT,
+    )
+    .await?;
+    s.wait_for("the draft still kept", &kept, WAIT).await?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new file, its draft gone",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created notes;') && document.querySelector('main .markdown').textContent.includes('From disk')
+           && !Object.keys(localStorage).some(k => k.startsWith('joedocs-draft:'));",
         WAIT,
     )
     .await?;

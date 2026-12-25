@@ -767,7 +767,7 @@ struct NewPage<'a> {
     max_bytes: usize,
 }
 
-/// Why the create page is shown: a new one by default.
+/// Why the create page or the new file page is shown: a new one by default.
 #[derive(Default)]
 pub(crate) struct Shown<'a> {
     /// A Create was refused.
@@ -776,6 +776,14 @@ pub(crate) struct Shown<'a> {
     pub(crate) uploaded: Option<&'a Uploaded>,
     /// A file was refused, which its dialog says.
     pub(crate) file_refusal: Option<&'a WebError>,
+}
+
+impl Shown<'_> {
+    fn status(&self) -> StatusCode {
+        self.refusal
+            .or(self.file_refusal)
+            .map_or(StatusCode::OK, |r| r.status)
+    }
 }
 
 /// What the create page shows in its fields.
@@ -907,10 +915,7 @@ pub(crate) fn new_form_page(
     let upload = shown
         .file_refusal
         .map(|refusal| Dialog::document(store, state, form.project).refused(refusal));
-    let status = shown
-        .refusal
-        .or(shown.file_refusal)
-        .map_or(StatusCode::OK, |r| r.status);
+    let status = shown.status();
     let page = NewPage {
         title: "New document",
         assets: assets::urls(&session.look),
@@ -1001,7 +1006,7 @@ pub(crate) fn create(
 }
 
 /// Checks the create page's fields and creates the document: its ID.
-pub(crate) fn create_document(
+fn create_document(
     store: &mut Store,
     state: &WebState,
     session: &Session,
@@ -1061,6 +1066,10 @@ struct NewFilePage<'a> {
     document: &'a DocumentInfo,
     path: &'a str,
     tags: &'a str,
+    /// What an uploaded file filled in (JD-159 AMD01-REQ-06).
+    uploaded: Option<&'a Uploaded>,
+    /// The upload dialog, open with why a file was refused.
+    upload: Option<Dialog>,
     editor: Editor<'a>,
     error: Option<String>,
     max_bytes: usize,
@@ -1074,12 +1083,13 @@ pub(crate) struct FileForm<'a> {
     pub(crate) content: &'a str,
 }
 
-fn file_form_page(
+pub(crate) fn file_form_page(
+    store: &Store,
     state: &WebState,
     session: &Session,
     document: &DocumentInfo,
     form: &FileForm<'_>,
-    refusal: Option<&WebError>,
+    shown: &Shown<'_>,
 ) -> Response {
     let action = format!("/admin/documents/{}/files", document.id);
     let editor = Editor::new(
@@ -1092,7 +1102,8 @@ fn file_form_page(
     .of_document(&document.id)
     .optional()
     .unfocused()
-    .refused(refusal.is_some());
+    .refused(shown.refusal.is_some())
+    .uploaded(shown.uploaded.is_some() && shown.refusal.is_none());
     let page = NewFilePage {
         title: "New file",
         assets: assets::urls(&session.look),
@@ -1100,11 +1111,15 @@ fn file_form_page(
         document,
         path: form.path,
         tags: form.tags,
+        uploaded: shown.uploaded,
+        upload: shown
+            .file_refusal
+            .map(|refusal| Dialog::file(store, state, &document.id).refused(refusal)),
         editor,
-        error: refusal.map(|r| r.message.clone()),
+        error: shown.refusal.map(|r| r.message.clone()),
         max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
     };
-    render(refusal.map_or(StatusCode::OK, |r| r.status), &page)
+    render(shown.status(), &page)
 }
 
 /// `GET /admin/documents/{id}/files/new`: the new file page, for who may
@@ -1118,11 +1133,12 @@ pub(crate) fn new_file_page(
     let document = store.document_info(id).map_err(|e| refused(&e))?;
     may_edit(state, session, &document)?;
     Ok(file_form_page(
+        store,
         state,
         session,
         &document,
         &FileForm::default(),
-        None,
+        &Shown::default(),
     ))
 }
 
@@ -1136,9 +1152,6 @@ pub(crate) fn create_file(
     session: &Session,
     id: &str,
 ) -> Result<Response, WebError> {
-    if super::upload::sent(request) {
-        return super::upload::create(store, state, request, session, Some(id));
-    }
     let document = store.document_info(id).map_err(|e| refused(&e))?;
     may_edit(state, session, &document)?;
     let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
@@ -1157,14 +1170,20 @@ pub(crate) fn create_file(
             ],
         ))),
         Err(refusal) => {
-            let page = file_form_page(state, session, &document, &form, Some(&refusal));
+            let uploaded = Uploaded::of(request);
+            let shown = Shown {
+                refusal: Some(&refusal),
+                uploaded: uploaded.as_ref(),
+                file_refusal: None,
+            };
+            let page = file_form_page(store, state, session, &document, &form, &shown);
             Err(refusal.with_page(page))
         }
     }
 }
 
 /// Adds the file `form` describes to `document`: its path as stored.
-pub(crate) fn add_file(
+fn add_file(
     store: &mut Store,
     session: &Session,
     document: &DocumentInfo,
