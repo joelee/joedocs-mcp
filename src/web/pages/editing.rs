@@ -443,6 +443,33 @@ pub(crate) fn may_edit(
     Ok(())
 }
 
+/// Whether `session` may add a file to `document` in the browser (JD-159
+/// REQ-04): [`may_edit`], and a multi-file document. The store would
+/// convert a single-file one first, which is a project admin's action
+/// (AMD03-D-01).
+///
+/// # Errors
+///
+/// As [`may_edit`], and `400 invalid_argument` for a single-file document.
+pub(crate) fn may_add_file(
+    state: &WebState,
+    session: &Session,
+    document: &DocumentInfo,
+) -> Result<(), WebError> {
+    may_edit(state, session, document)?;
+    if !document.multifile {
+        return Err(WebError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!(
+                "{} is a single-file document from before 0.7.0, which cannot take more files: a project admin converts it first",
+                document.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The edit page's address for `id` and `file`.
 pub(crate) fn edit_href(id: &str, file: Option<&str>) -> String {
     link(&format!("/admin/documents/{id}/edit"), &[("file", file)])
@@ -1145,7 +1172,7 @@ pub(crate) fn file_form_page(
 }
 
 /// `GET /admin/documents/{id}/files/new`: the new file page, for who may
-/// edit the document ([`may_edit`]).
+/// add one ([`may_add_file`]).
 pub(crate) fn new_file_page(
     store: &Store,
     state: &WebState,
@@ -1153,7 +1180,7 @@ pub(crate) fn new_file_page(
     id: &str,
 ) -> Result<Response, WebError> {
     let document = store.document_info(id).map_err(|e| refused(&e))?;
-    may_edit(state, session, &document)?;
+    may_add_file(state, session, &document)?;
     Ok(file_form_page(
         store,
         state,
@@ -1175,7 +1202,7 @@ pub(crate) fn create_file(
     id: &str,
 ) -> Result<Response, WebError> {
     let document = store.document_info(id).map_err(|e| refused(&e))?;
-    may_edit(state, session, &document)?;
+    may_add_file(state, session, &document)?;
     let content = request.form("content").unwrap_or("").replace("\r\n", "\n");
     let form = FileForm {
         path: request.form("path").unwrap_or("").trim(),

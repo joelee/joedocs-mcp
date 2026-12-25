@@ -24280,3 +24280,79 @@ async fn a_changed_attention_keeps_the_text_and_shows_the_flag_now() -> TestResu
     );
     server.stop().await
 }
+
+// --- JD-159 amendment 03: fixes from the first reviews ----------------------------
+
+/// The path, revision, files and history of `id`.
+fn shape_of(server: &Server, id: &str) -> TestResult<(String, u64, Vec<String>, u64)> {
+    let store = beside(server)?;
+    let info = store.document_info(id)?;
+    Ok((
+        info.path,
+        info.revision,
+        store
+            .list_files(id, None)?
+            .into_iter()
+            .map(|f| f.file)
+            .collect(),
+        store.history(id, 1, 50)?.total,
+    ))
+}
+
+#[tokio::test]
+async fn a_new_file_never_converts_a_single_file_document() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |_| {},
+        |store| {
+            use joedocs::store::{Actor, NewDocument};
+            fixture(store)?;
+            let made = store.create(
+                &Actor::new("laptop-key", "claude-code"),
+                NewDocument {
+                    project: "joedocs".into(),
+                    title: "Legacy".into(),
+                    doc_type: Some("notes".into()),
+                    content: "Old.\n".into(),
+                    ..NewDocument::default()
+                },
+            )?;
+            assert_eq!(made.id, "JD-5");
+            Ok(())
+        },
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let who = (alice.as_str(), csrf.as_str());
+    let upload_to = "/admin/documents/JD-5/files/upload";
+    let create = async || {
+        server
+            .post_form(
+                "/admin/documents/JD-5/files",
+                &alice,
+                Some(&csrf),
+                &[("path", "extra"), ("content", "x")],
+            )
+            .await
+    };
+    let before = shape_of(&server, "JD-5")?;
+    let page = server.get("/admin/documents/JD-5", Some(&alice)).await?;
+    assert!(!offers_new_file(&page, "JD-5"), "{}", page.body);
+    assert!(!page.body.contains(upload_to), "{}", page.body);
+    for reply in [
+        server
+            .get("/admin/documents/JD-5/files/new", Some(&alice))
+            .await?,
+        create().await?,
+        upload(&server, who, (upload_to, "joedocs"), ("a.md", "x")).await?,
+    ] {
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert!(reply.body.contains("converts it first"), "{}", reply.body);
+    }
+    assert_eq!(shape_of(&server, "JD-5")?, before);
+
+    beside(&server)?.convert(&joedocs::store::Actor::new("root", "test"), "JD-5")?;
+    let made = create().await?;
+    assert_eq!(made.status, 303, "{}", made.body);
+    assert_eq!(shape_of(&server, "JD-5")?.1, before.1 + 2);
+    server.stop().await
+}

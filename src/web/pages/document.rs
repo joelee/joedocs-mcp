@@ -247,6 +247,8 @@ impl Menu {
         let user = session.admin.user().is_some();
         let editable =
             pinned.is_none() && super::editing::may_edit(state, session, document).is_ok();
+        let addable =
+            pinned.is_none() && super::editing::may_add_file(state, session, document).is_ok();
         let attention = main_latest
             .then(|| store.attention_text(&document.id))
             .transpose()
@@ -256,10 +258,8 @@ impl Menu {
             })
             .flatten();
         Self {
-            new_file: (editable && document.multifile)
-                .then(|| format!("/admin/documents/{}/files/new", document.id)),
-            upload: (editable && document.multifile)
-                .then(|| super::upload::Dialog::file(store, state, &document.id)),
+            new_file: addable.then(|| format!("/admin/documents/{}/files/new", document.id)),
+            upload: addable.then(|| super::upload::Dialog::file(store, state, &document.id)),
             revert: pinned
                 .filter(|version| {
                     file.is_none()

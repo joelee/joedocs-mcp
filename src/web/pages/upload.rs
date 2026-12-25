@@ -610,8 +610,8 @@ pub(crate) fn document(
 // --- Upload file: the same dialog, then the new file page -------------------
 
 /// `POST /admin/documents/{id}/files/upload` with `chosen_name` and
-/// `upload`: the new file page filled in from the file, for who may edit the
-/// document (AMD01-REQ-06). Nothing is stored. A file that cannot be used
+/// `upload`: the new file page filled in from the file, for who may add
+/// one (AMD01-REQ-06). Nothing is stored. A file that cannot be used
 /// opens the page with the dialog open, saying why. Audited only when
 /// refused.
 pub(crate) fn file(
@@ -622,7 +622,7 @@ pub(crate) fn file(
     id: &str,
 ) -> Result<Response, WebError> {
     let document = store.document_info(id).map_err(|e| refused(&e))?;
-    editing::may_edit(state, session, &document)?;
+    editing::may_add_file(state, session, &document)?;
     let page = |form: &FileForm<'_>, shown: &Shown<'_>| {
         editing::file_form_page(store, state, session, &document, form, shown)
     };
