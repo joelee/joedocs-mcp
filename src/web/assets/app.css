@@ -507,6 +507,8 @@ button.secondary, .button.secondary { background: var(--surface); color: var(--t
 a.button { padding: var(--space-2) var(--space-3); border: 1px solid transparent; border-radius: var(--radius); }
 a.button.secondary { background: transparent; border-color: transparent; }
 a.button.secondary:hover { text-decoration: underline; }
+/* An icon before a button's word, in the word's own colour (JD-159). */
+.button-icon { width: 1.15em; height: 1.15em; flex: none; vertical-align: -0.2em; margin-right: 0.4em; }
 button.danger { background: var(--bad); border-color: var(--bad); color: var(--surface); }
 button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .icon-button { background: var(--surface); color: var(--text); border-color: var(--border); padding: var(--space-2); display: inline-flex; align-items: center; justify-content: center; }

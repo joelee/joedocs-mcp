@@ -19123,12 +19123,33 @@ async fn every_editor_page_has_the_markdown_help() -> TestResult<()> {
 async fn only_a_user_is_offered_new_document() -> TestResult<()> {
     let (server, alice, _) = edit_server(false).await?;
     let list = server.get("/admin/documents", Some(&alice)).await?;
-    assert!(
-        list.body
-            .contains("<a class=\"button\" href=\"/admin/documents/new\">New document</a>"),
-        "{}",
-        list.body
-    );
+    // Short words, with the whole name for a screen reader and the tooltip
+    // (JD-159 AMD01-REQ-02).
+    for (class, address, name, icon, word) in [
+        (
+            "button",
+            "/admin/documents/new",
+            "New document",
+            "new",
+            "New",
+        ),
+        (
+            "button secondary",
+            "/admin/documents/upload",
+            "Upload document",
+            "upload",
+            "Upload",
+        ),
+    ] {
+        let button = format!(
+            "<a class=\"{class}\" href=\"{address}\" aria-label=\"{name}\" title=\"{name}\"><svg class=\"button-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{icon}\"/></svg>{word}</a>"
+        );
+        assert!(list.body.contains(&button), "{button}: {}", list.body);
+        assert!(
+            list.body.contains(&format!("<symbol id=\"icon-{icon}\"")),
+            "{icon}"
+        );
+    }
     let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
     assert!(
         project.body.contains(
@@ -23317,10 +23338,7 @@ async fn an_uploaded_document_is_previewed_then_created() -> TestResult<()> {
     let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
     let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     let list = server.get("/admin/documents", Some(&alice)).await?;
-    assert!(
-        list.body
-            .contains("href=\"/admin/documents/upload\">Upload document</a>")
-    );
+    assert!(list.body.contains("href=\"/admin/documents/upload\""));
     let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
     assert!(project.body.contains(
         "<a role=\"menuitem\" href=\"/admin/documents/upload?project=joedocs\">Upload document</a>"
