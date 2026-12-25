@@ -24,15 +24,15 @@ use crate::document::front_matter;
 use crate::store::{self, CommentsRequest, DocumentInfo, MAX_COMMENT_LIMIT, NewComment, Store};
 use crate::web::key_names::{Author, KeyNames};
 
-/// The Comments tab's link, shown while a document has any comment.
+/// The Comments tab's link, on every document (JD-159 REQ-03).
 pub(crate) struct CommentsTab {
     pub(crate) href: String,
     /// Its live comments; removed ones are not counted.
     pub(crate) live: usize,
 }
 
-/// The tab of document `id`, or `None` when it has no comment (or they
-/// cannot be read: the page then shows without the tab).
+/// The tab of document `id`, or `None` when its comments cannot be read:
+/// the page then shows without the tab.
 pub(crate) fn tab(store: &Store, id: &str) -> Option<CommentsTab> {
     let rows = match store.comments_of(id) {
         Ok(rows) => rows,
@@ -41,7 +41,7 @@ pub(crate) fn tab(store: &Store, id: &str) -> Option<CommentsTab> {
             return None;
         }
     };
-    (!rows.is_empty()).then(|| CommentsTab {
+    Some(CommentsTab {
         href: tab_href(id),
         live: rows.iter().filter(|row| row.removed_at.is_none()).count(),
     })
@@ -102,6 +102,10 @@ struct CommentsPage<'a> {
     /// Whether the session may write comments: a signed-in user's, with
     /// the `comment_only` role or above (JD-148 REQ-04).
     writes: bool,
+    /// The comment page the New Comment button opens, when the session may
+    /// write comments and the document takes them (not a single-file one
+    /// from before 0.7.0).
+    new_href: Option<String>,
     /// Whether it may remove and restore comments: the project's admins.
     manages: bool,
     needs_pele: bool,
@@ -191,6 +195,10 @@ pub(crate) fn list(
             }
         })
         .collect();
+    let writes = user.is_some()
+        && session
+            .roles
+            .allows(&document.project, crate::store::Capability::Comment);
     let view = CommentsPage {
         title: &document.title,
         assets: assets::urls(&session.look),
@@ -207,10 +215,8 @@ pub(crate) fn list(
         history_href: format!("/admin/documents/{}/history", document.id),
         comments,
         notice: notice(request, &document.id),
-        writes: user.is_some()
-            && session
-                .roles
-                .allows(&document.project, crate::store::Capability::Comment),
+        writes,
+        new_href: (writes && document.multifile).then(|| format!("{}/new", tab_href(&document.id))),
         manages: session
             .roles
             .allows(&document.project, crate::store::Capability::ManageProject),

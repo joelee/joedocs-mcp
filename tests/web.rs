@@ -17027,13 +17027,39 @@ fn outcomes_of(server: &Server, tool: &str) -> TestResult<Vec<String>> {
 }
 
 #[tokio::test]
-async fn the_comments_tab_shows_only_with_comments_and_lists_them() -> TestResult<()> {
+async fn the_comments_tab_shows_before_the_first_comment() -> TestResult<()> {
     let (server, alice_initial, _) = comments_server(|_| {}).await?;
     let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
-    // No tab without comments.
-    let quiet = server.get("/admin/documents/JD-2", Some(&alice)).await?;
+    // Without comments too (JD-159 REQ-03): on the page and its History,
+    // and the tab's page says so and offers the first one.
+    for path in ["/admin/documents/JD-2", "/admin/documents/JD-2/history"] {
+        let quiet = server.get(path, Some(&alice)).await?;
+        assert_eq!(quiet.status, 200, "{}", quiet.body);
+        let tabs = segment(&quiet.body, "<nav class=\"tabs\"", "</nav>");
+        assert!(
+            tabs.contains("<a href=\"/admin/documents/JD-2/comments\">Comments (0)</a>"),
+            "{path}: {tabs}"
+        );
+    }
+    let quiet = server
+        .get("/admin/documents/JD-2/comments", Some(&alice))
+        .await?;
     assert_eq!(quiet.status, 200, "{}", quiet.body);
-    assert!(!quiet.body.contains("/comments\""), "{}", quiet.body);
+    assert!(quiet.body.contains("No comments yet."), "{}", quiet.body);
+    assert!(
+        quiet.body.contains(
+            "<a class=\"button\" href=\"/admin/documents/JD-2/comments/new\">New Comment</a>"
+        ),
+        "{}",
+        quiet.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_comments_tab_lists_every_comment() -> TestResult<()> {
+    let (server, alice_initial, _) = comments_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     // The tab, with the count of live comments, on the main page.
     let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
     let tabs = segment(&page.body, "<nav class=\"tabs\"", "</nav>");
@@ -17150,6 +17176,7 @@ async fn an_admin_tokens_comments_tab_offers_no_writing() -> TestResult<()> {
     assert!(tab.body.contains("id=\"restore-c3\""), "{}", tab.body);
     let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
     assert!(!page.body.contains("Add new comment"), "{}", page.body);
+    assert!(!tab.body.contains("New Comment"), "{}", tab.body);
     server.stop().await
 }
 
@@ -20695,7 +20722,7 @@ async fn each_role_sees_only_the_controls_it_may_use() -> TestResult<()> {
         ("/admin/documents/JD-3", &["Add new comment"][..]),
         (
             "/admin/documents/JD-3/comments",
-            &["Add new comment", ">Reply<", ">Remove<"][..],
+            &["New Comment", ">Reply<", ">Remove<"][..],
         ),
         (
             "/admin/documents/JD-3/history?file=items%2Fone",
@@ -20726,7 +20753,7 @@ async fn each_role_sees_only_the_controls_it_may_use() -> TestResult<()> {
     }
     let body = page(carl, "/admin/documents/JD-3/comments").await?;
     assert!(
-        body.contains(">Reply<") && !body.contains(">Remove<"),
+        body.contains(">New Comment</a>") && body.contains(">Reply<") && !body.contains(">Remove<"),
         "{body}"
     );
     // A writer: the document controls, no project controls.

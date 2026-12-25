@@ -668,6 +668,8 @@ code.nowrap, .nowrap { white-space: nowrap; }
 
 /* A document's comments (JD-137): a flat list, oldest first, each a card
    with its ID, author and time, any reply link, its body and its actions. */
+/* A tab's own action, above its list (the Comments tab's New Comment). */
+.tab-action { margin: 0 0 var(--space-4); }
 .comment-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
 .comment { min-width: 0; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3) var(--space-4); scroll-margin-top: 5rem; }
 .comment:target { border-color: var(--accent); }

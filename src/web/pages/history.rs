@@ -52,7 +52,7 @@ struct HistoryPage<'a> {
     next: Option<String>,
     view_href: String,
     source_href: String,
-    /// The Comments tab, while the document has any comment (JD-137).
+    /// The Comments tab, unless the comments cannot be read (JD-137).
     comments_tab: Option<super::comments::CommentsTab>,
     /// Whether a file's rows offer Restore: to the project's admins
     /// (JD-148 REQ-04).

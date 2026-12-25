@@ -4,6 +4,15 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **The Comments tab is always there** (JD-159): every document shows it, `Comments (0)` before the first comment, on its page, its files' pages and its History, and the tab has a **New Comment** button for everyone who may comment.
+- **`just release` asks first** (JD-159): it asks for the version typed back once, after its quick checks and before it waits for CI. That answer approves the signed tag, the crates.io publish and the container images. Every check after it still stops the release.
+
+### Tests
+
+- The browser test of the typed caption no longer depends on when a frame is drawn (JD-158).
+
 ## [0.7.5] - 2026-12-24
 
 The web interface, easier to use: a Skills page, an app on Android's home screen, unstarring from the Overview, how long ago each document that needs attention changed, a right panel that scrolls on its own, and Change status without the status workflow. Agents now say which model they are when they create a document. The reference is now one file per section. No migration and no configuration change. See [upgrading](docs/upgrading.md#074-to-075).

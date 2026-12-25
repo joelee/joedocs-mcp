@@ -8031,9 +8031,27 @@ async fn each_role_is_offered_only_its_document_actions(page: &Page) -> TestResu
             && items.iter().all(|i| !writes.contains(&i.as_str())),
         || format!("a comment_only user is offered {items:?}"),
     )?;
+    // The tab is there before the first comment, and its button opens the
+    // comment page (JD-159 REQ-03).
     let s = &page.session;
-    page.goto(&format!("/admin/documents/{id}/comments/new"))
-        .await?;
+    s.run(
+        "[...document.querySelectorAll('nav.tabs a')].find(a => a.textContent === 'Comments (0)').click();",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "New Comment on the tab",
+        "const a = [...document.querySelectorAll('a.button')].find(a => a.textContent === 'New Comment'); if (!a) return false; a.focus(); return document.activeElement === a;",
+        WAIT,
+    )
+    .await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "the comment page",
+        "return !!document.getElementById('comment-text');",
+        WAIT,
+    )
+    .await?;
     post_by_keyboard(page, "A comment from a commenter", &format!("{id}-1"), 1).await?;
 
     set_alice_roles(page, "writer", None)?;

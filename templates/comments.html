@@ -4,7 +4,7 @@
 <div class="page-head doc-head">
   <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="{{ view_href }}"><code>{{ document.id }}</code></a> / Comments</p>
   <h1>{{ document.title }}</h1>
-  <p class="doc-meta"><span>{{ tab.live }} {% if tab.live == 1 %}comment{% else %}comments{% endif %}</span>{% if writes %} <a href="{{ tab.href }}/new">Add new comment…</a>{% endif %}</p>
+  <p class="doc-meta"><span>{{ tab.live }} {% if tab.live == 1 %}comment{% else %}comments{% endif %}</span></p>
   {% if let Some(message) = notice %}<p class="notice ok" role="status">{{ message }}</p>{% endif %}
 </div>
 
@@ -15,6 +15,7 @@
   <a href="{{ tab.href }}" aria-current="page">Comments ({{ tab.live }})</a>
 </nav>
 
+{% if let Some(href) = new_href %}<p class="tab-action"><a class="button" href="{{ href }}">New Comment</a></p>{% endif %}
 {% if comments.is_empty() %}
 <p class="empty">No comments yet.</p>
 {% else %}

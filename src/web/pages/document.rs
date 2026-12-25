@@ -180,7 +180,7 @@ struct DocumentPage<'a> {
     star: Option<String>,
     /// The link map, on the latest revision only (JD-122).
     link_map: Option<LinkMap>,
-    /// The Comments tab, while the document has any comment (JD-137).
+    /// The Comments tab, unless the comments cannot be read (JD-137).
     comments_tab: Option<super::comments::CommentsTab>,
 }
 
