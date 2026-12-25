@@ -23,6 +23,10 @@ Working with documents in the browser: pin projects to the side menu, add a file
 - **The Comments tab is always there** (JD-159): every document shows it, `Comments (0)` before the first comment, on its page, its files' pages and its History, and the tab has a **New Comment** button for everyone who may comment.
 - **`just release` asks first** (JD-159): it asks for the version typed back once, after its quick checks and before it waits for CI. That answer approves the signed tag, the crates.io publish and the container images. Every check after it still stops the release.
 
+### Fixed
+
+- **The New document page previews before a project is chosen** (JD-159): Preview and Side by side said "the server refused the preview (400)" until one was. The text now shows at once; its wiki links resolve when a project is chosen.
+
 ### Tests
 
 - The browser tests of the typed caption, and of a caption that replaces another, no longer fail on a busy machine (JD-158, JD-159): they allow for a browser that draws late, and still catch a caption that shows its whole text at once or does not wait for the old one to fade.
