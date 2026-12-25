@@ -416,8 +416,7 @@ fn editor_page(
         Route::Preview => editing::preview(store, state, request, session),
         Route::DocumentNew => editing::new_page(store, state, request, session),
         Route::DocumentCreate => editing::create(store, state, request, session),
-        Route::Upload => upload::open(store, state, request, session, None),
-        Route::UploadPreview => upload::preview(store, state, request, session, None),
+        Route::Upload => upload::document(store, state, request, session),
         Route::FileUpload(id) => upload::open(store, state, request, session, Some(id)),
         Route::FileUploadPreview(id) => upload::preview(store, state, request, session, Some(id)),
         Route::FileNew(id) => editing::new_file_page(store, state, session, id),
@@ -461,7 +460,6 @@ pub(crate) fn page(
         | Route::Preview
         | Route::DocumentNew
         | Route::Upload
-        | Route::UploadPreview
         | Route::FileUpload(_)
         | Route::FileUploadPreview(_)
         | Route::FileNew(_)

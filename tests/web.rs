@@ -11624,9 +11624,12 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
             let informs = body.contains("<button type=\"submit\" autofocus>Close</button>")
                 && body.matches("<button").count() == 1;
             assert!(informs || body.contains(&cancel), "{name} {id}: {body}");
+            // Upload's sends as soon as a file is chosen (JD-159
+            // AMD01-REQ-04).
+            let chooses = body.contains(" data-upload-dialog ");
             assert_eq!(
                 body.matches("type=\"submit\"").count(),
-                1,
+                usize::from(!chooses),
                 "{name} {id}: one submit button"
             );
             let has_field = body.contains("<select")
@@ -11641,8 +11644,8 @@ fn every_dialog_accepts_on_enter_and_cancels_without_submitting() -> TestResult<
     }
     // JD-137 added the Remove and Restore dialogs of a comment; JD-141 the
     // editor's quick-link picker and Revert, and its amendment 01 the
-    // Markdown help.
-    assert_eq!(dialogs, 30, "every dialog is checked");
+    // Markdown help; JD-159's amendment 01 Upload.
+    assert_eq!(dialogs, 31, "every dialog is checked");
     Ok(())
 }
 
@@ -19125,31 +19128,17 @@ async fn only_a_user_is_offered_new_document() -> TestResult<()> {
     let list = server.get("/admin/documents", Some(&alice)).await?;
     // Short words, with the whole name for a screen reader and the tooltip
     // (JD-159 AMD01-REQ-02).
-    for (class, address, name, icon, word) in [
-        (
-            "button",
-            "/admin/documents/new",
-            "New document",
-            "new",
-            "New",
-        ),
-        (
-            "button secondary",
-            "/admin/documents/upload",
-            "Upload document",
-            "upload",
-            "Upload",
-        ),
-    ] {
-        let button = format!(
-            "<a class=\"{class}\" href=\"{address}\" aria-label=\"{name}\" title=\"{name}\"><svg class=\"button-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-{icon}\"/></svg>{word}</a>"
-        );
-        assert!(list.body.contains(&button), "{button}: {}", list.body);
+    let new = "<a class=\"button\" href=\"/admin/documents/new\" aria-label=\"New document\" title=\"New document\"><svg class=\"button-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-new\"/></svg>New</a>";
+    assert!(list.body.contains(new), "{}", list.body);
+    for icon in ["new", "upload"] {
         assert!(
             list.body.contains(&format!("<symbol id=\"icon-{icon}\"")),
             "{icon}"
         );
     }
+    assert!(list.body.contains(
+        "<button type=\"button\" class=\"secondary\" commandfor=\"upload\" command=\"show-modal\" aria-label=\"Upload document\" title=\"Upload document\"><svg class=\"button-icon\" aria-hidden=\"true\" focusable=\"false\"><use href=\"#icon-upload\"/></svg>Upload</button>"
+    ), "{}", list.body);
     let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
     assert!(
         project.body.contains(
@@ -20487,7 +20476,6 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     ),
     (3, "POST", "/admin/archive/JD-4/restore", &[], 303),
     (3, "GET", "/admin/documents/JD-3/files/new", &[], 200),
-    (3, "GET", "/admin/documents/upload", &[], 200),
     (
         3,
         "POST",
@@ -23301,7 +23289,7 @@ fn field_of(page: &Reply, name: &str) -> String {
         let text = &rest[tag.len() + 1..];
         text[..text.find("</textarea>").unwrap_or(0)]
             .strip_prefix('\n')
-            .unwrap_or("no line break after the tag")
+            .unwrap_or(&text[..text.find("</textarea>").unwrap_or(0)])
     };
     raw.replace("&#60;", "<")
         .replace("&#62;", ">")
@@ -23333,96 +23321,137 @@ fn upload_form<'a>(page: &Reply, changes: &[(&'a str, &str)]) -> Vec<(&'a str, S
 
 const UPLOADED: &str = "\u{feff}---\r\ntitle: Field notes\r\ntags: [web, two]\r\nstatus: review\r\nauthor: <me>\r\nid: JD-9\r\n---\r\n# Heading\r\n\r\nText & [[Backlog]].\r\n";
 
+/// Sends `text` as the file `name` to the upload at `path`, begun in
+/// project `begun`.
+async fn upload(
+    server: &Server,
+    (cookie, csrf): (&str, &str),
+    (path, begun): (&str, &str),
+    (name, text): (&str, &str),
+) -> TestResult<Reply> {
+    server
+        .post_form(
+            path,
+            cookie,
+            Some(csrf),
+            &[("project", begun), ("chosen_name", name), ("upload", text)],
+        )
+        .await
+}
+
+const UPLOAD: &str = "/admin/documents/upload";
+
 #[tokio::test]
-async fn an_uploaded_document_is_previewed_then_created() -> TestResult<()> {
+async fn the_upload_dialog_asks_for_the_file_only() -> TestResult<()> {
     let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
-    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
-    let list = server.get("/admin/documents", Some(&alice)).await?;
-    assert!(list.body.contains("href=\"/admin/documents/upload\""));
+    let (alice, _, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for (path, begun) in [
+        ("/admin/documents", ""),
+        ("/admin/projects/joedocs", "joedocs"),
+    ] {
+        let page = server.get(path, Some(&alice)).await?;
+        let dialog = page
+            .body
+            .split("<dialog id=\"upload\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</dialog>").next())
+            .ok_or_else(|| format!("{path}: no dialog"))?;
+        assert!(dialog.starts_with(" aria-labelledby=\"upload-heading\">"));
+        assert!(dialog.contains("action=\"/admin/documents/upload\""));
+        assert!(
+            dialog.contains(&format!("name=\"project\" value=\"{begun}\"")),
+            "{path}"
+        );
+        assert!(dialog.contains("<input type=\"file\""));
+        assert!(!dialog.contains("type=\"submit\""), "{path}");
+    }
     let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
     assert!(project.body.contains(
-        "<a role=\"menuitem\" href=\"/admin/documents/upload?project=joedocs\">Upload document</a>"
+        "<button type=\"button\" role=\"menuitem\" commandfor=\"upload\" command=\"show-modal\">Upload document…</button>"
     ));
-    let page = server
-        .get("/admin/documents/upload?project=joedocs", Some(&alice))
-        .await?;
-    assert_eq!(page.status, 200, "{}", page.body);
-    assert!(
-        page.body
-            .contains("<button type=\"submit\" disabled>Create")
-    );
+    // No page of its own.
+    assert_eq!(server.get(UPLOAD, Some(&alice)).await?.status, 404);
+    server.stop().await
+}
 
+#[tokio::test]
+async fn an_uploaded_document_opens_in_the_create_page() -> TestResult<()> {
+    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
     let before = std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count();
-    let preview = server
-        .post_form(
-            "/admin/documents/upload",
-            &alice,
-            Some(&csrf),
-            &[
-                ("project", "joedocs"),
-                ("type", "notes"),
-                ("chosen_name", "from disk.md"),
-                ("upload", UPLOADED),
-            ],
-        )
-        .await?;
-    assert_eq!(preview.status, 200, "{}", preview.body);
-    assert_eq!(field_of(&preview, "title"), "Field notes");
-    assert_eq!(field_of(&preview, "tags"), "web, two");
+    let page = upload(
+        &server,
+        (&alice, &csrf),
+        (UPLOAD, "joedocs"),
+        ("from <disk>.md", UPLOADED),
+    )
+    .await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(field_of(&page, "title"), "Field notes");
+    assert_eq!(field_of(&page, "tags"), "web, two");
     assert_eq!(
-        field_of(&preview, "content"),
+        field_of(&page, "content"),
         "# Heading\n\nText & [[Backlog]].\n"
     );
     for part in [
-        "Preview of from disk.md",
+        "<h1>New document</h1>",
+        "From <b>from &#60;disk&#62;.md</b>.",
         "<code>author</code>, <code>id</code>",
         "<option value=\"review\" selected>",
-        "/admin/documents/JD-3",
-        ">Create</button>",
+        "<option value=\"joedocs\" selected>",
+        " data-draft-uploaded",
+        "nothing is stored until then",
     ] {
-        assert!(preview.body.contains(part), "{part}: {}", preview.body);
+        assert!(page.body.contains(part), "{part}: {}", page.body);
+    }
+    for part in [
+        "<dialog id=\"upload\"",
+        "The file says",
+        " data-draft-keep ",
+    ] {
+        assert!(!page.body.contains(part), "{part}: {}", page.body);
     }
     // Nothing is stored before Create.
     assert_eq!(
         std::fs::read_dir(server.dir.path().join("vault/joedocs/notes"))?.count(),
         before
     );
-    assert_eq!(outcomes_of(&server, "admin:web.upload_preview")?.len(), 0);
+    assert_eq!(outcomes_of(&server, "admin:web.upload_document")?.len(), 0);
 
-    // A refused Create keeps the text, the fields and the left-out keys.
-    let send = async |changes: &[(&'static str, &str)]| {
-        let fields = upload_form(&preview, changes);
-        let mut fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
-        fields.extend([("type", "notes"), ("status", "review"), ("left_out", "<b>")]);
+    // Create is the create page's own; a refusal keeps everything.
+    let content = field_of(&page, "content");
+    let send = async |title: &str| {
         server
-            .post_form("/admin/documents", &alice, Some(&csrf), &fields)
+            .post_form(
+                "/admin/documents",
+                &alice,
+                Some(&csrf),
+                &[
+                    ("uploaded", "from <disk>.md"),
+                    ("left_out", "<b>"),
+                    ("project", "joedocs"),
+                    ("type", "notes"),
+                    ("status", "review"),
+                    ("title", title),
+                    ("tags", "web, two"),
+                    ("content", &format!("{content}Edited.\n")),
+                ],
+            )
             .await
     };
-    let refused = send(&[("project", "joedocs"), ("title", "  ")]).await?;
+    let refused = send("  ").await?;
     assert_eq!(refused.status, 400, "{}", refused.body);
-    assert!(refused.body.contains("<code>&#60;b&#62;</code>"));
-    assert_eq!(field_of(&refused, "content"), field_of(&preview, "content"));
-    assert_eq!(field_of(&refused, "tags"), "web, two");
-    assert_eq!(send(&[("project", "")]).await?.status, 400);
-    assert_eq!(
-        send(&[("project", "joedocs"), ("file_name", "")])
-            .await?
-            .status,
-        400
-    );
-
-    let made = send(&[("project", "joedocs")]).await?;
+    for part in [
+        "<code>&#60;b&#62;</code>",
+        "From <b>from &#60;disk&#62;.md</b>.",
+        " data-draft-keep ",
+    ] {
+        assert!(refused.body.contains(part), "{part}: {}", refused.body);
+    }
+    assert!(!refused.body.contains(" data-draft-uploaded"));
+    assert_eq!(field_of(&refused, "content"), format!("{content}Edited.\n"));
+    let made = send("Field notes").await?;
     assert_eq!(made.status, 303, "{}", made.body);
-    let location = made.header("location").ok_or("no location")?.to_owned();
-    assert!(location.ends_with("?done=uploaded"), "{location}");
-    let shown = server.get(&location, Some(&alice)).await?;
-    assert!(shown.body.contains("Created JD-"), "{}", shown.body);
-    // The create page's own draft is left alone.
-    assert!(
-        !shown
-            .body
-            .contains("joedocs-draft:v2:alice:/admin/documents?project")
-    );
     let stored = std::fs::read_to_string(
         server
             .dir
@@ -23434,9 +23463,102 @@ async fn an_uploaded_document_is_previewed_then_created() -> TestResult<()> {
     }
     assert!(!stored.contains("author"), "{stored}");
     assert!(
-        stored.ends_with("---\n# Heading\n\nText & [[Backlog]].\n"),
+        stored.ends_with("---\n# Heading\n\nText & [[Backlog]].\nEdited.\n"),
         "{stored}"
     );
+    server.stop().await
+}
+
+/// Each field comes from the file when it can be used; the page says why
+/// one was not (JD-159 AMD01-REQ-05).
+#[tokio::test]
+async fn an_uploads_fields_are_checked() -> TestResult<()> {
+    let (server, alice_initial, bob_initial) =
+        start_with_two_users_configured(|_| {}, fixture).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    for name in ["other", "readonly", "hidden"] {
+        let key = name[..2].to_uppercase();
+        let added = server
+            .post_form(
+                "/admin/projects",
+                &alice,
+                Some(&csrf),
+                &[("name", name), ("key", &key)],
+            )
+            .await?;
+        assert_eq!(added.status, 303, "{}", added.body);
+    }
+    {
+        use joedocs::store::{GlobalRole, Role};
+        let mut store = beside(&server)?;
+        store.set_user_role("bob", GlobalRole::NoAccess)?;
+        for (project, role) in [
+            ("joedocs", Role::Writer),
+            ("other", Role::Writer),
+            ("readonly", Role::Reader),
+        ] {
+            store.set_project_role("test", project, "bob", Some(role))?;
+        }
+    }
+    let (bob, csrf, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    let sent = async |begun: &str, text: &str| {
+        upload(&server, (&bob, &csrf), (UPLOAD, begun), ("a.md", text)).await
+    };
+    // The project: the file's, where bob may write.
+    let page = sent("joedocs", "---\nproject: other\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"other\" selected>"));
+    assert!(page.body.contains(
+        "The file says project &#34;other&#34;, so it is chosen in place of &#34;joedocs&#34;."
+    ));
+    let page = sent("", "---\nproject: other\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"other\" selected>"));
+    assert!(!page.body.contains("The file says"), "{}", page.body);
+    // Otherwise the one begun in, in the same words for a project that is
+    // hidden, read-only or not there.
+    for name in ["hidden", "readonly", "nowhere"] {
+        let page = sent("joedocs", &format!("---\nproject: {name}\n---\nx")).await?;
+        assert_eq!(page.status, 200, "{name}");
+        assert!(page.body.contains("<option value=\"joedocs\" selected>"));
+        assert!(
+            page.body.contains(&format!(
+                "<p>The file says project &#34;{name}&#34;, where you cannot create documents.</p>"
+            )),
+            "{name}: {}",
+            page.body
+        );
+        let page = sent("", &format!("---\nproject: {name}\n---\nx")).await?;
+        assert!(
+            page.body
+                .contains("<option value=\"\" selected>Choose a project")
+        );
+    }
+    // The type decides the statuses.
+    let page = sent("joedocs", "---\ntype: briefs\nstatus: review\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"briefs\" selected>"));
+    assert!(!page.body.contains("The file says"), "{}", page.body);
+    for doc_type in ["plans", "odd"] {
+        let page = sent("joedocs", &format!("---\ntype: {doc_type}\n---\nx")).await?;
+        assert!(page.body.contains("<option value=\"notes\" selected>"));
+        assert!(page.body.contains(&format!(
+            "The file says type &#34;{doc_type}&#34;, which cannot be created in the browser, so &#34;notes&#34; is chosen."
+        )));
+    }
+    let page = sent("joedocs", "---\nstatus: odd\n---\nx").await?;
+    assert!(page.body.contains("<option value=\"draft\" selected>"));
+    assert!(page.body.contains(
+        "The file says status &#34;odd&#34;, which a new document of type notes cannot start in, so &#34;draft&#34; is chosen."
+    ));
+    // Title: the front matter's, the heading, the file's name.
+    for (text, title) in [
+        ("---\ntitle: Given\n---\n# Own\n", "Given"),
+        ("# Own\n", "Own"),
+        ("x", "a"),
+    ] {
+        assert_eq!(field_of(&sent("joedocs", text).await?, "title"), title);
+    }
+    // A first empty line stays: a text area drops one of its own.
+    let page = sent("joedocs", "---\n---\n\nx").await?;
+    assert!(page.body.contains(">\n\nx</textarea>"), "{}", page.body);
     server.stop().await
 }
 
@@ -23467,53 +23589,62 @@ async fn an_upload_is_checked_by_the_server() -> TestResult<()> {
             .await
     };
     let long = "x".repeat(2001);
-    for path in [
-        "/admin/documents/upload",
-        "/admin/documents/JD-3/files/upload",
-    ] {
-        for (name, text, why) in [
-            (
-                "a<b>.txt",
-                "x",
-                "&#34;a&#60;b&#62;.txt&#34; is not a Markdown file",
-            ),
-            ("a.md", long.as_str(), "over the limit of 2000"),
-            ("a.md", "---\ntitle: [\n---\nx", "invalid front matter YAML"),
-            ("a.md", "---\ntitle: x\nx", "is not closed"),
-        ] {
-            let page = post(path, name, text).await?;
-            assert_eq!(page.status, 400, "{path} {name}: {}", page.body);
-            assert!(page.body.contains(why), "{path} {why}: {}", page.body);
-            assert_eq!(field_of(&page, "title"), "Kept", "{path} {why}");
-            assert!(page.body.contains(" disabled>Create"), "{path} {why}");
-        }
+    let refusals = [
+        (
+            "a<b>.txt",
+            "x",
+            "&#34;a&#60;b&#62;.txt&#34; is not a Markdown file",
+        ),
+        ("a.md", long.as_str(), "over the limit of 2000"),
+        ("a.md", "---\ntitle: [\n---\nx", "invalid front matter YAML"),
+        ("a.md", "---\ntitle: x\nx", "is not closed"),
+    ];
+    for (name, text, why) in refusals {
+        let path = "/admin/documents/JD-3/files/upload";
+        let page = post(path, name, text).await?;
+        assert_eq!(page.status, 400, "{path} {name}: {}", page.body);
+        assert!(page.body.contains(why), "{path} {why}: {}", page.body);
+        assert_eq!(field_of(&page, "title"), "Kept", "{path} {why}");
+        assert!(page.body.contains(" disabled>Create"), "{path} {why}");
     }
-    // A status a new document may not start in: the default, and why.
-    let page = post(
-        "/admin/documents/upload",
-        "a.md",
-        "---\nstatus: odd\n---\nx",
-    )
-    .await?;
-    assert_eq!(page.status, 200, "{}", page.body);
-    assert!(
-        page.body.contains("The file says status &#34;odd&#34;"),
-        "{}",
-        page.body
-    );
-    assert!(page.body.contains("<option value=\"draft\" selected>"));
+    // A document's: the create page, the dialog open on the reason.
+    for (name, text, why) in refusals
+        .into_iter()
+        .chain([("", "x", "Choose a .md file.")])
+    {
+        let page = post(UPLOAD, name, text).await?;
+        assert_eq!(page.status, 400, "{why}: {}", page.body);
+        assert!(page.body.contains("<h1>New document</h1>"), "{why}");
+        let dialog = page
+            .body
+            .split("<dialog id=\"upload\" aria-labelledby=\"upload-heading\" open>")
+            .nth(1)
+            .ok_or_else(|| format!("{why}: the dialog is not open: {}", page.body))?;
+        assert!(dialog.contains(why), "{why}: {dialog}");
+        assert!(dialog.contains("name=\"project\" value=\"joedocs\""));
+        assert_eq!(field_of(&page, "content"), "", "{why}");
+        // The project's own draft is left to come back.
+        assert!(!page.body.contains(" data-draft-keep "), "{why}");
+        assert!(!page.body.contains(" data-draft-uploaded"), "{why}");
+    }
 
     // A type agents write, and an admin token's session.
     let plan = post("/admin/documents/JD-1/files/upload", "a.md", "x").await?;
     assert_eq!(plan.status, 403, "{}", plan.body);
     let token = server.login().await?;
-    for path in [
-        "/admin/documents/upload",
-        "/admin/documents/JD-3/files/upload",
-    ] {
-        let page = server.get(path, Some(&token)).await?;
-        assert_eq!(page.status, 403, "{path}: {}", page.body);
-    }
+    let page = server
+        .get("/admin/documents/JD-3/files/upload", Some(&token))
+        .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
+    let token_csrf = server.csrf(&token).await?;
+    let page = upload(
+        &server,
+        (&token, &token_csrf),
+        (UPLOAD, "joedocs"),
+        ("a.md", "x"),
+    )
+    .await?;
+    assert_eq!(page.status, 403, "{}", page.body);
     server.stop().await
 }
 
@@ -23592,63 +23723,6 @@ async fn an_uploaded_file_is_named_and_titled() -> TestResult<()> {
         assert_eq!(field_of(&refused, "content"), "# Own\n\nText.\n");
         assert_eq!(field_of(&refused, "filename"), filename);
     }
-    server.stop().await
-}
-
-#[tokio::test]
-async fn an_uploads_links_resolve_in_the_project_chosen() -> TestResult<()> {
-    let (server, alice_initial, _) = start_with_two_users_configured(|_| {}, fixture).await?;
-    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
-    let preview = server
-        .post_form(
-            "/admin/documents/upload",
-            &alice,
-            Some(&csrf),
-            &[
-                ("project", "joedocs"),
-                ("chosen_name", "a.md"),
-                ("upload", UPLOADED),
-            ],
-        )
-        .await?;
-    assert!(
-        preview.body.contains("/admin/documents/JD-3"),
-        "{}",
-        preview.body
-    );
-    let added = server
-        .post_form(
-            "/admin/projects",
-            &alice,
-            Some(&csrf),
-            &[("name", "other"), ("key", "OT")],
-        )
-        .await?;
-    assert_eq!(added.status, 303, "{}", added.body);
-    let made = server
-        .post_form(
-            "/admin/documents",
-            &alice,
-            Some(&csrf),
-            &new_form("other", "notes", "Backlog", "draft", "Another."),
-        )
-        .await?;
-    assert_eq!(made.status, 303, "{}", made.body);
-    // Another project renders the same text again: the link is to its own
-    // Backlog, and what was typed stays.
-    let again = upload_form(&preview, &[("title", "Typed"), ("project", "other")]);
-    let again: Vec<(&str, &str)> = again.iter().map(|(n, v)| (*n, v.as_str())).collect();
-    let again = server
-        .post_form("/admin/documents/upload", &alice, Some(&csrf), &again)
-        .await?;
-    assert_eq!(again.status, 200, "{}", again.body);
-    assert_eq!(field_of(&again, "title"), "Typed");
-    assert_eq!(field_of(&again, "content"), field_of(&preview, "content"));
-    assert!(
-        again.body.contains("/admin/documents/OT-1"),
-        "{}",
-        again.body
-    );
     server.stop().await
 }
 

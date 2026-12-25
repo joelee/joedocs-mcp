@@ -351,7 +351,9 @@
     let draftBase = editor.dataset.draftBase ?? "";
     // A page showing a refused save keeps its text as the draft even when
     // unchanged: it is not on the server (D-02).
-    const keepAlways = editor.hasAttribute("data-draft-keep");
+    // An uploaded file's text counts as typed too (JD-159 AMD01-D-09).
+    const uploaded = editor.hasAttribute("data-draft-uploaded");
+    const keepAlways = uploaded || editor.hasAttribute("data-draft-keep");
     const projectField = form?.elements.namedItem("project");
     const chosenProject = () =>
       projectField instanceof HTMLSelectElement ? projectField.value : null;
@@ -904,6 +906,14 @@
     const choice = editor.querySelector("[data-draft-choice]");
     const ask = choice?.querySelector("[data-draft-choice-ask]");
     const gone = editor.querySelector("[data-draft-gone]");
+    const offer = (key) => {
+      offered = key;
+      const name = choice.querySelector("[data-draft-choice-project]");
+      if (name) {
+        name.textContent = projectField.value || "(not chosen)";
+      }
+      choice.hidden = false;
+    };
     const closeChoice = () => {
       offered = null;
       if (choice instanceof HTMLElement) {
@@ -944,14 +954,16 @@
           keepDraft();
         } else if (choice instanceof HTMLElement) {
           // Until the user chooses, the text stays under the old key.
-          offered = next;
-          const name = choice.querySelector("[data-draft-choice-project]");
-          if (name) {
-            name.textContent = projectField.value;
-          }
-          choice.hidden = false;
+          offer(next);
         }
       });
+      // An uploaded file's text never replaces a different draft by
+      // itself: until the user chooses, it is kept under no key.
+      const theirs = uploaded ? readDraft(draftKey) : null;
+      if (theirs !== null && theirs.text !== area.value && choice instanceof HTMLElement) {
+        offer(draftKey);
+        draftKey = "";
+      }
       // Restore it reads the chosen project's draft before the choice
       // closes. When another tab saved or discarded it meanwhile, the
       // text's draft moves to that project, as choosing a project that

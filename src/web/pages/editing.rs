@@ -10,6 +10,7 @@ use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{
     highlight_src, href, refused, render_markdown, render_project_file, with_pele_policy,
 };
+use super::upload::{Dialog, Uploaded};
 use super::{Chrome, Section, actor, link};
 use crate::document::front_matter;
 use crate::store::{self, Capability, DocumentInfo, ProjectFile, ProjectWrite, Store};
@@ -37,9 +38,9 @@ pub(crate) struct Editor<'a> {
     /// (AMD01-D-01): the revision a page opened at, a comment's `shown`
     /// hash, or empty where the form has none.
     pub(crate) base: String,
-    /// Whether the page shows a refused save, whose text is kept as the
-    /// draft at once (AMD01-D-02).
-    pub(crate) keep: bool,
+    /// Where the page's text comes from, which says how it is kept as the
+    /// draft.
+    pub(crate) origin: Origin,
     /// The diff page of the text, without its `from`, which a stale
     /// draft's notice links from the draft's base (AMD01-D-03); none where
     /// the base is not a revision.
@@ -78,6 +79,29 @@ pub(crate) fn send_id(value: Option<&str>) -> Option<&str> {
     })
 }
 
+/// Where an editor's text comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// What is stored, or an empty text: a kept draft comes back over it.
+    Stored,
+    /// A refused save: kept as the draft at once (JD-141 AMD01-D-02).
+    Refused,
+    /// An uploaded file: kept as the draft at once, but never over a
+    /// different draft without the user's choice (JD-159 AMD01-D-09).
+    Uploaded,
+}
+
+impl Origin {
+    /// The editor's attribute that tells `editor.js`.
+    pub(crate) const fn attribute(self) -> &'static str {
+        match self {
+            Self::Stored => "",
+            Self::Refused => " data-draft-keep",
+            Self::Uploaded => " data-draft-uploaded",
+        }
+    }
+}
+
 impl<'a> Editor<'a> {
     /// The editor of a form, its draft kept under `draft` ([`draft_key`]),
     /// its text sent as `content`.
@@ -97,7 +121,7 @@ impl<'a> Editor<'a> {
             document: None,
             draft,
             base: String::new(),
-            keep: false,
+            origin: Origin::Stored,
             diff: None,
             projects: None,
             rows: 16,
@@ -153,7 +177,18 @@ impl<'a> Editor<'a> {
     /// The editor of a page that shows a refused save when `refused`: its
     /// text is kept as the draft at once.
     pub(crate) const fn refused(mut self, refused: bool) -> Self {
-        self.keep = refused;
+        if refused {
+            self.origin = Origin::Refused;
+        }
+        self
+    }
+
+    /// The editor of a page that shows an uploaded file's text when
+    /// `uploaded`.
+    pub(crate) const fn uploaded(mut self, uploaded: bool) -> Self {
+        if uploaded {
+            self.origin = Origin::Uploaded;
+        }
         self
     }
 }
@@ -356,11 +391,14 @@ mod tests {
             .based_on("7")
             .refused(true);
         assert_eq!(editor.draft, "k");
-        assert_eq!((editor.base.as_str(), editor.keep), ("7", true));
+        assert_eq!(
+            (editor.base.as_str(), editor.origin.attribute()),
+            ("7", " data-draft-keep")
+        );
         assert_eq!(editor.document, Some("JD-1"));
         assert_eq!((editor.name, editor.rows), ("content", 10));
         let plain = Editor::new("t", "Text", "", "joedocs", String::new());
-        assert_eq!((plain.base.as_str(), plain.keep), ("", false));
+        assert_eq!((plain.base.as_str(), plain.origin.attribute()), ("", ""));
         assert_eq!(plain.document, None);
     }
 }
@@ -720,12 +758,28 @@ struct NewPage<'a> {
     choices: &'a Choices,
     doc_title: &'a str,
     tags: &'a str,
+    /// What an uploaded file filled in (JD-159 AMD01-REQ-05).
+    uploaded: Option<&'a Uploaded>,
+    /// The upload dialog, open with why a file was refused.
+    upload: Option<Dialog>,
     editor: Editor<'a>,
     error: Option<String>,
     max_bytes: usize,
 }
 
+/// Why the create page is shown: a new one by default.
+#[derive(Default)]
+pub(crate) struct Shown<'a> {
+    /// A Create was refused.
+    pub(crate) refusal: Option<&'a WebError>,
+    /// A file filled the page in; also after a refused Create of it.
+    pub(crate) uploaded: Option<&'a Uploaded>,
+    /// A file was refused, which its dialog says.
+    pub(crate) file_refusal: Option<&'a WebError>,
+}
+
 /// What the create page shows in its fields.
+#[derive(Default)]
 pub(crate) struct NewForm<'a> {
     pub(crate) project: &'a str,
     pub(crate) doc_type: &'a str,
@@ -747,7 +801,7 @@ fn starting_statuses(store: &Store, doc_type: &str) -> Vec<String> {
 }
 
 /// The Project, Type and Status fields of a new document
-/// (`templates/new_fields.html`), on the create and upload pages.
+/// (`templates/new_fields.html`), on the create page.
 pub(crate) struct Choices {
     /// The projects the user may write in, by name and title.
     pub(crate) projects: Vec<(String, String)>,
@@ -821,12 +875,12 @@ pub(crate) fn choices(
     })
 }
 
-fn new_form_page(
+pub(crate) fn new_form_page(
     store: &Store,
     state: &WebState,
     session: &Session,
     form: &NewForm<'_>,
-    refusal: Option<&WebError>,
+    shown: &Shown<'_>,
 ) -> Result<Response, WebError> {
     let choices = choices(
         store,
@@ -848,7 +902,15 @@ fn new_form_page(
     .drafts_per_project(draft_key(session, "/admin/documents", "?project="))
     .optional()
     .unfocused()
-    .refused(refusal.is_some());
+    .refused(shown.refusal.is_some())
+    .uploaded(shown.uploaded.is_some() && shown.refusal.is_none());
+    let upload = shown
+        .file_refusal
+        .map(|refusal| Dialog::document(store, state, form.project).refused(refusal));
+    let status = shown
+        .refusal
+        .or(shown.file_refusal)
+        .map_or(StatusCode::OK, |r| r.status);
     let page = NewPage {
         title: "New document",
         assets: assets::urls(&session.look),
@@ -856,11 +918,13 @@ fn new_form_page(
         choices: &choices,
         doc_title: form.title,
         tags: form.tags,
+        uploaded: shown.uploaded,
+        upload,
         editor,
-        error: refusal.map(|r| r.message.clone()),
+        error: shown.refusal.map(|r| r.message.clone()),
         max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
     };
-    Ok(render(refusal.map_or(StatusCode::OK, |r| r.status), &page))
+    Ok(render(status, &page))
 }
 
 /// `GET /admin/documents/new[?project=][&type=]`: the create page, for a
@@ -887,12 +951,9 @@ pub(crate) fn new_page(
     let form = NewForm {
         project: request.query("project").unwrap_or(""),
         doc_type,
-        title: "",
-        status: "",
-        tags: "",
-        content: "",
+        ..NewForm::default()
     };
-    new_form_page(store, state, session, &form, None)
+    new_form_page(store, state, session, &form, &Shown::default())
 }
 
 /// `POST /admin/documents` with `project`, `type`, `title`, `status`,
@@ -904,9 +965,6 @@ pub(crate) fn create(
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
-    if super::upload::sent(request) {
-        return super::upload::create(store, state, request, session, None);
-    }
     session
         .admin
         .user()
@@ -930,7 +988,13 @@ pub(crate) fn create(
             ],
         ))),
         Err(refusal) => {
-            let page = new_form_page(store, state, session, &form, Some(&refusal))?;
+            let uploaded = Uploaded::of(request);
+            let shown = Shown {
+                refusal: Some(&refusal),
+                uploaded: uploaded.as_ref(),
+                file_refusal: None,
+            };
+            let page = new_form_page(store, state, session, &form, &shown)?;
             Err(refusal.with_page(page))
         }
     }

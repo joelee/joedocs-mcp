@@ -6,13 +6,15 @@
   <h1>New document</h1>
 </div>
 {% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+{% if let Some(uploaded) = uploaded %}{% include "uploaded.html" %}{% endif %}
 <form method="post" action="/admin/documents" class="stack document-edit" data-busy="Creating…" data-max-bytes="{{ max_bytes }}">
   <p class="notice error" role="alert" data-too-long hidden></p>
   <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+  {% if let Some(uploaded) = uploaded %}<input type="hidden" name="uploaded" value="{{ uploaded.name }}" autocomplete="off">{% for key in uploaded.left_out %}<input type="hidden" name="left_out" value="{{ key }}" autocomplete="off">{% endfor %}{% endif %}
   {% include "new_fields.html" %}
   <div class="stack">
     <label for="new-title">Title</label>
-    <input type="text" id="new-title" name="title" value="{{ doc_title }}" required maxlength="200" autocomplete="off" autofocus>
+    <input type="text" id="new-title" name="title" value="{{ doc_title }}" required maxlength="200" autocomplete="off"{% if uploaded.is_none() || error.is_some() %} autofocus{% endif %}>
   </div>
   {% include "markdown_editor.html" %}
   {% include "tags_field.html" %}
@@ -23,4 +25,5 @@
 </form>
 {% include "markdown_picker.html" %}
 {% include "markdown_help.html" %}
+{% if let Some(upload) = upload %}{% include "upload_dialog.html" %}{% endif %}
 {% endblock %}

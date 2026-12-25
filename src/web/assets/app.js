@@ -1724,6 +1724,66 @@
     form.querySelector("textarea")?.focus();
   });
 
+  // The upload dialog (`templates/upload_dialog.html`, JD-159
+  // AMD01-REQ-04): choosing a file sends it. The script checks its name,
+  // its size and that it is UTF-8, and sends its text as a form field; a
+  // file it refuses stays here, with the reason. The server checks again,
+  // answers with the page filled in, and stores nothing.
+  for (const form of document.querySelectorAll("form[data-upload-dialog]")) {
+    const chooser = form.querySelector("input[type=file]");
+    const refusal = form.querySelector("[data-upload-refused]");
+    const dialog = form.closest("dialog");
+    const refuse = (text) => {
+      refusal.textContent = text;
+      refusal.hidden = false;
+      chooser.value = "";
+    };
+    chooser.addEventListener("change", async () => {
+      const file = chooser.files[0];
+      refusal.hidden = true;
+      if (!file) {
+        return;
+      }
+      if (!/.\.md$/i.test(file.name)) {
+        refuse(`"${file.name}" is not a Markdown file: choose one whose name ends in .md.`);
+        return;
+      }
+      const limit = Number(form.dataset.maxDocumentBytes);
+      if (file.size > limit) {
+        refuse(`"${file.name}" is ${file.size} bytes, over the limit of ${limit}.`);
+        return;
+      }
+      let text;
+      try {
+        text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      } catch (error) {
+        refuse(
+          error instanceof TypeError
+            ? `"${file.name}" is not text in UTF-8: save it as UTF-8, then choose it again.`
+            : `"${file.name}" could not be read.`,
+        );
+        return;
+      }
+      // Cancelled, or another file chosen, while this one was read.
+      if (!dialog.open || chooser.files[0] !== file) {
+        return;
+      }
+      // The browser takes the fields before `requestSubmit` returns, so
+      // they are emptied at once.
+      const fields = form.elements;
+      fields.chosen_name.value = file.name;
+      fields.upload.value = text;
+      form.requestSubmit();
+      fields.chosen_name.value = "";
+      fields.upload.value = "";
+      chooser.value = "";
+    });
+    dialog.addEventListener("close", () => {
+      refusal.hidden = true;
+      chooser.value = "";
+    });
+  }
+
   // A field marked `data-needs-text` needs more than spaces, which
   // `required` accepts (JD-157 LOW-04): the browser says the field's message
   // beside it and gives it the focus, and nothing is sent. Typing takes the

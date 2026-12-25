@@ -13,7 +13,7 @@ use serde_json::Value;
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::document::{highlight_src, refused, render_markdown, render_project_file};
-use super::editing::{self, FileForm, NewForm};
+use super::editing::{self, FileForm, NewForm, Shown};
 use super::{Chrome, Section, link};
 use crate::document::front_matter::{self, Fields};
 use crate::document::links::first_heading;
@@ -28,7 +28,9 @@ struct Upload {
     title: Option<String>,
     /// The front matter's `tags`; a string is split at its commas.
     tags: Vec<String>,
-    /// The front matter's `status`.
+    /// The front matter's `project`, `type` and `status`.
+    project: Option<String>,
+    doc_type: Option<String>,
     status: Option<String>,
     /// The text, without the front matter, its line breaks `\n`.
     body: String,
@@ -131,6 +133,14 @@ fn read(text: &str) -> Result<Upload, String> {
                 upload.title = scalar(&value);
                 upload.title.is_some()
             }
+            "project" => {
+                upload.project = scalar(&value);
+                upload.project.is_some()
+            }
+            "type" => {
+                upload.doc_type = scalar(&value);
+                upload.doc_type.is_some()
+            }
             "status" => {
                 upload.status = scalar(&value);
                 upload.status.is_some()
@@ -155,6 +165,192 @@ fn read(text: &str) -> Result<Upload, String> {
         }
     }
     Ok(upload)
+}
+
+// --- Upload document: the dialog, then the create page ----------------------
+
+/// The upload dialog (`templates/upload_dialog.html`, JD-159
+/// AMD01-REQ-04).
+pub(crate) struct Dialog {
+    pub(crate) heading: &'static str,
+    /// Where the file's text is posted.
+    pub(crate) action: String,
+    /// The project whose page it opens on; empty on the Documents page.
+    pub(crate) project: String,
+    /// Why the server refused a file: the dialog is then sent open.
+    pub(crate) error: Option<String>,
+    pub(crate) max_bytes: usize,
+    pub(crate) max_document_bytes: u64,
+}
+
+impl Dialog {
+    /// Upload document, begun in `project`.
+    pub(crate) fn document(store: &Store, state: &WebState, project: &str) -> Self {
+        Self {
+            heading: "Upload document",
+            action: "/admin/documents/upload".to_owned(),
+            project: project.to_owned(),
+            error: None,
+            max_bytes: state.content_limit.max(super::super::BODY_LIMIT),
+            max_document_bytes: store.settings().max_document_bytes,
+        }
+    }
+
+    /// The dialog, open with why a file was refused.
+    pub(crate) fn refused(mut self, refusal: &WebError) -> Self {
+        self.error = Some(refusal.message.clone());
+        self
+    }
+}
+
+/// What the create page says of the file that filled it in
+/// (`templates/uploaded.html`).
+#[derive(Debug, Default)]
+pub(crate) struct Uploaded {
+    /// The file's name.
+    pub(crate) name: String,
+    /// Why a field does not hold what the file says.
+    pub(crate) notes: Vec<String>,
+    /// The front matter's keys that are left out.
+    pub(crate) left_out: Vec<String>,
+}
+
+impl Uploaded {
+    /// What a create form that a file filled in sends back, for the page of
+    /// a refused Create; `None` for a form no file filled in. The notes are
+    /// not sent: the person has seen them, and chosen.
+    pub(crate) fn of(request: &WebRequest) -> Option<Self> {
+        let name = request.form("uploaded").filter(|n| !n.is_empty())?;
+        Some(Self {
+            name: name.to_owned(),
+            notes: Vec::new(),
+            left_out: request
+                .form_all("left_out")
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+        })
+    }
+}
+
+/// The chosen file (`chosen_name`, `upload`), read: its name and what it
+/// brings.
+fn chosen<'a>(store: &Store, request: &'a WebRequest) -> Result<(&'a str, Upload), WebError> {
+    let name = request.form("chosen_name").unwrap_or("").trim();
+    if name.is_empty() {
+        return Err(invalid("Choose a .md file."));
+    }
+    if stem(name).is_none() {
+        return Err(invalid(format!(
+            "\"{name}\" is not a Markdown file: choose one whose name ends in .md."
+        )));
+    }
+    let limit = store.settings().max_document_bytes;
+    let upload = read(request.form("upload").unwrap_or(""))
+        .map_err(|why| invalid(format!("\"{name}\" cannot be used: {why}.")))?;
+    if upload.body.len() as u64 > limit {
+        return Err(invalid(format!(
+            "\"{name}\" is {} bytes, over the limit of {limit} (server.max_document_bytes).",
+            upload.body.len()
+        )));
+    }
+    Ok((name, upload))
+}
+
+/// `POST /admin/documents/upload` with `chosen_name`, `upload` (the file's
+/// text) and the `project` it was begun in: the create page filled in from
+/// the file (AMD01-REQ-05). Nothing is stored. A file that cannot be used
+/// opens the create page with the dialog open, saying why. Audited only
+/// when refused.
+pub(crate) fn document(
+    store: &Store,
+    state: &WebState,
+    request: &WebRequest,
+    session: &Session,
+) -> Result<Response, WebError> {
+    session
+        .admin
+        .user()
+        .ok_or_else(super::users::user_required)?;
+    let begun = request.form("project").unwrap_or("").trim();
+    let (name, upload) = match chosen(store, request) {
+        Ok(chosen) => chosen,
+        Err(refusal) => {
+            let form = NewForm {
+                project: begun,
+                ..NewForm::default()
+            };
+            let shown = Shown {
+                file_refusal: Some(&refusal),
+                ..Shown::default()
+            };
+            let page = editing::new_form_page(store, state, session, &form, &shown)?;
+            return Err(refusal.with_page(page));
+        }
+    };
+    let mut notes = Vec::new();
+    // Only the projects and types this person may create in are known here,
+    // so a hidden project reads as one that does not exist (AMD01-D-08).
+    let offered = editing::choices(store, state, session, (begun, "", ""))?;
+    let mut project = offered.project;
+    if let Some(wanted) = upload.project {
+        if offered.projects.iter().any(|(name, _)| *name == wanted) {
+            if !begun.is_empty() && begun != wanted {
+                notes.push(format!(
+                    "The file says project \"{wanted}\", so it is chosen in place of \"{begun}\"."
+                ));
+            }
+            project = wanted;
+        } else {
+            notes.push(format!(
+                "The file says project \"{wanted}\", where you cannot create documents."
+            ));
+        }
+    }
+    let doc_type = upload.doc_type.unwrap_or_default();
+    let known = doc_type.is_empty() || offered.types.contains(&doc_type);
+    let wanted = upload.status.unwrap_or_default();
+    let chosen = editing::choices(
+        store,
+        state,
+        session,
+        (&project, if known { &doc_type } else { "" }, &wanted),
+    )?;
+    if !known {
+        notes.push(format!(
+            "The file says type \"{doc_type}\", which cannot be created in the browser, so \"{}\" is chosen.",
+            chosen.doc_type
+        ));
+    }
+    if !wanted.is_empty() && wanted != chosen.status {
+        notes.push(format!(
+            "The file says status \"{wanted}\", which a new document of type {} cannot start in, so \"{}\" is chosen.",
+            chosen.doc_type, chosen.status
+        ));
+    }
+    let title = upload
+        .title
+        .or_else(|| first_heading(&upload.body))
+        .or_else(|| stem(name).map(str::to_owned))
+        .unwrap_or_default();
+    let uploaded = Uploaded {
+        name: name.to_owned(),
+        notes,
+        left_out: upload.left_out,
+    };
+    let form = NewForm {
+        project: &chosen.project,
+        doc_type: &chosen.doc_type,
+        title: &title,
+        status: &chosen.status,
+        tags: &upload.tags.join(", "),
+        content: &upload.body,
+    };
+    let shown = Shown {
+        uploaded: Some(&uploaded),
+        ..Shown::default()
+    };
+    editing::new_form_page(store, state, session, &form, &shown)
 }
 
 // --- The page ------------------------------------------------------------------
@@ -234,8 +430,14 @@ impl Form {
         }
         let status = upload.status.unwrap_or_default();
         if sub_file {
-            if !status.is_empty() {
-                self.left_out.push("status".to_owned());
+            for (key, given) in [
+                ("project", upload.project.is_some()),
+                ("type", upload.doc_type.is_some()),
+                ("status", !status.is_empty()),
+            ] {
+                if given {
+                    self.left_out.push(key.to_owned());
+                }
             }
         } else {
             if !status.is_empty() {
@@ -277,7 +479,7 @@ struct UploadPage<'a> {
     /// fixed.
     fixed: bool,
     /// The preview, once a file is read.
-    shown: Option<Shown>,
+    shown: Option<Rendered>,
     /// The uploaded file's name without `.md`, used for a blank Filename.
     stem: &'a str,
     /// Why another status than the file's is chosen (D-14).
@@ -288,7 +490,7 @@ struct UploadPage<'a> {
 }
 
 /// The rendered text.
-struct Shown {
+struct Rendered {
     /// The heading Title adds above a sub-file's text.
     heading: Option<String>,
     html: String,
@@ -322,7 +524,7 @@ fn page(
             None => render_project_file(store, state, &session.view, project, text),
         };
         let rendered = render(&form.body);
-        Shown {
+        Rendered {
             heading: (document.is_some() && !fixed && !form.title.is_empty())
                 .then(|| render(&format!("# {}\n", form.title)).html),
             highlight: highlight_src(&rendered),

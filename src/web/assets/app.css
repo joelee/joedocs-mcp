@@ -1362,6 +1362,14 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .document-edit .tag-refused { margin: 0; color: var(--bad); font-size: var(--text-sm); }
 /* A page head with an action beside its title (Documents: New document). */
 .page-head-action { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
+/* A file chooser is no wider than its dialog. */
+[data-upload-dialog] { grid-template-columns: minmax(0, 1fr); }
+[data-upload-dialog] input[type="file"] { min-width: 0; width: 100%; }
+/* What an uploaded file filled in (JD-159 AMD01-REQ-05). */
+.uploaded { margin-bottom: var(--space-4); overflow-wrap: anywhere; }
+.uploaded:focus { outline: none; }
+.uploaded p { margin: 0; }
+.uploaded p + p { margin-top: var(--space-2); }
 /* The button the upload page's script sends the preview with (JD-159). */
 [data-upload-preview][hidden] { display: none; }
 .head-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }

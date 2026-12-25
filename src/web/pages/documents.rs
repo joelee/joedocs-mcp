@@ -173,9 +173,11 @@ struct DocumentsPage<'a> {
     panel: Panel,
     view: View,
     results: DocumentsResults,
-    /// New document and Upload document, to a signed-in user while any type is editable
+    /// New document, to a signed-in user while any type is editable
     /// (JD-141 REQ-09).
     new_href: Option<&'static str>,
+    /// Upload's dialog, to who is offered New document (JD-159).
+    upload: Option<super::upload::Dialog>,
 }
 
 /// The filter panel's choices: projects (a picker), types and statuses
@@ -529,6 +531,7 @@ pub(crate) fn list(
         closed: filters.closed,
         empty: false,
     };
+    let creates = may_create(state, session, &projects);
     let page = DocumentsPage {
         title: "Documents",
         assets: assets::urls(&session.look),
@@ -536,15 +539,21 @@ pub(crate) fn list(
         panel,
         view,
         results,
-        // Only while the user may write in some project (JD-147 MED-04).
-        new_href: (user.is_some()
-            && !state.options.editable_types.is_empty()
-            && projects
-                .iter()
-                .any(|p| super::editing::may_write(session, &p.name).is_ok()))
-        .then_some("/admin/documents/new"),
+        new_href: creates.then_some("/admin/documents/new"),
+        upload: creates.then(|| super::upload::Dialog::document(store, state, "")),
     };
     Ok(render(StatusCode::OK, &page))
+}
+
+/// Whether this person may create a document in the browser: a user, while
+/// they may write in some of `projects` (JD-147 MED-04) and any type is
+/// editable (JD-141 REQ-09).
+fn may_create(state: &WebState, session: &Session, projects: &[ProjectRow]) -> bool {
+    session.admin.user().is_some()
+        && !state.options.editable_types.is_empty()
+        && projects
+            .iter()
+            .any(|p| super::editing::may_write(session, &p.name).is_ok())
 }
 
 /// The page of documents `filters` asks for, of the projects `in_view`:
@@ -655,6 +664,7 @@ fn empty(session: &Session) -> Response {
         },
         // No project yet, so nothing to create in.
         new_href: None,
+        upload: None,
     };
     render(StatusCode::OK, &page)
 }

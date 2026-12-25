@@ -71,8 +71,7 @@
 //! | `POST /admin/documents` | `admin:documents.create` |
 //! | `GET /admin/documents/{id}/edit` | `admin:web.edit_page` |
 //! | `POST /admin/documents/{id}/edit` | `admin:documents.update` |
-//! | `GET /admin/documents/upload` | `admin:web.upload_page` |
-//! | `POST /admin/documents/upload` | `admin:web.upload_preview` |
+//! | `POST /admin/documents/upload` | `admin:web.upload_document` |
 //! | `GET /admin/documents/{id}/files/upload` | `admin:web.upload_file_page` |
 //! | `POST /admin/documents/{id}/files/upload` | `admin:web.upload_file_preview` |
 //! | `GET /admin/documents/{id}/files/new` | `admin:web.new_file_page` |
@@ -402,11 +401,9 @@ pub(crate) enum Route {
     FileNew(String),
     /// `POST /admin/documents/{id}/files`.
     FileCreate(String),
-    /// `GET /admin/documents/upload[?project=]`: a document from a `.md`
-    /// file (JD-159 REQ-05).
+    /// `POST /admin/documents/upload`: the create page filled in from a
+    /// `.md` file; nothing is stored (JD-159 AMD01-REQ-04).
     Upload,
-    /// `POST /admin/documents/upload`: its preview; nothing is stored.
-    UploadPreview,
     /// `GET /admin/documents/{id}/files/upload`: a file from a `.md` file
     /// (JD-159 REQ-07).
     FileUpload(String),
@@ -719,8 +716,7 @@ impl Route {
             (Some(id), "new") if get => Self::FileNew(id),
             (Some(id), "upload") if get => Self::FileUpload(id),
             (Some(id), "upload") if post => Self::FileUploadPreview(id),
-            (None, "upload") if get => Self::Upload,
-            (None, "upload") if post => Self::UploadPreview,
+            (None, "upload") if post => Self::Upload,
             _ => Self::Unknown,
         }
     }
@@ -842,7 +838,7 @@ impl Route {
             | Self::ProjectKeyGrant(_)
             | Self::ProjectKeyUngrant(_)
             | Self::ProjectRole(_) => Need::OnProject(ManageProject),
-            Self::DocumentNew | Self::Upload | Self::UploadPreview => Need::Anywhere(Write),
+            Self::DocumentNew | Self::Upload => Need::Anywhere(Write),
             Self::DocumentCreate => Need::OnFormProject(Write),
             // The comment page's preview is the least of the editors'.
             Self::Preview => Need::OnFormProject(Comment),
@@ -988,8 +984,7 @@ impl Route {
             Self::SearchSuggest => "admin:documents.suggest",
             Self::Preview => "admin:web.preview",
             Self::DocumentNew => "admin:web.new_page",
-            Self::Upload => "admin:web.upload_page",
-            Self::UploadPreview => "admin:web.upload_preview",
+            Self::Upload => "admin:web.upload_document",
             Self::FileUpload(_) => "admin:web.upload_file_page",
             Self::FileUploadPreview(_) => "admin:web.upload_file_preview",
             Self::FileNew(_) => "admin:web.new_file_page",
@@ -1053,7 +1048,7 @@ impl Route {
                 | Self::DocumentEdit(_)
                 | Self::DocumentCreate
                 | Self::FileCreate(_)
-                | Self::UploadPreview
+                | Self::Upload
                 | Self::FileUploadPreview(_)
                 | Self::ProjectFileWrite(_)
         )
@@ -1096,7 +1091,7 @@ impl Route {
                 | Self::ProjectPin(_)
                 | Self::SearchSuggest
                 | Self::Preview
-                | Self::UploadPreview
+                | Self::Upload
                 | Self::FileUploadPreview(_)
                 | Self::ProjectSetSwitch
                 | Self::AccountTheme

@@ -1,4 +1,4 @@
-<div class="editor" data-editor data-view="write" data-project="{{ editor.project }}"{% if let Some(id) = editor.document %} data-document="{{ id }}"{% endif %} data-draft-key="{{ editor.draft }}" data-draft-base="{{ editor.base }}"{% if editor.keep %} data-draft-keep{% endif %}{% if let Some(diff) = editor.diff %} data-draft-diff="{{ diff }}"{% endif %}{% if let Some(prefix) = editor.projects %} data-draft-projects="{{ prefix }}"{% endif %} data-pele-src="{{ assets.pele|safe }}">
+<div class="editor" data-editor data-view="write" data-project="{{ editor.project }}"{% if let Some(id) = editor.document %} data-document="{{ id }}"{% endif %} data-draft-key="{{ editor.draft }}" data-draft-base="{{ editor.base }}"{{ editor.origin.attribute()|safe }}{% if let Some(diff) = editor.diff %} data-draft-diff="{{ diff }}"{% endif %}{% if let Some(prefix) = editor.projects %} data-draft-projects="{{ prefix }}"{% endif %} data-pele-src="{{ assets.pele|safe }}">
   <input type="hidden" name="draft_sent" value="" autocomplete="off">
   <label for="{{ editor.id }}">{{ editor.label }} <span class="hint">Markdown</span></label>
   <p class="notice warn editor-draft" role="status" data-draft-notice hidden><span>Your unsent draft is back.</span> <span data-draft-stale hidden></span> <button type="button" class="secondary" data-draft-discard>Discard draft</button></p>
@@ -65,7 +65,7 @@
     </div>
   </div>
   <div class="editor-panes">
-    <textarea id="{{ editor.id }}" name="{{ editor.name }}" rows="{{ editor.rows }}"{% if editor.required %} required{% endif %}{% if editor.autofocus %} autofocus{% endif %} aria-describedby="{{ editor.id }}-keys">{{ editor.content }}</textarea>
+    <textarea id="{{ editor.id }}" name="{{ editor.name }}" rows="{{ editor.rows }}"{% if editor.required %} required{% endif %}{% if editor.autofocus %} autofocus{% endif %} aria-describedby="{{ editor.id }}-keys">{% if editor.content.starts_with('\n') %}{{ "\n" }}{% endif %}{{ editor.content }}</textarea>
     <div class="editor-preview markdown" role="region" aria-label="Preview" aria-busy="false" data-preview hidden></div>
   </div>
   <p class="notice warn" role="status" data-draft-unkept hidden>This browser is not keeping a draft of this text: copy it before you leave the page.</p>

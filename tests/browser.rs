@@ -2439,51 +2439,31 @@ async fn firefox_tags_become_capsules() -> TestResult<()> {
 
 // --- JD-159 STEP-06: upload a document or a file --------------------------------
 
-/// A chosen file is read, checked and previewed; its title can be changed
-/// before Create. On Upload file, Title shows as the heading it adds.
+/// Upload document's dialog refuses a file it cannot send, and opens the
+/// create page from one it can (JD-159 AMD01-REQ-04 and 05). On Upload file,
+/// Title shows as the heading it adds.
 async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
     let id = page.server.new_document("Log", "The log.\n").await?;
     let files = tempfile::tempdir()?;
     let path = |name: &str| files.path().join(name).display().to_string();
     std::fs::write(
         path("notes.md"),
-        "---\ntitle: From disk\ntags: [web]\nowner: me\n---\nIt was **é**.\n\n```mermaid\ngraph TD; A-->B\n```\n",
+        "---\ntitle: From disk\nproject: demo\ntags: [web]\nowner: me\n---\nIt was **é**.\n\n```mermaid\ngraph TD; A-->B\n```\n",
     )?;
     std::fs::write(path("latin.md"), b"caf\xe9")?;
+    std::fs::write(path("notes.txt"), "Text.")?;
     sign_in_as_a_user(page).await?;
-    page.goto("/admin/documents/upload?project=demo").await?;
     let s = &page.session;
-    s.type_into(&s.find("#upload-file").await?, &path("latin.md"))
+    let kept = "return JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo') ?? 'null')?.text === 'Kept.';";
+    // A draft kept for the project the file names.
+    page.goto("/admin/documents/new?project=demo").await?;
+    editor_ready(page).await?;
+    s.type_into(&s.find("#document-text").await?, "Kept.")
         .await?;
-    s.wait_for(
-        "the refusal of a file that is not UTF-8",
-        "const p = document.querySelector('[data-upload-refused]'); return !p.hidden && p.textContent.includes('not text in UTF-8') && document.querySelector('.upload-preview') === null;",
-        WAIT,
-    )
-    .await?;
-    s.type_into(&s.find("#upload-file").await?, &path("notes.md"))
-        .await?;
-    s.wait_across_pages(
-        "the preview, its diagram drawn",
-        "return document.readyState === 'complete' && document.querySelector('.upload-preview strong')?.textContent === 'é'
-           && document.querySelector('.upload-preview svg') !== null
-           && document.getElementById('new-title').value === 'From disk'
-           && document.querySelector('.upload-preview .notice').textContent.includes('owner');",
-        WAIT,
-    )
-    .await?;
-    s.run("document.getElementById('new-title').value = '';", &[])
-        .await?;
-    s.type_into(&s.find("#new-title").await?, "My own title")
-        .await?;
-    s.click(&s.find(".form-actions button[type=submit]").await?)
-        .await?;
-    s.wait_across_pages(
-        "the new document",
-        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && document.querySelector('h1')?.textContent.includes('My own title');",
-        WAIT,
-    )
-    .await?;
+    s.wait_for("the draft kept", kept, WAIT).await?;
+
+    a_refused_file_stays_in_the_dialog(page, files.path()).await?;
+    a_document_from_a_file(page, files.path()).await?;
 
     page.goto(&format!("/admin/documents/{id}/files/upload"))
         .await?;
@@ -2510,6 +2490,115 @@ async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
     s.wait_across_pages(
         "the new file",
         "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created notes;') && document.querySelector('main .markdown').textContent.includes('Named again');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn a_refused_file_stays_in_the_dialog(
+    page: &Page,
+    files: &std::path::Path,
+) -> TestResult<()> {
+    let s = &page.session;
+    let path = |name: &str| files.join(name).display().to_string();
+    // The dialog refuses a file it cannot send, and stays.
+    page.goto("/admin/documents").await?;
+    let open = s.find("[commandfor=upload][command=show-modal]").await?;
+    s.click(&open).await?;
+    for (file, why) in [
+        ("latin.md", "not text in UTF-8"),
+        ("notes.txt", "is not a Markdown file"),
+    ] {
+        s.type_into(&s.find("#upload-file").await?, &path(file))
+            .await?;
+        s.wait_for(
+            why,
+            &format!("const p = document.querySelector('[data-upload-refused]'); return !p.hidden && p.textContent.includes('{why}') && document.querySelector('#upload:modal') !== null;"),
+            WAIT,
+        )
+        .await?;
+    }
+    // Escape cancels, and forgets the refusal.
+    s.press("\u{e00c}").await?;
+    s.wait_for(
+        "the dialog shut, its button focused",
+        "return !document.getElementById('upload').open && document.querySelector('[data-upload-refused]').hidden && document.activeElement.matches('[commandfor=upload]');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn a_document_from_a_file(page: &Page, files: &std::path::Path) -> TestResult<()> {
+    let s = &page.session;
+    let path = |name: &str| files.join(name).display().to_string();
+    let kept = "return JSON.parse(localStorage.getItem('joedocs-draft:v2:alice:/admin/documents?project=demo') ?? 'null')?.text === 'Kept.';";
+    // A good one opens the create page, filled in. Its text never replaces
+    // the draft by itself.
+    let upload = async || -> TestResult<()> {
+        page.goto("/admin/documents").await?;
+        s.click(&s.find("[commandfor=upload][command=show-modal]").await?)
+            .await?;
+        s.type_into(&s.find("#upload-file").await?, &path("notes.md"))
+            .await?;
+        s.wait_across_pages(
+            "the create page, filled in, asking about the draft",
+            "return document.readyState === 'complete' && document.querySelector('.uploaded')?.textContent.includes('notes.md')
+               && document.getElementById('new-title').value === 'From disk'
+               && document.getElementById('new-project').value === 'demo'
+               && document.querySelector('.tag')?.textContent.includes('web')
+               && document.getElementById('document-text').value.startsWith('It was **é**.')
+               && !document.querySelector('[data-draft-choice]').hidden
+               && document.querySelector('[data-draft-choice-project]').textContent === 'demo';",
+            WAIT,
+        )
+        .await?;
+        editor_ready(page).await?;
+        s.wait_for(
+            "the page starting on the notice",
+            "return document.activeElement.matches('.uploaded') && scrollY === 0;",
+            WAIT,
+        )
+        .await?;
+        s.wait_for("the draft still kept", kept, WAIT).await?;
+        Ok(())
+    };
+    upload().await?;
+    s.click(&s.find("[data-draft-restore]").await?).await?;
+    s.wait_for(
+        "the draft restored",
+        "return document.getElementById('document-text').value === 'Kept.';",
+        WAIT,
+    )
+    .await?;
+    upload().await?;
+    // Create waits for the choice.
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_for(
+        "the choice asked for",
+        "return !document.querySelector('[data-draft-choice-ask]').hidden;",
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("[data-draft-keep-text]").await?).await?;
+    s.wait_for(
+        "the file's text kept as the draft",
+        "return Object.keys(localStorage).some(k => k.endsWith('?project=demo') && JSON.parse(localStorage[k]).text?.startsWith('It was **é**.'));",
+        WAIT,
+    )
+    .await?;
+    s.run("document.getElementById('new-title').value = '';", &[])
+        .await?;
+    s.type_into(&s.find("#new-title").await?, "My own title")
+        .await?;
+    s.click(&s.find(".form-actions button[type=submit]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the new document, its draft gone",
+        "return document.readyState === 'complete' && document.querySelector('.notice.ok[role=status]')?.textContent.startsWith('Created') && document.querySelector('h1')?.textContent.includes('My own title')
+           && !Object.keys(localStorage).some(k => k.endsWith('?project=demo'));",
         WAIT,
     )
     .await?;
