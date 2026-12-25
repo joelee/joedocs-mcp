@@ -93,6 +93,13 @@ todo = "warn"
 print_stdout = "warn"
 allow_attributes_without_reason = "warn"
 
+# Line tables only: backtraces keep their files and lines, but a debugger shows
+# no variables. With full debug information, a rebuild after a one-file change
+# wrote over three times as much, enough to stall other programs' saves to the
+# same disk (JD-160). For a debugging session: CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 # Argon2id password hashing takes about 0.75 s unoptimised, so tests that
 # sign users in would crawl; optimise the hashing crates even in test builds.
 # This changes only their speed, not any check.
