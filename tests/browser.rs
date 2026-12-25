@@ -2465,6 +2465,58 @@ async fn upload_a_document_and_a_file(page: &Page) -> TestResult<()> {
     a_document_from_a_file(page, files.path()).await?;
 
     a_file_from_a_file(page, files.path(), &id).await?;
+    a_file_without_a_project(page, files.path()).await?;
+    Ok(())
+}
+
+/// A file that names no project previews before one is chosen, on its own
+/// and side by side; choosing one resolves its wiki links (JD-159
+/// AMD02-REQ-01).
+async fn a_file_without_a_project(page: &Page, files: &std::path::Path) -> TestResult<()> {
+    // With one project alone, the page chooses it.
+    cli(
+        page.server.dir.path(),
+        &[
+            "project", "add", "other", "--key", "OTHER", "--title", "Other",
+        ],
+    )?;
+    std::fs::write(files.join("loose.md"), "It is **bold**, see [[Log]].\n")?;
+    let s = &page.session;
+    page.goto("/admin/documents").await?;
+    s.click(&s.find("[commandfor=upload][command=show-modal]").await?)
+        .await?;
+    s.type_into(
+        &s.find("#upload-file").await?,
+        &files.join("loose.md").display().to_string(),
+    )
+    .await?;
+    s.wait_across_pages(
+        "the create page, no project chosen",
+        "return document.readyState === 'complete' && document.querySelector('.uploaded')?.textContent.includes('loose.md') && document.getElementById('new-project').value === '';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    for view in ["preview", "side"] {
+        choose_view(page, view).await?;
+        s.wait_for(
+            &format!("the text in {view}, its wiki link unresolved"),
+            "const p = document.querySelector('[data-preview]'); return !p.hidden && p.getAttribute('aria-busy') === 'false' && p.querySelector('strong')?.textContent === 'bold' && p.querySelector('.wikilink.unresolved') !== null;",
+            WAIT,
+        )
+        .await?;
+    }
+    s.run(
+        "const p = document.getElementById('new-project'); p.value = 'demo'; p.dispatchEvent(new Event('change', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    s.wait_for(
+        "the wiki link resolved in the project chosen",
+        "const p = document.querySelector('[data-preview]'); return p.querySelector('a.wikilink, a[href^=\"/admin/documents/\"]')?.textContent.includes('Log') && !p.querySelector('.unresolved');",
+        WAIT,
+    )
+    .await?;
     Ok(())
 }
 

@@ -18114,10 +18114,15 @@ async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
         .send("POST", "/admin/preview", &headers, &body)
         .await?;
     assert_eq!(cross.status, 403, "{}", cross.body);
-    // No project, an unknown project, an unknown document, a document of
-    // another project.
+    // A document without its project, an unknown project, an unknown
+    // document, a document of another project.
     let missing = server
-        .post_form("/admin/preview", &alice, Some(&csrf), &[("content", "Hi")])
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("document", "JD-1"), ("content", "Hi")],
+        )
         .await?;
     assert_eq!(missing.status, 400, "{}", missing.body);
     let unknown = server
@@ -18171,6 +18176,61 @@ async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
     let outcomes = outcomes_of(&server, "admin:web.preview")?;
     assert_eq!(outcomes.len(), 7, "{outcomes:?}");
     assert!(outcomes.iter().all(|o| o != "ok"), "{outcomes:?}");
+    server.stop().await
+}
+
+/// The create page previews before a project is chosen (JD-159
+/// AMD02-REQ-01): wiki links wait for one, quick links do not.
+#[tokio::test]
+async fn the_preview_needs_no_project() -> TestResult<()> {
+    let (server, alice) = start_hidden().await?;
+    let csrf = server.csrf(&alice).await?;
+    let content = "**Bold**, [[Rollout plan]], ((JD-1)) and ((HW-1)).";
+    for project in [None, Some(("project", ""))] {
+        let mut fields = vec![("content", content)];
+        fields.extend(project);
+        let reply = server
+            .post_form("/admin/preview", &alice, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(reply.status, 200, "{project:?}: {}", reply.body);
+        for part in [
+            "<strong>Bold</strong>",
+            "class=\"wikilink unresolved\"",
+            "href=\"/admin/documents/JD-1\"",
+            "No document HW-1",
+        ] {
+            assert!(reply.body.contains(part), "{part}: {}", reply.body);
+        }
+        assert!(!reply.body.contains("Zebra"), "{}", reply.body);
+    }
+    // An admin token's session writes nothing, so it previews nothing.
+    let token = server.login().await?;
+    let token_csrf = server.csrf(&token).await?;
+    let refused = server
+        .post_form(
+            "/admin/preview",
+            &token,
+            Some(&token_csrf),
+            &[("content", "Hi")],
+        )
+        .await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_preview_without_a_project_needs_one_to_comment_on() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    for ((name, _), (cookie, csrf)) in ROLE_PEOPLE.iter().zip(&people) {
+        let reply = server
+            .post_form("/admin/preview", cookie, Some(csrf), &[("content", "Hi")])
+            .await?;
+        if *name == "rita" {
+            assert!(refused_for_role(&reply), "{name}: {}", reply.body);
+        } else {
+            assert_eq!(reply.status, 200, "{name}: {}", reply.body);
+        }
+    }
     server.stop().await
 }
 

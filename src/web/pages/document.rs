@@ -29,7 +29,9 @@ const BACK_TO_OVERVIEW: &str = "overview";
 /// Links resolved against the store, for the renderer.
 struct StoreResolver<'s> {
     store: &'s Store,
-    project: &'s str,
+    /// The project whose titles wiki links name; `None` before the create
+    /// page's is chosen, when they name nothing (JD-159 AMD02-D-02).
+    project: Option<&'s str>,
     /// The document shown, when it is multi-file: links may name its files.
     folder: Option<&'s str>,
     /// What the reader views: a link to a document of a project hidden
@@ -51,7 +53,9 @@ impl StoreResolver<'_> {
 
 impl Resolver for StoreResolver<'_> {
     fn wiki(&self, target: &str) -> Option<Target> {
-        if let Ok(Some(id)) = self.store.find_by_title(self.project, target) {
+        if let Some(project) = self.project
+            && let Ok(Some(id)) = self.store.find_by_title(project, target)
+        {
             return Some(Target { id, file: None });
         }
         let folder = self.folder?;
@@ -465,7 +469,7 @@ pub(crate) fn view(
     let view = &session.view;
     let resolver = StoreResolver {
         store,
-        project: &document.project,
+        project: Some(&document.project),
         folder: document.multifile.then_some(document.id.as_str()),
         view,
     };
@@ -577,7 +581,7 @@ pub(crate) fn render_project_file(
     store: &Store,
     state: &WebState,
     view: &SessionView,
-    project: &str,
+    project: Option<&str>,
     markdown: &str,
 ) -> markdown::Rendered {
     let resolver = StoreResolver {
@@ -628,7 +632,7 @@ pub(crate) fn render_markdown(
 ) -> markdown::Rendered {
     let resolver = StoreResolver {
         store,
-        project: &document.project,
+        project: Some(&document.project),
         folder: document.multifile.then_some(document.id.as_str()),
         view,
     };
@@ -692,7 +696,7 @@ pub(crate) fn print(
     let document = &fetched.document;
     let resolver = StoreResolver {
         store,
-        project: &document.project,
+        project: Some(&document.project),
         folder: document.multifile.then_some(document.id.as_str()),
         view,
     };

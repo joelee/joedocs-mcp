@@ -723,7 +723,7 @@ fn project_page(
     ]
     .into_iter()
     .map(|(file, slug, text)| {
-        let render = |text| render_project_file(store, state, &session.view, name, text);
+        let render = |text| render_project_file(store, state, &session.view, Some(name), text);
         let rendered = text.map(render);
         needs_pele |= rendered.as_ref().is_some_and(|r| r.needs_pele);
         FilePanel {

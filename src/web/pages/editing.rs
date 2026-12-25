@@ -245,6 +245,18 @@ pub(crate) fn may(
     Ok(())
 }
 
+/// Whether `session` may do what `capability` names on some project: a
+/// signed-in user with a role that has it (JD-159 AMD02-D-03).
+fn may_somewhere(session: &Session, capability: Capability) -> Result<(), WebError> {
+    if session.admin.user().is_none() {
+        return Err(super::users::user_required());
+    }
+    if !session.roles.allows_anywhere(capability) {
+        return Err(super::super::role_required(capability, None));
+    }
+    Ok(())
+}
+
 /// `result`, a page with an editor, or a refused form's page that shows
 /// it again, with the policy the preview's diagrams need (JD-141 REQ-05).
 pub(crate) fn with_editor_policy(
@@ -258,37 +270,41 @@ pub(crate) fn with_editor_policy(
 
 /// `POST /admin/preview`: `content` rendered as the page of `document`
 /// (and `file`) would render it, or, without a document, as `project`'s
-/// own files are, as an HTML fragment (JD-141 REQ-05). Audited only when
-/// refused.
+/// own files are, as an HTML fragment (JD-141 REQ-05). The create page may
+/// ask before a project is chosen: its wiki links are then unresolved
+/// (JD-159 AMD02-REQ-01). Audited only when refused.
 pub(crate) fn preview(
     store: &Store,
     state: &WebState,
     request: &WebRequest,
     session: &Session,
 ) -> Result<Response, WebError> {
-    let project = request
-        .form("project")
-        .filter(|p| !p.is_empty())
-        .ok_or_else(|| {
-            WebError::new(
+    let project = request.form("project").filter(|p| !p.is_empty());
+    let document = request.form("document").filter(|d| !d.is_empty());
+    // The comment page's preview is the least of the editors' (JD-148).
+    if let Some(project) = project {
+        let known = super::view::projects(store, session)?;
+        if !known.iter().any(|p| p.name == project) {
+            return Err(WebError::new(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                format!("No project is named {project}."),
+            ));
+        }
+        may(session, project, Capability::Comment)?;
+    } else {
+        may_somewhere(session, Capability::Comment)?;
+    }
+    let content = request.form("content").unwrap_or_default();
+    let rendered = match (document, project) {
+        (Some(_), None) => {
+            return Err(WebError::new(
                 StatusCode::BAD_REQUEST,
                 "invalid_argument",
-                "Say which project the text is for (project).",
-            )
-        })?;
-    let known = super::view::projects(store, session)?;
-    if !known.iter().any(|p| p.name == project) {
-        return Err(WebError::new(
-            StatusCode::NOT_FOUND,
-            "not_found",
-            format!("No project is named {project}."),
-        ));
-    }
-    // The comment page's preview is the least of the editors' (JD-148).
-    may(session, project, Capability::Comment)?;
-    let content = request.form("content").unwrap_or_default();
-    let rendered = match request.form("document").filter(|d| !d.is_empty()) {
-        Some(id) => {
+                "Say which project the document is in (project).",
+            ));
+        }
+        (Some(id), Some(project)) => {
             // A document in a project hidden from the person, live or
             // archived, answers as a missing one, before it is read
             // (JD-148 AMD01-REQ-04).
@@ -314,7 +330,7 @@ pub(crate) fn preview(
             }
             render_markdown(store, state, &session.view, &document, content)
         }
-        None => render_project_file(store, state, &session.view, project, content),
+        (None, project) => render_project_file(store, state, &session.view, project, content),
     };
     let highlight = highlight_src(&rendered);
     let mut response = (StatusCode::OK, rendered.html).into_response();
