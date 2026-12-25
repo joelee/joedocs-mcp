@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- The skills know that a person may have resolved an `attention` flag with a comment (JD-159): they read the document before they remove the key, and never take such a comment as an approval or a sign-off.
 - **The Comments tab is always there** (JD-159): every document shows it, `Comments (0)` before the first comment, on its page, its files' pages and its History, and the tab has a **New Comment** button for everyone who may comment.
 - **`just release` asks first** (JD-159): it asks for the version typed back once, after its quick checks and before it waits for CI. That answer approves the signed tag, the crates.io publish and the container images. Every check after it still stops the release.
 

@@ -664,6 +664,16 @@ and for unanswered independent critiques you need a decision on; remove it
 when the user answers, and at the close. Never write `false` or an empty
 string: remove the key.
 
+A person may already have resolved the flag with a comment, in the web
+interface (JoeDocs 0.7.6): `list_comments` gives that comment
+`resolved_attention`, the flag's text. So read the document before you
+remove the key. If the key is gone, leave `remove: ["attention"]` out: a
+call that removes a key that is not set is refused whole.
+
+A comment with `resolved_attention` (JoeDocs 0.7.6) is a person's answer to
+the `attention` flag it names. It answers the flag; it is never an approval
+or a sign-off.
+
 ## Responses
 
 At a checkpoint:
