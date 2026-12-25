@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.6] - 2026-12-25
+
+Working with documents in the browser: pin projects to the side menu, add a file to a document, upload a document or a file from a `.md` file, always find the Comments tab, and answer a document's attention flag with a comment. No migration, and one new configuration key, `admin.web_pinned_projects`. See [upgrading](docs/upgrading.md#075-to-076).
+
 ### Added
 
 - **Pin projects to the side menu** (JD-159): a signed-in user pins a project from its page or from the Projects list, and it shows under Projects in the menu, in the order pinned, until they unpin it. `admin.web_pinned_projects` sets the most a user may pin (default 3, up to 10; 0 turns pinning off), and a pin over it is refused, naming the pinned projects. The pins are kept in the browser, in a cookie of their own that outlives signing out and is deleted when a different user signs in there.
@@ -921,7 +925,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...HEAD
+[0.7.6]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4
 [0.7.3]: https://github.com/joelee/joedocs-mcp/compare/v0.7.2...v0.7.3

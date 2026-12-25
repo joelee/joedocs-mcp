@@ -134,7 +134,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.5 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.6 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -150,7 +150,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.5
+  joeworks/joedocs:0.7.6
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -240,7 +240,7 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, sixteen have shipped, from 0.6.0 to 0.7.5. The latest three brought improvements to the web interface (a page of the skills the server serves, installing it as an app on Android, unstarring from the Overview, how long ago each document that needs attention changed, and changing a status without the status workflow), agents naming their model on what they create, and a reference in one file per section (0.7.5), the agent skills served by the server, so agents load the skills of its own release with nothing to install, through two MCP tools and the MCP Skills extension (beta), and the Rust crates' licence notices in every release (0.7.4), editing in the web interface, with a Markdown editor, a `briefs` type, reverting to an earlier revision, roles for people (global and per project: admin, writer, comment only, reader and no access) and sessions that end when unused (0.7.3). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, seventeen have shipped, from 0.6.0 to 0.7.6. The latest three brought working with documents in the browser: projects pinned to the side menu, new and uploaded documents and files, and an attention flag answered with a comment (0.7.6), improvements to the web interface (a page of the skills the server serves, installing it as an app on Android, unstarring from the Overview, how long ago each document that needs attention changed, and changing a status without the status workflow), agents naming their model on what they create, and a reference in one file per section (0.7.5), and the agent skills served by the server, so agents load the skills of its own release with nothing to install, through two MCP tools and the MCP Skills extension (beta), and the Rust crates' licence notices in every release (0.7.4). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
 - **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
