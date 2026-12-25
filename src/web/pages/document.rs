@@ -273,7 +273,7 @@ impl Menu {
             edit: editable.then(|| super::editing::edit_href(&document.id, file)),
             resolve: (attention.is_some()
                 && document.multifile
-                && super::editing::may_write(session, &document.project).is_ok())
+                && super::attention::may_resolve(session, document).is_ok())
             .then(|| super::attention::page_href(&document.id)),
             attention,
             comment: (document.multifile && user && may(Capability::Comment))

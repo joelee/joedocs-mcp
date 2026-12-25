@@ -226,6 +226,33 @@ pub(crate) fn may(
     project: &str,
     capability: Capability,
 ) -> Result<(), WebError> {
+    sees(session, project)?;
+    if !session.view.covers(project) {
+        return Err(WebError::forbidden(
+            "This project is outside your project set: switch to a set that has it, or to All Projects.",
+        ));
+    }
+    allows(session, project, capability)
+}
+
+/// As [`may`], in the session's project set or not: what a person does on
+/// a document opened by its address, such as a comment, a status change or
+/// resolving its attention flag (JD-159 AMD03-D-05).
+///
+/// # Errors
+///
+/// As [`may`], but for the project set's `403 forbidden`.
+pub(crate) fn may_in_any_set(
+    session: &Session,
+    project: &str,
+    capability: Capability,
+) -> Result<(), WebError> {
+    sees(session, project)?;
+    allows(session, project, capability)
+}
+
+/// A signed-in user, and a project not hidden from them.
+fn sees(session: &Session, project: &str) -> Result<(), WebError> {
     if session.admin.user().is_none() {
         return Err(super::users::user_required());
     }
@@ -234,11 +261,11 @@ pub(crate) fn may(
             project.to_owned(),
         )));
     }
-    if !session.view.covers(project) {
-        return Err(WebError::forbidden(
-            "This project is outside your project set: switch to a set that has it, or to All Projects.",
-        ));
-    }
+    Ok(())
+}
+
+/// A role on `project` that has `capability`.
+fn allows(session: &Session, project: &str, capability: Capability) -> Result<(), WebError> {
     if !session.roles.allows(project, capability) {
         return Err(super::super::role_required(capability, Some(project)));
     }
@@ -291,7 +318,12 @@ pub(crate) fn preview(
                 format!("No project is named {project}."),
             ));
         }
-        may(session, project, Capability::Comment)?;
+        // A document is commented on outside the project set too.
+        if document.is_some() {
+            may_in_any_set(session, project, Capability::Comment)?;
+        } else {
+            may(session, project, Capability::Comment)?;
+        }
     } else {
         may_somewhere(session, Capability::Comment)?;
     }

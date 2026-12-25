@@ -24532,3 +24532,122 @@ async fn a_pin_from_a_page_of_another_set_changes_nothing() -> TestResult<()> {
     assert_eq!(plain.status, 303, "{}", plain.body);
     server.stop().await
 }
+
+#[tokio::test]
+async fn attention_is_resolved_outside_the_active_set() -> TestResult<()> {
+    let (server, alice_initial, _) = attention_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    // An empty set covers no project.
+    server
+        .post_form(
+            "/admin/account/sets",
+            &alice,
+            Some(&csrf),
+            &[("name", "Nothing")],
+        )
+        .await?;
+    let account = server.get("/admin/account", Some(&alice)).await?;
+    let empty = set_ids(&account.body).pop().ok_or("no set")?;
+    let switched = server
+        .post_form(
+            "/admin/account/project-set",
+            &alice,
+            Some(&csrf),
+            &[("set", &empty), ("back", "/admin/")],
+        )
+        .await?;
+    assert_eq!(switched.status, 303, "{}", switched.body);
+
+    // The document page offers the status change and the resolution.
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert!(
+        page.body
+            .contains("action=\"/admin/documents/JD-1/status\""),
+        "{}",
+        page.body
+    );
+    assert_eq!(
+        page.body.matches(&format!("href=\"{RESOLVE}\"")).count(),
+        2,
+        "{}",
+        page.body
+    );
+    let form_page = server.get(RESOLVE, Some(&alice)).await?;
+    assert_eq!(form_page.status, 200, "{}", form_page.body);
+    // Its editor previews, as the comment page's does.
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-1"),
+                ("content", "Take *A*."),
+            ],
+        )
+        .await?;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    assert!(preview.body.contains("<em>A</em>"), "{}", preview.body);
+    let sent = server
+        .post_form(
+            RESOLVE,
+            &alice,
+            Some(&csrf),
+            &[("attention", FLAG), ("content", "Take *A*.")],
+        )
+        .await?;
+    assert_eq!(sent.status, 303, "{}", sent.body);
+    let store = beside(&server)?;
+    assert_eq!(store.attention_text("JD-1")?, None);
+    // Editing there stays refused.
+    let edit = server
+        .get("/admin/documents/JD-1/edit", Some(&alice))
+        .await?;
+    assert_eq!(edit.status, 403, "{}", edit.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn resolving_attention_keeps_its_other_refusals() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    set_attention(&mut beside(&server)?, "JD-3", Some("Which?"))?;
+    let before = shape_of(&server, "JD-3")?;
+    let to = "/admin/documents/JD-3/resolve-attention";
+    let fields = [("attention", "Which?"), ("content", "This one.")];
+    for ((cookie, csrf), (name, level)) in people.iter().zip(ROLE_PEOPLE) {
+        if level >= 3 {
+            continue;
+        }
+        for refused in [
+            server.get(to, Some(cookie)).await?,
+            server.post_form(to, cookie, Some(csrf), &fields).await?,
+        ] {
+            assert_eq!(refused.status, 403, "{name}: {}", refused.body);
+        }
+    }
+    let token = server.login().await?;
+    let csrf = server.csrf(&token).await?;
+    let refused = server.post_form(to, &token, Some(&csrf), &fields).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    // A writer the project is hidden from finds no document.
+    beside(&server)?.set_project_role(
+        "test",
+        "joedocs",
+        "will",
+        Some(joedocs::store::Role::NoAccess),
+    )?;
+    let (will, csrf) = people.get(2).ok_or("no will")?;
+    for hidden in [
+        server.get(to, Some(will)).await?,
+        server.post_form(to, will, Some(csrf), &fields).await?,
+    ] {
+        assert_eq!(hidden.status, 404, "{}", hidden.body);
+        assert!(!hidden.body.contains("Which?"), "{}", hidden.body);
+    }
+    assert_eq!(shape_of(&server, "JD-3")?, before);
+    let store = beside(&server)?;
+    assert_eq!(store.attention_text("JD-3")?.as_deref(), Some("Which?"));
+    server.stop().await
+}

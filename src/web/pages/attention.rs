@@ -10,8 +10,8 @@ use super::super::{Session, WebError, WebRequest, redirect};
 use super::actor;
 use super::comments::{self, FormParts, Resolving};
 use super::document::refused;
-use super::editing::{draft_key, may_write, send_id};
-use crate::store::{self, AttentionShown, DocumentInfo, Store};
+use super::editing::{draft_key, may_in_any_set, send_id};
+use crate::store::{self, AttentionShown, Capability, DocumentInfo, Store};
 
 /// The page's address, and its form's.
 pub(crate) fn page_href(id: &str) -> String {
@@ -23,10 +23,17 @@ pub(crate) fn draft(session: &Session, id: &str) -> String {
     draft_key(session, &page_href(id), "")
 }
 
+/// Whether `session` may resolve a flag on `document`: whoever may change
+/// its status, in their project set or not (D-06, AMD03-D-05). The document
+/// page's menu and notice ask here too.
+pub(crate) fn may_resolve(session: &Session, document: &DocumentInfo) -> Result<(), WebError> {
+    may_in_any_set(session, &document.project, Capability::Write)
+}
+
 /// The live document `id` whose flag `session` may resolve.
 fn resolvable(store: &Store, session: &Session, id: &str) -> Result<DocumentInfo, WebError> {
     let document = comments::commentable(store, id)?;
-    may_write(session, &document.project)?;
+    may_resolve(session, &document)?;
     Ok(document)
 }
 
