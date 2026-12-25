@@ -3493,29 +3493,77 @@ const spoken = () => texts((el) => !el.closest('[aria-hidden=true]'));
 const box = () => { const r = caption().getBoundingClientRect();
   return [r.left, r.top, r.width, r.height]; };
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+// Holds the page for `ms`, `after` ms from now, as a busy machine does.
+const stall = (after, ms) => { if (ms) { setTimeout(() => {
+  const end = performance.now() + ms;
+  while (performance.now() < end) { /* held */ }
+}, after); } };
 ";
 
 /// Shows `arguments[0]` typed at `arguments[1]` ms a character, and
 /// samples it every frame until `show`'s promise resolves:
-/// `{ text, samples: [[ms, shown, box]], spokenAtStart, resolved,
-/// shownAtResolve }`, times from the call.
+/// `{ text, samples: [[ms, shown, box]], changes: [[ms, shown]],
+/// spokenAtStart, resolved, shownAtResolve }`, times from the call.
+/// `changes` are taken by a `MutationObserver`, so each is the caption the
+/// moment its text changed, however late a frame shows it. With
+/// `arguments[2]`, the page is held for that many ms while it types.
 const TYPED_SAMPLES: &str = r"
 return (async () => {
-  const [text, ms] = arguments;
+  const [text, ms, held] = arguments;
   const t0 = performance.now();
   let resolved = null;
   const typing = JoeDocs.caption.show(text, { type: ms });
   const spokenAtStart = spoken();
   const samples = [[0, shown(), box()]];
+  stall(200, held);
+  const changes = [];
+  const watch = new MutationObserver(() => changes.push([performance.now() - t0, shown()]));
+  watch.observe(caption(), { childList: true, subtree: true, characterData: true });
   typing.then(() => { resolved = [performance.now() - t0, shown()]; });
   while (resolved === null && performance.now() - t0 < 10000) {
     await new Promise((done) => requestAnimationFrame(done));
     samples.push([performance.now() - t0, shown(), box()]);
   }
-  return { text, samples, spokenAtStart, resolved: resolved && resolved[0],
+  watch.disconnect();
+  return { text, samples, changes, spokenAtStart, resolved: resolved && resolved[0],
            shownAtResolve: resolved && resolved[1] };
 })();
 ";
+
+/// Checks `changes` (`[[ms, shown]]`) of a text typed at `ms` a character:
+/// a letter never comes before its time, and a change adds no more letters
+/// than the time since the last one allows, plus one for a timer's
+/// rounding. The script types by the clock, so letters a busy machine held
+/// back come together, and that is no fault. `late` is the longest time
+/// the run went without a frame.
+fn grew_by_the_clock(changes: &Value, ms: f64, late: f64) -> TestResult<()> {
+    #[expect(clippy::cast_precision_loss, reason = "a short text's length")]
+    let letters = |n: usize| n as f64;
+    let (mut last_at, mut last_len) = (0.0, 1);
+    let mut steps = 0;
+    for change in changes.as_array().into_iter().flatten() {
+        let at = change[0].as_f64().unwrap_or(0.0);
+        let len = change[1].as_str().unwrap_or_default().len();
+        if len <= last_len {
+            continue;
+        }
+        steps += 1;
+        // Firefox rounds its clock to 1 ms.
+        ensure(letters(len - 1) <= (at + 1.0) / ms, || {
+            format!("{len} letters after only {at:.0} ms: {changes}")
+        })?;
+        ensure(
+            letters(len - last_len) <= (at - last_at).max(late) / ms + 1.0,
+            || {
+                format!(
+                    "the text did not grow a character at a time: {last_len} to {len} letters, {last_at:.0} to {at:.0} ms: {changes}"
+                )
+            },
+        )?;
+        (last_at, last_len) = (at, len);
+    }
+    ensure(steps > 1, || format!("the text was not typed: {changes}"))
+}
 
 /// `show` with `type` types the text a character at a time at that speed:
 /// each frame shows a longer start of it, it is whole after about
@@ -3523,6 +3571,15 @@ return (async () => {
 /// screen reader is given the whole text from the start, and the promise
 /// resolves once the text is whole.
 async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResult<()> {
+    for held in [0, 700] {
+        typed_a_character_at_a_time(page, held)
+            .await
+            .map_err(|e| format!("held for {held} ms: {e}"))?;
+    }
+    Ok(())
+}
+
+async fn typed_a_character_at_a_time(page: &Page, held: u32) -> TestResult<()> {
     page.goto("/admin/").await?;
     let text = "An agent drafts an idea and puts it to you.";
     let ms = 30.0;
@@ -3530,7 +3587,7 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
         .session
         .run(
             &format!("{TYPED_HELPERS}{TYPED_SAMPLES}"),
-            &[json!(text), json!(30)],
+            &[json!(text), json!(30), json!(held)],
         )
         .await?;
     ensure(out["spokenAtStart"] == json!(text), || {
@@ -3541,8 +3598,11 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
         .ok_or_else(|| format!("no samples in {out}"))?;
     let first_box = &samples[0][2];
     let mut last_len = 0;
-    let mut lengths = Vec::new();
     let mut whole_at = None;
+    // The longest time without a frame: how late this run may have seen a
+    // thing (JD-159 AMD01-REQ-01).
+    let mut last_at = 0.0;
+    let mut late = 0.0_f64;
     for sample in samples {
         let shown = sample[1].as_str().unwrap_or_default();
         ensure(text.starts_with(shown), || {
@@ -3552,9 +3612,9 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
             format!("the shown text got shorter: {shown:?}")
         })?;
         last_len = shown.len();
-        if !lengths.contains(&last_len) {
-            lengths.push(last_len);
-        }
+        let at = sample[0].as_f64().unwrap_or(0.0);
+        late = late.max(at - last_at);
+        last_at = at;
         for (i, (got, want)) in sample[2]
             .as_array()
             .into_iter()
@@ -3579,14 +3639,12 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
             samples[0]
         )
     })?;
-    ensure(lengths.len() * 2 >= text.len(), || {
-        format!("the text did not grow a character at a time: lengths {lengths:?}")
-    })?;
+    grew_by_the_clock(&out["changes"], ms, late)?;
     let whole_at = whole_at.ok_or_else(|| format!("the text was never whole: {out}"))?;
     #[expect(clippy::cast_precision_loss, reason = "a short text's length")]
     let typing = ms * text.len() as f64;
     ensure(
-        whole_at >= 0.8 * typing && whole_at <= typing + 400.0,
+        whole_at >= 0.8 * typing && whole_at <= typing + 400.0 + late,
         || format!("the text was whole after {whole_at:.0} ms, not about {typing:.0} ms"),
     )?;
     let resolved = field(&out, "resolved")?;
@@ -3597,7 +3655,7 @@ async fn a_typed_caption_appears_a_character_at_a_time(page: &Page) -> TestResul
     // text, and on a busy machine that frame can come long after the text
     // became whole, so a resolve "before" it is no fault (JD-158).
     // `shownAtResolve` above proves the promise did not resolve early.
-    ensure(resolved <= whole_at + 200.0, || {
+    ensure(resolved <= whole_at + 200.0 + late, || {
         format!("the promise resolved at {resolved:.0} ms, the text whole at {whole_at:.0} ms")
     })
 }
@@ -3933,7 +3991,7 @@ async fn firefox_the_caption_has_a_lighter_border_and_a_glow() -> TestResult<()>
 /// the caption the moment its text changed.
 const REPLACED: &str = r"
 return (async () => {
-  const [a, b] = arguments;
+  const [a, b, held] = arguments;
   const opacity = () => { const c = caption(); return c ? Number(getComputedStyle(c).opacity) : null; };
   const count = () => document.querySelectorAll('.caption').length;
   JoeDocs.caption.show(a, {});
@@ -3946,6 +4004,8 @@ return (async () => {
   const typing = JoeDocs.caption.show(b, { type: 30 });
   typing.then(() => { resolved = [performance.now() - t0, shown()]; });
   const samples = [[0, shown(), opacity(), count()]];
+  // A fade that makes no progress, as in a browser starved of frames.
+  if (held) { caption().getAnimations().forEach((fade) => fade.pause()); }
   while (resolved === null && performance.now() - t0 < 10000) {
     await new Promise((done) => requestAnimationFrame(done));
     samples.push([performance.now() - t0, shown(), opacity(), count()]);
@@ -3961,11 +4021,23 @@ return (async () => {
 /// texts are never seen together, and the new one's promise resolves once
 /// it is whole.
 async fn a_new_caption_waits_for_the_old_to_fade_out(page: &Page) -> TestResult<()> {
+    for held in [false, true] {
+        replaced_after_the_fade(page, held)
+            .await
+            .map_err(|e| format!("the fade held, {held}: {e}"))?;
+    }
+    Ok(())
+}
+
+async fn replaced_after_the_fade(page: &Page, held: bool) -> TestResult<()> {
     page.goto("/admin/").await?;
     let (a, b) = ("Old words, going away", "New caption, typed in");
     let out = page
         .session
-        .run(&format!("{TYPED_HELPERS}{REPLACED}"), &[json!(a), json!(b)])
+        .run(
+            &format!("{TYPED_HELPERS}{REPLACED}"),
+            &[json!(a), json!(b), json!(held)],
+        )
         .await?;
     let samples = out["samples"]
         .as_array()
@@ -4002,12 +4074,23 @@ async fn a_new_caption_waits_for_the_old_to_fade_out(page: &Page) -> TestResult<
         .flatten()
         .find(|change| change[1].as_str() != Some(a))
         .ok_or_else(|| format!("the caption's text never changed: {out}"))?;
-    ensure(change[2].as_f64().is_some_and(|o| o <= 0.02), || {
-        format!(
-            "the new text went in while the old caption was still seen (opacity {}): {out}",
-            change[2]
-        )
+    // The script waits 300 ms at most for the fade (`fadeOut` in app.js),
+    // so only then may the old caption still be seen: a browser starved of
+    // frames had not drawn it fading (JD-159 AMD01-REQ-01). Firefox rounds
+    // its clock to 1 ms.
+    let gave_up = change[0].as_f64().is_some_and(|at| at >= 299.0);
+    ensure(gave_up || !held, || {
+        format!("the new text did not wait for the held fade: {out}")
     })?;
+    ensure(
+        gave_up || change[2].as_f64().is_some_and(|o| o <= 0.02),
+        || {
+            format!(
+                "the new text went in while the old caption was still seen (opacity {}): {out}",
+                change[2]
+            )
+        },
+    )?;
     ensure(out["shownAtResolve"] == json!(b), || {
         format!("the new caption's promise resolved before it was whole: {out}")
     })

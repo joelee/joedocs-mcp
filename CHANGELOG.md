@@ -24,7 +24,7 @@ Working with documents in the browser: pin projects to the side menu, add a file
 
 ### Tests
 
-- The browser test of the typed caption no longer depends on when a frame is drawn (JD-158).
+- The browser tests of the typed caption, and of a caption that replaces another, no longer fail on a busy machine (JD-158, JD-159): they allow for a browser that draws late, and still catch a caption that shows its whole text at once or does not wait for the old one to fade.
 
 ## [0.7.5] - 2026-12-24
 
