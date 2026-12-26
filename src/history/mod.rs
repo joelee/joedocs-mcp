@@ -110,6 +110,15 @@ pub trait History: Send {
     /// Returns an error when staging or committing fails.
     fn commit(&self, commit: &Commit) -> Result<String, HistoryError>;
 
+    /// Records several commits as one act and returns their IDs. Each, in
+    /// order, holds the current state of its own `paths`, so no two may name
+    /// the same path. On failure none is recorded and nothing is left staged.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when staging or committing any of them fails.
+    fn commit_all(&self, commits: &[Commit]) -> Result<Vec<String>, HistoryError>;
+
     /// The contents of `path` as of commit `id`.
     ///
     /// # Errors
@@ -225,7 +234,10 @@ impl GitCli {
     }
 
     fn run(&self, args: &[&str], stdin: Option<&[u8]>) -> Result<Output, HistoryError> {
-        let mut cmd = self.command(args);
+        Self::output(self.command(args), stdin)
+    }
+
+    fn output(mut cmd: Command, stdin: Option<&[u8]>) -> Result<Output, HistoryError> {
         cmd.stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -249,7 +261,33 @@ impl GitCli {
         }
     }
 
-    fn stage_and_commit(&self, commit: &Commit) -> Result<(), HistoryError> {
+    /// Runs a command that writes a commit, as `commit`'s author at its
+    /// time, with `message` on its standard input.
+    fn authored(
+        &self,
+        args: &[&str],
+        commit: &Commit,
+        message: &[u8],
+    ) -> Result<Output, HistoryError> {
+        let email = format!("{}@{EMAIL_DOMAIN}", commit.author);
+        let date = format!("@{} +0000", commit.at.as_second());
+        let mut cmd = self.command(args);
+        cmd.env("GIT_AUTHOR_NAME", &commit.author)
+            .env("GIT_AUTHOR_EMAIL", &email)
+            .env("GIT_AUTHOR_DATE", &date)
+            .env("GIT_COMMITTER_NAME", &commit.author)
+            .env("GIT_COMMITTER_EMAIL", &email)
+            .env("GIT_COMMITTER_DATE", &date);
+        let output = Self::output(cmd, Some(message))?;
+        if output.status.success() {
+            Ok(output)
+        } else {
+            Err(failure(&["commit"], &output))
+        }
+    }
+
+    /// Stages the current state of `commit`'s paths.
+    fn stage(&self, commit: &Commit) -> Result<(), HistoryError> {
         // A path is staged if a file has exactly that name, folders
         // included, and unstaged otherwise. Asking the file system instead
         // would see a file that a case-only rename replaced ("Plan.md"
@@ -271,30 +309,68 @@ impl GitCli {
             add.extend(part);
             self.checked(&add, None)?;
         }
+        Ok(())
+    }
 
-        let email = format!("{}@{EMAIL_DOMAIN}", commit.author);
-        let date = format!("@{} +0000", commit.at.as_second());
-        let mut cmd = self.command(&["commit", "--quiet", "--no-verify", "--file", "-"]);
-        cmd.env("GIT_AUTHOR_NAME", &commit.author)
-            .env("GIT_AUTHOR_EMAIL", &email)
-            .env("GIT_AUTHOR_DATE", &date)
-            .env("GIT_COMMITTER_NAME", &commit.author)
-            .env("GIT_COMMITTER_EMAIL", &email)
-            .env("GIT_COMMITTER_DATE", &date)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(HistoryError::Spawn)?;
-        if let Some(mut pipe) = child.stdin.take() {
-            pipe.write_all(commit.message.as_bytes())
-                .map_err(HistoryError::Spawn)?;
+    /// Takes `commit`'s paths out of the index after a failure.
+    fn unstage(&self, commit: &Commit) {
+        let paths: Vec<&str> = commit.paths.iter().map(String::as_str).collect();
+        for part in in_parts(&paths) {
+            let mut reset = vec!["reset", "--quiet", "--"];
+            reset.extend(part);
+            if let Err(reset_error) = self.checked(&reset, None) {
+                tracing::warn!(%reset_error, "cannot unstage after a failed commit");
+            }
         }
-        let output = child.wait_with_output().map_err(HistoryError::Spawn)?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(failure(&["commit"], &output))
+    }
+
+    fn stage_and_commit(&self, commit: &Commit) -> Result<(), HistoryError> {
+        self.stage(commit)?;
+        let args = ["commit", "--quiet", "--no-verify", "--file", "-"];
+        self.authored(&args, commit, commit.message.as_bytes())?;
+        Ok(())
+    }
+
+    /// Makes `commits` on top of each other without moving the branch, as
+    /// `git commit` would make them, then moves it to the last of them.
+    fn stage_and_commit_all(&self, commits: &[Commit]) -> Result<Vec<String>, HistoryError> {
+        let refused = |reason: &str| HistoryError::Failed {
+            command: "commit".to_owned(),
+            stderr: reason.to_owned(),
+        };
+        let head = self.head()?;
+        let mut ids: Vec<String> = Vec::new();
+        for commit in commits {
+            self.stage(commit)?;
+            let parent = ids.last().or(head.as_ref());
+            // `git commit` refuses a commit that changes nothing or says
+            // nothing, and tidies its message; `git commit-tree` does not.
+            let mut diff = vec!["diff", "--cached", "--quiet"];
+            diff.extend(parent.map(String::as_str));
+            let changed = self.run(&diff, None)?;
+            match changed.status.code() {
+                Some(0) => return Err(refused("nothing to commit")),
+                Some(1) => {}
+                _ => return Err(failure(&diff, &changed)),
+            }
+            let message = self.checked(&["stripspace"], Some(commit.message.as_bytes()))?;
+            if message.stdout.is_empty() {
+                return Err(refused("empty commit message"));
+            }
+            let tree = stdout_line(&self.checked(&["write-tree"], None)?);
+            let mut args = vec!["commit-tree", &tree, "-F", "-"];
+            if let Some(parent) = parent {
+                args.extend(["-p", parent]);
+            }
+            let made = self.authored(&args, commit, &message.stdout)?;
+            ids.push(stdout_line(&made));
         }
+        if let Some(last) = ids.last() {
+            // Only from where it was, which for an empty history is nowhere.
+            let from = head.as_deref().unwrap_or_default();
+            self.checked(&["update-ref", "HEAD", last, from], None)?;
+        }
+        Ok(ids)
     }
 }
 
@@ -387,18 +463,21 @@ impl History for GitCli {
 
     fn commit(&self, commit: &Commit) -> Result<String, HistoryError> {
         if let Err(error) = self.stage_and_commit(commit) {
-            let paths: Vec<&str> = commit.paths.iter().map(String::as_str).collect();
-            for part in in_parts(&paths) {
-                let mut reset = vec!["reset", "--quiet", "--"];
-                reset.extend(part);
-                if let Err(reset_error) = self.checked(&reset, None) {
-                    tracing::warn!(%reset_error, "cannot unstage after a failed commit");
-                }
-            }
+            self.unstage(commit);
             return Err(error);
         }
         let output = self.checked(&["rev-parse", "--verify", "HEAD^{commit}"], None)?;
         Ok(stdout_line(&output))
+    }
+
+    fn commit_all(&self, commits: &[Commit]) -> Result<Vec<String>, HistoryError> {
+        let made = self.stage_and_commit_all(commits);
+        if made.is_err() {
+            for commit in commits {
+                self.unstage(commit);
+            }
+        }
+        made
     }
 
     fn show(&self, id: &str, path: &str) -> Result<Vec<u8>, HistoryError> {
@@ -710,6 +789,9 @@ mod tests {
         fn commit(&self, commit: &Commit) -> Result<String, HistoryError> {
             self.0.commit(commit)
         }
+        fn commit_all(&self, commits: &[Commit]) -> Result<Vec<String>, HistoryError> {
+            self.0.commit_all(commits)
+        }
         fn show(&self, id: &str, path: &str) -> Result<Vec<u8>, HistoryError> {
             self.0.show(id, path)
         }
@@ -841,6 +923,115 @@ mod tests {
         );
         assert_eq!(git_out(&repo, &["status", "--porcelain"]), "?? a.md\n");
         assert_eq!(repo.git.head().unwrap(), None);
+    }
+
+    /// A file moved and another edited, as the two commits of one act
+    /// (JD-164 AMD02-01). The second is another author's, later, and its
+    /// message is untidy, as git tidies one.
+    fn move_and_edit(repo: &Repo) -> [Commit; 2] {
+        fs::rename(repo.home.join("a.md"), repo.home.join("b.md")).unwrap();
+        fs::write(repo.home.join("c.md"), "two").unwrap();
+        let moved = commit(&["a.md", "b.md"], "Move\n\nJoeDocs-Document: JD-1\n");
+        let mut edited = commit(&["c.md"], "\nEdit  \n\n\nJoeDocs-Document: JD-2\n\n\n");
+        edited.author = "desktop".into();
+        edited.at = Timestamp::from_second(1_793_000_060).unwrap();
+        [moved, edited]
+    }
+
+    /// A repository with `a.md` and `c.md` committed.
+    fn repo_with_two_files() -> Repo {
+        let repo = repo();
+        fs::write(repo.home.join("a.md"), "one").unwrap();
+        fs::write(repo.home.join("c.md"), "one").unwrap();
+        repo.git.commit(&commit(&["a.md", "c.md"], "add")).unwrap();
+        repo
+    }
+
+    #[test]
+    fn several_commits_are_the_ones_made_one_by_one() {
+        let (together, apart) = (repo_with_two_files(), repo_with_two_files());
+        let ids = together.git.commit_all(&move_and_edit(&together)).unwrap();
+        let one_by_one: Vec<String> = move_and_edit(&apart)
+            .iter()
+            .map(|commit| apart.git.commit(commit).unwrap())
+            .collect();
+        // The same ID is the same tree, parent, author, times and message.
+        assert_eq!(ids, one_by_one);
+        assert_eq!(together.git.head().unwrap(), ids.last().cloned());
+        let log = together.git.log().unwrap();
+        assert_eq!(log, apart.git.log().unwrap());
+        let changes =
+            |n: usize| -> Vec<&str> { log[n].changes.iter().map(|(_, path)| &**path).collect() };
+        assert_eq!(
+            (changes(1), changes(2)),
+            (vec!["a.md", "b.md"], vec!["c.md"])
+        );
+        assert_eq!(git_out(&together, &["status", "--porcelain"]), "");
+        assert_eq!(together.git.commit_all(&[]).unwrap(), Vec::<String>::new());
+        assert_eq!(together.git.log().unwrap().len(), 3);
+
+        // The first commits of a history, too.
+        let (together, apart) = (repo(), repo());
+        let first = |repo: &Repo| {
+            fs::write(repo.home.join("a.md"), "one").unwrap();
+            fs::write(repo.home.join("b.md"), "one").unwrap();
+            [commit(&["a.md"], "one"), commit(&["b.md"], "two")]
+        };
+        let ids = together.git.commit_all(&first(&together)).unwrap();
+        let one_by_one = first(&apart).map(|commit| apart.git.commit(&commit).unwrap());
+        assert_eq!(ids, one_by_one);
+    }
+
+    #[test]
+    fn when_one_of_several_commits_fails_none_is_recorded() {
+        for (failing, spoil) in [
+            (0, "message"),
+            (1, "message"),
+            (0, "change"),
+            (1, "change"),
+            (1, "history"),
+        ] {
+            let repo = repo_with_two_files();
+            let head = repo.git.head().unwrap();
+            let mut commits = move_and_edit(&repo);
+            let before = git_out(&repo, &["status", "--porcelain"]);
+            let mut git = repo.git.clone();
+            match spoil {
+                "message" => commits[failing].message = "\n \n".into(),
+                "change" => commits[failing].paths = vec!["nope.md".into()],
+                _ => {
+                    // Both are made, and then the history cannot move.
+                    let script = repo.git.git_dir.with_file_name("git");
+                    let text = "#!/bin/sh\ncase \" $* \" in *\" update-ref \"*) \
+                                echo locked >&2; exit 1;; esac\nexec git \"$@\"\n";
+                    fs::write(&script, text).unwrap();
+                    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+                    fs::set_permissions(&script, mode).unwrap();
+                    git.program = script;
+                }
+            }
+            let error = git.commit_all(&commits).unwrap_err();
+            assert!(
+                matches!(&error, HistoryError::Failed { .. }),
+                "{failing} {spoil}: {error}"
+            );
+            assert_eq!(repo.git.head().unwrap(), head, "{failing} {spoil}");
+            let after = git_out(&repo, &["status", "--porcelain"]);
+            assert_eq!(after, before, "{failing} {spoil}");
+            // The next commit holds its own paths only.
+            repo.git.commit(&commit(&["c.md"], "next")).unwrap();
+            let log = repo.git.log().unwrap();
+            assert_eq!(log.len(), 2, "{failing} {spoil}");
+            assert_eq!(log[1].changes, [(Change::Modified, "c.md".to_owned())]);
+        }
+
+        // On an empty history nothing is recorded either.
+        let repo = repo();
+        fs::write(repo.home.join("a.md"), "one").unwrap();
+        let commits = [commit(&["a.md"], "one"), commit(&["nope.md"], "two")];
+        repo.git.commit_all(&commits).unwrap_err();
+        assert_eq!(repo.git.head().unwrap(), None);
+        assert_eq!(git_out(&repo, &["status", "--porcelain"]), "?? a.md\n");
     }
 
     #[test]

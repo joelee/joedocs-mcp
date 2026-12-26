@@ -115,6 +115,20 @@ impl History for Flaky {
         }
         self.git.commit(commit)
     }
+    /// From the first commit that may not succeed, git gets no message, so
+    /// it refuses that commit after making the ones before it.
+    fn commit_all(&self, commits: &[Commit]) -> Result<Vec<String>, HistoryError> {
+        let mut commits = commits.to_vec();
+        for commit in &mut commits {
+            let left = self
+                .commits_left
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            if self.fail.load(Ordering::SeqCst) || left.is_err() {
+                commit.message.clear();
+            }
+        }
+        self.git.commit_all(&commits)
+    }
     fn show(&self, id: &str, path: &str) -> Result<Vec<u8>, HistoryError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.git.show(id, path)
