@@ -2241,6 +2241,106 @@
     }
   });
 
+  // A quick link closes itself in the search boxes, the top bar's and Words
+  // on the Search page (JD-164 AMD01-D-04, D-05). A `(` typed to make `((`,
+  // at the end of the text or before a space, gets `))` after the cursor;
+  // one pasted, dropped or being composed does not. Until the cursor leaves
+  // the link, typing `)` moves past the `))` added, so that a link typed
+  // whole is not closed twice, and Backspace straight after the closing
+  // takes it away. This listener comes before the suggestions', which then
+  // see the text as it is left.
+  const searchBox = (target) =>
+    target instanceof HTMLInputElement && target.matches("[data-search-box]") ? target : null;
+  // Replaces `from`..`to` of `box` with `text`, the cursor then at `at`;
+  // with `execCommand`, as `editor.js`, so that Ctrl+Z undoes it.
+  const editBox = (box, [from, to], text, at) => {
+    const edited = box.value.slice(0, from) + text + box.value.slice(to);
+    box.setSelectionRange(from, to);
+    try {
+      document.execCommand(text === "" ? "delete" : "insertText", false, text);
+    } catch {
+      // Left to the next lines.
+    }
+    if (box.value !== edited) {
+      box.value = edited;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    box.setSelectionRange(at, at);
+  };
+  // The link closed last: its box, where its inside starts, how many of the
+  // `)` added the cursor has not passed, and the text after them.
+  let closedLink = null;
+  // Where the first of those `)` is, while they stand; else -1.
+  const addedAt = () => {
+    if (!closedLink) {
+      return -1;
+    }
+    const { box, from, left, rest } = closedLink;
+    const at = box.value.length - rest.length - left;
+    const stands = at >= from && box.value.slice(from - 2, from) === "((" && box.value.slice(at) === ")".repeat(left) + rest;
+    return stands ? at : -1;
+  };
+  const passAdded = () => {
+    closedLink.left -= 1;
+    if (closedLink.left === 0) {
+      closedLink = null;
+    }
+  };
+  document.addEventListener("beforeinput", (event) => {
+    const box = searchBox(event.target);
+    const at = box && box === closedLink?.box ? addedAt() : -1;
+    if (
+      at >= 0 &&
+      event.cancelable &&
+      event.inputType === "insertText" &&
+      event.data === ")" &&
+      box.selectionStart === at &&
+      box.selectionEnd === at
+    ) {
+      event.preventDefault();
+      box.setSelectionRange(at + 1, at + 1);
+      passAdded();
+    }
+  });
+  document.addEventListener("input", (event) => {
+    const box = searchBox(event.target);
+    if (!box || event.isComposing) {
+      return;
+    }
+    const cursor = box.selectionStart;
+    const [before, after] = [box.value.slice(0, cursor), box.value.slice(box.selectionEnd)];
+    const typed = event.inputType === "insertText" ? event.data : null;
+    if (typed === "(" && /(^|[^(])\(\($/.test(before) && /^(\s|$)/.test(after)) {
+      closedLink = null;
+      editBox(box, [cursor, cursor], "))", cursor);
+      closedLink = { box, from: cursor, left: 2, rest: after };
+    } else if (box !== closedLink?.box) {
+      closedLink = null;
+    } else if (typed === ")" && cursor === addedAt()) {
+      // A keyboard whose typing could not be stopped first.
+      editBox(box, [cursor, cursor + 1], "", cursor);
+      passAdded();
+    } else if (
+      event.inputType === "deleteContentBackward" &&
+      cursor === closedLink.from - 1 &&
+      closedLink.left === 2 &&
+      after === `))${closedLink.rest}`
+    ) {
+      closedLink = null;
+      editBox(box, [cursor, cursor + 2], "", cursor);
+    }
+  });
+  const leaveLink = (event) => {
+    const at = addedAt();
+    const box = closedLink?.box;
+    if (event.type === "focusout" || at < 0 || box.selectionStart < closedLink.from || box.selectionEnd > at) {
+      closedLink = null;
+    }
+  };
+  // On the box in some browsers, on the document in others.
+  document.addEventListener("selectionchange", leaveLink, true);
+  document.addEventListener("focusout", leaveLink);
+
   // The top bar's suggestions (JD-112 REQ-06, D-07): the search box is a
   // combobox over a listbox the server fills (/admin/search/suggest). From
   // two characters, every change asks again at once: the request still
@@ -2348,7 +2448,8 @@
   };
   const askSuggest = (parts) => {
     const query = parts.box.value;
-    if ([...query.trim()].length < SUGGEST_MIN_CHARS) {
+    // Nothing is asked for a quick link with nothing in it yet.
+    if ([...query.trim()].length < SUGGEST_MIN_CHARS || /^\(\(\s*\)\)$/.test(query.trim())) {
       closeSuggest(parts);
       parts.list.replaceChildren();
       return;

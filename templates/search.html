@@ -15,7 +15,7 @@
       hx-get="/admin/search" hx-trigger="input changed delay:300ms, change, submit" hx-target="#results" hx-push-url="true">
   <div class="search-words">
     <label for="s-q">Words</label>
-    <input id="s-q" name="q" type="search" value="{{ query }}" autocomplete="off" aria-describedby="search-help-summary">
+    <input id="s-q" name="q" type="search" value="{{ query }}" autocomplete="off" aria-describedby="search-help-summary" data-search-box>
   </div>
   <div class="fbar" data-filter-bar>
     <span class="fbar-title" id="sf-bar-label">Filters</span> <span class="fbar-count" data-filter-count{% if active == 0 %} hidden{% endif %}>{{ active }}</span>
@@ -70,7 +70,7 @@
       <tr><td><code>redis OR valkey</code></td><td>either word</td></tr>
       <tr><td><code>title:rollout</code></td><td>the word in titles and aliases only; also <code>title:"rate limit"</code>, <code>title:deliv*</code></td></tr>
       <tr><td><code>body:redis</code></td><td>the word in the text only; <code>-body:redis</code> excludes it there</td></tr>
-      <tr><td><code>((JD-42))</code></td><td>what links to that document; <code>((JD-42/notes/a))</code> to that file; <code>-((JD-42))</code> what does not</td></tr>
+      <tr><td><code>((JD-42))</code></td><td>what links to that document; <code>((JD-42/notes/a))</code> to that file; <code>-((JD-42))</code> what does not; the box adds the <code>))</code> once you type <code>((</code></td></tr>
     </tbody>
   </table>
   <p>A search of exclusions only is refused. Without words, results are newest first.</p>

@@ -11118,3 +11118,231 @@ async fn firefox_a_moved_file_takes_its_links_along() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-164 AMD01-02: a quick link that closes itself in the search boxes -----
+
+/// The two search boxes: a page, and the box on it.
+const SEARCH_BOXES: [(&str, &str); 2] = [("/admin/", "#global-search"), ("/admin/search", "#s-q")];
+
+/// Types `text` a key at a time, on whatever has focus.
+async fn type_keys(s: &Session, text: &str) -> TestResult<()> {
+    for key in text.chars() {
+        s.press(&key.to_string()).await?;
+    }
+    Ok(())
+}
+
+/// Puts focus in the search box `selector` with `text` in it and the
+/// cursor at `at`, as if it had been there before.
+async fn search_box_with(s: &Session, selector: &str, text: &str, at: usize) -> TestResult<()> {
+    s.run(
+        "const b = document.querySelector(arguments[0]); b.blur(); b.value = arguments[1]; b.focus(); b.setSelectionRange(arguments[2], arguments[2]);",
+        &[json!(selector), json!(text), json!(at)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// What the box with focus holds, with `|` where the cursor is.
+async fn box_text(s: &Session) -> TestResult<String> {
+    let shown = s
+        .run(
+            "const b = document.activeElement; const [from, to] = [b.selectionStart, b.selectionEnd];
+             return from === to ? `${b.value.slice(0, from)}|${b.value.slice(from)}` : `${b.value} [${from}, ${to}]`;",
+            &[],
+        )
+        .await?;
+    Ok(shown.as_str().unwrap_or_default().to_owned())
+}
+
+/// Fails unless the box with focus shows `wanted` (`|` for the cursor).
+async fn expect_box(s: &Session, what: &str, wanted: &str) -> TestResult<()> {
+    let shown = box_text(s).await?;
+    ensure(shown == wanted, || {
+        format!("{what}: the box holds {shown}, not {wanted}")
+    })
+}
+
+/// `((` typed in a search box gets its `))` after the cursor, which typing
+/// `))` moves past, and Backspace and Ctrl+Z take away; only where a link
+/// is begun (JD-164 AMD01-D-04, D-05).
+async fn a_quick_link_closes_itself_in_a_search_box(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    for (path, selector) in SEARCH_BOXES {
+        let case = |what: &str| format!("{selector}: {what}");
+        page.goto(path).await?;
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((").await?;
+        expect_box(s, &case("typed (("), "((|))").await?;
+        type_keys(s, "DEMO-1").await?;
+        expect_box(s, &case("the ID inside"), "((DEMO-1|))").await?;
+        type_keys(s, ")").await?;
+        expect_box(s, &case("one )"), "((DEMO-1)|)").await?;
+        type_keys(s, ") x)").await?;
+        expect_box(s, &case("typed whole, then on"), "((DEMO-1)) x)|").await?;
+
+        // A keyboard whose typing cannot be stopped first, as on a phone.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((DEMO-1").await?;
+        for _ in 0..2 {
+            s.run("document.execCommand('insertText', false, ')');", &[])
+                .await?;
+        }
+        expect_box(s, &case("typed whole on a phone"), "((DEMO-1))|").await?;
+
+        // Taken away again.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((").await?;
+        s.press(BACKSPACE).await?;
+        expect_box(s, &case("Backspace after the closing"), "(|").await?;
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((").await?;
+        s.press_with(CONTROL, "z").await?;
+        expect_box(s, &case("Ctrl+Z after the closing"), "((|").await?;
+        // With something inside, Backspace deletes that alone.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((J").await?;
+        s.press(BACKSPACE).await?;
+        expect_box(s, &case("Backspace after a letter"), "((|))").await?;
+
+        // Before a space it closes, before a word it does not, nor for a
+        // third (.
+        search_box_with(s, selector, " cache", 0).await?;
+        type_keys(s, "((").await?;
+        expect_box(s, &case("before a space"), "((|)) cache").await?;
+        type_keys(s, "J)").await?;
+        expect_box(s, &case("a ) before a space"), "((J)|) cache").await?;
+        search_box_with(s, selector, "cache", 0).await?;
+        type_keys(s, "((").await?;
+        expect_box(s, &case("before a word"), "((|cache").await?;
+        search_box_with(s, selector, "((", 2).await?;
+        type_keys(s, "(").await?;
+        expect_box(s, &case("a third ("), "(((|").await?;
+
+        // Pasted, it stays as it was copied.
+        search_box_with(s, selector, "((", 0).await?;
+        s.press_with(CONTROL, "a").await?;
+        s.press_with(CONTROL, "x").await?;
+        expect_box(s, &case("cut"), "|").await?;
+        s.press_with(CONTROL, "v").await?;
+        expect_box(s, &case("pasted"), "((|").await?;
+
+        // Once the cursor has left the link, a ) is a ) again.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((J").await?;
+        s.press(END).await?;
+        expect_box(s, &case("End"), "((J))|").await?;
+        // The browser says once a frame that the cursor moved.
+        s.run(
+            "return new Promise((done) => requestAnimationFrame(() => setTimeout(done)));",
+            &[],
+        )
+        .await?;
+        s.press(ARROW_LEFT).await?;
+        s.press(ARROW_LEFT).await?;
+        type_keys(s, ")").await?;
+        expect_box(s, &case("a ) after coming back"), "((J)|))").await?;
+    }
+    Ok(())
+}
+
+/// The suggestions wait for something inside the link, and Enter from
+/// inside it opens what it names, or lists what links to it on the Search
+/// page.
+async fn a_quick_link_is_searched_from_inside_it(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Search plan", "The plan.\n")
+        .await?;
+    let source = page
+        .server
+        .new_document("Links", &format!("See (({id})).\n"))
+        .await?;
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    s.run(HOLD_SUGGESTIONS, &[]).await?;
+    type_keys(s, "((").await?;
+    expect_box(s, "typed ((", "((|))").await?;
+    let asked = s.run("return window.joedocsHeld;", &[]).await?;
+    ensure(asked == json!(0), || {
+        format!("{asked} suggestion requests for an empty link")
+    })?;
+    s.run("window.joedocsRelease();", &[]).await?;
+    type_keys(s, &id).await?;
+    s.wait_for(
+        "the document the link names, suggested",
+        &format!(
+            "const l = document.getElementById('suggest-list'); const rows = [...l.querySelectorAll('[role=option]')];
+             return !l.hidden && l.getAttribute('aria-busy') !== 'true' && rows.length === 2
+               && rows[0].dataset.id === '{id}' && rows[1].textContent === 'What links to ‘(({id}))’';"
+        ),
+        WAIT,
+    )
+    .await?;
+    expect_box(s, "the ID typed", &format!("(({id}|))")).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Enter to open the document",
+        &format!("return location.pathname === '/admin/documents/{id}';"),
+        WAIT,
+    )
+    .await?;
+    page.goto("/admin/search").await?;
+    s.click(&s.find("#s-q").await?).await?;
+    type_keys(s, &format!("(({id}")).await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "what links to the document, listed",
+        &format!(
+            "return [...document.querySelectorAll('#results .hit-link')].some((a) => a.getAttribute('href') === '/admin/documents/{source}');"
+        ),
+        WAIT,
+    )
+    .await?;
+    expect_box(s, "Enter in Words", &format!("(({id}|))")).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_closes_itself_in_a_search_box() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "link-closes",
+        a_quick_link_closes_itself_in_a_search_box,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_closes_itself_in_a_search_box() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "link-closes",
+        a_quick_link_closes_itself_in_a_search_box,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_is_searched_from_inside_it() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "link-inside",
+        a_quick_link_is_searched_from_inside_it,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_is_searched_from_inside_it() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "link-inside",
+        a_quick_link_is_searched_from_inside_it,
+    )
+    .await
+}

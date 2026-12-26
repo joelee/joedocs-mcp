@@ -45,6 +45,7 @@ From 0.7.7 a [quick link](documents.md#quick-links) in the query means "what lin
 | `((JD-137))` in the top bar, then "What links to '((JD-137))'", the last suggestion | the Search page, with JD-137 first, then what links to it |
 | `((JD-137))` on the Search page | the same list, as you type |
 
+- Both boxes add the `))` when you type `((`, with the cursor between, so `((JD-137` and Enter is enough.
 - The suggestions offer what the link names first, when its document is in your active project set. With other words in the box they are only documents that link to it (for `-((JD-137))`, only those that do not).
 - A link that names nothing opens nothing: the Search page says why, and searches as above. One to an archived document points to the Archive.
 - A document outside your active project set still opens, and is listed by the link as you wrote it, without its title.
