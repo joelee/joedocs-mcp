@@ -1467,7 +1467,7 @@ pub(super) fn finish(
 /// by a `JoeDocs-Relinked` trailer (and its files by
 /// `JoeDocs-Relinked-File`) and gets a `relink` revision in the same
 /// commit.
-fn finish_with(
+pub(super) fn finish_with(
     tx: Transaction<'_>,
     history: &dyn History,
     journal: Journal,

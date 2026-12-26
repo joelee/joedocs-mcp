@@ -124,7 +124,7 @@
 │   │   ├── title.rs        Title rules and file stems
 │   │   ├── file.rs         FilePath: paths of files inside a multi-file document
 │   │   ├── headings.rs     A file's headings and their addresses on its page, and finding the one a quick link names
-│   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options; quick links, every link in a body for the links table, and a file's first heading
+│   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options; quick links, every link in a body for the links table, where a body writes its quick links to files, and a file's first heading
 │   │   ├── front_matter.rs Key classes, parse, render, change rules (documents and their files)
 │   │   ├── keys.rs         The front matter key list: key files, merging the layers, checking a change, the project fields' rules (JD-124)
 │   │   └── keys_default.toml The built-in key list, compiled into the binary
@@ -197,7 +197,7 @@
 │       ├── search_links.rs Quick links in a search: what one names, and the files and comments that link to it (JD-164)
 │       ├── suggest.rs      Store::suggest: the top bar's suggestion steps and their limits (JD-112)
 │       ├── reindex.rs      Rebuilding the index from the history
-│       ├── relink.rs       Rewriting the links to a renamed document (rewrite_links)
+│       ├── relink.rs       Rewriting the wiki links to a renamed document, and the quick links to a renamed file (rewrite_links)
 │       ├── journal.rs      Undoable vault file writes
 │       ├── comments.rs     Comments (JD-137): CommentId, the comment file and its commit, adding one under the write lock
 │       ├── attention.rs    Resolving a document's attention flag with a comment (JD-159)

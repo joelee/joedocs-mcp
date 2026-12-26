@@ -262,20 +262,28 @@ pub fn visible_events(body: &str) -> Vec<Event<'_>> {
 /// (or an empty pair) stays in the text.
 #[must_use]
 pub fn highlight_parts(text: &str) -> Vec<(&str, bool)> {
+    highlight_ranges(text)
+        .into_iter()
+        .map(|(part, highlighted)| (&text[part], highlighted))
+        .collect()
+}
+
+/// [`highlight_parts`], as where each part is in `text`.
+fn highlight_ranges(text: &str) -> Vec<(Range<usize>, bool)> {
     let mut parts = Vec::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("==") {
-        let after = &rest[start + 2..];
-        match after.find("==") {
-            Some(end) if end > 0 => {
-                parts.push((&rest[..start], false));
-                parts.push((&after[..end], true));
-                rest = &after[end + 2..];
+    let mut at = 0;
+    while let Some(start) = text[at..].find("==").map(|n| at + n) {
+        let after = start + 2;
+        match text[after..].find("==") {
+            Some(len) if len > 0 => {
+                parts.push((at..start, false));
+                parts.push((after..after + len, true));
+                at = after + len + 2;
             }
             _ => break,
         }
     }
-    parts.push((rest, false));
+    parts.push((at..text.len(), false));
     parts
 }
 
@@ -299,6 +307,34 @@ pub fn tag_at(text: &str) -> Option<&str> {
 /// close there, or would cut formatting in half, stays as written.
 #[must_use]
 pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
+    kept_events(events)
+        .into_iter()
+        .map(|kept| match kept {
+            Kept::Whole(i) => events[i].clone(),
+            Kept::Parts(i, parts) => {
+                let Event::Text(text) = &events[i] else {
+                    return events[i].clone();
+                };
+                let mut left = String::new();
+                for part in parts {
+                    left.push_str(&text[part]);
+                }
+                Event::Text(left.into())
+            }
+        })
+        .collect()
+}
+
+/// What [`drop_comments`] leaves of an event, by its index.
+enum Kept {
+    /// The event as it is.
+    Whole(usize),
+    /// These parts of a run of text.
+    Parts(usize, Vec<Range<usize>>),
+}
+
+/// What [`drop_comments`] leaves of `events`.
+fn kept_events(events: &[Event<'_>]) -> Vec<Kept> {
     let mut out = Vec::with_capacity(events.len());
     let mut in_code = false;
     let mut i = 0;
@@ -307,52 +343,47 @@ pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
             Event::Start(Tag::CodeBlock(_)) => in_code = true,
             Event::End(TagEnd::CodeBlock) => in_code = false,
             Event::Text(text) if !in_code && text.contains("%%") => {
-                let (replaced, next) = comment_span(events, i);
-                out.extend(replaced);
-                i = next;
+                i = keep_outside_comments(events, i, text, &mut out);
                 continue;
             }
             _ => {}
         }
-        out.push(events[i].clone());
+        out.push(Kept::Whole(i));
         i += 1;
     }
     out
 }
 
-/// The events that replace the text at `events[i]` with its comments
-/// removed, and the index to go on from.
-fn comment_span<'a>(events: &[Event<'a>], i: usize) -> (Vec<Event<'a>>, usize) {
-    let Event::Text(text) = &events[i] else {
-        return (vec![events[i].clone()], i + 1);
-    };
-    let mut kept = String::new();
-    let mut rest: &str = text;
-    while let Some(open) = rest.find("%%") {
-        let after = &rest[open + 2..];
-        if let Some(close) = after.find("%%") {
-            kept.push_str(&rest[..open]);
-            rest = &after[close + 2..];
+/// Adds what is left of `text`, the text at `events[i]`, without its
+/// comments, and returns the index to go on from.
+fn keep_outside_comments(events: &[Event<'_>], i: usize, text: &str, out: &mut Vec<Kept>) -> usize {
+    let mut parts = Vec::new();
+    let mut at = 0;
+    while let Some(open) = text[at..].find("%%").map(|n| at + n) {
+        let after = open + 2;
+        if let Some(close) = text[after..].find("%%") {
+            parts.push(at..open);
+            at = after + close + 2;
             continue;
         }
         // Unclosed here: look for the end in a later text of the same run.
         if let Some((j, tail)) = closing_in_run(events, i + 1) {
-            kept.push_str(&rest[..open]);
-            return (
-                vec![Event::Text(kept.into()), Event::Text(tail.into())],
-                j + 1,
-            );
+            parts.push(at..open);
+            out.push(Kept::Parts(i, parts));
+            out.push(Kept::Parts(j, vec![tail]));
+            return j + 1;
         }
         break;
     }
-    kept.push_str(rest);
-    (vec![Event::Text(kept.into())], i + 1)
+    parts.push(at..text.len());
+    out.push(Kept::Parts(i, parts));
+    i + 1
 }
 
 /// The first text after `events[start..]`, within the same run of inline
 /// events and with its formatting balanced, that closes a comment, and what
 /// follows the `%%` in it.
-fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, String)> {
+fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, Range<usize>)> {
     let mut depth = 0_i32;
     for (j, event) in events.iter().enumerate().skip(start) {
         match event {
@@ -360,7 +391,7 @@ fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, String)>
                 if let Some(close) = t.find("%%")
                     && depth == 0
                 {
-                    return Some((j, t[close + 2..].to_owned()));
+                    return Some((j, close + 2..t.len()));
                 }
             }
             Event::Code(_)
@@ -427,6 +458,198 @@ pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
     pages
 }
 
+/// A quick link to a sub-file at its document's latest revision, and where
+/// a body writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLink {
+    /// The byte range of `JD-1/items/x` in `((JD-1/items/x#Heading))`.
+    pub at: Range<usize>,
+    /// The document's ID.
+    pub id: String,
+    /// The file's path or short form, without `.md`.
+    pub path: String,
+}
+
+/// The quick links in `body` to a sub-file at its document's latest
+/// revision, in order, found as [`body_links`] finds them: those a rename
+/// of the file rewrites (JD-164 D-19).
+#[must_use]
+pub fn file_links(body: &str) -> Vec<FileLink> {
+    let (events, sources) = placed_events(body);
+    let mut place = Place::default();
+    let mut links = Vec::new();
+    for kept in kept_events(&events) {
+        let (i, parts) = match kept {
+            Kept::Whole(i) => (i, None),
+            Kept::Parts(i, parts) => (i, Some(parts)),
+        };
+        place.pass(&events[i]);
+        let Event::Text(text) = &events[i] else {
+            continue;
+        };
+        if !place.holds_links() {
+            continue;
+        }
+        let whole = 0..text.len();
+        let run = Run::of(text, &sources[i], parts.as_deref().unwrap_or(&[whole]));
+        text_links(&run.text, &mut |range, link| {
+            let PartLink::Quick(QuickLink {
+                id,
+                target:
+                    QuickTarget::File {
+                        revision: None,
+                        path,
+                    },
+                ..
+            }) = link
+            else {
+                return;
+            };
+            // `JD-1/items/x`: from after `((` to the heading or the `))`.
+            let written = &run.text[range.start + 2..range.end - 2];
+            let start = range.start + 2;
+            let end = start + written.find('#').unwrap_or(written.len());
+            if let Some(at) = run.source(start..end) {
+                links.push(FileLink { at, id, path });
+            }
+        });
+    }
+    links
+}
+
+/// The events of `body` with each run of text merged, as
+/// [`visible_events`] reads them before it drops comments, and for each
+/// where the body writes its text (nothing for another event).
+fn placed_events(body: &str) -> (Vec<Event<'_>>, Vec<Vec<Piece>>) {
+    let mut events: Vec<Event<'_>> = Vec::new();
+    let mut sources: Vec<Vec<Piece>> = Vec::new();
+    let mut run = String::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (event, source) in Parser::new_ext(body, markdown_options()).into_offset_iter() {
+        if let Event::Text(text) = &event {
+            let start = run.len();
+            run.push_str(text);
+            pieces.push(Piece {
+                at: start..run.len(),
+                verbatim: body.get(source.clone()) == Some(&**text),
+                source,
+            });
+            continue;
+        }
+        if !pieces.is_empty() {
+            events.push(Event::Text(std::mem::take(&mut run).into()));
+            sources.push(std::mem::take(&mut pieces));
+        }
+        events.push(event);
+        sources.push(Vec::new());
+    }
+    if !pieces.is_empty() {
+        events.push(Event::Text(run.into()));
+        sources.push(pieces);
+    }
+    (events, sources)
+}
+
+/// Part of a run of text, and where the body writes it.
+#[derive(Clone)]
+struct Piece {
+    /// Its range in the run.
+    at: Range<usize>,
+    /// Its range in the body.
+    source: Range<usize>,
+    /// Whether the body writes it as it is, not as an entity.
+    verbatim: bool,
+}
+
+/// A run of text without its comments.
+struct Run {
+    text: String,
+    pieces: Vec<Piece>,
+}
+
+impl Run {
+    /// The `parts` of `text`, which `pieces` place in the body.
+    fn of(text: &str, pieces: &[Piece], parts: &[Range<usize>]) -> Self {
+        let mut run = Self {
+            text: String::new(),
+            pieces: Vec::new(),
+        };
+        for part in parts {
+            let first = pieces.partition_point(|p| p.at.end <= part.start);
+            for piece in pieces[first..].iter().take_while(|p| p.at.start < part.end) {
+                let from = piece.at.start.max(part.start);
+                let to = piece.at.end.min(part.end);
+                let source = if piece.verbatim {
+                    let start = piece.source.start + (from - piece.at.start);
+                    start..start + (to - from)
+                } else {
+                    piece.source.clone()
+                };
+                let at = run.text.len();
+                run.text.push_str(&text[from..to]);
+                run.pieces.push(Piece {
+                    at: at..run.text.len(),
+                    source,
+                    verbatim: piece.verbatim,
+                });
+            }
+        }
+        run
+    }
+
+    /// Where the body writes `range` of the run's text, which is not empty;
+    /// `None` when an end of it is inside an entity.
+    fn source(&self, range: Range<usize>) -> Option<Range<usize>> {
+        // The pieces are in order and touch, so the first that ends after
+        // a position holds it.
+        let holding = |at: usize| {
+            self.pieces
+                .get(self.pieces.partition_point(|p| p.at.end <= at))
+        };
+        let first = holding(range.start)?;
+        let last = holding(range.end.checked_sub(1)?)?;
+        let start = if first.verbatim {
+            first.source.start + (range.start - first.at.start)
+        } else {
+            (range.start == first.at.start).then_some(first.source.start)?
+        };
+        let end = if last.verbatim {
+            last.source.start + (range.end - last.at.start)
+        } else {
+            (range.end == last.at.end).then_some(last.source.end)?
+        };
+        Some(start..end)
+    }
+}
+
+/// Where in a body's events the reader is: links are read only in text
+/// outside code blocks and other links.
+#[derive(Default)]
+struct Place {
+    in_code: bool,
+    in_link: usize,
+}
+
+impl Place {
+    /// Moves past `event`.
+    fn pass(&mut self, event: &Event<'_>) {
+        match event {
+            Event::Start(Tag::CodeBlock(_)) => self.in_code = true,
+            Event::End(TagEnd::CodeBlock) => self.in_code = false,
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => self.in_link += 1,
+            Event::End(TagEnd::Link | TagEnd::Image) => {
+                self.in_link = self.in_link.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether text here may hold bare IDs and quick links.
+    fn holds_links(&self) -> bool {
+        !self.in_code && self.in_link == 0
+    }
+}
+
 /// How a body names a document, for the links table (JD-138 D-03).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyLinkKind {
@@ -471,12 +694,10 @@ pub struct BodyLink {
 #[must_use]
 pub fn body_links(body: &str) -> Vec<BodyLink> {
     let mut links = Vec::new();
-    let mut in_code = false;
-    let mut in_link = 0_usize;
+    let mut place = Place::default();
     for event in visible_events(body) {
+        place.pass(&event);
         match event {
-            Event::Start(Tag::CodeBlock(_)) => in_code = true,
-            Event::End(TagEnd::CodeBlock) => in_code = false,
             Event::Start(
                 Tag::Link {
                     link_type: LinkType::WikiLink { .. },
@@ -489,7 +710,6 @@ pub fn body_links(body: &str) -> Vec<BodyLink> {
                     ..
                 },
             ) => {
-                in_link += 1;
                 let page = dest_url.split('#').next().unwrap_or_default().trim();
                 if !page.is_empty() {
                     links.push(BodyLink {
@@ -499,28 +719,55 @@ pub fn body_links(body: &str) -> Vec<BodyLink> {
                     });
                 }
             }
-            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => in_link += 1,
-            Event::End(TagEnd::Link | pulldown_cmark::TagEnd::Image) => {
-                in_link = in_link.saturating_sub(1);
+            Event::Text(text) if place.holds_links() => {
+                text_links(&text, &mut |_, link| links.push(link.into()));
             }
-            Event::Text(text) if !in_code && in_link == 0 => text_links(&text, &mut links),
             _ => {}
         }
     }
     links
 }
 
-/// The bare IDs and quick links in one run of text, as the renderer's
-/// `words` finds them: part by part between highlights, a `#tag` read as a
-/// tag and never an ID.
-fn text_links(text: &str, links: &mut Vec<BodyLink>) {
-    for (part, _) in highlight_parts(text) {
-        part_links(part, links);
+/// A bare ID or a quick link in a run of text.
+enum PartLink {
+    Id(String),
+    Quick(QuickLink),
+}
+
+impl From<PartLink> for BodyLink {
+    fn from(link: PartLink) -> Self {
+        match link {
+            PartLink::Id(id) => Self {
+                kind: BodyLinkKind::Id,
+                target: id,
+                file: None,
+            },
+            PartLink::Quick(link) => Self {
+                kind: BodyLinkKind::Quick,
+                target: link.id,
+                file: match link.target {
+                    QuickTarget::File { path, .. } => Some(path),
+                    _ => None,
+                },
+            },
+        }
+    }
+}
+
+/// The bare IDs and quick links in one run of text, each with where it is
+/// in the run, as the renderer's `words` finds them: part by part between
+/// highlights, a `#tag` read as a tag and never an ID.
+fn text_links(text: &str, found: &mut impl FnMut(Range<usize>, PartLink)) {
+    for (part, _) in highlight_ranges(text) {
+        let start = part.start;
+        part_links(&text[part], &mut |range, link| {
+            found(start + range.start..start + range.end, link);
+        });
     }
 }
 
 /// [`text_links`] for one part of a run.
-fn part_links(text: &str, links: &mut Vec<BodyLink>) {
+fn part_links(text: &str, found: &mut impl FnMut(Range<usize>, PartLink)) {
     let mut at = 0;
     let mut previous: Option<char> = None;
     while let Some(c) = text[at..].chars().next() {
@@ -528,14 +775,7 @@ fn part_links(text: &str, links: &mut Vec<BodyLink>) {
             && let Some((parsed, len)) = quick_link_at(&text[at..])
         {
             if let QuickParse::Link(link) = parsed {
-                links.push(BodyLink {
-                    kind: BodyLinkKind::Quick,
-                    target: link.id,
-                    file: match link.target {
-                        QuickTarget::File { path, .. } => Some(path),
-                        _ => None,
-                    },
-                });
+                found(at..at + len, PartLink::Quick(link));
             }
             at += len;
             previous = Some(')');
@@ -554,11 +794,7 @@ fn part_links(text: &str, links: &mut Vec<BodyLink>) {
             && boundary
             && let Some(id) = document_id_at(&text[at..])
         {
-            links.push(BodyLink {
-                kind: BodyLinkKind::Id,
-                target: id.to_owned(),
-                file: None,
-            });
+            found(at..at + id.len(), PartLink::Id(id.to_owned()));
             at += id.len();
             previous = id.chars().last();
             continue;
@@ -642,6 +878,80 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(&body[found[0].clone()], "Old");
         assert!(body[..found[0].start].ends_with("\n\n[["));
+    }
+
+    /// Bodies with quick links to sub-files, each with what its links write.
+    const FILE_LINKS: &[(&str, &[&str])] = &[
+        ("See ((JD-1/items/x)).\n", &["JD-1/items/x"]),
+        (
+            "((JD-1/items/x.md#In scope)) and ((JD-2/AMD01#a (b)))\n",
+            &["JD-1/items/x.md", "JD-2/AMD01"],
+        ),
+        // Another revision, a comment, a heading or the document alone.
+        ("((JD-1r2/items/x)) ((JD-1-3)) ((JD-1#x)) ((JD-1))\n", &[]),
+        // Code, a link's own text, and text that stays text.
+        (
+            "`((JD-1/a))` [((JD-1/b))](u) [[((JD-1/c))]] ((JD-1/d) e\n\n    ((JD-1/f))\n",
+            &[],
+        ),
+        ("```\n((JD-1/a))\n```\n\n((JD-1/b))\n", &["JD-1/b"]),
+        // Text the parser cuts: escapes, entities, tables, quotes, lists.
+        (
+            "é \\* &amp; ((JD-1/a\\_b)) ((JD-1/a&amp;b)) ((JD-1/c&amp;))\n",
+            &["JD-1/a\\_b", "JD-1/a&amp;b", "JD-1/c&amp;"],
+        ),
+        (
+            "| a | b |\n|---|---|\n| é ((JD-1/a)) | **((JD-1/b))** |\n",
+            &["JD-1/a", "JD-1/b"],
+        ),
+        (
+            "> - ((JD-1/a))\n>   more ((JD-1/b))\n\n# ((JD-1/c))\n",
+            &["JD-1/a", "JD-1/b", "JD-1/c"],
+        ),
+        // Highlights and comments, which the renderer takes out.
+        (
+            "==é ((JD-1/a))== ((JD-1/b)) ==((JD-1/c))\n",
+            &["JD-1/a", "JD-1/b", "JD-1/c"],
+        ),
+        (
+            "%%é ((JD-1/a))%% ((JD-1/b)) %%x%% ((JD-1/c)) %% ((JD-1/d))\n",
+            &["JD-1/b", "JD-1/c", "JD-1/d"],
+        ),
+        (
+            "((JD-1/a)) %%x `y` **((JD-1/b))** z%% ((JD-1/c))\n",
+            &["JD-1/a", "JD-1/c"],
+        ),
+        (
+            "#tag((JD-1/a)) x_((JD-1/b)) (((JD-1/c)))\n",
+            &["JD-1/a", "JD-1/b", "JD-1/c)"],
+        ),
+    ];
+
+    #[test]
+    fn a_file_link_is_found_where_the_body_writes_it() {
+        for (body, written) in FILE_LINKS {
+            let found: Vec<&str> = file_links(body)
+                .into_iter()
+                .map(|link| &body[link.at])
+                .collect();
+            assert_eq!(found, *written, "{body}");
+        }
+    }
+
+    #[test]
+    fn file_links_are_the_links_the_index_holds() {
+        // The same links as `body_links`, but for those of a revision.
+        for (body, _) in FILE_LINKS {
+            let indexed: Vec<(String, String)> = body_links(&body.replace("r2/", "x/"))
+                .into_iter()
+                .filter_map(|link| Some((link.target, link.file?)))
+                .collect();
+            let found: Vec<(String, String)> = file_links(body)
+                .into_iter()
+                .map(|link| (link.id, link.path))
+                .collect();
+            assert_eq!(found, indexed, "{body}");
+        }
     }
 
     fn quick(text: &str) -> Option<(QuickParse, usize)> {

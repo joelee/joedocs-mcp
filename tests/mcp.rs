@@ -2397,15 +2397,87 @@ async fn rename_document_can_rewrite_the_links_to_it() {
         "{notes}"
     );
 
-    let refused = error(
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn rename_document_can_rewrite_the_quick_links_to_a_file() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    for (title, content) in [
+        ("Plan", "Main ((JD-1/items/old))\n"),
+        (
+            "Notes",
+            "((JD-1/items/old#Scope)) and ((JD-1r2/items/old))\n",
+        ),
+    ] {
+        ok(
+            &client,
+            "new_document",
+            json!({"project": "joedocs", "title": title, "content": content}),
+        )
+        .await
+        .unwrap();
+    }
+    ok(
         &client,
-        "rename_document",
-        json!({"document_id": "JD-2", "file": "a", "new_file": "b", "rewrite_links": true}),
+        "new_document_file",
+        json!({"document_id": "JD-1", "file": "items/old", "content": "Old.\n"}),
     )
     .await
     .unwrap();
-    assert_eq!(refused["code"], "invalid_argument");
-    assert_eq!(refused["field"], "rewrite_links");
+
+    let renamed = ok(
+        &client,
+        "rename_document",
+        json!({"document_id": "JD-1", "file": "items/old", "new_file": "items/new",
+               "rewrite_links": true, "expected_revision": 2}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed["file"], "items/new");
+    assert_eq!(renamed["revision"], 3);
+    assert_eq!(
+        renamed["relinked"],
+        json!([{"document_id": "JD-2", "revision": 2}]),
+        "the renamed document's own links are in its revision"
+    );
+    for (id, body) in [
+        ("JD-1", "Main ((JD-1/items/new))\n"),
+        (
+            "JD-2",
+            "((JD-1/items/new#Scope)) and ((JD-1r2/items/old))\n",
+        ),
+    ] {
+        let read = ok(&client, "get_document", json!({"document_id": id}))
+            .await
+            .unwrap();
+        assert!(read["markdown"].as_str().unwrap().ends_with(body), "{read}");
+    }
+
+    for rewrite in [json!(false), Value::Null] {
+        let plain = ok(
+            &client,
+            "rename_document",
+            json!({"document_id": "JD-1", "file": "items/new", "new_file": "items/new2",
+                   "rewrite_links": rewrite}),
+        )
+        .await
+        .unwrap();
+        assert!(plain.get("relinked").is_none(), "{plain}");
+        ok(
+            &client,
+            "rename_document",
+            json!({"document_id": "JD-1", "file": "items/new2", "new_file": "items/new"}),
+        )
+        .await
+        .unwrap();
+    }
+    let read = ok(&client, "get_document", json!({"document_id": "JD-2"}))
+        .await
+        .unwrap();
+    assert_eq!(read["document"]["revision"], 2, "{read}");
 
     client.cancel().await.unwrap();
     server.stop().await.unwrap();

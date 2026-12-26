@@ -13,17 +13,18 @@ use std::path::Path;
 
 use super::admin_files::{convert_locked, converted_row};
 use super::documents::{
-    Action, Change, Changed, FileTouch, finish, live_row, parse_id, read_verified, sha256,
-    tidy_line,
+    Action, Change, Changed, FileTouch, finish, finish_with, live_row, parse_id, read_verified,
+    sha256, tidy_line,
 };
 use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
 use super::files::{folder, is_main_name, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
+use super::relink::{self, Plan, RenameOptions, Renamed, RenamedFile};
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow};
-use crate::document::FilePath;
 use crate::document::front_matter::{self, Fields, FileHeader};
+use crate::document::{DocumentId, FilePath};
 
 /// One file to create or replace with [`Store::write_files`].
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -311,6 +312,8 @@ struct FileEdit<'a> {
     summary: Option<String>,
     /// The new path, for a rename.
     new_file: Option<&'a str>,
+    /// With `new_file`: rewrite the quick links to the file.
+    relink: bool,
 }
 
 impl Store {
@@ -355,6 +358,7 @@ impl Store {
             action: Action::Update,
             summary: tidy_line(summary),
             new_file: None,
+            relink: false,
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -397,6 +401,7 @@ impl Store {
             action: Action::Edit,
             summary: tidy_line(summary),
             new_file: None,
+            relink: false,
         };
         self.revise_file(actor, &edit, |draft, _| {
             let body = apply_edits(&draft.body, edits)?;
@@ -435,6 +440,7 @@ impl Store {
             action: Action::Append,
             summary: tidy_line(summary),
             new_file: None,
+            relink: false,
         };
         self.revise_file(actor, &edit, |draft, _| {
             draft.body = appended(&draft.body, content);
@@ -495,6 +501,7 @@ impl Store {
             action: Action::FrontMatter,
             summary: tidy_line(summary),
             new_file: None,
+            relink: false,
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -523,6 +530,35 @@ impl Store {
         new_file: &str,
         expected_revision: Option<u64>,
     ) -> Result<Changed, Error> {
+        let options = RenameOptions::default();
+        self.rename_file_with(actor, id, file, new_file, expected_revision, options)
+            .map(|renamed| renamed.changed)
+    }
+
+    /// [`Store::rename_file`], and with `options.rewrite_links` the quick
+    /// links to the file (`((JD-1/items/old))`) in every live document of
+    /// its project, its own included, are rewritten to the new path in the
+    /// same commit (JD-164 D-19). A heading in a link stays, a link to an
+    /// older revision or in a comment is left alone, and so is a short form
+    /// that still names the file. Each other document rewritten gets one
+    /// `relink` revision; the file's own document has one, the rename's.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::rename_file`]; with `rewrite_links`, also
+    /// [`Error::Invalid`] on `rewrite_links` when a rewritten file would be
+    /// too large or no quick link can write the new path, and
+    /// [`Error::Integrity`] naming a linking document with a file changed
+    /// outside the server. Nothing changes on any error.
+    pub fn rename_file_with(
+        &mut self,
+        actor: &Actor,
+        id: &str,
+        file: &str,
+        new_file: &str,
+        expected_revision: Option<u64>,
+        options: RenameOptions,
+    ) -> Result<Renamed, Error> {
         let edit = FileEdit {
             id,
             file,
@@ -530,8 +566,9 @@ impl Store {
             action: Action::Rename,
             summary: None,
             new_file: Some(new_file),
+            relink: options.rewrite_links,
         };
-        self.revise_file(actor, &edit, |_, _| Ok(()))
+        self.revise_file_with(actor, &edit, |_, _| Ok(()))
     }
 
     /// Writes a new revision of one sub-file: `edit` changes its draft (and
@@ -543,12 +580,28 @@ impl Store {
         request: &FileEdit<'_>,
         edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Changed, Error> {
+        self.revise_file_with(actor, request, edit)
+            .map(|renamed| renamed.changed)
+    }
+
+    /// [`Store::revise_file`], with the documents whose links to the file a
+    /// `request.relink` rewrote.
+    fn revise_file_with(
+        &mut self,
+        actor: &Actor,
+        request: &FileEdit<'_>,
+        edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
+    ) -> Result<Renamed, Error> {
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.key_guard_for(request.id)?;
         let id = parse_id(request.id)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        let short_forms = request
+            .relink
+            .then(|| self.short_form_list(request.id))
+            .flatten();
         let Self {
             paths,
             settings,
@@ -556,29 +609,10 @@ impl Store {
             history,
             ..
         } = self;
+        let home = &paths.home;
         let tx = conn.transaction()?;
-        let mut row = live_row(&tx, &id)?;
-        require_multifile(&row, "file")?;
-        let path = parse_path(&row, request.file, "file")?;
-        let live = db::live_files(&tx, &row.id)?;
-        let mut file = live
-            .iter()
-            .find(|f| f.path.to_lowercase() == path.key())
-            .cloned()
-            .ok_or_else(|| Error::FileNotFound {
-                id: row.id.clone(),
-                file: path.as_str(),
-                at: String::new(),
-            })?;
-        check_file_revision(&row, &file, request.expected)?;
-        verify_all(&tx, &paths.home, &row, &live)?;
+        let (row, live, mut file, mut draft) = checked_file(&tx, home, request, &id)?;
         let old_vault = vault_path(&row, &file.path);
-        let text = read_verified_file(&paths.home, &row, &file)?;
-        let mut draft = FileDraft::of(&text).ok_or_else(|| Error::Integrity {
-            id: row.id.clone(),
-            path: old_vault.clone(),
-        })?;
-        super::legacy_keys::refuse_file(&row, &file.path, &draft.extra)?;
         let before = draft.extra.clone();
         edit(
             &mut draft,
@@ -590,54 +624,71 @@ impl Store {
             },
         )?;
         let from = match request.new_file {
-            Some(new_file) => Some(rename_to(&paths.home, &row, &live, &mut file, new_file)?),
+            Some(new_file) => Some(rename_to(home, &row, &live, &mut file, new_file)?),
             None => None,
         };
         if let Some(guard) = &guard {
             guard.check(&row.doc_type, Some(&file.path), &before, &draft.extra, None)?;
         }
+        let (own, others) = match &from {
+            Some(old) if request.relink => {
+                let renamed = RenamedFile::new(&row, &live, (old, &file.path), short_forms);
+                if let Some(body) = renamed.rewrite(&row.id, &draft.body)? {
+                    draft.body = body;
+                }
+                relink::plan_file(&tx, home, row, &renamed)?
+            }
+            _ => (Plan::nothing(row), Vec::new()),
+        };
 
-        bump(&tx, &mut row, actor, &now)?;
-        let text = render(&row, &file, actor, &now, &draft, settings)?;
+        let by = (actor, now.as_str());
+        let (mut journal, own) =
+            relink::write_plan(&tx, home, settings, by, own, relink::REWRITING)?;
+        let row = own.row;
+        let text = render(&row, &file, actor, &now, &draft, settings).map_err(|error| {
+            if request.relink {
+                relink::too_large(&row.id, relink::REWRITING, error)
+            } else {
+                error
+            }
+        })?;
         let fields = save(&tx, &row, actor, &mut file, &text)?;
         let new_vault = vault_path(&row, &file.path);
-        let mut journal = Journal::default();
-        write_moved(&mut journal, &paths.home, &old_vault, &new_vault, &text)?;
-        let touched = [FileTouch {
-            path: file.path.clone(),
-            main: false,
-            change: if from.is_some() {
-                FileChange::Renamed
-            } else {
-                FileChange::Modified
-            },
-            from: from.clone(),
-        }];
+        write_moved(&mut journal, home, &old_vault, &new_vault, &text)?;
+        let (others_journal, relinked) = relink::write(&tx, home, settings, actor, &now, others)?;
+        let journal = journal.then(others_journal);
+        let mut touched = vec![file_touch(&file, from.as_deref())];
+        touched.extend(own.files);
         let summary = request.summary.clone().unwrap_or_else(|| match &from {
             Some(from) => format!("{from} → {}", file.path),
             None => file.path.clone(),
         });
+        let mut changed_paths = vec![old_vault.as_str(), new_vault.as_str()];
+        changed_paths.extend(own.vaults.iter().map(String::as_str));
         let commit = Change {
             row: &row,
             at,
             action: request.action,
             summary: &summary,
             actor,
-            paths: &[&old_vault, &new_vault],
+            paths: &changed_paths,
             files: &touched,
             stamped: false,
         };
-        finish(tx, history.as_ref(), journal, &commit)?;
+        finish_with(tx, history.as_ref(), journal, &commit, &relinked)?;
         if old_vault != new_vault {
-            remove_empty_dirs(&paths.home, &row, &old_vault);
+            remove_empty_dirs(home, &row, &old_vault);
         }
-        Ok(Changed {
-            id: row.id,
-            revision: row.revision,
-            path: new_vault,
-            file: Some(file.path),
-            front_matter: fields,
-            warnings: super::key_files::warnings_of(guard.as_ref()),
+        Ok(Renamed {
+            changed: Changed {
+                id: row.id,
+                revision: row.revision,
+                path: new_vault,
+                file: Some(file.path),
+                front_matter: fields,
+                warnings: super::key_files::warnings_of(guard.as_ref()),
+            },
+            relinked: relink::refreshed(relinked),
         })
     }
 
@@ -761,6 +812,53 @@ impl Store {
             files: written,
             warnings: super::key_files::warnings_of(guard.as_ref()),
         })
+    }
+}
+
+/// The sub-file `request` changes, of the live document `id`: the
+/// document's row, its live files, the file's row and its text, with every
+/// file of the document checked against the index.
+fn checked_file(
+    conn: &Connection,
+    home: &Path,
+    request: &FileEdit<'_>,
+    id: &DocumentId,
+) -> Result<(DocumentRow, Vec<FileRow>, FileRow, FileDraft), Error> {
+    let row = live_row(conn, id)?;
+    require_multifile(&row, "file")?;
+    let path = parse_path(&row, request.file, "file")?;
+    let live = db::live_files(conn, &row.id)?;
+    let file = live
+        .iter()
+        .find(|f| f.path.to_lowercase() == path.key())
+        .cloned()
+        .ok_or_else(|| Error::FileNotFound {
+            id: row.id.clone(),
+            file: path.as_str(),
+            at: String::new(),
+        })?;
+    check_file_revision(&row, &file, request.expected)?;
+    verify_all(conn, home, &row, &live)?;
+    let text = read_verified_file(home, &row, &file)?;
+    let draft = FileDraft::of(&text).ok_or_else(|| Error::Integrity {
+        id: row.id.clone(),
+        path: vault_path(&row, &file.path),
+    })?;
+    super::legacy_keys::refuse_file(&row, &file.path, &draft.extra)?;
+    Ok((row, live, file, draft))
+}
+
+/// The touch of a sub-file changed, or renamed from `from`.
+fn file_touch(file: &FileRow, from: Option<&str>) -> FileTouch {
+    FileTouch {
+        path: file.path.clone(),
+        main: false,
+        change: if from.is_some() {
+            FileChange::Renamed
+        } else {
+            FileChange::Modified
+        },
+        from: from.map(str::to_owned),
     }
 }
 

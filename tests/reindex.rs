@@ -514,6 +514,50 @@ fn renames_that_rewrote_links_are_replayed() {
     );
 }
 
+/// JD-164 STEP-10: a file rename that rewrote quick links names the
+/// renamed document's other files in its own `JoeDocs-File` trailers, and
+/// each other document as a title rename does.
+#[test]
+fn file_renames_that_rewrote_links_are_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let folder = create(&mut store, "Folder", "Main\n", true).unwrap();
+    let link = format!("(({folder}/items/one#h))\n");
+    add_file(&mut store, &folder, "items/one", &link).unwrap();
+    add_file(&mut store, &folder, "items/two", &link).unwrap();
+    add_file(&mut store, &folder, "items/three", "No links\n").unwrap();
+    store.update(&actor(), update(&folder, &link, 4)).unwrap();
+    let linker = create(&mut store, "Linker", &link, true).unwrap();
+    add_file(&mut store, &linker, "deep/x", &link).unwrap();
+    let relink = RenameOptions {
+        rewrite_links: true,
+    };
+    let renamed = store
+        .rename_file_with(&actor(), &folder, "items/one", "items/1", None, relink)
+        .unwrap();
+    assert_eq!(renamed.relinked.len(), 1);
+    // Later changes replay on top.
+    store
+        .rename_file_with(&actor(), &folder, "items/two", "items/2", None, relink)
+        .unwrap();
+    store
+        .update(&actor(), update(&linker, "Later\n", 3))
+        .unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+    let actions = |id: &str| -> Vec<String> {
+        let history = store.history(id, 1, 3).unwrap();
+        history.revisions.into_iter().map(|r| r.action).collect()
+    };
+    assert_eq!(actions(&folder), ["rename", "rename", "update"]);
+    assert_eq!(actions(&linker), ["update", "relink", "create_file"]);
+}
+
 #[test]
 fn an_index_from_an_older_build_needs_a_rebuild() {
     let dir = TempDir::new().unwrap();

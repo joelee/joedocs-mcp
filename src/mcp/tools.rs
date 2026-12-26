@@ -71,8 +71,8 @@ its main file plus files such as backlog/item-1 that new_document_file adds, eac
 front matter. list_document_files lists them; get_document with file reads one. Pass file to \
 update_document, edit_document, append_to_document, change_document_front_matter or \
 rename_document (with new_file) to change one file; write_document_files writes several in one \
-revision. rename_document with rewrite_links: true also rewrites the wiki links to the old \
-title in the project's other documents. Every change to any file raises the document's one revision number, and a change \
+revision. rename_document with rewrite_links: true also rewrites the project's links: the wiki \
+links to the old title, or with new_file the quick links to the file. Every change to any file raises the document's one revision number, and a change \
 conflicts only when that file changed after the revision you read.";
 
 /// The MCP server: one instance per session, sharing the store.
@@ -597,9 +597,11 @@ pub struct RenameDocumentParams {
     /// The file's new path inside the document's folder, with file.
     #[serde(default)]
     pub new_file: Option<String>,
-    /// With title: also rewrite the wiki links to the old title
-    /// ([[Old]], [[Old|label]], [[Old#heading]], ![[Old]]) in the
-    /// project's other live documents, in the same commit. Default false.
+    /// Also rewrite, in the same commit, the links in the project's live
+    /// documents: with title, the wiki links to the old title ([[Old]],
+    /// [[Old|label]], [[Old#heading]], ![[Old]]) in the other documents;
+    /// with file, the quick links to the file (((JD-22/items/old))) in
+    /// every document. Default false.
     #[serde(default)]
     pub rewrite_links: Option<bool>,
 }
@@ -1217,10 +1219,31 @@ pub struct ChangedOut {
 pub struct RenamedOut {
     #[serde(flatten)]
     pub changed: ChangedOut,
-    /// With `rewrite_links`: each document whose links were rewritten, with
-    /// its new revision (empty when no link was found).
+    /// With `rewrite_links`: each other document whose links were
+    /// rewritten, with its new revision (empty when no link was found).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relinked: Option<Vec<RelinkedOut>>,
+}
+
+impl RenamedOut {
+    /// What a rename with `options` did: `relinked` only when it rewrote
+    /// links.
+    fn of(renamed: store::Renamed, options: store::RenameOptions) -> Self {
+        let relinked = options.rewrite_links.then(|| {
+            renamed
+                .relinked
+                .into_iter()
+                .map(|r| RelinkedOut {
+                    document_id: r.document_id,
+                    revision: r.revision,
+                })
+                .collect()
+        });
+        Self {
+            changed: renamed.changed.into(),
+            relinked,
+        }
+    }
 }
 
 /// A document whose links a rename rewrote.
@@ -2128,7 +2151,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Change a document's title. The file is renamed and the old title is kept in aliases. With rewrite_links: true, the wiki links to the old title in the project's other live documents are rewritten to the new title in the same commit (each such document gets one new revision, listed in relinked); links in code are left alone. With file and new_file, renames or moves that file within its multi-file document instead.",
+        description = "Change a document's title. The file is renamed and the old title is kept in aliases. With rewrite_links: true, the wiki links to the old title in the project's other live documents are rewritten to the new title in the same commit (each such document gets one new revision, listed in relinked); links in code are left alone. With file and new_file, renames or moves that file within its multi-file document instead; rewrite_links: true then rewrites the quick links to the file, such as ((JD-22/items/old)), in the project's live documents, this one's own files included (in this revision), but not in comments.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -2147,49 +2170,30 @@ impl JoeDocsServer {
             Some(id),
             move |store, caller, actor| {
                 require_document(store, caller, &params.document_id, Permission::Write)?;
+                let options = store::RenameOptions {
+                    rewrite_links: params.rewrite_links.unwrap_or(false),
+                };
                 match (params.title, params.file, params.new_file) {
                     (None, Some(file), Some(new_file)) => {
-                        if params.rewrite_links.is_some() {
-                            return Err(store::Error::invalid(
-                                "rewrite_links",
-                                "goes only with title: renaming a file rewrites no links",
-                            )
-                            .into());
-                        }
-                        let changed = store.rename_file(
+                        let renamed = store.rename_file_with(
                             actor,
                             &params.document_id,
                             &file,
                             &new_file,
                             params.expected_revision,
+                            options,
                         )?;
-                        Ok(RenamedOut {
-                            changed: changed.into(),
-                            relinked: None,
-                        })
+                        Ok(RenamedOut::of(renamed, options))
                     }
                     (Some(title), None, None) => {
-                        let rewrite_links = params.rewrite_links.unwrap_or(false);
                         let renamed = store.rename_with(
                             actor,
                             &params.document_id,
                             &title,
                             params.expected_revision,
-                            store::RenameOptions { rewrite_links },
+                            options,
                         )?;
-                        Ok(RenamedOut {
-                            changed: renamed.changed.into(),
-                            relinked: rewrite_links.then(|| {
-                                renamed
-                                    .relinked
-                                    .into_iter()
-                                    .map(|r| RelinkedOut {
-                                        document_id: r.document_id,
-                                        revision: r.revision,
-                                    })
-                                    .collect()
-                            }),
-                        })
+                        Ok(RenamedOut::of(renamed, options))
                     }
                     _ => Err(store::Error::invalid(
                         "title",
