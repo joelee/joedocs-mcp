@@ -16,6 +16,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- **The skills follow a document** (JD-164): the builder offers it once a build is complete, and the planner and code review skills do it when asked. They say when to look, that an agent's own writes come back, that a woken agent may have an amendment drafted but never takes a comment as an approval, and to stop after 10 replies without a message from the user. [Let an agent follow a document](docs/deployment.md#let-an-agent-follow-a-document) has the settings for Claude Code and what is known of Codex, OpenCode and Antigravity.
 - A quick link in a search, such as `((JD-137))`, is no longer searched as the words "jd" and "137" (JD-164). In quotes, next to an `OR`, or after `title:` or `body:` it still is.
 - Checking a write's front matter keys, and drawing a page with a quick link to a file's short form, no longer read the history unless a key file changed (JD-164).
 - With a project set active, a quick link to a document outside the set shows only what its author wrote, such as `JD-137 › AMD01`, and no longer its title or a heading (JD-164). It still opens. Agents are not affected.

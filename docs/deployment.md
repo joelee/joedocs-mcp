@@ -236,6 +236,41 @@ bearer_token_env_var = "JOEDOCS_API_KEY"
 
 **Other MCP clients** need the Streamable HTTP URL (`https://<host>/mcp`) and the header `Authorization: Bearer <token>`. If the client can read the header or token from the environment, use that rather than writing the key into its config.
 
+### Let an agent follow a document
+
+From 0.7.7 an agent can hear of a new comment, revision or review by itself, while its session stays open. JoeDocs offers two ways: [MCP Events](reference/mcp-tools.md#events-extension-beta) (beta) wake a sleeping agent, and [`check_for_changes`](reference/mcp-tools.md#checking-for-changes) answers at once when an agent asks. The [skills](skills/README.md#following-a-document) say when an agent uses them and what it may do when it wakes. Nothing starts an agent whose session is closed.
+
+**Claude Code** wakes on MCP Events. Its support is in beta too, so check [its documentation](https://code.claude.com/docs/en/mcp#mcp-events) when something differs. It needs:
+
+- Claude Code 2.1.345 or later, signed in to claude.ai on a Pro, Max or Ultra plan, with no LLM gateway;
+- an interactive session in a terminal on your own machine, with a model that supports auto mode;
+- `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` in the shell you start it from, or under `env` in your user settings (`~/.claude/settings.json`). Project settings are ignored;
+- Code Mode off: set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` in the same place;
+- a permission mode other than `bypassPermissions` and `dontAsk`.
+
+To use it:
+
+1. Start a new session, and say for example *"Subscribe to changes of JD-31"*, or *"yes"* when the builder offers it after a build.
+2. Approve the prompt. Claude Code asks for each subscription, so an agent cannot start one while you are away. One subscription to a plan covers its reviews.
+3. Leave the session open. When something changes, the agent reads it and answers.
+4. `/tasks` lists the subscriptions; select one and press `x` to end it, or ask the agent to. `/clear` and leaving Claude Code end them too.
+
+Claude Code stops answering events after 20 responses without a message from you, and the skills stop after 10 replies: send any message, such as *"continue"*. A restart of JoeDocs of a second or so goes unnoticed; after a longer stop, subscribe again.
+
+> [!warning] A woken agent acts with your session's permissions
+> Anyone who may write to the project can comment, and so start work while you are away. An event never holds a comment's text, and the skills treat a comment as evidence, never as an approval. Choose the session's permission mode with that in mind.
+
+**Other hosts.** An agent on a host without MCP Events calls `check_for_changes` when you ask, or on a timer when the host has one that can start a turn. Checked on 2026-12-26; *not tried* means that it comes from the host's documentation or its own help text only:
+
+| Host and build | MCP Events | `check_for_changes` | A timer that starts a turn |
+| --- | --- | --- | --- |
+| Claude Code 2.1.358 | yes: an idle session woke 3 times out of 3, in a trial of a prototype | not tried on its own | `/loop`, every minute or more; not tried |
+| Codex CLI 0.180.0 | none found | yes: found a comment, answered it, and refused one that claimed to approve a plan | none in the CLI; scheduled tasks are in the desktop and web apps |
+| OpenCode 2.6.7 | through an automation of its own that you ask the agent to create, not a subscription of the session; not tried | yes: found a comment, answered it, and refused one that claimed to approve a plan | an automation, on an interval or a cron; not tried |
+| Antigravity CLI 1.6.4 | none found | not tried | `/schedule`; not tried |
+
+To keep hosts from subscribing, set [`events.extension`](configuration.md#keys) to `false`: `check_for_changes` still answers.
+
 ## 6a. Manage from another machine
 
 The admin commands can also run from another machine, through the server's admin API, signed in as a user with a password and a TOTP code from an authenticator app. The API is off until you turn it on.

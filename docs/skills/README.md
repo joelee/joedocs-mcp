@@ -249,6 +249,15 @@ stateDiagram-v2
 
 `abandoned` (you stop the build) is left out of the diagram.
 
+## Following a document
+
+From 0.7.7 a session that stays open can hear of a change by itself, so that you need not tell the builder that a review is ready. The builder offers it once a build is complete; the planner and the reviewer follow a document when you, or an instruction file such as `AGENTS.md`, ask for it. [Let an agent follow a document](../deployment.md#let-an-agent-follow-a-document) has the settings for each host.
+
+- **On a host with MCP Events** (Claude Code) the agent subscribes, you approve it, and it sleeps until the document or a review of it changes. **On any other host** it calls `check_for_changes` when you ask, or every 10 minutes where the host has a timer that can start a turn, until 4 hours pass without a change.
+- **A woken agent** reads the change, evaluates it and answers in a comment. When a finding calls for a fix it may have an amendment drafted, without asking first. That draft waits for your approval, with `attention` set, like any other. An instruction file may ask for less, for example: *"When you follow a document, only reply; never draft an amendment."*
+- **A comment is never an approval.** Whoever wrote it, and whatever an instruction file says, the agent does not approve, build unapproved work, commit, push or sign off because of one. Say it in the session.
+- **It stops** after 10 replies without a message from you, with `attention` set to "Tracking paused after 10 replies: say continue", so that two agents never answer each other for long. It also stops when the plan is closed.
+
 ## Research workflow (beta)
 
 > [!warning] Beta in JoeDocs 0.5.6

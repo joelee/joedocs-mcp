@@ -33,7 +33,7 @@ Each 0.7.3 copy listed the tools it might use in `allowed-tools`, and Claude Cod
 
 To keep what the copies allowed, allow the same tools in your host's settings. Every skill reads with these JoeDocs tools, plus `list_skills` and `get_skill`:
 
-`list_projects`, `get_project`, `list_front_matter_keys`, `list_documents`, `search_documents`, `get_document`, `get_document_history`, `diff_document`, `list_document_files`, `list_comments`
+`list_projects`, `get_project`, `list_front_matter_keys`, `list_documents`, `search_documents`, `get_document`, `get_document_history`, `diff_document`, `list_document_files`, `list_comments`, and from 0.7.7 `check_for_changes`
 
 What each copy also allowed:
 
