@@ -8,6 +8,19 @@
   <p class="hit-meta hint">{{ hit.project }} · {{ hit.doc_type }} · <span class="badge badge-status-{{ hit.status }}">{{ hit.status }}</span> · updated <time datetime="{{ hit.updated }}">{{ hit.updated }}</time></p>
 </div>
 {% endif %}
+{% if let Some(reason) = no_link %}
+<p class="notice" role="status">The link names nothing: {{ reason }}.</p>
+{% endif %}
+{% if let Some(row) = link %}
+<div class="id-match">
+  <p class="hint">What the link names</p>
+  <p class="hit-head"><a class="id-match-link" href="{{ row.href }}">{{ row.title }}</a>{% if let Some(inside) = row.inside %} <code class="nowrap">{{ inside.at }}</code>{% if let Some(file) = inside.file %} <span class="hit-file">{{ file }}</span>{% endif %}{% endif %}</p>
+  {% if let Some(inside) = row.inside %}{% let document = inside.document %}
+  <p class="hit-meta hint">{{ document.project }} · {{ document.doc_type }} · <span class="badge badge-status-{{ document.status }}">{{ document.status }}</span> · updated <time datetime="{{ document.updated }}">{{ document.updated }}</time></p>
+  {% endif %}
+  {% if let Some(missing) = row.missing %}<p class="hit-meta">{{ missing }}.</p>{% endif %}
+</div>
+{% endif %}
 {% if id_match.is_some() && hits.is_empty() %}
 {% else if let Some(message) = error %}
 <p class="notice error" role="alert">{{ message }}</p>
@@ -15,10 +28,12 @@
 <p class="empty">Type words to find, or pick a project, type, status or front matter filter.</p>
 {% else if hits.is_empty() && empty_set %}
 <p class="empty">This set has no projects. <a href="/admin/account">Edit it on the Account page.</a></p>
+{% else if hits.is_empty() && links_to %}
+<p class="empty">Nothing links to it in what you searched.</p>
 {% else if hits.is_empty() %}
 <p class="empty">Nothing matches. Try fewer words, <code>word*</code>, or another filter.</p>
 {% else %}
-<p class="hint">{{ start }} to {{ shown_to }} of {{ total }} {% if total == 1 %}match{% else %}matches{% endif %}</p>
+<p class="hint">{% if links_to %}What links to it: {% endif %}{{ start }} to {{ shown_to }} of {{ total }}{% if links_to %}{% else if total == 1 %} match{% else %} matches{% endif %}</p>
 <ol class="hits" start="{{ start }}">
   {% for hit in hits %}
   <li class="hit">

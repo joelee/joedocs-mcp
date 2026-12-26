@@ -3117,6 +3117,113 @@ async fn firefox_a_quick_link_opens_its_heading() -> TestResult<()> {
     .await
 }
 
+// --- JD-164 STEP-09: quick links in the search box ----------------------------
+
+/// A quick link typed in the top bar opens the file it names with Enter,
+/// its first suggestion; the last suggestion lists what links to it, and so
+/// does typing it on the Search page.
+async fn a_quick_link_typed_in_search_opens_and_lists(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let plan = server
+        .mcp(
+            "new_document",
+            json!({ "project": "demo", "type": "plans", "title": "Search plan", "content": "The plan.\n",
+                    "front_matter": { "planner_model": "unknown" } }),
+        )
+        .await?;
+    let target = plan["document_id"].as_str().ok_or("no id")?.to_owned();
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": target, "file": "amendments/01-fixes", "content": "# The fixes\n",
+                    "front_matter": { "planner_model": "unknown" }, "expected_revision": 1 }),
+        )
+        .await?;
+    let link = format!("(({target}/AMD01))");
+    let source = server
+        .new_document("Links", &format!("See {link}.\n"))
+        .await?;
+    let s = &page.session;
+    let suggested = format!(
+        "const l = document.getElementById('suggest-list'); const rows = [...l.querySelectorAll('[role=option]')];
+         return !l.hidden && l.getAttribute('aria-busy') !== 'true' && rows.length === 2
+           && rows[0].dataset.id === '{target}' && rows[1].textContent === 'What links to ‘{link}’';"
+    );
+    page.goto("/admin/").await?;
+    s.type_into(&s.find("#global-search").await?, &link).await?;
+    s.wait_for("the file the link names, suggested", &suggested, WAIT)
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Enter to open the file",
+        &format!(
+            "return location.pathname === '/admin/documents/{target}' && new URLSearchParams(location.search).get('file') === 'amendments/01-fixes'
+               && document.readyState === 'complete' && document.querySelector('.markdown')?.textContent.trim() === 'The fixes';"
+        ),
+        WAIT,
+    )
+    .await?;
+    let listed = format!(
+        "const links = [...document.querySelectorAll('#results .id-match-link, #results .hit-link')].map((a) => a.getAttribute('href'));
+         return location.pathname === '/admin/search' && links.length === 2
+           && links[0] === '/admin/documents/{target}?file=amendments%2F01-fixes' && links[1] === '/admin/documents/{source}';"
+    );
+    // The last suggestion, from the keyboard.
+    page.goto("/admin/").await?;
+    s.type_into(&s.find("#global-search").await?, &link).await?;
+    s.wait_for("the suggestions again", &suggested, WAIT)
+        .await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages("the list of what links to it", &listed, WAIT)
+        .await?;
+    // Typed on the Search page.
+    page.goto("/admin/search").await?;
+    s.type_into(&s.find("#s-q").await?, &link).await?;
+    s.wait_for("the results as typed", &listed, WAIT).await?;
+    // Reloaded, the page still lists; it does not open the file.
+    s.wait_for(
+        "the address of the results",
+        &format!("return new URLSearchParams(location.search).get('q') === '{link}';"),
+        WAIT,
+    )
+    .await?;
+    s.run("window.beforeReload = true; location.reload();", &[])
+        .await?;
+    s.wait_across_pages(
+        "the results after a reload",
+        &format!(
+            "if (window.beforeReload || document.readyState !== 'complete') return false; {listed}"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_typed_in_search_opens_and_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "quick-link-search",
+        a_quick_link_typed_in_search_opens_and_lists,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_typed_in_search_opens_and_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "quick-link-search",
+        a_quick_link_typed_in_search_opens_and_lists,
+    )
+    .await
+}
+
 // --- JD-156 STEP-04: the right panel scrolls on its own -------------------------
 
 /// A long document's right panel, taller than the window: over 1000 px it

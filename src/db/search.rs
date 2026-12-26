@@ -223,6 +223,12 @@ pub struct LinkFilter {
 }
 
 impl LinkFilter {
+    /// The condition on a search entry: the document `d` and its sub-file
+    /// `df`, if any.
+    pub(super) fn on_files(&self, params: &mut Vec<SqlValue>) -> String {
+        self.to_sql("d.id || coalesce('/' || df.path, '')", params)
+    }
+
     /// The condition on `entry`, an SQL expression naming a row as
     /// `sources` does, with its value added to `params`.
     fn to_sql(&self, entry: &str, params: &mut Vec<SqlValue>) -> String {
@@ -303,7 +309,7 @@ pub fn search_documents(
         filters.push(condition.to_sql(&mut params));
     }
     for link in query.links {
-        filters.push(link.to_sql("d.id || coalesce('/' || df.path, '')", &mut params));
+        filters.push(link.on_files(&mut params));
     }
     if let Some(without) = query.without.filter(|_| query.text.is_none()) {
         // An entry's row in the index, as above.

@@ -19,7 +19,7 @@
 
 ### Quick links
 
-From 0.7.7 a [quick link](documents.md#quick-links) in the query means "what links to this", in `search_documents`, `joedocs search` and the admin API. Until 0.7.6 `((JD-137))` found documents with the words `jd` and `137`; `"JD-137"` still does.
+From 0.7.7 a [quick link](documents.md#quick-links) in the query means "what links to this", in `search_documents`, `joedocs search`, the admin API and the web interface. Until 0.7.6 `((JD-137))` found documents with the words `jd` and `137`; `"JD-137"` still does.
 
 | Query | Finds |
 | --- | --- |
@@ -35,6 +35,20 @@ From 0.7.7 a [quick link](documents.md#quick-links) in the query means "what lin
 - A link that names nothing still finds the text that writes it. A document you may not read is like one that does not exist: `target` says "No document SE-1", and only the text that writes its ID is found, never a wiki link to its title, so a search tells nothing about it.
 - The key may be in any case (`((jd-137))`). The link is read as one term, before quotes and spaces, so a file's name or a heading may hold them. In quotes, right after `title:` or `body:`, next to an `OR`, or when it is not a whole quick link, it is searched as words.
 - Without words to find, results are newest first with no score or snippet, as with `filters` alone.
+
+**In the web interface** a quick link on its own also opens what it names:
+
+| You type | You get |
+| --- | --- |
+| `((JD-137))` in the top bar, then Enter | the document opens, as for `JD-137` |
+| `((JD-137r61))`, `((JD-137-4))`, `((JD-137/AMD01))` or `((JD-137#Scope))` in the top bar, then Enter | that revision, comment, file or heading opens |
+| `((JD-137))` in the top bar, then "What links to '((JD-137))'", the last suggestion | the Search page, with JD-137 first, then what links to it |
+| `((JD-137))` on the Search page | the same list, as you type |
+
+- The suggestions offer what the link names first, when its document is in your active project set. With other words in the box they are only documents that link to it (for `-((JD-137))`, only those that do not).
+- A link that names nothing opens nothing: the Search page says why, and searches as above. One to an archived document points to the Archive.
+- A document outside your active project set still opens, and is listed by the link as you wrote it, without its title.
+- An address of the Search page with more than `q` lists rather than opens, so a page of results can be reloaded, shared and gone back to.
 
 **A document ID in the web interface's search box** (0.7.3) may leave out its dash: text matching `^([a-z]{2,4})-?([0-9]+)$`, in any case, is read as the ID `KEY-N`, the letters upper-cased, so `jd123` is `JD-123` and `jDd-4566` is `JDD-4566`. The top bar then opens that document, the Search page lists it first and the suggestions offer it, as for a typed `JD-123`. When it names no document you can see, the text is searched as words, as before, so `mp3` still finds `mp3`. `search_documents` and `joedocs search` do not read a bare ID this way; to ask about a document there, write a [quick link](#quick-links).
 

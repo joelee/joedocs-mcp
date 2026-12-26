@@ -1149,6 +1149,11 @@ impl WebRequest {
         first(&self.query, key)
     }
 
+    /// Whether the query has the parameter `key` and no other.
+    pub(crate) fn has_only(&self, key: &str) -> bool {
+        !self.query.is_empty() && self.query.iter().all(|(k, _)| k == key)
+    }
+
     /// The first form field `key`.
     pub(crate) fn form(&self, key: &str) -> Option<&str> {
         first(&self.form, key)

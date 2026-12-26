@@ -55,7 +55,7 @@ impl<'s> StoreResolver<'s> {
     /// A resolver for a text of `project`, in the multi-file document
     /// `folder`, as `view` sees it. One serves a whole page, so what it
     /// keeps is read once.
-    fn new(
+    pub(super) fn new(
         store: &'s Store,
         project: Option<&'s str>,
         folder: Option<&'s str>,

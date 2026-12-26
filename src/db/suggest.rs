@@ -11,6 +11,7 @@ use rusqlite::{Connection, params_from_iter};
 
 use super::DocumentRow;
 use super::documents::{ROW_COLUMNS, SELECT_COLUMNS, from_row};
+use super::search::LinkFilter;
 
 /// Words of context around each match in a suggestion's snippet: one line.
 const SNIPPET_TOKENS: u32 = 12;
@@ -25,14 +26,19 @@ pub type Entry = (DocumentRow, Option<String>);
 /// IDs, and leaving out entries that match `excluded` in `doc_fts` (the
 /// full search's exclusions, JD-112 AMD01-02), with the parameters they
 /// need after the `MATCH` expression.
-fn entries(table: &str, project_ids: &[i64], excluded: Option<&str>) -> (String, Vec<SqlValue>) {
+fn entries(
+    table: &str,
+    project_ids: &[i64],
+    excluded: Option<&str>,
+    links: &[LinkFilter],
+) -> (String, Vec<SqlValue>) {
     let ids = vec!["?"; project_ids.len()].join(", ");
     let not = if excluded.is_some() {
         format!(" AND {table}.rowid NOT IN (SELECT rowid FROM doc_fts WHERE doc_fts MATCH ?)")
     } else {
         String::new()
     };
-    let sql = format!(
+    let mut sql = format!(
         "FROM {table} \
          LEFT JOIN document_files df ON {table}.rowid < 0 AND df.id = -{table}.rowid \
          CROSS JOIN documents d ON d.id = CASE WHEN {table}.rowid < 0 THEN df.document_id \
@@ -48,6 +54,10 @@ fn entries(table: &str, project_ids: &[i64], excluded: Option<&str>) -> (String,
         .collect();
     if let Some(excluded) = excluded {
         params.push(SqlValue::Text(excluded.to_owned()));
+    }
+    for link in links {
+        sql.push_str(" AND ");
+        sql.push_str(&link.on_files(&mut params));
     }
     (sql, params)
 }
@@ -107,6 +117,7 @@ pub fn title_matches<S: BuildHasher>(
     expr: &str,
     project_ids: &[i64],
     excluded: Option<&str>,
+    links: &[LinkFilter],
     skip: &HashSet<String, S>,
     max: usize,
 ) -> rusqlite::Result<Vec<Entry>> {
@@ -114,7 +125,7 @@ pub fn title_matches<S: BuildHasher>(
     if project_ids.is_empty() || max == 0 {
         return Ok(found);
     }
-    let (from, ids) = entries("doc_titles", project_ids, excluded);
+    let (from, ids) = entries("doc_titles", project_ids, excluded, links);
     let mut values = vec![SqlValue::Text(expr.to_owned())];
     values.extend(ids);
     let mut stmt = conn.prepare(&format!(
@@ -156,6 +167,7 @@ pub fn text_matches<S: BuildHasher>(
     expr: &str,
     project_ids: &[i64],
     excluded: Option<&str>,
+    links: &[LinkFilter],
     skip: &HashSet<String, S>,
     max: usize,
 ) -> rusqlite::Result<Vec<(Entry, Option<String>)>> {
@@ -163,7 +175,7 @@ pub fn text_matches<S: BuildHasher>(
     if project_ids.is_empty() || max == 0 {
         return Ok(found);
     }
-    let (from, ids) = entries("doc_fts", project_ids, excluded);
+    let (from, ids) = entries("doc_fts", project_ids, excluded, links);
     let mut values = vec![SqlValue::Text(expr.to_owned())];
     values.extend(ids);
     let mut stmt = conn.prepare(&format!(
@@ -215,7 +227,7 @@ pub fn title_word_held(
     if project_ids.is_empty() {
         return Ok(false);
     }
-    let (from, ids) = entries("doc_titles", project_ids, None);
+    let (from, ids) = entries("doc_titles", project_ids, None, &[]);
     let star = if prefix { "*" } else { "" };
     let mut values = vec![SqlValue::Text(format!(
         "\"{}\"{star}",

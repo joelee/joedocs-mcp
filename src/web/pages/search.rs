@@ -6,15 +6,19 @@
 //! statuses join them as the `status` condition. An htmx request for part of the page gets only
 //! the results region. A query that is exactly a live document's ID opens
 //! that document (the top bar's search); typed into the live search, the
-//! document is listed first instead.
+//! document is listed first instead. A query that is one quick link, such as
+//! `((JD-137/AMD01))`, opens what it names from the top bar in the same way;
+//! on the page it is listed first, then what links to it (JD-164 D-14).
 
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
+use super::super::markdown::{QuickDocument, Resolver as _};
+use super::super::quick_links::{QuickLinks, id_at};
 use super::super::{Session, WebError, WebRequest, redirect, render};
-use super::document::href;
+use super::document::{StoreResolver, href};
 use super::documents::number;
 use super::filters::{self, Group};
 use super::view::{self, SessionView, SetCheck};
@@ -22,6 +26,7 @@ use super::{Chrome, Section};
 use crate::browse::{self, SearchSpec};
 use crate::cli::{DEFAULT_SEARCH_LIMIT, SearchArgs};
 use crate::document::DocumentId;
+use crate::document::links::{QuickLink, typed_quick_link_at};
 use crate::search::Query;
 use crate::store::{DocumentInfo, Error, SearchHit, Settings, Store, Suggestion};
 
@@ -40,14 +45,43 @@ pub(crate) struct Hit {
     pub(crate) snippet: Vec<(bool, String)>,
 }
 
+/// What a quick link that is the whole query names, listed first.
+struct LinkRow {
+    href: String,
+    /// The document's title, with the heading named; outside the reader's
+    /// project set the link as its writer typed it (JD-164 D-21).
+    title: String,
+    /// Why the heading cannot open: the link then opens the document or
+    /// file.
+    missing: Option<String>,
+    /// What else to show, for a document in the reader's project set.
+    inside: Option<LinkDetails>,
+}
+
+/// The rest of a [`LinkRow`].
+struct LinkDetails {
+    /// `JD-137`, `JD-137 r61` or `JD-137-4`.
+    at: String,
+    file: Option<String>,
+    document: DocumentInfo,
+}
+
 /// The results region, also sent alone to htmx.
 #[derive(Template)]
 #[template(path = "search_results.html")]
 struct Results {
     /// The live document whose ID the query is, listed first.
     id_match: Option<Hit>,
-    /// The ID the query is, of an archived document.
+    /// The ID the query is, or that its quick link names, of an archived
+    /// document.
     archived: Option<String>,
+    /// Whether the query is one quick link, so the hits are what links to
+    /// it.
+    links_to: bool,
+    /// What that quick link names.
+    link: Option<Box<LinkRow>>,
+    /// Why the query's first quick link names nothing.
+    no_link: Option<String>,
     /// Whether anything was asked for.
     searched: bool,
     /// The active project set has no projects: nothing is found, and the
@@ -165,7 +199,8 @@ impl<'a> Asked<'a> {
         if !self.filters.is_empty() {
             pairs.push(pair("filters", self.filters));
         }
-        if start != 1 {
+        // With the query alone, a quick link would open what it names.
+        if start != 1 || whole_link(self.query).is_some() {
             pairs.push(format!("start={start}"));
         }
         if limit != DEFAULT_SEARCH_LIMIT {
@@ -236,6 +271,17 @@ pub(crate) fn page(
     {
         return Ok(redirect(&format!("/admin/documents/{}", document.id)));
     }
+    let link = whole_link(asked.query);
+    // The top bar sends the query alone. The Search page's own addresses
+    // hold more: they list what links to it, also when reloaded.
+    if let Some((link, _)) = &link
+        && !fragment
+        && request.has_only("q")
+        && let Ok(address) =
+            QuickLinks::new(&StoreResolver::new(store, None, None, &session.view)).address(link)
+    {
+        return Ok(redirect(&address));
+    }
     let limit = number(request, "limit", DEFAULT_SEARCH_LIMIT);
     let found = number(request, "start", 1).and_then(|start| match &limit {
         Ok(limit) => run(
@@ -271,7 +317,7 @@ pub(crate) fn page(
             results.id_match = Some(listed(*document));
         }
         Named::Archived(id) => results.archived = Some(id),
-        Named::Nothing => {}
+        Named::Nothing => name_link(store, &session.view, asked.query, link, &mut results),
     }
     results.empty_set = empty_set;
     if fragment {
@@ -325,6 +371,9 @@ struct SuggestList<'a> {
     texts: Vec<SuggestRow>,
     /// The Search page for the query, the list's last option.
     search: String,
+    /// Whether the query is one quick link: that page then lists what
+    /// links to it.
+    links_to: bool,
 }
 
 /// `GET /admin/search/suggest?q=&set=`: the top bar's suggestions for `q`,
@@ -343,6 +392,7 @@ pub(crate) fn suggest(
     let query = request.query("q").unwrap_or_default();
     let typed_id = DocumentId::from_typed(query);
     let projects = super::view::projects(store, session)?;
+    let visible: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     let names: Vec<String> = session
         .view
         .scope(projects)
@@ -350,7 +400,7 @@ pub(crate) fn suggest(
         .map(|p| p.name)
         .collect();
     let found = store
-        .suggest(&names, query)
+        .suggest(&names, Some(&visible), query)
         .map_err(|e| WebError::from_store(&e))?;
     let words = Query::parse(query)
         .ok()
@@ -376,14 +426,24 @@ pub(crate) fn suggest(
             snippet: found.snippet.as_deref().map(pieces).unwrap_or_default(),
         }
     };
-    let titles = found.titles.into_iter().map(&mut row).collect();
+    let mut titles: Vec<SuggestRow> = found.titles.into_iter().map(&mut row).collect();
     let texts = found.texts.into_iter().map(&mut row).collect();
-    let search = format!(
-        "/admin/search?{}",
-        form_urlencoded::Serializer::new(String::new())
-            .append_pair("q", query)
-            .finish()
-    );
+    let link = whole_link(query);
+    let mut search = form_urlencoded::Serializer::new(String::new());
+    search.append_pair("q", query);
+    if link.is_some() {
+        // With the query alone, the page would open what the link names.
+        search.append_pair("start", "1");
+    }
+    let search = format!("/admin/search?{}", search.finish());
+    let links_to = link.is_some();
+    // Only documents in the project set are suggested, as for an ID.
+    if let Some((link, written)) = link
+        && let LinkTo::Row(row) = link_to(store, &session.view, &link, &written)
+        && let Some(suggested) = suggested(*row)
+    {
+        titles.insert(0, suggested);
+    }
     Ok(render(
         StatusCode::OK,
         &SuggestList {
@@ -391,8 +451,27 @@ pub(crate) fn suggest(
             titles,
             texts,
             search,
+            links_to,
         },
     ))
+}
+
+/// What a quick link names, as the first suggestion; `None` outside the
+/// reader's project set.
+fn suggested(row: LinkRow) -> Option<SuggestRow> {
+    let details = row.inside?;
+    Some(SuggestRow {
+        option: "suggest-link".to_owned(),
+        href: row.href,
+        id: details.document.id,
+        id_marked: vec![(true, details.at)],
+        title: vec![(false, row.title)],
+        file: details.file.map(|file| vec![(false, file)]),
+        project: details.document.project,
+        doc_type: details.document.doc_type,
+        close: false,
+        snippet: Vec::new(),
+    })
 }
 
 /// `text` in pieces, each word's beginning that is one of `words` (in
@@ -557,6 +636,9 @@ impl Results {
         Self {
             id_match: None,
             archived: None,
+            links_to: false,
+            link: None,
+            no_link: None,
             searched: false,
             empty_set: false,
             error: None,
@@ -602,6 +684,90 @@ fn named_document(store: &Store, view: &SessionView, query: &str) -> Named {
         Ok(fetched) => Named::Live(Box::new(fetched.document)),
         Err(Error::Archived(id)) => Named::Archived(id),
         Err(_) => Named::Nothing,
+    }
+}
+
+/// The quick link that is all of `query`, with the text a document would
+/// hold for it: the key in upper case.
+fn whole_link(query: &str) -> Option<(QuickLink, String)> {
+    let query = query.trim();
+    let (link, len) = typed_quick_link_at(query)?;
+    (len == query.len()).then(|| {
+        let written = format!("(({}{}", link.id, &query[2 + link.id.len()..]);
+        (link, written)
+    })
+}
+
+/// What a quick link in the query names.
+enum LinkTo {
+    Row(Box<LinkRow>),
+    /// A document that is archived.
+    Archived(String),
+    /// Nothing, and why.
+    Nothing(String),
+}
+
+/// What `link`, written as `written`, names for a reader of `view`: a
+/// document hidden from them is no document, and of one outside their
+/// project set only what was written is shown.
+fn link_to(store: &Store, view: &SessionView, link: &QuickLink, written: &str) -> LinkTo {
+    let resolver = StoreResolver::new(store, None, None, view);
+    let shown = match QuickLinks::new(&resolver).show(link, written) {
+        Ok(shown) => shown,
+        Err(_) if matches!(resolver.quick_document(&link.id), QuickDocument::Archived) => {
+            return LinkTo::Archived(link.id.clone());
+        }
+        Err(reason) => return LinkTo::Nothing(reason),
+    };
+    let document = shown
+        .inside
+        .then(|| store.document_info(&link.id).ok())
+        .flatten();
+    LinkTo::Row(Box::new(match document {
+        Some(document) => LinkRow {
+            href: shown.href,
+            title: match &shown.heading {
+                Some(heading) => format!("{} › {heading}", document.title),
+                None => document.title.clone(),
+            },
+            missing: shown.missing,
+            inside: Some(LinkDetails {
+                at: id_at(link),
+                file: shown.file,
+                document,
+            }),
+        },
+        None => LinkRow {
+            href: shown.href,
+            title: shown.label,
+            missing: shown.missing,
+            inside: None,
+        },
+    }))
+}
+
+/// Adds to `results` what `link`, the whole of `query`, names; for a query
+/// of a quick link and more, only why its first link names nothing.
+fn name_link(
+    store: &Store,
+    view: &SessionView,
+    query: &str,
+    link: Option<(QuickLink, String)>,
+    results: &mut Results,
+) {
+    results.links_to = link.is_some();
+    let Some((link, written)) = link.or_else(|| {
+        let query = Query::parse(query).ok().flatten()?;
+        let mut links = query.links().iter().chain(query.excluded_links());
+        links.next().map(|link| (link.clone(), String::new()))
+    }) else {
+        return;
+    };
+    match link_to(store, view, &link, &written) {
+        LinkTo::Row(row) if results.links_to => results.link = Some(row),
+        LinkTo::Row(_) => {}
+        LinkTo::Archived(id) => results.archived = Some(id),
+        LinkTo::Nothing(reason) => results.no_link = Some(reason),
     }
 }
 

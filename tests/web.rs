@@ -14915,6 +14915,357 @@ async fn quick_links_outside_the_set_show_only_what_was_written() -> TestResult<
     server.stop().await
 }
 
+/// The Search page for `query` and more of its address (`&start=1`),
+/// percent-encoded: the whole page, or its results alone with `live`, as
+/// typing it on the page asks for them.
+async fn search_for(
+    server: &Server,
+    cookie: &str,
+    query: &str,
+    more: &str,
+    live: bool,
+) -> TestResult<Reply> {
+    let mut address = form_urlencoded::Serializer::new(String::new());
+    address.append_pair("q", query);
+    let headers = if live {
+        htmx(cookie)
+    } else {
+        format!("Cookie: {cookie}\r\n")
+    };
+    let path = format!("/admin/search?{}{more}", address.finish());
+    server.send("GET", &path, &headers, "").await
+}
+
+/// The addresses of the results' links to documents, in order.
+fn result_links(body: &str) -> Vec<String> {
+    tags(body)
+        .into_iter()
+        .filter(|t| matches!(t.get("class"), Some("hit-link" | "id-match-link")))
+        .filter_map(|t| t.get("href").map(|h| h.replace("&#38;", "&")))
+        .collect()
+}
+
+/// JD-164 D-14 and AC-11: a quick link typed in the top bar opens what it
+/// names, as an ID does.
+#[tokio::test]
+async fn a_quick_link_typed_in_the_top_bar_opens_what_it_names() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, address) in [
+        ("((ZZ-1))", ""),
+        (" ((zz-1)) ", ""),
+        ("((ZZ-1/Hush plan))", ""),
+        ("((ZZ-1r2))", "?version=2"),
+        ("((ZZ-1-1))", "/comments#c1"),
+        ("((ZZ-1/AMD01))", "?file=amendments%2F01-hush"),
+        ("((zz-1r3/AMD01))", "?file=amendments%2F01-hush&version=3"),
+        ("((ZZ-1#STEP-03))", "#h-step-03-hush-step"),
+        ("((ZZ-1#Nowhere))", ""),
+    ] {
+        let reply = search_for(&server, &cookie, query, "", false).await?;
+        assert_eq!(reply.status, 303, "{query}: {}", reply.body);
+        assert_eq!(
+            reply.header("location"),
+            Some(format!("/admin/documents/ZZ-1{address}").as_str()),
+            "{query}"
+        );
+    }
+    // Anything else is searched: more than the link, one that names
+    // nothing, and an address the Search page itself makes.
+    for (query, more) in [
+        ("((ZZ-1)) hub", ""),
+        ("-((ZZ-1)) hush", ""),
+        ("((ZZ-1", ""),
+        ("((ZZ-9))", ""),
+        ("((ZZ-1r99))", ""),
+        ("((ZZ-1/AMD02))", ""),
+        ("((ZZ-1))", "&start=1"),
+        ("((ZZ-1))", "&project=joedocs"),
+    ] {
+        let reply = search_for(&server, &cookie, query, more, false).await?;
+        assert_eq!(reply.status, 200, "{query}{more}: {}", reply.body);
+    }
+    server.stop().await
+}
+
+/// On the Search page a quick link lists what it names, then every
+/// document and file that links to it (AC-11).
+#[tokio::test]
+async fn the_search_page_lists_a_quick_link_then_what_links_to_it() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    let linking = [
+        "/admin/documents/JD-1",
+        "/admin/documents/JD-1?file=notes%2Fmore",
+    ];
+    for (query, address, named) in [
+        (
+            "((zz-1))",
+            "/admin/documents/ZZ-1",
+            &["<code class=\"nowrap\">ZZ-1</code>"][..],
+        ),
+        (
+            "((ZZ-1r3/AMD01#amd01-03))",
+            "/admin/documents/ZZ-1?file=amendments%2F01-hush&version=3#h-amd01-03",
+            &[
+                "<code class=\"nowrap\">ZZ-1 r3</code>",
+                "amendments/01-hush",
+                "amd01-03",
+            ],
+        ),
+        (
+            "((ZZ-1/AMD01#AMD01-03))",
+            "/admin/documents/ZZ-1?file=amendments%2F01-hush#h-amd01-03-hush",
+            &["amendments/01-hush", "AMD01-03 - Hush"],
+        ),
+        (
+            "((ZZ-1-1))",
+            "/admin/documents/ZZ-1/comments#c1",
+            &["<code class=\"nowrap\">ZZ-1-1</code>"],
+        ),
+        (
+            "((ZZ-1#Nowhere))",
+            "/admin/documents/ZZ-1",
+            &["ZZ-1 has no heading Nowhere"],
+        ),
+    ] {
+        let reply = search_for(&server, &cookie, query, "", true).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        let links = result_links(&reply.body);
+        assert_eq!(links[0], address, "{query}");
+        assert_eq!(links[1..], linking, "{query}: {}", reply.body);
+        for part in named
+            .iter()
+            .chain(&["Hush plan", "What links to it: 1 to 2 of 2"])
+        {
+            assert!(reply.body.contains(part), "{query}: {part}: {}", reply.body);
+        }
+    }
+    // With a word, what links to it and holds the word, and nothing else.
+    let reply = search_for(&server, &cookie, "((ZZ-1)) hub", "", true).await?;
+    assert_eq!(result_links(&reply.body), linking[..1], "{}", reply.body);
+    assert!(reply.body.contains("1 to 1 of 1 match"), "{}", reply.body);
+    // Nothing links to JD-1.
+    let reply = search_for(&server, &cookie, "((JD-1))", "", true).await?;
+    assert_eq!(result_links(&reply.body), ["/admin/documents/JD-1"]);
+    assert!(
+        reply
+            .body
+            .contains("Nothing links to it in what you searched."),
+        "{}",
+        reply.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_quick_link_in_search_says_why_it_names_nothing_and_pages() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, reason, found) in [
+        ("((ZZ-9))", "No document ZZ-9", 0),
+        ("((ZZ-1r99))", "ZZ-1 has no revision 99", 2),
+        ("((ZZ-1/AMD07)) hub", "ZZ-1 has no file AMD07", 0),
+        (
+            "((ZZ-1/AMD02))",
+            "AMD02 matches 2 files of ZZ-1: amendments/02-hush-a, amendments/02-hush-b",
+            2,
+        ),
+    ] {
+        for live in [false, true] {
+            let reply = search_for(&server, &cookie, query, "", live).await?;
+            assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+            assert!(reply.body.contains(reason), "{query}: {}", reply.body);
+            assert_eq!(result_links(&reply.body).len(), found, "{query}");
+        }
+    }
+    // Every page lists; none opens the document. An admin token's session
+    // has no set in its addresses, so the form sends the start.
+    let form = server.get("/admin/search", Some(&cookie)).await?;
+    assert!(
+        form.body
+            .contains("<input type=\"hidden\" name=\"start\" value=\"1\">"),
+        "{}",
+        form.body
+    );
+    let first = search_for(&server, &cookie, "((ZZ-1))", "&start=1&limit=1", false).await?;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let page = |body: &str, text: &str| -> Option<String> {
+        let link = body.split(&format!("\">{text}</a>")).next()?;
+        body.contains(&format!("\">{text}</a>"))
+            .then(|| link.rsplit("href=\"").next())
+            .flatten()
+            .map(|href| href.replace("&#38;", "&").replace("&amp;", "&"))
+    };
+    let next = page(&first.body, "Next").ok_or("no next page")?;
+    let second = server.get(&next, Some(&cookie)).await?;
+    assert_eq!(second.status, 200, "{next}");
+    assert_eq!(
+        result_links(&second.body).last().map(String::as_str),
+        Some("/admin/documents/JD-1?file=notes%2Fmore"),
+        "{next}"
+    );
+    let previous = page(&second.body, "Previous").ok_or("no previous page")?;
+    let again = server.get(&previous, Some(&cookie)).await?;
+    assert_eq!(again.status, 200, "{previous}");
+    // An archived document says where it went, as for its ID.
+    let csrf = server.csrf(&cookie).await?;
+    let archived = server
+        .post_form(
+            "/admin/documents/ZZ-1/archive",
+            &cookie,
+            Some(&csrf),
+            &[("reason", "done"), ("expected_revision", "5")],
+        )
+        .await?;
+    assert!(archived.status < 400, "{}", archived.body);
+    for live in [false, true] {
+        let reply = search_for(&server, &cookie, "((ZZ-1/AMD01))", "", live).await?;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert!(reply.body.contains("ZZ-1 is archived"), "{}", reply.body);
+        assert!(
+            reply.body.contains("href=\"/admin/archive\""),
+            "{}",
+            reply.body
+        );
+    }
+    server.stop().await
+}
+
+/// JD-164 AC-15 on the Search page: with a set active, a quick link to a
+/// document outside it opens from the top bar, and is listed as written;
+/// the suggestions, which hold only the set's projects, leave it out.
+#[tokio::test]
+async fn a_quick_link_outside_the_set_is_listed_as_written() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets_on(outside_links_fixture, SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let token = page_set(&server.get("/admin/search", Some(&cookie)).await?.body)?;
+    let set = format!("&set={token}");
+    let opened = search_for(&server, &cookie, "((ZZ-1/AMD01))", "", false).await?;
+    assert_eq!(opened.status, 303, "{}", opened.body);
+    for (query, address, label) in [
+        ("((ZZ-1))", "/admin/documents/ZZ-1", "ZZ-1"),
+        (
+            "((zz-1/AMD01#AMD01-03))",
+            "/admin/documents/ZZ-1?open=%2FAMD01%23AMD01-03",
+            "ZZ-1 › AMD01 › AMD01-03",
+        ),
+    ] {
+        for live in [false, true] {
+            let reply = search_for(&server, &cookie, query, &set, live).await?;
+            assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+            assert_eq!(result_links(&reply.body)[0], address, "{query}");
+            assert!(
+                reply.body.contains(&format!(">{label}</a>")),
+                "{}",
+                reply.body
+            );
+            assert!(
+                !reply.body.to_lowercase().contains("hush"),
+                "{}",
+                reply.body
+            );
+        }
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(suggest_rows(&reply.body).0, ["search"], "{}", reply.body);
+        assert!(
+            !reply.body.to_lowercase().contains("hush"),
+            "{}",
+            reply.body
+        );
+    }
+    let reply = search_for(&server, &cookie, "((ZZ-1/AMD02))", &set, true).await?;
+    assert!(reply.body.contains("AMD02 matches 2 files of ZZ-1"));
+    assert!(
+        !reply.body.to_lowercase().contains("hush"),
+        "{}",
+        reply.body
+    );
+    server.stop().await
+}
+
+/// A quick link to a document of a project hidden from the reader is as
+/// one to no document, in search and in the suggestions.
+#[tokio::test]
+async fn a_quick_link_to_a_hidden_document_in_search_names_nothing() -> TestResult<()> {
+    let (server, cookie) = start_hidden().await?;
+    let token = page_set(&server.get("/admin/search", Some(&cookie)).await?.body)?;
+    let set = format!("&set={token}");
+    for link in ["((HW-1))", "((HW-1-1))", "((HW-1r1))", "((HW-1#Zebra))"] {
+        let none = link.replace("HW-1", "HW-77");
+        for (live, more) in [(false, ""), (true, set.as_str())] {
+            let hidden = search_for(&server, &cookie, link, more, live).await?;
+            let missing = search_for(&server, &cookie, &none, more, live).await?;
+            assert_eq!((hidden.status, missing.status), (200, 200), "{link}");
+            assert!(hidden.body.contains("No document HW-1"), "{}", hidden.body);
+            // Only the text that writes the ID is found.
+            assert_eq!(result_links(&hidden.body), ["/admin/documents/JD-5"]);
+            assert_eq!(result_links(&missing.body), [""; 0]);
+            assert!(!hidden.body.contains("Zebra plan"), "{}", hidden.body);
+        }
+        let reply = suggest(&server, Some(&cookie), link).await?;
+        assert_eq!(suggest_rows(&reply.body).0, ["search"], "{}", reply.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_suggestions_offer_what_a_quick_link_names_first() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, address, parts) in [
+        (
+            "((zz-1))",
+            "/admin/documents/ZZ-1",
+            &["<mark>ZZ-1</mark>", "Hush plan"][..],
+        ),
+        (
+            "((ZZ-1/AMD01#AMD01-03))",
+            "/admin/documents/ZZ-1?file=amendments%2F01-hush#h-amd01-03-hush",
+            &["amendments/01-hush", "Hush plan › AMD01-03 - Hush"],
+        ),
+        (
+            "((ZZ-1r2))",
+            "/admin/documents/ZZ-1?version=2",
+            &["<mark>ZZ-1 r2</mark>"],
+        ),
+    ] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        assert_eq!(suggest_rows(&reply.body).0, ["ZZ-1", "search"], "{query}");
+        let first = tags(&reply.body)
+            .into_iter()
+            .find(|t| t.get("role") == Some("option"))
+            .and_then(|t| t.get("href").map(str::to_owned));
+        assert_eq!(first.as_deref(), Some(address), "{query}");
+        for part in parts {
+            assert!(reply.body.contains(part), "{query}: {part}: {}", reply.body);
+        }
+        // The last row lists what links to it, rather than open it.
+        assert!(
+            reply
+                .body
+                .contains(&format!(">What links to ‘{query}’</a>")),
+            "{query}: {}",
+            reply.body
+        );
+        let search = tags(&reply.body)
+            .into_iter()
+            .find(|t| t.get("data-id") == Some("search"))
+            .and_then(|t| t.get("href").map(|h| h.replace("&#38;", "&")))
+            .ok_or("no search row")?;
+        assert_eq!(server.get(&search, Some(&cookie)).await?.status, 200);
+    }
+    // With words, only what links to it.
+    let titles = |body: &str| suggest_rows(body).0;
+    let reply = suggest(&server, Some(&cookie), "((ZZ-1)) hu").await?;
+    assert_eq!(titles(&reply.body), ["JD-1", "search"], "{}", reply.body);
+    let reply = suggest(&server, Some(&cookie), "-((ZZ-1)) hu").await?;
+    assert_eq!(titles(&reply.body), ["ZZ-1", "search"], "{}", reply.body);
+    server.stop().await
+}
+
 #[tokio::test]
 async fn ac12_archived_and_missing_documents_are_left_out() -> TestResult<()> {
     let server = start_full(|_| {}, map_fixture).await?;

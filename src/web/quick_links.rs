@@ -37,6 +37,12 @@ pub(super) struct Shown {
     pub(super) label: String,
     /// The sub-file it names.
     pub(super) file: Option<String>,
+    /// The text of the heading it names; as written when there is none, or
+    /// outside the reader's project set.
+    pub(super) heading: Option<String>,
+    /// Whether the document is in the reader's project set. Outside it,
+    /// only `label` and `href` may be shown (JD-164 D-21).
+    pub(super) inside: bool,
     /// Why the heading it names cannot open: the link then opens the
     /// document or file.
     pub(super) missing: Option<String>,
@@ -119,6 +125,7 @@ impl<'r> QuickLinks<'r> {
             named.clone()
         };
         let mut missing = None;
+        let mut heading_text = None;
         if let (Some(name), Some(heading)) = (&link.heading, &found.heading) {
             let text = match heading {
                 FoundHeading::At { text, .. } if found.inside => text,
@@ -134,6 +141,7 @@ impl<'r> QuickLinks<'r> {
                 }
             };
             label = format!("{label} › {text}");
+            heading_text = Some(text.clone());
         }
         let href = if found.inside || says_no_more(link, &found) {
             found.address()
@@ -148,6 +156,8 @@ impl<'r> QuickLinks<'r> {
             href,
             label,
             file: found.file,
+            heading: heading_text,
+            inside: found.inside,
             missing,
         })
     }
@@ -338,19 +348,24 @@ impl<'r> QuickLinks<'r> {
 /// What `link`'s author wrote, its heading left aside, for a document
 /// outside the reader's project set (JD-164 D-21).
 fn as_written(link: &QuickLink) -> String {
+    let at = id_at(link);
+    match &link.target {
+        QuickTarget::File { path, .. } => format!("{at} › {path}"),
+        _ => at,
+    }
+}
+
+/// The document, revision or comment `link` names: `JD-137`, `JD-137 r61`,
+/// `JD-137-4`.
+pub(super) fn id_at(link: &QuickLink) -> String {
     let id = &link.id;
     match &link.target {
-        QuickTarget::Document => id.clone(),
-        QuickTarget::Revision(n) => format!("{id} r{n}"),
+        QuickTarget::Document | QuickTarget::File { revision: None, .. } => id.clone(),
+        QuickTarget::Revision(n)
+        | QuickTarget::File {
+            revision: Some(n), ..
+        } => format!("{id} r{n}"),
         QuickTarget::Comment(n) => format!("{id}-{n}"),
-        QuickTarget::File {
-            revision: None,
-            path,
-        } => format!("{id} › {path}"),
-        QuickTarget::File {
-            revision: Some(n),
-            path,
-        } => format!("{id} r{n} › {path}"),
     }
 }
 

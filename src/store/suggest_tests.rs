@@ -12,7 +12,9 @@ fn add(fx: &mut Fixture, title: &str, body: &str, front_matter: Value) -> String
 }
 
 fn suggest(fx: &Fixture, input: &str) -> Suggestions {
-    fx.store.suggest(&["joedocs".to_owned()], input).unwrap()
+    fx.store
+        .suggest(&["joedocs".to_owned()], None, input)
+        .unwrap()
 }
 
 /// `(ID, file, close)` of each title row.
@@ -145,7 +147,7 @@ fn close_words_come_only_from_the_projects_searched() {
     // With both projects searched, the closer and more used words win.
     let both = fx
         .store
-        .suggest(&["joedocs".to_owned(), "other".to_owned()], "relase ")
+        .suggest(&["joedocs".to_owned(), "other".to_owned()], None, "relase ")
         .unwrap();
     assert_eq!(both.titles.len(), 5, "{both:?}");
     assert!(both.titles.iter().all(|r| r.document.id.starts_with("OT-")));
@@ -338,14 +340,37 @@ fn archived_documents_and_files_and_other_projects_are_never_suggested() {
     }
     let both = fx
         .store
-        .suggest(&["joedocs".to_owned(), "other".to_owned()], "deliv")
+        .suggest(&["joedocs".to_owned(), "other".to_owned()], None, "deliv")
         .unwrap();
     assert_eq!(ids(&both.titles), ["OT-1"]);
-    assert!(fx.store.suggest(&[], "deliv").unwrap().is_empty());
+    assert!(fx.store.suggest(&[], None, "deliv").unwrap().is_empty());
     assert!(matches!(
-        fx.store.suggest(&["nope".to_owned()], "deliv"),
+        fx.store.suggest(&["nope".to_owned()], None, "deliv"),
         Err(Error::ProjectNotFound(_))
     ));
+}
+
+/// JD-164 D-14: with a quick link typed too, only what links to it.
+#[test]
+fn a_quick_link_narrows_titles_and_text() {
+    let mut fx = fixture();
+    let target = add(&mut fx, "Release plan", "The plan.", json!({}));
+    let link = format!("(({target}))");
+    let titled = add(&mut fx, "Release notes", &format!("For {link}."), json!({}));
+    let told = add(
+        &mut fx,
+        "Checklist",
+        &format!("The release of {target}."),
+        json!({}),
+    );
+    let other = add(&mut fx, "Release party", "No link.", json!({}));
+    let found = suggest(&fx, &format!("{link} release "));
+    assert_eq!(ids(&found.titles), [titled.as_str()]);
+    assert_eq!(ids(&found.texts), [told.as_str()]);
+    let found = suggest(&fx, &format!("-{link} release "));
+    assert_eq!(all_ids(&found), [target.clone(), other]);
+    // The link alone is the web interface's to offer.
+    assert!(suggest(&fx, &link).is_empty());
 }
 
 #[test]
@@ -361,7 +386,7 @@ fn nothing_found_and_unusable_queries_suggest_nothing() {
     );
     let long = "a".repeat(crate::search::query::MAX_QUERY_CHARS + 1);
     assert!(matches!(
-        fx.store.suggest(&["joedocs".to_owned()], &long),
+        fx.store.suggest(&["joedocs".to_owned()], None, &long),
         Err(Error::Invalid { .. })
     ));
 }
