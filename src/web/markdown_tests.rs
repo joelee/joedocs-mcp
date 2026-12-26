@@ -91,7 +91,20 @@ impl Resolver for Fixed {
     fn key_list(&self, _id: &str) -> Option<Arc<KeyList>> {
         Some(Arc::new(KeyList::built_in().unwrap()))
     }
+
+    fn headings(&self, id: &str, file: Option<&str>) -> Rc<Headings> {
+        Rc::new(Headings::of(match (id, file) {
+            ("JD-5", None) => BACKLOG,
+            ("JD-5", Some("items/one")) => "# One\n\n## In scope\n",
+            ("JD-6", Some("amendments/01-x")) => "## AMD01-03 - Later\n",
+            _ => "",
+        }))
+    }
 }
+
+/// JD-5's main file.
+const BACKLOG: &str = "---\ntitle: Backlog\n---\n\n# Backlog\n\n## In scope\n\n\
+                       ### STEP-03 - \\<b> & `co`\n\n## In scope\n\n## Scope (draft)\n";
 
 /// JD-5's live files' first headings, by lower-case path.
 fn jd5_headings() -> std::collections::BTreeMap<String, String> {
@@ -117,6 +130,7 @@ fn amended(files: &[&str]) -> LinkFiles {
 struct Counting {
     reads: RefCell<Vec<(String, Option<u64>)>>,
     key_lists: RefCell<Vec<String>>,
+    headings: RefCell<Vec<(String, Option<String>)>>,
 }
 
 impl Resolver for Counting {
@@ -144,6 +158,13 @@ impl Resolver for Counting {
     fn key_list(&self, id: &str) -> Option<Arc<KeyList>> {
         self.key_lists.borrow_mut().push(id.to_owned());
         Fixed.key_list(id)
+    }
+
+    fn headings(&self, id: &str, file: Option<&str>) -> Rc<Headings> {
+        self.headings
+            .borrow_mut()
+            .push((id.to_owned(), file.map(str::to_owned)));
+        Fixed.headings(id, file)
     }
 }
 
@@ -924,7 +945,8 @@ fn unresolved_sub_file_quick_links_give_the_reason() {
 #[test]
 fn a_sub_file_quick_link_that_can_never_be_one_stays_text() {
     for written in [
-        "((JD-5/items/one#Scope))",
+        "((JD-5/items/one#))",
+        "((JD-2-1#Scope))",
         "((JD-5/~comments/1))",
         "((JD-5/../x))",
         "((JD-5/a|b))",
@@ -966,6 +988,143 @@ fn a_sub_file_quick_link_that_can_never_be_one_stays_text() {
         out.contains("<a class=\"docid\" href=\"/admin/documents/JD-5\">JD-5</a>/x"),
         "{out}"
     );
+}
+
+#[test]
+fn a_quick_link_opens_a_heading_and_shows_it_as_it_is_now() {
+    // JD-164 D-18.
+    for (written, link) in [
+        (
+            "((JD-5#in SCOPE))",
+            "/admin/documents/JD-5#h-in-scope\">JD-5: Backlog › In scope</a>",
+        ),
+        (
+            "((JD-5#in-scope-2))",
+            "/admin/documents/JD-5#h-in-scope-2\">JD-5: Backlog › In scope</a>",
+        ),
+        (
+            "((JD-5#step-03))",
+            "/admin/documents/JD-5#h-step-03-b-co\">JD-5: Backlog › STEP-03 - &lt;b&gt; &amp; co</a>",
+        ),
+        (
+            "((JD-5#Scope (draft)))",
+            "/admin/documents/JD-5#h-scope-draft\">JD-5: Backlog › Scope (draft)</a>",
+        ),
+        // The main file by its own name, a sub-file, and a short form.
+        (
+            "((JD-5/backlog#In scope))",
+            "/admin/documents/JD-5#h-in-scope\">JD-5: Backlog › In scope</a>",
+        ),
+        (
+            "((JD-5/items/one#In scope))",
+            "/admin/documents/JD-5?file=items%2Fone#h-in-scope\">JD-5 › items/one › In scope</a>",
+        ),
+        (
+            "((JD-6/AMD01#AMD01-03))",
+            "/admin/documents/JD-6?file=amendments%2F01-x#h-amd01-03-later\">JD-6 › amendments/01-x › AMD01-03 - Later</a>",
+        ),
+    ] {
+        let rendered = render(&format!("See {written}."), &Fixed, "");
+        assert!(
+            rendered
+                .html
+                .contains(&format!("See <a class=\"quicklink\" href=\"{link}.")),
+            "{written}: {}",
+            rendered.html
+        );
+        // The link map has the document and the file, as without one.
+        assert_eq!(rendered.links.len(), 1, "{written}");
+        assert_inert(&rendered.html);
+    }
+}
+
+#[test]
+fn a_heading_at_an_older_revision_is_not_looked_up() {
+    let counting = Counting::default();
+    let out = render(
+        "((JD-5r2#STEP-03)), ((JD-5r2#In scope)), ((JD-5r2/Backlog#x-2)) and \
+         ((JD-5r2/items/one#<Gone>))",
+        &counting,
+        "",
+    )
+    .html;
+    for link in [
+        "/admin/documents/JD-5?version=2#h-step-03\">JD-5 r2: Backlog › STEP-03</a>",
+        "/admin/documents/JD-5?version=2#h-in-scope\">JD-5 r2: Backlog › In scope</a>",
+        "/admin/documents/JD-5?version=2#h-x-2\">JD-5 r2: Backlog › x-2</a>",
+    ] {
+        assert!(
+            out.contains(&format!("<a class=\"quicklink\" href=\"{link}")),
+            "{link}: {out}"
+        );
+    }
+    assert!(counting.headings.borrow().is_empty());
+    assert_inert(&out);
+}
+
+#[test]
+fn an_unknown_heading_still_opens_the_document_and_says_so() {
+    for (written, link) in [
+        (
+            "((JD-5#Nowhere))",
+            "/admin/documents/JD-5\" title=\"JD-5 has no heading Nowhere\">JD-5: Backlog › Nowhere</a>",
+        ),
+        (
+            "((JD-5#STEP))",
+            "/admin/documents/JD-5\" title=\"JD-5 has no heading STEP\">JD-5: Backlog › STEP</a>",
+        ),
+        (
+            "((JD-5/items/one#a & \"b\"))",
+            "/admin/documents/JD-5?file=items%2Fone\" title=\"items/one of JD-5 has no heading a &amp; &quot;b&quot;\">JD-5 › items/one › a &amp; &quot;b&quot;</a>",
+        ),
+    ] {
+        let rendered = render(written, &Fixed, "");
+        assert!(
+            rendered
+                .html
+                .contains(&format!("<a class=\"quicklink no-heading\" href=\"{link}")),
+            "{written}: {}",
+            rendered.html
+        );
+        assert_eq!(rendered.links.len(), 1, "{written}");
+        assert_inert(&rendered.html);
+    }
+    // A document or file that names nothing stays as written.
+    for (written, reason) in [
+        ("((JD-404#Scope))", "No document JD-404"),
+        ("((JD-7#Scope))", "JD-7 is archived"),
+        ("((JD-5r9#Scope))", "JD-5 has no revision 9"),
+        ("((JD-5/items/two#Scope))", "JD-5 has no file items/two"),
+    ] {
+        let out = html(written);
+        assert!(
+            out.contains(&format!(
+                "<span class=\"quicklink unresolved\" title=\"{reason}\">{written}</span>"
+            )),
+            "{written}: {out}"
+        );
+    }
+}
+
+#[test]
+fn a_pages_heading_addresses_are_the_ones_links_use() {
+    let body = "# Scope\n\n## Scope\n\n## Scope 2\n\n> [!note] A title\n> ### In a *callout*\n\n\
+                Setext `x`\n---\n\n# %%hidden%% Shown\n\n- # In a list\n\n# ?\n";
+    let page = render(body, &Fixed, "");
+    let headings = Headings::of(body);
+    assert_eq!(page.headings.len(), 8);
+    for heading in &page.headings {
+        assert_eq!(headings.find(&heading.id), Some(heading));
+        assert_eq!(
+            page.html
+                .matches(&format!(" id=\"{}\">", heading.id))
+                .count(),
+            1,
+            "{}: {}",
+            heading.id,
+            page.html
+        );
+    }
 }
 
 #[test]

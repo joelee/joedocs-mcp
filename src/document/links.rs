@@ -36,6 +36,8 @@ pub struct QuickLink {
     pub id: String,
     /// What it names.
     pub target: QuickTarget,
+    /// The heading it opens, as written after the first `#`.
+    pub heading: Option<String>,
 }
 
 /// What text starting with `((` turned out to be.
@@ -43,20 +45,22 @@ pub struct QuickLink {
 pub enum QuickParse {
     /// A quick link.
     Link(QuickLink),
-    /// The shape of a quick link to a file that can never be one (a `#`, a
-    /// path no file can have, a comment with a file): it stays text as a
+    /// The shape of a quick link that can never be one (a path no file can
+    /// have, a comment with a file or a heading): it stays text as a
     /// whole, so no part of it is linked (D-12).
     Text,
 }
 
 /// The quick link at the start of `text`, if it starts with one, and its
 /// length in bytes: `((JD-88))`, `((JD-88r2))`, `((JD-88-12))`,
-/// `((JD-137/<path>))` and `((JD-137r61/<path>))`. The key is upper case
-/// and `r` lower case, as written; a path ends at the last `)` of the
+/// `((JD-137/<path>))` and `((JD-137r61/<path>))`, each but a comment's
+/// also with `#<heading>` before the `))`. The key is upper case and `r`
+/// lower case, as written; a path or heading ends at the last `)` of the
 /// first run of two or more `)` after it, so a name may hold `)`
 /// (`((JD-1/notes/x (draft)))`), and never spans a line: a head with `/`
 /// that does not close in `text`, or meets a line break first, is
-/// [`QuickParse::Text`] to the end of `text`.
+/// [`QuickParse::Text`] to the end of `text`. One with only a heading that
+/// does not close is no quick link, so its document is still a bare ID.
 ///
 /// # Examples
 ///
@@ -83,7 +87,13 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
     let (number, after_id) = digits(after_key)?;
     let id = format!("{}-{number}", &rest[..key_len]);
     let mut at = 2 + key_len + 1 + number.len();
-    let link = |target| QuickParse::Link(QuickLink { id, target });
+    let link = |target, heading| {
+        QuickParse::Link(QuickLink {
+            id,
+            target,
+            heading,
+        })
+    };
     let (extra, after) = match after_id.as_bytes().first() {
         Some(b'r') => {
             let (n, after) = digits(&after_id[1..])?;
@@ -103,24 +113,35 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
             Some(Extra::Revision(n)) => QuickTarget::Revision(n),
             Some(Extra::Comment(n)) => QuickTarget::Comment(n),
         };
-        return Some((link(target), at + 2));
+        return Some((link(target, None), at + 2));
+    }
+    if let Some(raw) = after.strip_prefix('#') {
+        let (heading, end) = closed(raw)?;
+        let heading = heading_name(heading)?;
+        let target = match extra {
+            None => QuickTarget::Document,
+            Some(Extra::Revision(n)) => QuickTarget::Revision(n),
+            Some(Extra::Comment(_)) => return Some((QuickParse::Text, at + 1 + end)),
+        };
+        return Some((link(target, Some(heading)), at + 1 + end));
     }
     let raw = after.strip_prefix('/')?;
     // A head with `/` that does not close in this run (formatting split
     // it, or a line break comes first) stays text to the run's end, its
     // ID included (AMD01-REQ-06).
-    let Some(close) = raw.find("))") else {
+    let Some((named, end)) = closed(raw) else {
         return Some((QuickParse::Text, text.len()));
     };
-    let mut end = close + 2;
-    while raw[end..].starts_with(')') {
-        end += 1;
-    }
-    let path = &raw[..end - 2];
-    if path.contains(['\n', '\r']) {
-        return Some((QuickParse::Text, text.len()));
-    }
     let len = at + 1 + end;
+    // No path holds a `#`, so the first one starts the heading (JD-164
+    // D-18).
+    let (path, heading) = match named.split_once('#') {
+        None => (named, None),
+        Some((path, heading)) => match heading_name(heading) {
+            Some(heading) => (path, Some(heading)),
+            None => return Some((QuickParse::Text, len)),
+        },
+    };
     let revision = match extra {
         Some(Extra::Comment(_)) => return Some((QuickParse::Text, len)),
         Some(Extra::Revision(n)) => Some(n),
@@ -130,14 +151,36 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
     // main file's stem is allowed here, and resolved against the document.
     match FilePath::parse_client(path, "") {
         Ok(parsed) => Some((
-            link(QuickTarget::File {
-                revision,
-                path: parsed.as_str(),
-            }),
+            link(
+                QuickTarget::File {
+                    revision,
+                    path: parsed.as_str(),
+                },
+                heading,
+            ),
             len,
         )),
         Err(_) => Some((QuickParse::Text, len)),
     }
+}
+
+/// What `raw` holds before the `))` that closes a quick link, and where the
+/// link ends in it: at the end of the first run of two or more `)`. `None`
+/// when nothing closes it on its line.
+fn closed(raw: &str) -> Option<(&str, usize)> {
+    let mut end = raw.find("))")? + 2;
+    while raw[end..].starts_with(')') {
+        end += 1;
+    }
+    let inner = &raw[..end - 2];
+    (!inner.contains(['\n', '\r'])).then_some((inner, end))
+}
+
+/// The heading a quick link names, without the spaces around it; `None`
+/// when it names none.
+fn heading_name(written: &str) -> Option<String> {
+    let name = written.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 /// A revision or comment number after the ID.
@@ -406,7 +449,8 @@ pub struct BodyLink {
 /// none for a link to a heading of the same page), bare document IDs and
 /// quick links, found as the renderer finds them, so text in code, in a
 /// link's own text, or a quick link that stays text is never one. A quick
-/// link to a comment counts as a link to its document.
+/// link to a comment counts as a link to its document, and one to a heading
+/// as a link to its document or file.
 #[must_use]
 pub fn body_links(body: &str) -> Vec<BodyLink> {
     let mut links = Vec::new();
@@ -591,6 +635,15 @@ mod tests {
         QuickParse::Link(QuickLink {
             id: id.into(),
             target,
+            heading: None,
+        })
+    }
+
+    fn at(id: &str, target: QuickTarget, heading: &str) -> QuickParse {
+        QuickParse::Link(QuickLink {
+            id: id.into(),
+            target,
+            heading: Some(heading.into()),
         })
     }
 
@@ -664,9 +717,75 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_link_may_name_a_heading() {
+        // JD-164 D-18: everything after the first `#`, to the last `)` of
+        // the closing run.
+        use QuickTarget::{Document, Revision};
+        for (text, parsed, len) in [
+            ("((JD-88#Scope)) x", at("JD-88", Document, "Scope"), 15),
+            ("((JD-88# Scope ))", at("JD-88", Document, "Scope"), 17),
+            ("((JD-88r2#Scope))", at("JD-88", Revision(2), "Scope"), 17),
+            (
+                "((JD-137/AMD01#AMD01-03)).",
+                at("JD-137", file(None, "AMD01"), "AMD01-03"),
+                25,
+            ),
+            (
+                "((JD-137r61/notes/x.md#In scope))",
+                at("JD-137", file(Some(61), "notes/x"), "In scope"),
+                33,
+            ),
+            (
+                "((JD-1#Scope (draft))) after",
+                at("JD-1", Document, "Scope (draft)"),
+                22,
+            ),
+            ("((JD-1#f())) x", at("JD-1", Document, "f()"), 12),
+            (
+                "((JD-1#C# and #tags))",
+                at("JD-1", Document, "C# and #tags"),
+                21,
+            ),
+        ] {
+            assert_eq!(quick(text), Some((parsed, len)), "{text}");
+        }
+        // A comment has no headings.
+        for text in ["((JD-88-4#x))", "((JD-88-4#see JD-3))"] {
+            assert_eq!(quick(text), Some((QuickParse::Text, text.len())), "{text}");
+            assert_eq!(found(text), [], "{text}");
+        }
+        // No heading, or none that closes here: read as before, with the
+        // document's bare ID.
+        for text in [
+            "((JD-88#))",
+            "((JD-88# ))",
+            "((JD-88#open",
+            "((JD-88#line\nbreak))",
+        ] {
+            assert_eq!(quick(text), None, "{text}");
+            assert_eq!(
+                found(text),
+                [row(BodyLinkKind::Id, "JD-88", None)],
+                "{text}"
+            );
+        }
+        // The links table records the document and the file only.
+        assert_eq!(
+            found("((JD-88#Scope)) ((JD-88r2#JD-3)) ((JD-5/AMD01#AMD01-03))"),
+            [
+                row(BodyLinkKind::Quick, "JD-88", None),
+                row(BodyLinkKind::Quick, "JD-88", None),
+                row(BodyLinkKind::Quick, "JD-5", Some("AMD01")),
+            ]
+        );
+    }
+
+    #[test]
     fn a_path_no_client_may_give_stays_text_as_a_whole() {
         for (text, len) in [
-            ("((JD-1/notes/x#heading)) after", 24),
+            ("((JD-1/notes/x#)) after", 17),
+            ("((JD-1/../x#heading))", 21),
+            ("((JD-1-3/x#heading))", 20),
             ("((JD-1/~comments/1))", 20),
             ("((JD-1/../x))", 13),
             ("((JD-1/a//b))", 13),
@@ -750,7 +869,7 @@ mod tests {
     #[test]
     fn links_in_code_link_text_or_left_as_text_are_not_listed() {
         let body = "`JD-1 ((JD-2))` and\n\n```\n[[Old]] JD-3\n```\n\n    JD-4\n\n\
-                    [JD-5 ((JD-6))](https://x.test) ((JD-7/a#b)) JD-8x aJD-9 ((jd-10))\n";
+                    [JD-5 ((JD-6))](https://x.test) ((JD-7/a|b)) JD-8x aJD-9 ((jd-10))\n";
         assert_eq!(found(body), []);
     }
 

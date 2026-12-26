@@ -29,6 +29,8 @@ use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Tag, 
 
 use super::plantuml;
 use crate::document::front_matter;
+pub use crate::document::headings::Heading;
+use crate::document::headings::{self, Headings, slug};
 use crate::document::keys::KeyList;
 use crate::document::links::{
     QuickLink, QuickParse, QuickTarget, document_id_at, highlight_parts, quick_link_at, tag_at,
@@ -71,9 +73,15 @@ pub enum CommentState {
     Missing,
 }
 
-/// A resolved quick link: its address, its label and the sub-file it
-/// names.
-type QuickResolved = (String, String, Option<String>);
+/// A resolved quick link.
+struct QuickResolved {
+    /// Its address.
+    href: String,
+    /// Its label.
+    label: String,
+    /// The sub-file it names.
+    file: Option<String>,
+}
 
 /// Resolves links against the store, for [`render`].
 pub trait Resolver {
@@ -95,17 +103,11 @@ pub trait Resolver {
     /// renderer asks only when a short form is needed, once per project in
     /// a render (AMD01-REQ-02).
     fn key_list(&self, id: &str) -> Option<Arc<KeyList>>;
-}
-
-/// A heading, for the "On this page" list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Heading {
-    /// 1 to 6.
-    pub level: u8,
-    /// Its text.
-    pub text: String,
-    /// Its `id`.
-    pub id: String,
+    /// The headings of the live document `id`'s main file, or of its
+    /// sub-file `file`, as they are now, for a quick link to one (JD-164
+    /// D-18). The renderer asks for each such link, so the resolver keeps
+    /// what it has read: a page reads a file once.
+    fn headings(&self, id: &str, file: Option<&str>) -> Rc<Headings>;
 }
 
 /// A rendered document.
@@ -157,8 +159,8 @@ pub fn render_with(
         draw_here: matches!(diagrams, plantuml::Diagrams::Cli(_)),
         diagrams: Vec::new(),
         out: Vec::with_capacity(events.len()),
-        headings: Vec::new(),
-        ids: HashMap::new(),
+        headings: headings::headings(&events),
+        headings_shown: 0,
         needs_pele: false,
         needs_highlight: false,
         closings: Vec::new(),
@@ -207,8 +209,9 @@ struct Renderer<'r, 'a> {
     draw_here: bool,
     diagrams: Vec<plantuml::Diagram>,
     out: Vec<Event<'a>>,
+    /// The body's headings, and how many of them are written.
     headings: Vec<Heading>,
-    ids: HashMap<String, usize>,
+    headings_shown: usize,
     needs_pele: bool,
     needs_highlight: bool,
     /// How to close each open link: `</a>`, `</span>` or nothing.
@@ -259,16 +262,11 @@ impl<'a> Renderer<'_, 'a> {
                     _ => self.out.push(Event::End(TagEnd::BlockQuote(None))),
                 },
                 Event::Start(Tag::Heading { level, .. }) => {
-                    let text = heading_text(&events[i..]);
-                    let id = self.unique_id(&text);
-                    self.headings.push(Heading {
-                        level: level as u8,
-                        text,
-                        id: id.clone(),
-                    });
+                    let heading = self.headings.get(self.headings_shown);
+                    self.headings_shown += 1;
                     self.out.push(Event::Start(Tag::Heading {
                         level: demoted(level),
-                        id: Some(id.into()),
+                        id: heading.map(|h| h.id.clone().into()),
                         classes: Vec::new(),
                         attrs: Vec::new(),
                     }));
@@ -361,18 +359,6 @@ impl<'a> Renderer<'_, 'a> {
 
     fn html(&mut self, html: &'static str) {
         self.out.push(Event::Html(CowStr::Borrowed(html)));
-    }
-
-    /// `h-<slug>`, made unique on the page.
-    fn unique_id(&mut self, text: &str) -> String {
-        let base = format!("h-{}", slug(text));
-        let seen = self.ids.entry(base.clone()).or_insert(0);
-        *seen += 1;
-        if *seen == 1 {
-            base
-        } else {
-            format!("{base}-{seen}")
-        }
     }
 
     fn open_link(&mut self, link_type: LinkType, dest: &str, title: &str) {
@@ -631,18 +617,31 @@ impl<'a> Renderer<'_, 'a> {
 
     /// A quick link as HTML (JD-138 D-02, D-12): a link labelled with what
     /// it names, or the text as written, marked unresolved with the reason.
+    /// One to a heading that is not there still opens its document or file,
+    /// marked with that (JD-164 D-18).
     fn quick(&self, link: &QuickLink, written: &str) -> String {
         match self.resolve_quick(link) {
-            Ok((href, label, file)) => {
+            Ok(mut found) => {
+                let missing = link
+                    .heading
+                    .as_deref()
+                    .and_then(|heading| self.open_heading(link, heading, &mut found));
                 self.links.borrow_mut().push(TextLink {
                     target: link.id.clone(),
                     wiki: false,
-                    file,
+                    file: found.file,
                 });
+                let (class, title) = match missing {
+                    Some(reason) => (
+                        "quicklink no-heading",
+                        format!(" title=\"{}\"", escape(&reason)),
+                    ),
+                    None => ("quicklink", String::new()),
+                };
                 format!(
-                    "<a class=\"quicklink\" href=\"{}\">{}</a>",
-                    escape(&href),
-                    escape(&label)
+                    "<a class=\"{class}\" href=\"{}\"{title}>{}</a>",
+                    escape(&found.href),
+                    escape(&found.label)
                 )
             }
             Err(reason) => format!(
@@ -653,8 +652,47 @@ impl<'a> Renderer<'_, 'a> {
         }
     }
 
+    /// Makes `found`, what `link` names, open the heading `written` of it
+    /// and show it, or returns why it has none. The latest revision's
+    /// heading is looked up; an older one's is not, since that means
+    /// reading the history, so its address is made from the text (JD-164
+    /// D-18).
+    fn open_heading(
+        &self,
+        link: &QuickLink,
+        written: &str,
+        found: &mut QuickResolved,
+    ) -> Option<String> {
+        let older = matches!(
+            link.target,
+            QuickTarget::Revision(_)
+                | QuickTarget::File {
+                    revision: Some(_),
+                    ..
+                }
+        );
+        let mut missing = None;
+        let (anchor, shown) = if older {
+            (format!("#h-{}", slug(written)), written.to_owned())
+        } else {
+            let file = found.file.as_deref();
+            let headings = self.resolver.headings(&link.id, file);
+            if let Some(heading) = headings.find(written) {
+                (format!("#{}", heading.id), heading.label())
+            } else {
+                let of = file.map_or_else(String::new, |file| format!("{file} of "));
+                missing = Some(format!("{of}{} has no heading {written}", link.id));
+                (String::new(), written.to_owned())
+            }
+        };
+        found.href.push_str(&anchor);
+        found.label.push_str(" › ");
+        found.label.push_str(&shown);
+        missing
+    }
+
     /// Where a quick link points, its label and the sub-file it names, or
-    /// why it cannot point.
+    /// why it cannot point; its heading left aside.
     fn resolve_quick(&self, link: &QuickLink) -> Result<QuickResolved, String> {
         let id = &link.id;
         let (title, latest) = match self.quick_document(id) {
@@ -663,18 +701,22 @@ impl<'a> Renderer<'_, 'a> {
             QuickDocument::Missing => return Err(format!("No document {id}")),
         };
         let page = format!("/admin/documents/{id}");
+        let main = |href, label| QuickResolved {
+            href,
+            label,
+            file: None,
+        };
         let at_revision = |n: u64| -> Result<QuickResolved, String> {
             if n == 0 || n > latest {
                 return Err(format!("{id} has no revision {n}"));
             }
-            Ok((
+            Ok(main(
                 format!("{page}?version={n}"),
                 format!("{id} r{n}: {title}"),
-                None,
             ))
         };
         match &link.target {
-            QuickTarget::Document => Ok((page.clone(), format!("{id}: {title}"), None)),
+            QuickTarget::Document => Ok(main(page.clone(), format!("{id}: {title}"))),
             QuickTarget::Revision(n) => at_revision(*n),
             QuickTarget::Comment(n) => {
                 let what = match self.resolver.comment(id, *n) {
@@ -682,10 +724,9 @@ impl<'a> Renderer<'_, 'a> {
                     CommentState::Removed => "removed comment",
                     CommentState::Missing => return Err(format!("{id} has no comment {n}")),
                 };
-                Ok((
+                Ok(main(
                     format!("{page}/comments#c{n}"),
                     format!("{id}-{n}: {what} on {title}"),
-                    None,
                 ))
             }
             QuickTarget::File { revision, path } => {
@@ -696,7 +737,7 @@ impl<'a> Renderer<'_, 'a> {
                 if path.eq_ignore_ascii_case(&files.main) {
                     return match revision {
                         Some(n) => at_revision(*n),
-                        None => Ok((page.clone(), format!("{id}: {title}"), None)),
+                        None => Ok(main(page.clone(), format!("{id}: {title}"))),
                     };
                 }
                 // The exact path, then a short form, then another case
@@ -736,7 +777,11 @@ impl<'a> Renderer<'_, 'a> {
                     .headings
                     .get(&file.to_lowercase())
                     .map_or(file, String::as_str);
-                Ok((href, format!("{shown} › {label}"), Some(file.to_owned())))
+                Ok(QuickResolved {
+                    href,
+                    label: format!("{shown} › {label}"),
+                    file: Some(file.to_owned()),
+                })
             }
         }
     }
@@ -896,19 +941,6 @@ fn demoted(level: HeadingLevel) -> HeadingLevel {
     }
 }
 
-/// The text of the heading that starts at `events[0]`.
-fn heading_text(events: &[Item<'_>]) -> String {
-    let mut text = String::new();
-    for event in events {
-        match event {
-            Item::Md(Event::End(TagEnd::Heading(_))) => break,
-            Item::Md(Event::Text(t) | Event::Code(t)) => text.push_str(t),
-            _ => {}
-        }
-    }
-    text.trim().to_owned()
-}
-
 /// The text inside a container from `events[i]` up to the event `is_end`
 /// matches, and the index after it.
 fn collect_text(
@@ -949,25 +981,6 @@ fn safe_href(url: &str) -> Option<bool> {
             matches!(&compact[..colon], "http" | "https" | "mailto").then_some(true)
         }
         _ => Some(false),
-    }
-}
-
-/// A heading's slug: lower case, letters and digits kept, runs of other
-/// characters as one `-`.
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() {
-            out.push(c);
-        } else if (c.is_whitespace() || c == '-' || c == '_') && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "section".to_owned()
-    } else {
-        trimmed.to_owned()
     }
 }
 

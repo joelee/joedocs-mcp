@@ -2996,6 +2996,112 @@ async fn firefox_needs_attention_sorts_by_time() -> TestResult<()> {
     .await
 }
 
+// --- JD-164 STEP-06: quick links to headings ---------------------------------
+
+/// A quick link to a heading opens the document or the file with that
+/// heading under the top bar, for each way of naming one; one that names
+/// no heading opens the document at its top, and says so (D-18).
+async fn a_quick_link_opens_its_heading(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let mut content = String::from("# The plan\n\n");
+    for n in 1..=40 {
+        writeln!(content, "## STEP-{n:02} - Part {n}\n\nText of part {n}.\n")?;
+        if n % 20 == 10 {
+            writeln!(content, "## Notes\n\nNotes on {n}.\n")?;
+        }
+    }
+    let target = server.new_document("Long plan", &content).await?;
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": target, "file": "amendments/01-more", "content": content, "expected_revision": 1 }),
+        )
+        .await?;
+    let cases = [
+        (
+            "#step-30 - part 30",
+            "#h-step-30-part-30",
+            "STEP-30 - Part 30",
+        ),
+        ("#STEP-25", "#h-step-25-part-25", "STEP-25 - Part 25"),
+        ("#notes-2", "#h-notes-2", "Notes"),
+        (
+            "/amendments/01-more#STEP-28",
+            "#h-step-28-part-28",
+            "STEP-28 - Part 28",
+        ),
+        (
+            "r1#STEP-22 - Part 22",
+            "#h-step-22-part-22",
+            "STEP-22 - Part 22",
+        ),
+        ("#Nowhere", "", "The plan"),
+    ];
+    let mut links = String::new();
+    for (written, _, _) in &cases {
+        writeln!(links, "(({target}{written}))\n")?;
+    }
+    let id = server.new_document("Links", &links).await?;
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    for (n, (written, hash, heading)) in cases.iter().enumerate() {
+        page.goto(&format!("/admin/documents/{id}")).await?;
+        let link = s
+            .find(&format!(".markdown p:nth-of-type({}) a.quicklink", n + 1))
+            .await?;
+        s.click(&link).await?;
+        s.wait_for(
+            &format!("{written} to open at its heading"),
+            &format!(
+                "const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
+                 const seen = [...document.querySelectorAll('.markdown :is(h2, h3)')]
+                   .find((h) => h.getBoundingClientRect().top >= bar);
+                 return location.pathname === '/admin/documents/{target}' && location.hash === '{hash}'
+                   && seen?.textContent.trim() === '{heading}'
+                   && ({} ? scrollY === 0 : seen.getBoundingClientRect().top < innerHeight / 2);",
+                hash.is_empty()
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    // The one with no such heading looks unlike the others, and says why.
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let marked = s
+        .run(
+            "const [good, bad] = [1, 6].map((n) => document.querySelector(`.markdown p:nth-of-type(${n}) a.quicklink`));
+             return { title: bad.title, differs: getComputedStyle(good).color !== getComputedStyle(bad).color };",
+            &[],
+        )
+        .await?;
+    ensure(
+        marked == json!({ "title": format!("{target} has no heading Nowhere"), "differs": true }),
+        || format!("the link to no heading: {marked}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_opens_its_heading() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "quick-link-heading",
+        a_quick_link_opens_its_heading,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_opens_its_heading() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "quick-link-heading",
+        a_quick_link_opens_its_heading,
+    )
+    .await
+}
+
 // --- JD-156 STEP-04: the right panel scrolls on its own -------------------------
 
 /// A long document's right panel, taller than the window: over 1000 px it

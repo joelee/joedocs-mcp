@@ -91,6 +91,16 @@ pub(crate) const EXAMPLES: &[Example] = &[
         hides: "",
     },
     Example {
+        what: "Quick links to headings",
+        typed: "((JD-5#In scope))",
+        gives: "A link to a heading, by its text or the ID it starts with, such as STEP-03.",
+        shows: &[
+            "href=\"/admin/documents/JD-5#h-in-scope\"",
+            "Backlog › In scope",
+        ],
+        hides: "",
+    },
+    Example {
         what: "Code",
         typed: "`code` in a line",
         gives: "Code within a line of text.",

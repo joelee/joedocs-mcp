@@ -2,6 +2,10 @@
 //! as stored, with its properties, its other files, its revisions and an
 //! "On this page" list.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -15,6 +19,7 @@ use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::view::SessionView;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
+use crate::document::headings::Headings;
 use crate::document::is_project_key;
 use crate::store::{self, Capability, Fetched, FileInfo, Store};
 use crate::web::key_names::{Author, KeyNames};
@@ -27,7 +32,7 @@ const PICKER_REVISIONS: u64 = 30;
 const BACK_TO_OVERVIEW: &str = "overview";
 
 /// Links resolved against the store, for the renderer.
-struct StoreResolver<'s> {
+pub(crate) struct StoreResolver<'s> {
     store: &'s Store,
     /// The project whose titles wiki links name; `None` before the create
     /// page's is chosen, when they name nothing (JD-159 AMD02-D-02).
@@ -37,9 +42,42 @@ struct StoreResolver<'s> {
     /// What the reader views: a link to a document of a project hidden
     /// from them names nothing (JD-148 REQ-03).
     view: &'s SessionView,
+    /// The headings of the files read so far, by document and file.
+    headings: RefCell<HashMap<HeadingsOf, Rc<Headings>>>,
 }
 
-impl StoreResolver<'_> {
+/// A document's ID and one of its files (`None`: its main file).
+type HeadingsOf = (String, Option<String>);
+
+impl<'s> StoreResolver<'s> {
+    /// A resolver for a text of `project`, in the multi-file document
+    /// `folder`, as `view` sees it. One serves a whole page, so what it
+    /// keeps is read once.
+    fn new(
+        store: &'s Store,
+        project: Option<&'s str>,
+        folder: Option<&'s str>,
+        view: &'s SessionView,
+    ) -> Self {
+        Self {
+            store,
+            project,
+            folder,
+            view,
+            headings: RefCell::default(),
+        }
+    }
+
+    /// The resolver for a text of `document`: its own or a comment's.
+    pub(crate) fn of(
+        store: &'s Store,
+        document: &'s store::DocumentInfo,
+        view: &'s SessionView,
+    ) -> Self {
+        let folder = document.multifile.then_some(document.id.as_str());
+        Self::new(store, Some(&document.project), folder, view)
+    }
+
     /// Whether the document `id` is in a project the reader may see; one
     /// that does not exist is left to the caller.
     fn sees(&self, id: &str) -> bool {
@@ -109,6 +147,28 @@ impl Resolver for StoreResolver<'_> {
 
     fn key_list(&self, id: &str) -> Option<std::sync::Arc<crate::document::keys::KeyList>> {
         self.store.short_form_list(id)
+    }
+
+    fn headings(&self, id: &str, file: Option<&str>) -> Rc<Headings> {
+        let key = (id.to_owned(), file.map(str::to_owned));
+        if let Some(known) = self.headings.borrow().get(&key) {
+            return Rc::clone(known);
+        }
+        let mut read = Rc::default();
+        if self.sees(id) {
+            let fetched = match file {
+                Some(file) => self.store.get_file(id, file, None),
+                None => self.store.get(id, None),
+            };
+            match fetched {
+                Ok(fetched) => read = Rc::new(Headings::of(&fetched.markdown)),
+                Err(error) => {
+                    tracing::warn!(document = id, %error, "a quick link's headings could not be read");
+                }
+            }
+        }
+        self.headings.borrow_mut().insert(key, Rc::clone(&read));
+        read
     }
 }
 
@@ -467,12 +527,7 @@ pub(crate) fn view(
     record_view(store, session, &document.id);
     let files = listed_files(store, document, version)?;
     let view = &session.view;
-    let resolver = StoreResolver {
-        store,
-        project: Some(&document.project),
-        folder: document.multifile.then_some(document.id.as_str()),
-        view,
-    };
+    let resolver = StoreResolver::of(store, document, view);
     let rendered = if source {
         markdown::Rendered::default()
     } else {
@@ -584,12 +639,7 @@ pub(crate) fn render_project_file(
     project: Option<&str>,
     markdown: &str,
 ) -> markdown::Rendered {
-    let resolver = StoreResolver {
-        store,
-        project,
-        folder: None,
-        view,
-    };
+    let resolver = StoreResolver::new(store, project, None, view);
     render_body(store, state, markdown, &resolver)
 }
 
@@ -619,8 +669,6 @@ fn page_link_map(
         .map_err(|e| WebError::from_store(&e))
 }
 
-/// `markdown` rendered, with its `PlantUML` sources saved for the image
-/// cache when the server draws them.
 /// `markdown` (a comment's text) rendered as the body of `document` is,
 /// its links resolved in its project and folder (JD-137 REQ-13).
 pub(crate) fn render_markdown(
@@ -630,12 +678,7 @@ pub(crate) fn render_markdown(
     document: &store::DocumentInfo,
     markdown: &str,
 ) -> markdown::Rendered {
-    let resolver = StoreResolver {
-        store,
-        project: Some(&document.project),
-        folder: document.multifile.then_some(document.id.as_str()),
-        view,
-    };
+    let resolver = StoreResolver::of(store, document, view);
     render_body(store, state, markdown, &resolver)
 }
 
@@ -647,7 +690,9 @@ pub(crate) fn highlight_src(rendered: &markdown::Rendered) -> Option<&'static st
         .then(|| crate::web::assets::url("highlight.min.js"))
 }
 
-fn render_body(
+/// `markdown` rendered, with its `PlantUML` sources saved for the image
+/// cache when the server draws them.
+pub(crate) fn render_body(
     store: &Store,
     state: &WebState,
     markdown: &str,
@@ -694,12 +739,7 @@ pub(crate) fn print(
     let file = request.query("file").filter(|f| !f.is_empty());
     let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
-    let resolver = StoreResolver {
-        store,
-        project: Some(&document.project),
-        folder: document.multifile.then_some(document.id.as_str()),
-        view,
-    };
+    let resolver = StoreResolver::of(store, document, view);
     let rendered = render_body(store, state, &fetched.markdown, &resolver);
     let fields = front_matter::parse(&fetched.markdown)
         .map(|parsed| parsed.fields)
@@ -1377,8 +1417,63 @@ fn prop_value(value: &Value, resolver: &dyn Resolver) -> PropValue {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileItem, download_name, file_tree};
-    use crate::store::FileInfo;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use super::super::super::markdown::Resolver as _;
+    use super::super::view::SessionView;
+    use super::{FileItem, StoreResolver, download_name, file_tree};
+    use crate::store::{FileInfo, NewDocument, Store};
+
+    #[test]
+    fn a_page_reads_a_files_headings_once_and_none_of_a_hidden_document() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = crate::store::Paths {
+            home: dir.path().join("vault"),
+            state_dir: dir.path().join("state"),
+        };
+        let git = crate::history::GitCli::new(paths.git_dir(), &paths.home);
+        Store::init(&paths, &git).unwrap();
+        let mut store = Store::open(
+            paths,
+            crate::store::Settings::from_config(&crate::Config::default()),
+            Box::new(git),
+            Arc::new(crate::clock::FixedClock::at(1_793_000_000)),
+        )
+        .unwrap();
+        store.add_project("joedocs", "JD", None).unwrap();
+        store
+            .create(
+                &crate::store::Actor::new("laptop", "test"),
+                NewDocument {
+                    project: "joedocs".into(),
+                    doc_type: Some("notes".into()),
+                    title: "One".into(),
+                    content: "# Scope\n".into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )
+            .unwrap();
+        let all = SessionView::all();
+        let resolver = StoreResolver::new(&store, Some("joedocs"), None, &all);
+        let first = resolver.headings("JD-1", None);
+        assert!(first.find("scope").is_some());
+        assert!(Rc::ptr_eq(&first, &resolver.headings("JD-1", None)));
+        // A file that is not there, and a document hidden from the person.
+        assert!(
+            resolver
+                .headings("JD-1", Some("no/file"))
+                .find("scope")
+                .is_none()
+        );
+        let none = SessionView::within(
+            crate::store::ProjectSets::default(),
+            Some(std::collections::BTreeSet::new()),
+        );
+        let resolver = StoreResolver::new(&store, None, None, &none);
+        assert!(resolver.headings("JD-1", None).find("scope").is_none());
+    }
 
     fn info(file: &str, main: bool) -> FileInfo {
         FileInfo {

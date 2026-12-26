@@ -106,6 +106,10 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.6 to 0.7.7
+
+- **The index is rebuilt once,** by itself, when 0.7.7 first starts, because quick links to headings (`((JD-88#Scope))`) were read differently before. No document changes, and the database stays at version 18. After going back, 0.7.6 rebuilds it the same way.
+
 ### 0.7.5 to 0.7.6
 
 - **No migration.** The database stays at version 18, so 0.7.5 can be installed again over the same store.

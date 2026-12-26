@@ -17844,6 +17844,77 @@ async fn quick_links_render_wherever_markdown_is_rendered() -> TestResult<()> {
     server.stop().await
 }
 
+/// Quick links to headings, in every place that renders Markdown (JD-164
+/// REQ-07): a document's page at any revision, print, a comment and a
+/// project's `ABOUT.md`. The editor's preview is in
+/// `the_preview_renders_text_as_its_page_does`.
+#[tokio::test]
+async fn quick_links_to_headings_render_wherever_markdown_is_rendered() -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, ProjectFile, ProjectWrite};
+    const TEXT: &str = "See ((JD-1#ROLLOUT)), ((JD-3/items/two#the-second-item)), \
+                        ((JD-1r2#Rollout)) and ((JD-1#Gone)).\n";
+    let server = start_full(
+        |_| {},
+        |store| {
+            quick_link_fixture(store)?;
+            let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+            store.create(
+                &actor,
+                NewDocument {
+                    project: "joedocs".into(),
+                    doc_type: Some("notes".into()),
+                    title: "To headings".into(),
+                    content: TEXT.into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )?;
+            store.add_comment(
+                &actor,
+                &NewComment {
+                    document_id: "JD-6",
+                    content: TEXT,
+                    reply_to: None,
+                },
+            )?;
+            store.write_project_file(
+                &actor,
+                &ProjectWrite {
+                    project: "joedocs",
+                    file: ProjectFile::About,
+                    content: TEXT,
+                    expected_revision: 1,
+                    summary: None,
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    for path in [
+        "/admin/documents/JD-6",
+        "/admin/documents/JD-6?version=1",
+        "/admin/documents/JD-6/print",
+        "/admin/documents/JD-6/comments",
+        "/admin/projects/joedocs",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        for part in [
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-1#h-rollout\">JD-1: Rollout plan › Rollout</a>",
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-3?file=items%2Ftwo#h-the-second-item\">JD-3 › The second item › The second item</a>",
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-1?version=2#h-rollout\">JD-1 r2: Rollout plan › Rollout</a>",
+            "<a class=\"quicklink no-heading\" href=\"/admin/documents/JD-1\" title=\"JD-1 has no heading Gone\">JD-1: Rollout plan › Gone</a>",
+        ] {
+            assert!(page.body.contains(part), "{path}: {part}: {}", page.body);
+        }
+    }
+    let target = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert!(target.body.contains(" id=\"h-rollout\""), "{}", target.body);
+    server.stop().await
+}
+
 /// A plan with amendments, a research document with the skills' numbered
 /// files, and a notes document whose project key file gives the built-in
 /// `*/*` pattern a short form; then a note linking them by short forms
@@ -18003,7 +18074,7 @@ async fn a_form_over_the_request_limit_is_refused_and_key_file_forms_carry_it() 
 
 /// A text with a wiki link, a quick link, a line break and a callout.
 const PREVIEW_TEXT: &str =
-    "Follows [[Rollout plan]] and ((JD-1)).\nNext line.\n\n> [!note] Heads up\n> Body\n";
+    "Follows [[Rollout plan]] and ((JD-1#rollout)).\nNext line.\n\n> [!note] Heads up\n> Body\n";
 
 #[tokio::test]
 async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
@@ -18040,6 +18111,11 @@ async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
     assert!(html.contains("Next line"), "{html}");
     assert!(html.contains("<br />"), "{html}");
     assert!(html.contains("href=\"/admin/documents/JD-1\""), "{html}");
+    // A link to a heading (JD-164 D-18).
+    assert!(
+        html.contains("href=\"/admin/documents/JD-1#h-rollout\">JD-1: Rollout plan › Rollout</a>"),
+        "{html}"
+    );
     assert!(!html.contains("<html"), "a fragment: {html}");
     assert!(
         tab.body.contains(html),

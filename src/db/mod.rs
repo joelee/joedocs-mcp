@@ -417,8 +417,9 @@ const INDEX_FORMAT_KEY: &str = "index_format";
 /// A database recording another value is rebuilt by `joedocs reindex`,
 /// which `serve` runs on start. Bump it when the index gains data that
 /// only a rebuild can fill in: 3 (0.7.2) for the links table and the
-/// sub-files' headings (JD-138 D-13).
-pub const INDEX_FORMAT: &str = "3";
+/// sub-files' headings (JD-138 D-13), and 4 (0.7.7) for the quick links to
+/// headings, which were read differently before (JD-164 D-18).
+pub const INDEX_FORMAT: &str = "4";
 
 fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
@@ -812,7 +813,7 @@ mod tests {
             .unwrap();
         assert_eq!(links, 0);
         // Only a rebuild fills them: the old index format asks for one.
-        assert_eq!(INDEX_FORMAT, "3");
+        assert_eq!(INDEX_FORMAT, "4");
         assert!(!index_format_current(&conn).unwrap());
     }
 
