@@ -1589,7 +1589,8 @@ fn field_changes(body: &Value) -> Result<[Sent; 3], ApiError> {
 }
 
 /// `GET /admin/v1/front-matter/keys?type=T[&project=P][&file=F]`: as
-/// `joedocs front-matter show` (JD-124).
+/// `joedocs front-matter show` (JD-124), with the type's short forms as
+/// `short_forms` too (JD-164 REQ-10).
 async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
     authorized(state, call, move |store, _, admin| {
         let doc_type = decoded(&uri, "type").ok_or_else(|| {
@@ -1604,15 +1605,30 @@ async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Ur
             require_on(store, admin, project, store::Capability::Read)?;
         }
         let file = decoded(&uri, "file");
-        text(|out| {
-            crate::admin::front_matter_show(
-                store,
-                project.as_deref(),
-                &doc_type,
-                file.as_deref(),
-                out,
+        let mut out = Vec::new();
+        crate::admin::front_matter_show(
+            store,
+            project.as_deref(),
+            &doc_type,
+            file.as_deref(),
+            &mut out,
+        )
+        .map_err(|e| from_crate(&e))?;
+        let short_forms: Vec<Value> = store
+            .key_list(project.as_deref())
+            .map_err(|e| ApiError::from(&e))?
+            .short_forms(&doc_type)
+            .into_iter()
+            .map(
+                |(pattern, form)| json!({"pattern": pattern, "form": form.form, "file": form.file}),
             )
-        })
+            .collect();
+        Ok(axum::Json(json!({
+            "output": String::from_utf8_lossy(&out),
+            "problems": 0,
+            "short_forms": short_forms,
+        }))
+        .into_response())
     })
     .await
 }

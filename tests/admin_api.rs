@@ -1373,6 +1373,16 @@ async fn project_key_file_routes(server: &Server, auth: &str) -> TestResult<()> 
         output.contains("Project key file: project revision 1"),
         "{output}"
     );
+    // Short forms of quick links, as fields and in the text (JD-164 REQ-10).
+    assert_eq!(
+        shown.json["short_forms"],
+        json!([{"pattern": "amendments/*", "form": "AMD{n}", "file": "{n}-*"}])
+    );
+    let form = output
+        .lines()
+        .find(|l| l.starts_with("amendments/* "))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>());
+    assert_eq!(form, Some(vec!["amendments/*", "AMD{n}", "{n}-*"]));
     let team = output
         .lines()
         .find(|l| l.starts_with("team "))

@@ -15025,12 +15025,28 @@ async fn the_front_matter_page_writes_the_server_key_file() -> TestResult<()> {
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("No server key file"), "{}", page.body);
     assert!(page.body.contains("related_plans"), "the built-in list");
+    // JD-164 REQ-10: each type's short forms, beside their patterns.
+    let form = |doc_type: &str, pattern: &str, form: &str, file: &str| {
+        format!(
+            "<tr><td>{doc_type}</td><td><code>{pattern}</code></td>\
+             <td><code>{form}</code></td><td><code>{file}</code></td></tr>"
+        )
+    };
+    for row in [
+        form("plans", "amendments/*", "AMD{n}", "{n}-*"),
+        form("research", "sources/*", "S-{n}", "S-{n}-*"),
+    ] {
+        assert!(page.body.contains(&row), "{row}\n{}", page.body);
+    }
+    assert!(!page.body.contains("TASK-{n}"));
     assert!(
         page.body.contains("name=\"expected_revision\" value=\"0\""),
         "{}",
         page.body
     );
-    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n\
+                [types.notes.files.\"tasks/*\"]\n\
+                short_form = { form = \"TASK-{n}\", file = \"{n}-*\" }\n";
     let written = server
         .post_form(
             "/admin/front-matter",
@@ -15052,6 +15068,13 @@ async fn the_front_matter_page_writes_the_server_key_file() -> TestResult<()> {
         "{}",
         page.body
     );
+    // The server file's own form, there and on a project's page.
+    let row = form("notes", "tasks/*", "TASK-{n}", "{n}-*");
+    assert!(page.body.contains(&row), "{}", page.body);
+    let project = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    assert!(project.body.contains(&row), "{}", project.body);
+    let row = form("plans", "amendments/*", "AMD{n}", "{n}-*");
+    assert!(project.body.contains(&row), "{}", project.body);
     let refused = server
         .post_form(
             "/admin/front-matter",

@@ -779,6 +779,17 @@ pub struct KeyOut {
     pub layer: String,
 }
 
+/// A short form for the files of one pattern.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ShortFormOut {
+    /// The files' pattern, one of `patterns`.
+    pub pattern: String,
+    /// The short form, with {n} for the number, e.g. AMD{n}.
+    pub form: String,
+    /// The name of the file it stands for, with the same number, e.g. {n}-*.
+    pub file: String,
+}
+
 /// Result of `list_front_matter_keys`.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct KeyListOut {
@@ -796,6 +807,9 @@ pub struct KeyListOut {
     pub pattern: Option<String>,
     /// The type's sub-file patterns, in the order they are tried.
     pub patterns: Vec<String>,
+    /// The short forms a quick link may name a file by, such as
+    /// ((JD-137/AMD01)) for the plan's amendments/01-...
+    pub short_forms: Vec<ShortFormOut>,
     /// The keys you may write.
     pub keys: Vec<KeyOut>,
     /// Keys the server writes itself; you cannot set them.
@@ -1276,6 +1290,15 @@ fn key_list_out(store: &Store, params: &ListKeysParams) -> Result<KeyListOut, To
         file: view.file,
         pattern: view.pattern,
         patterns: view.patterns,
+        short_forms: view
+            .short_forms
+            .into_iter()
+            .map(|(pattern, form)| ShortFormOut {
+                pattern,
+                form: form.form,
+                file: form.file,
+            })
+            .collect(),
         keys: view
             .rules
             .keys

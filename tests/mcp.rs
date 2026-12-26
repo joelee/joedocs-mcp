@@ -2822,7 +2822,7 @@ async fn list_front_matter_keys_shows_the_merged_list_with_layers() {
         let admin = Actor::new("admin", "test");
         let server_file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
         store.write_key_file(&admin, KeyScope::Server, server_file, 0, None)?;
-        let project_file = "version = 1\n[types.plans.keys.sprint]\ndescription = \"The sprint\"\nvalue = \"number\"\n[keys.team]\nrequired = true\n";
+        let project_file = "version = 1\n[types.plans.keys.sprint]\ndescription = \"The sprint\"\nvalue = \"number\"\n[keys.team]\nrequired = true\n[types.plans.files.\"tasks/*\"]\nshort_form = { form = \"TASK-{n}\", file = \"{n}-*\" }\n";
         store.write_key_file(&admin, KeyScope::Project("joedocs"), project_file, 0, None)?;
         Ok(())
     })
@@ -2877,11 +2877,18 @@ async fn list_front_matter_keys_shows_the_merged_list_with_layers() {
         );
     }
     assert_eq!(listed["validated"], json!(["status", "tags", "aliases"]));
-    assert!(
-        listed["patterns"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("builder/*"))
+    // JD-164 REQ-10: the patterns as before, and beside them the short
+    // forms of quick links, the project's own included.
+    assert_eq!(
+        listed["patterns"],
+        json!(["builder/*", "amendments/*", "tasks/*"])
+    );
+    assert_eq!(
+        listed["short_forms"],
+        json!([
+            {"pattern": "amendments/*", "form": "AMD{n}", "file": "{n}-*"},
+            {"pattern": "tasks/*", "form": "TASK-{n}", "file": "{n}-*"},
+        ])
     );
 
     // A sub-file: the first matching pattern, and the file's own keys.

@@ -1,0 +1,16 @@
+{% if short_forms.is_empty() %}
+<p class="empty">No file pattern has a short form.</p>
+{% else %}
+<div class="table-wrap">
+  <table>
+    <thead>
+      <tr><th scope="col">Type</th><th scope="col">File pattern</th><th scope="col">Short form</th><th scope="col">File name</th></tr>
+    </thead>
+    <tbody>
+      {% for row in short_forms %}
+      <tr><td>{{ row.doc_type }}</td><td><code>{{ row.pattern }}</code></td><td><code>{{ row.form }}</code></td><td><code>{{ row.file }}</code></td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}

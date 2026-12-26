@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Short forms are listed** (JD-164): `list_front_matter_keys` and the admin API's key list give `short_forms`, the short names quick links may use for a type's files, such as `((JD-137/AMD01))`, each with its file pattern. `joedocs front-matter show` and the web interface's Front matter keys and project pages show them too.
+
+### Changed
+
+- Checking a write's front matter keys, and drawing a page with a quick link to a file's short form, no longer read the history unless a key file changed (JD-164).
+
 ## [0.7.6] - 2026-12-25
 
 Working with documents in the browser: pin projects to the side menu, add a file to a document, upload a document or a file from a `.md` file, always find the Comments tab, and answer a document's attention flag with a comment. No migration, and one new configuration key, `admin.web_pinned_projects`. See [upgrading](docs/upgrading.md#075-to-076).

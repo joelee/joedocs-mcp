@@ -414,6 +414,8 @@ struct ProjectPage<'a> {
     /// the text sent was based on (JD-124 AMD01-REQ-07), else the
     /// project's.
     keys_revision: u64,
+    /// The short forms in force here, the project's own included.
+    short_forms: Vec<super::front_matter::ShortFormRow>,
     /// The old and new keys the rename dialog holds, after a refusal.
     rename_old: String,
     rename_new: String,
@@ -680,6 +682,16 @@ fn attention_of(
     ))
 }
 
+/// The users who can own a project: live ones, by name.
+fn live_users(store: &Store) -> Result<Vec<String>, WebError> {
+    let users = store.users().map_err(|e| WebError::from_store(&e))?;
+    Ok(users
+        .into_iter()
+        .filter(|user| user.row.removed_at.is_none())
+        .map(|user| user.row.name)
+        .collect())
+}
+
 fn project_page(
     store: &Store,
     state: &WebState,
@@ -718,13 +730,7 @@ fn project_page(
         .transpose()
         .map_err(stored)?;
     let fields = store.project_fields(name).map_err(stored)?;
-    let owners = store
-        .users()
-        .map_err(stored)?
-        .into_iter()
-        .filter(|user| user.row.removed_at.is_none())
-        .map(|user| user.row.name)
-        .collect();
+    let owners = live_users(store)?;
     let mut needs_pele = false;
     let panels = [
         (ProjectFile::About, "about", files.about.as_deref()),
@@ -775,6 +781,7 @@ fn project_page(
             .or_else(|| files.keys.clone())
             .unwrap_or_default(),
         keys_revision: outcome.keys_revision.unwrap_or(files.revision),
+        short_forms: super::front_matter::short_forms(store, Some(&files.project.name))?,
         rename_old,
         rename_new,
         fields_value: outcome.fields.unwrap_or_else(|| fields.clone()),

@@ -544,6 +544,7 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
 .project-file, .project-roles, .key-audit { margin-top: var(--space-6); }
+.project-file > .doc-body + details, .project-file > .empty + details, .project-file > details + p { margin-top: var(--space-4); }
 /* The Roles table scrolls inside its frame: its visually hidden labels are
    placed against the frame, not the page, so they never widen it. */
 .project-roles .table-wrap { position: relative; }

@@ -121,6 +121,10 @@
   {% else %}
   <p class="empty">No project key file: the built-in and server lists apply.{% if chrome.server_admin || manage %} Add keys for this project with Edit front matter keys in the Actions menu.{% endif %}</p>
   {% endif %}
+  <details>
+    <summary>Short forms for quick links</summary>
+    {% include "short_forms.html" %}
+  </details>
   {% if chrome.server_admin %}<p><a href="/admin/front-matter">Server key file and built-in list</a></p>{% endif %}
 </section>
 

@@ -1454,6 +1454,16 @@ pub fn front_matter_show(
         "Your own keys start with \"{}\"; any other key is refused.",
         crate::document::keys::CUSTOM_PREFIX
     )?;
+    if !view.short_forms.is_empty() {
+        writeln!(out)?;
+        writeln!(out, "Short forms for quick links, such as ((ID/AMD01)):")?;
+        let rows: Vec<Vec<String>> = view
+            .short_forms
+            .into_iter()
+            .map(|(pattern, form)| vec![pattern, form.form, form.file])
+            .collect();
+        write_table(out, &["FILE PATTERN", "SHORT FORM", "FILE NAME"], &rows)?;
+    }
     Ok(())
 }
 

@@ -9,6 +9,7 @@ use axum::response::Response;
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, redirect, render};
 use super::{Chrome, Section};
+use crate::document::keys::ShortForm;
 use crate::store::{KeyScope, Store};
 
 #[derive(Template)]
@@ -20,6 +21,7 @@ struct FrontMatterPage<'a> {
     revision: u64,
     file: Option<String>,
     built_in: &'static str,
+    short_forms: Vec<ShortFormRow>,
     mode: &'static str,
     message: Option<String>,
     error: Option<String>,
@@ -36,6 +38,41 @@ struct FrontMatterPage<'a> {
     /// The form's request limit, which the page checks before sending
     /// (JD-141 REQ-04).
     max_bytes: usize,
+}
+
+/// One short form of quick links, beside its pattern (JD-164 REQ-10).
+pub(super) struct ShortFormRow {
+    pub(super) doc_type: String,
+    pub(super) pattern: String,
+    pub(super) form: String,
+    pub(super) file: String,
+}
+
+/// The short forms in force in `project` (or on the server, without one),
+/// for each document type the server has.
+pub(super) fn short_forms(
+    store: &Store,
+    project: Option<&str>,
+) -> Result<Vec<ShortFormRow>, WebError> {
+    let list = store
+        .key_list(project)
+        .map_err(|e| WebError::from_store(&e))?;
+    let row = |doc_type: &String, (pattern, form): (&str, &ShortForm)| ShortFormRow {
+        doc_type: doc_type.clone(),
+        pattern: pattern.to_owned(),
+        form: form.form.clone(),
+        file: form.file.clone(),
+    };
+    Ok(store
+        .settings()
+        .types
+        .iter()
+        .flat_map(|t| {
+            list.short_forms(t)
+                .into_iter()
+                .map(move |form| row(t, form))
+        })
+        .collect())
 }
 
 /// `GET /admin/front-matter`, saying what was written when the URL says
@@ -117,6 +154,7 @@ fn show(
             .unwrap_or_default(),
         file,
         built_in: crate::document::keys::BUILT_IN,
+        short_forms: short_forms(store, None)?,
         mode: store.settings().front_matter_keys.name(),
         message,
         error,

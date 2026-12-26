@@ -32,7 +32,7 @@ Replies to requests with an admin token carry `Deprecation: @1794441600` and `Li
 | `POST /admin/v1/projects/{name}/roles` | `projects.role` | `{"user", "role"}`: a project role, or `null` to clear it (0.7.3) | `{"output"}`, as `project role`; a signed-in user's own name is refused (`400`): another admin sets it, and an admin token may |
 | `GET /admin/v1/projects/{name}/keys` | `projects.keys` | `?available=true` (0.7.3) | `{"output"}`, as `project keys` |
 | `POST /admin/v1/projects/{name}/fields` | `projects.fields` | `{"git_origin"?, "agent_profile"?, "owner"?}`: a string sets a field, `null` clears it, left out keeps it; any other key is refused | `{"output"}`, as `project set` (0.7.0) |
-| `GET /admin/v1/front-matter/keys` | `front_matter.show` | `?type=TYPE` (required), `project`, `file` | `{"output"}`, as `front-matter show` (0.7.0) |
+| `GET /admin/v1/front-matter/keys` | `front_matter.show` | `?type=TYPE` (required), `project`, `file` | `{"output", "short_forms"}`: the text as `front-matter show` (0.7.0), and the type's short forms for quick links, each with `pattern`, `form` and `file` (0.7.7) |
 | `GET /admin/v1/front-matter`, `GET /admin/v1/projects/{name}/front-matter` | `front_matter.get` | | `{"output"}`: the server's or the project's key file, as `front-matter get` (0.7.0) |
 | `PUT /admin/v1/front-matter`, `PUT /admin/v1/projects/{name}/front-matter` | `front_matter.put` | `{"content", "expected_revision", "summary"?}` | `{"output"}`, as `front-matter put` (0.7.0) |
 | `POST /admin/v1/projects/{name}/front-matter/rename` | `front_matter.rename` | `{"old", "new"}` | `{"output"}`, as `front-matter rename` (0.7.0) |

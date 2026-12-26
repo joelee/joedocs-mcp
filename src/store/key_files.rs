@@ -21,7 +21,7 @@ use super::{Actor, Error, ProjectFile, ProjectWrite, Store, begin_write};
 use crate::config::FrontMatterKeys;
 use crate::db;
 use crate::document::front_matter::Fields;
-use crate::document::keys::{self, KeyFile, KeyList, Layer};
+use crate::document::keys::{self, KeyFile, KeyList, Layer, ShortForm};
 use crate::history::{Change, Commit, History};
 
 /// Which key file.
@@ -48,6 +48,9 @@ pub struct KeyListView {
     pub pattern: Option<String>,
     /// The type's sub-file patterns, in the order they are tried.
     pub patterns: Vec<String>,
+    /// The short forms quick links may name the type's files by, each with
+    /// its pattern, in the patterns' order (JD-164 REQ-10).
+    pub short_forms: Vec<(String, ShortForm)>,
     /// The merged keys.
     pub rules: keys::Rules,
     /// Keys the server writes itself.
@@ -256,6 +259,11 @@ impl Store {
                 .patterns(doc_type)
                 .into_iter()
                 .map(str::to_owned)
+                .collect(),
+            short_forms: list
+                .short_forms(doc_type)
+                .into_iter()
+                .map(|(pattern, form)| (pattern.to_owned(), form.clone()))
                 .collect(),
             rules: if comment {
                 keys::Rules::default()
