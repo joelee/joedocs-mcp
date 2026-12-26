@@ -990,6 +990,22 @@ async fn a_readers_reads_leave_out_a_hidden_project_and_its_documents() -> TestR
         .await?;
     assert_eq!(found.status, 200, "{}", found.body);
     assert_eq!(found.json["total"], 0, "{}", found.body);
+    // Nor does a quick link name one (JD-164 D-14), in one project or all.
+    for (id, project) in [("HW-1", "*"), ("HW-99", "*"), ("HW-1", "joedocs")] {
+        let found = server
+            .post(
+                "/admin/v1/search",
+                &bob,
+                &json!({"query": format!("(({id}))"), "project": project}),
+            )
+            .await?;
+        assert_eq!(
+            found.json["target"],
+            json!({"document_id": id, "missing": format!("No document {id}")}),
+            "{}",
+            found.body
+        );
+    }
     let archive = server.send("GET", "/admin/v1/archive", &bob, "").await?;
     assert!(!output(&archive).contains("HW-2"), "{}", archive.body);
     server.stop().await

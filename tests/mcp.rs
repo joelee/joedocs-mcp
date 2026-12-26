@@ -1222,6 +1222,32 @@ async fn search_respects_grants(writer: &Client, reader: &Client) -> TestResult<
     )
     .await?;
     assert_eq!(hidden["code"], "not_found");
+    // What a quick link names (JD-164 D-14): a document of a project the
+    // key cannot read is no document.
+    for (query, target) in [
+        (
+            "((jd-1))",
+            json!({"document_id": "JD-1", "title": "Shared"}),
+        ),
+        (
+            "((SC-1))",
+            json!({"document_id": "SC-1", "missing": "No document SC-1"}),
+        ),
+        (
+            "((SC-99))",
+            json!({"document_id": "SC-99", "missing": "No document SC-99"}),
+        ),
+    ] {
+        let found = ok(
+            writer,
+            "search_documents",
+            json!({"project": "*", "query": query, "include_comments": true}),
+        )
+        .await?;
+        assert_eq!(found["target"], target, "{query}: {found}");
+        assert_eq!(found["total"], 0, "{query}: {found}");
+    }
+    assert_eq!(read.get("target"), None, "{read}");
     let bad = error(
         writer,
         "search_documents",

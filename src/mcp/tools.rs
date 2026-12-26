@@ -29,9 +29,9 @@ use super::{Caller, Shared, ToolError, events_extension, skills_extension};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
 use crate::store::{
-    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, NewDocument, NewFile, ProjectFields,
-    ProjectFile, ProjectWrite, Replacement, RevisionInfo, SearchHit, SearchRequest, Sort, Store,
-    Update, WriteFiles,
+    self, Actor, Changed, DocumentInfo, FileInfo, FileWrite, LinkTarget, NewDocument, NewFile,
+    ProjectFields, ProjectFile, ProjectWrite, Replacement, RevisionInfo, SearchHit, SearchRequest,
+    SearchResults, Sort, Store, Update, WriteFiles,
 };
 
 /// A tool's result. Tool signatures spell this out, because rmcp's macro
@@ -264,8 +264,10 @@ pub struct SearchDocumentsParams {
     /// "quoted phrase" matches words in order; -word excludes; word* matches
     /// a prefix; a OR b matches either; title:word or body:word (also
     /// before a "phrase") searches only titles and aliases, or only bodies.
-    /// Word endings are ignored (plans matches plan). Omit to search by
-    /// filters only.
+    /// Word endings are ignored (plans matches plan). A quick link finds
+    /// what links to a document or a file of it: ((JD-42)) or
+    /// ((JD-42/AMD01)), alone or with words; -((JD-42)) leaves those out.
+    /// Omit to search by filters only.
     #[serde(default)]
     pub query: Option<String>,
     /// Front matter conditions, all of which must hold, keyed by front
@@ -1137,6 +1139,56 @@ pub struct SearchDocumentsOut {
     pub total: u64,
     /// `start` for the next page, if any.
     pub next_start: Option<u64>,
+    /// What the first quick link in the query names, such as `((JD-42))`;
+    /// absent without one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<LinkTargetOut>,
+}
+
+impl From<SearchResults> for SearchDocumentsOut {
+    fn from(results: SearchResults) -> Self {
+        Self {
+            items: results.items.into_iter().map(SearchHitOut::from).collect(),
+            total: results.total,
+            next_start: results.next_start,
+            target: results.target.map(LinkTargetOut::from),
+        }
+    }
+}
+
+/// What a quick link in a search names.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct LinkTargetOut {
+    /// The document's ID.
+    pub document_id: String,
+    /// The document's title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The file, for a link to one; read it with `get_document` and `file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The revision, for a link to one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// The comment's ID, for a link to one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    /// Why the link names nothing; absent when it names something.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub missing: Option<String>,
+}
+
+impl From<LinkTarget> for LinkTargetOut {
+    fn from(target: LinkTarget) -> Self {
+        Self {
+            document_id: target.document_id,
+            title: target.title,
+            file: target.file,
+            revision: target.revision,
+            comment: target.comment,
+            missing: target.missing,
+        }
+    }
 }
 
 /// Result of a document change.
@@ -1749,7 +1801,7 @@ impl JoeDocsServer {
     }
 
     #[tool(
-        description = "Search documents by words in their title and body (query) and by front matter (filters), in one project or in every project you can read (project \"*\"). Returns metadata, a relevance score and a snippet per hit, best first; read a hit with get_document.",
+        description = "Search documents by words in their title and body (query) and by front matter (filters), in one project or in every project you can read (project \"*\"). To find what links to a document, put its quick link in query: ((JD-42)). Returns metadata, a relevance score and a snippet per hit, best first, and in target what the quick link names; read a hit with get_document.",
         annotations(read_only_hint = true)
     )]
     async fn search_documents(
@@ -1770,6 +1822,7 @@ impl JoeDocsServer {
             let include_comments = params.include_comments;
             let results = store.search_with_comments(
                 &SearchRequest {
+                    visible: Some(readable_projects(caller)),
                     projects,
                     doc_type: Some(params.doc_type),
                     doc_types: Vec::new(),
@@ -1781,11 +1834,7 @@ impl JoeDocsServer {
                 },
                 include_comments,
             )?;
-            Ok(SearchDocumentsOut {
-                items: results.items.into_iter().map(SearchHitOut::from).collect(),
-                total: results.total,
-                next_start: results.next_start,
-            })
+            Ok(results.into())
         })
         .await
     }

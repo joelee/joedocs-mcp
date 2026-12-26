@@ -224,6 +224,7 @@ pub(crate) fn page(
     )?;
     // From here the page searches only the session's projects (REQ-15);
     // the exact-ID path below does not look at them (JD-97 answer 23).
+    let visible = project_names;
     let projects = session.view.scope(projects);
     let project_names: Vec<String> = projects.iter().map(|p| p.name.clone()).collect();
     let empty_set = session.view.active().is_some() && projects.is_empty();
@@ -237,7 +238,14 @@ pub(crate) fn page(
     }
     let limit = number(request, "limit", DEFAULT_SEARCH_LIMIT);
     let found = number(request, "start", 1).and_then(|start| match &limit {
-        Ok(limit) => run(store, &asked, &project_names, start, *limit),
+        Ok(limit) => run(
+            store,
+            &asked,
+            &project_names,
+            visible.clone(),
+            start,
+            *limit,
+        ),
         Err(refused) => Err(WebError::new(
             refused.status,
             refused.code,
@@ -496,6 +504,7 @@ fn run(
     store: &Store,
     asked: &Asked<'_>,
     names: &[String],
+    visible: Vec<String>,
     start: u64,
     limit: u64,
 ) -> Result<Results, WebError> {
@@ -515,7 +524,14 @@ fn run(
         });
     }
     let found = SearchSpec::from_args(&asked.args(start, limit)).and_then(|spec| {
-        browse::search_results_in(store, &spec, in_view, asked.types.clone(), &asked.statuses)
+        browse::search_results_in(
+            store,
+            &spec,
+            in_view,
+            asked.types.clone(),
+            &asked.statuses,
+            visible,
+        )
     });
     let results = match found {
         Ok(results) => results,

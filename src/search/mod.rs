@@ -7,7 +7,7 @@ pub mod query;
 pub mod typo;
 
 pub use filter::{Condition, flatten};
-pub use query::Query;
+pub use query::{Query, Words};
 
 /// A query or filter that cannot be used, with the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]

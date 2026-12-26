@@ -773,6 +773,22 @@ fn search_finds_documents_in_every_project() {
         .assert()
         .success()
         .stdout("No matches.\n");
+    // What a quick link names, then what links to it (JD-164 D-14).
+    cmd(root.path())
+        .args(["search", "((p-2/pages/zoo))"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "The link names P-2, file pages/zoo: ",
+        ))
+        .stdout(predicate::str::ends_with("\nNo matches.\n"));
+    cmd(root.path())
+        .args(["search", "((P-99))", "-j"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "\"missing\": \"No document P-99\"",
+        ));
     cmd(root.path())
         .args(["search", "zebra", "-n", "1"])
         .assert()

@@ -371,6 +371,7 @@ fn searched(fx: &Fixture, query: &str) -> Vec<String> {
     let mut ids: Vec<String> = fx
         .store
         .search(&SearchRequest {
+            visible: None,
             projects: vec!["joedocs".to_owned()],
             doc_type: None,
             doc_types: Vec::new(),

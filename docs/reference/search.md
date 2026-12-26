@@ -13,10 +13,30 @@
 | `redis OR valkey` | either word |
 | `title:rollout` | the word in titles and aliases (a sub-file's path) only; also `title:"rate limit"` and `title:deliv*` |
 | `body:redis` | the word in the text only; `-body:redis` excludes documents with it there |
+| `((JD-42))` | what links to JD-42 (0.7.7, [below](#quick-links)); `-((JD-42))` leaves it out |
 
 `title:` and `body:` (in any case) apply to the word or quoted phrase written right after them, with no space, and combine with `-`, `*` and `OR` (`title:a OR body:b`). Written with nothing after them (`title:` or `title: word`), they are dropped, and the word after a space is searched everywhere. Any other `word:` is searched as text. No query is a syntax error: an unclosed quote runs to the end, and terms with no letter or digit are ignored. A query of exclusions only is rejected. Snippets mark matches between `«` and `»`.
 
-**A document ID in the web interface's search box** (0.7.3) may leave out its dash: text matching `^([a-z]{2,4})-?([0-9]+)$`, in any case, is read as the ID `KEY-N`, the letters upper-cased, so `jd123` is `JD-123` and `jDd-4566` is `JDD-4566`. The top bar then opens that document, the Search page lists it first and the suggestions offer it, as for a typed `JD-123`. When it names no document you can see, the text is searched as words, as before, so `mp3` still finds `mp3`. `search_documents` and `joedocs search` are unchanged.
+### Quick links
+
+From 0.7.7 a [quick link](documents.md#quick-links) in the query means "what links to this", in `search_documents`, `joedocs search` and the admin API. Until 0.7.6 `((JD-137))` found documents with the words `jd` and `137`; `"JD-137"` still does.
+
+| Query | Finds |
+| --- | --- |
+| `((JD-137))` | every document and file that links to JD-137 |
+| `((JD-137)) cache` | those that link to it and also contain "cache" |
+| `((JD-137/AMD01))` | those that link to that file |
+| `((JD-137)) ((JD-88))` | those that link to both |
+| `-((JD-137)) cache` | those with "cache" that do not link to it |
+
+- **Links to** means what the [link map](admin-web-interface.md) counts: a front matter value naming the document, a wiki link to its title, its bare ID, or a quick link, in a live file of another live document. A document's own files do not count as linking to it, so `-((JD-137)) cache` can find JD-137 itself. Only a quick link can name a file, so only quick links count for one; a short form counts as the file it names now.
+- The index records which document and file a link names, not which revision, comment or heading. So `((JD-137r61))`, `((JD-137-4))` and `((JD-137#Scope))` find what links to the document, and `((JD-137r61/AMD01#Scope))` what links to the file.
+- **`target`** in the answer says what the query's first quick link names (one to find goes before one to leave out): `document_id` and `title`, with `file`, `revision` or `comment` when the link names one; or `missing`, the reason it names nothing, such as "No document JD-999", "JD-137 is archived" or "JD-137 has no file AMD09". The target is not among the hits, and a heading is not checked. `joedocs search` prints it on a line above the table.
+- A link that names nothing still finds the text that writes it. A document you may not read is like one that does not exist: `target` says "No document SE-1", and only the text that writes its ID is found, never a wiki link to its title, so a search tells nothing about it.
+- The key may be in any case (`((jd-137))`). The link is read as one term, before quotes and spaces, so a file's name or a heading may hold them. In quotes, right after `title:` or `body:`, next to an `OR`, or when it is not a whole quick link, it is searched as words.
+- Without words to find, results are newest first with no score or snippet, as with `filters` alone.
+
+**A document ID in the web interface's search box** (0.7.3) may leave out its dash: text matching `^([a-z]{2,4})-?([0-9]+)$`, in any case, is read as the ID `KEY-N`, the letters upper-cased, so `jd123` is `JD-123` and `jDd-4566` is `JDD-4566`. The top bar then opens that document, the Search page lists it first and the suggestions offer it, as for a typed `JD-123`. When it names no document you can see, the text is searched as words, as before, so `mp3` still finds `mp3`. `search_documents` and `joedocs search` do not read a bare ID this way; to ask about a document there, write a [quick link](#quick-links).
 
 **Filters** are an object keyed by front matter key, all of which must hold. A plain value means equals. Otherwise give an object of operators:
 
@@ -32,4 +52,4 @@ Every key works the same way, server keys and custom keys alike. Text compares i
 
 **Multi-file documents.** Each file of a multi-file document is searched on its own, ranked in the same list as main files: its path (and `aliases`) counts as its title. A hit on such a file carries `file`, and its snippet comes from that file; `filters` apply to the front matter of the file that matched, so `{"status": "planned"}` finds backlog items by their own status. `document_id` restricts the search to one document's files, its main file included. Archived files and archived documents are left out.
 
-**Comments** (0.7.2). With `include_comments: true` and a `query`, `search_documents` also searches the live comments of the documents it searches, and merges their hits with the files' by score: `total` and paging cover both. A comment hit carries `comment`, the comment's ID, and a snippet of the comment; `type`, `filters`, `document_id` and the project apply to the comment's document, through its main file's front matter. A comment has no title, so `title:` terms never match one: they are left out of the comment search (an `OR` group keeps its other terms, and a `-title:` exclusion is ignored there), and a query with a group of only `title:` terms (such as `title:plan` or `title:plan cache`) finds documents only. Removed comments, and the comments of archived documents, are never found. Without `include_comments` (the default), or without a `query`, comments are not searched. The CLI's `search`, the admin API's search, the web Search page and the top bar's suggestions do not search comments.
+**Comments** (0.7.2). With `include_comments: true` and a `query`, `search_documents` also searches the live comments of the documents it searches, and merges their hits with the files' by score (newest first when the query has only quick links): `total` and paging cover both. A [quick link](#quick-links) in the query finds the comments that link to what it names, even with no other word, but not the document's own comments. A comment hit carries `comment`, the comment's ID, and a snippet of the comment; `type`, `filters`, `document_id` and the project apply to the comment's document, through its main file's front matter. A comment has no title, so `title:` terms never match one: they are left out of the comment search (an `OR` group keeps its other terms, and a `-title:` exclusion is ignored there), and a query with a group of only `title:` terms (such as `title:plan` or `title:plan cache`) finds documents only. Removed comments, and the comments of archived documents, are never found. Without `include_comments` (the default), or without a `query`, comments are not searched. The CLI's `search`, the admin API's search, the web Search page and the top bar's suggestions do not search comments.

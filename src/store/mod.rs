@@ -54,6 +54,7 @@ mod relink;
 mod revisions;
 mod roles;
 mod search;
+mod search_links;
 mod settings;
 mod sign_in;
 mod suggest;
@@ -120,6 +121,7 @@ pub use roles::{
     Capability, GlobalRole, GlobalRoleSet, ProjectRoleListing, Role, Roles, effective_role,
 };
 pub use search::{MAX_SEARCH_LIMIT, SearchHit, SearchRequest, SearchResults};
+pub use search_links::LinkTarget;
 pub use settings::{ALL_PROJECTS, MAX_SET_NAME_CHARS, ProjectSet, ProjectSets, ThemeChoice};
 pub use sign_in::{
     NewDevice, NewTotp, SETUP_MINUTES, SetupBegin, SetupView, SignInBegin, SignInRequest, SignedIn,

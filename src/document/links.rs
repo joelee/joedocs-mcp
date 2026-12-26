@@ -164,6 +164,23 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
     }
 }
 
+/// [`quick_link_at`] for text a person typed to search for or open: the
+/// key may be in any case (`((jd-88))`).
+#[must_use]
+pub fn typed_quick_link_at(text: &str) -> Option<(QuickLink, usize)> {
+    let rest = text.strip_prefix("((")?;
+    let key = &rest[..rest.find('-')?];
+    if key.len() > MAX_KEY_LEN {
+        return None;
+    }
+    // Only ASCII changes, so every length stays as in `text`.
+    let written = format!("(({}{}", key.to_ascii_uppercase(), &rest[key.len()..]);
+    match quick_link_at(&written)? {
+        (QuickParse::Link(link), len) => Some((link, len)),
+        (QuickParse::Text, _) => None,
+    }
+}
+
 /// What `raw` holds before the `))` that closes a quick link, and where the
 /// link ends in it: at the end of the first run of two or more `)`. `None`
 /// when nothing closes it on its line.

@@ -10,7 +10,8 @@ use joedocs::clock::FixedClock;
 use joedocs::document::front_matter::Fields;
 use joedocs::history::GitCli;
 use joedocs::store::{
-    Actor, Error, NewDocument, Paths, SearchRequest, SearchResults, Settings, Store, Update,
+    Actor, Error, LinkTarget, NewComment, NewDocument, NewFile, Paths, SearchRequest,
+    SearchResults, Settings, Store, Update,
 };
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -118,6 +119,7 @@ fn vault() -> TestResult<Vault> {
 
 fn request(projects: &[&str], query: &str, filters: &Value) -> SearchRequest {
     SearchRequest {
+        visible: None,
         projects: projects.iter().map(|p| (*p).to_owned()).collect(),
         doc_type: None,
         doc_types: Vec::new(),
@@ -553,4 +555,433 @@ fn comment_hits_follow_their_documents_filters() {
     let results = vault.store.search_with_comments(&valkey, true).unwrap();
     assert_eq!(ids(&results), ["IN-1"]);
     assert_eq!(results.items[0].comment, None);
+}
+
+// --- Quick links in a search (JD-164 D-14) ------------------------------------
+
+/// The documents of [`linked_vault`], in the order written: the project,
+/// type, title and text. "By field" also names JD-1 in its front matter.
+const LINKED: [(&str, &str, &str, &str); 12] = [
+    ("joedocs", "plans", "Rate plan", "The cache holds limits."),
+    ("secret", "plans", "Secret plan", "Hidden."),
+    ("joedocs", "notes", "By field", "Cache notes."),
+    (
+        "joedocs",
+        "notes",
+        "By wiki link",
+        "A cache, as [[rate plan]] says.",
+    ),
+    ("joedocs", "notes", "By ID", "JD-1 comes first."),
+    ("joedocs", "notes", "By file", "See ((JD-1/AMD01))."),
+    (
+        "infra",
+        "notes",
+        "By heading",
+        "See ((JD-1#Limits)) and JD-3.",
+    ),
+    (
+        "joedocs",
+        "notes",
+        "By no file",
+        "The cache, and ((JD-1/AMD09)).",
+    ),
+    (
+        "joedocs",
+        "notes",
+        "Names the hidden",
+        "SE-1, ((SE-1/AMD01)), [[Secret plan]].",
+    ),
+    (
+        "joedocs",
+        "notes",
+        "Names the missing",
+        "SE-9, ((SE-9/AMD01)), [[Nothing]].",
+    ),
+    ("joedocs", "notes", "By title only", "Only [[Secret plan]]."),
+    ("joedocs", "notes", "Archived", "Old cache for JD-1."),
+];
+
+/// Their files, written after them.
+const LINKED_FILES: [(&str, &str, &str); 5] = [
+    (
+        "JD-1",
+        "amendments/01-limits",
+        "# Limits\n\nJD-1 has a cache.",
+    ),
+    ("JD-1", "amendments/02-cache", "See ((JD-1/AMD01))."),
+    ("SE-1", "amendments/01-hidden", "# Hidden"),
+    (
+        "JD-5",
+        "notes/a",
+        "The cache of ((JD-1r2/amendments/01-limits)).",
+    ),
+    ("JD-6", "notes/b", "Nothing here."),
+];
+
+/// Their comments, written last.
+const LINKED_COMMENTS: [(&str, &str); 3] = [
+    ("JD-6", "The cache of ((JD-1/AMD02))."),
+    ("JD-2", "Nothing to do with it."),
+    ("JD-1", "JD-1 answers itself."),
+];
+
+/// Three projects, `secret` hidden from some, of documents written a minute
+/// apart: JD-1, "Rate plan", and others that link to it in each way. JD-10
+/// is archived.
+fn linked_vault() -> TestResult<Vault> {
+    let dir = TempDir::new()?;
+    let clock = Arc::new(FixedClock::at(1_793_000_000));
+    let mut store = open(dir.path(), Arc::clone(&clock))?;
+    for (name, key) in [("joedocs", "JD"), ("infra", "IN"), ("secret", "SE")] {
+        store.add_project(name, key, None)?;
+    }
+    let actor = Actor::new("laptop", "test").with_key("k1");
+    for (project, doc_type, title, content) in LINKED {
+        let extra = match (doc_type, title) {
+            ("plans", _) => json!({"planner_model": "unknown"}),
+            (_, "By field") => json!({"x_plan": "JD-1"}),
+            _ => json!({}),
+        };
+        store.create(
+            &actor,
+            NewDocument {
+                project: project.into(),
+                doc_type: Some(doc_type.into()),
+                title: title.into(),
+                content: content.into(),
+                front_matter: fields(&extra),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+        clock.advance(60);
+    }
+    for (id, file, content) in LINKED_FILES {
+        store.create_file(
+            &actor,
+            &NewFile {
+                document_id: id.into(),
+                file: file.into(),
+                content: content.into(),
+                front_matter: if file.starts_with("amendments/") {
+                    fields(&json!({"planner_model": "unknown"}))
+                } else {
+                    Fields::default()
+                },
+                ..NewFile::default()
+            },
+        )?;
+        clock.advance(60);
+    }
+    for (document_id, content) in LINKED_COMMENTS {
+        store.add_comment(
+            &actor,
+            &NewComment {
+                document_id,
+                content,
+                reply_to: None,
+            },
+        )?;
+        clock.advance(60);
+    }
+    store.archive(&actor, "JD-10", "obsolete")?;
+    Ok(Vault { _dir: dir, store })
+}
+
+/// The hits of `query` over every project, as `JD-1`, `JD-1/<file>` or
+/// `JD-1-2` for a comment, in order, and what its quick link names.
+fn linked(
+    vault: &Vault,
+    query: &str,
+    comments: bool,
+) -> TestResult<(Vec<String>, Option<LinkTarget>)> {
+    let all = request(&["joedocs", "infra", "secret"], query, &Value::Null);
+    let results = vault.store.search_with_comments(&all, comments)?;
+    assert_eq!(results.total, results.items.len() as u64, "{query}");
+    Ok((named(&results), results.target))
+}
+
+fn named(results: &SearchResults) -> Vec<String> {
+    results
+        .items
+        .iter()
+        .map(|hit| match (&hit.comment, &hit.file) {
+            (Some(comment), _) => comment.clone(),
+            (None, Some(file)) => format!("{}/{file}", hit.document.id),
+            (None, None) => hit.document.id.clone(),
+        })
+        .collect()
+}
+
+#[test]
+fn a_quick_link_finds_what_links_to_it() {
+    let vault = linked_vault().unwrap();
+    let find = |query: &str| {
+        let (mut hits, _) = linked(&vault, query, false).unwrap();
+        hits.sort();
+        hits
+    };
+    // Every way the link map counts: a front matter value, a wiki link, an
+    // ID, and a quick link to the document, a file or a heading.
+    let (hits, _) = linked(&vault, "((JD-1))", false).unwrap();
+    assert_eq!(
+        hits,
+        [
+            "JD-6",
+            "JD-5",
+            "JD-5/notes/a",
+            "IN-1",
+            "JD-4",
+            "JD-3",
+            "JD-2"
+        ]
+    );
+    // Which revision, comment or heading a link names is not recorded.
+    for same in ["((jd-1))", "((JD-1r1))", "((JD-1-1))", "((JD-1#In scope))"] {
+        assert_eq!(linked(&vault, same, false).unwrap().0, hits, "{same}");
+    }
+    // With words, the same file has both.
+    for query in ["((JD-1)) cache", "cache ((JD-1))", "((JD-1))cache"] {
+        assert_eq!(
+            find(query),
+            ["JD-2", "JD-3", "JD-5/notes/a", "JD-6"],
+            "{query}"
+        );
+    }
+    assert_eq!(find("((JD-1)) \"the cache of\""), ["JD-5/notes/a"]);
+    // A file, by its path in any case, its short form, or at a revision.
+    for query in [
+        "((JD-1/AMD01))",
+        "((JD-1/amendments/01-limits))",
+        "((JD-1/Amendments/01-LIMITS#Limits))",
+        "((JD-1r3/AMD01))",
+    ] {
+        assert_eq!(find(query), ["JD-5", "JD-5/notes/a"], "{query}");
+    }
+    // The main file's own name is the document.
+    assert_eq!(find("((JD-1/Rate plan))").len(), hits.len());
+    // Left out.
+    assert_eq!(
+        find("-((JD-1)) cache"),
+        [
+            "JD-1",
+            "JD-1/amendments/01-limits",
+            "JD-1/amendments/02-cache"
+        ]
+    );
+    assert_eq!(find("((JD-1)) -cache"), ["IN-1", "JD-4", "JD-5"]);
+    assert_eq!(
+        find("((JD-1)) -((JD-1/AMD01)) -title:field"),
+        ["IN-1", "JD-3", "JD-4", "JD-6"]
+    );
+    // Two links: files with both.
+    assert_eq!(find("((JD-1)) ((JD-3))"), ["IN-1"]);
+}
+
+#[test]
+fn a_quick_link_beside_or_or_in_quotes_is_words() {
+    let vault = linked_vault().unwrap();
+    for (query, words) in [
+        ("((JD-1)) OR nothing", "\"((JD-1))\" OR nothing"),
+        (
+            "nothing OR ((JD-1#Limits and))",
+            "nothing OR \"JD 1 Limits\" and",
+        ),
+        ("\"((JD-1))\"", "\"JD 1\""),
+        ("title:((JD-1))", "title:\"JD 1\""),
+    ] {
+        let (hits, target) = linked(&vault, query, false).unwrap();
+        assert_eq!(target, None, "{query}");
+        assert_eq!(hits, linked(&vault, words, false).unwrap().0, "{query}");
+        assert!(!hits.is_empty() || query.starts_with("title:"), "{query}");
+    }
+    let only = request(BOTH, "-((JD-1))", &Value::Null);
+    assert!(matches!(
+        vault.store.search(&only),
+        Err(Error::Invalid { field: "query", .. })
+    ));
+}
+
+#[test]
+fn a_searchs_target_says_what_its_quick_link_names() {
+    let vault = linked_vault().unwrap();
+    let target = |query: &str| linked(&vault, query, false).unwrap().1.unwrap();
+    let jd1 = LinkTarget {
+        document_id: "JD-1".into(),
+        title: Some("Rate plan".into()),
+        ..LinkTarget::default()
+    };
+    for (query, expected) in [
+        ("((JD-1))", jd1.clone()),
+        ("cache -((JD-3)) ((jd-1#Nowhere))", jd1.clone()),
+        ("((JD-1/Rate plan))", jd1.clone()),
+        (
+            "((JD-1r2))",
+            LinkTarget {
+                revision: Some(2),
+                ..jd1.clone()
+            },
+        ),
+        (
+            "((JD-1-1))",
+            LinkTarget {
+                comment: Some("JD-1-1".into()),
+                ..jd1.clone()
+            },
+        ),
+        (
+            "-((JD-1r2/AMD01)) cache",
+            LinkTarget {
+                file: Some("amendments/01-limits".into()),
+                revision: Some(2),
+                ..jd1.clone()
+            },
+        ),
+    ] {
+        assert_eq!(target(query), expected, "{query}");
+    }
+    for (query, missing) in [
+        ("((JD-99))", "No document JD-99"),
+        ("((JD-10))", "JD-10 is archived"),
+        ("((JD-1r9))", "JD-1 has no revision 9"),
+        ("((JD-1-7))", "JD-1 has no comment 7"),
+        ("((JD-1/AMD09))", "JD-1 has no file AMD09"),
+        ("((JD-1r1/AMD01))", "JD-1 had no file AMD01 at revision 1"),
+    ] {
+        let found = target(query);
+        assert_eq!(found.missing.as_deref(), Some(missing), "{query}");
+        assert_eq!(found.title, None, "{query}");
+    }
+    // A link to no file still finds the text that writes it.
+    assert_eq!(linked(&vault, "((JD-1/amd09))", false).unwrap().0, ["JD-6"]);
+    let plain = request(BOTH, "cache", &Value::Null);
+    assert_eq!(vault.store.search(&plain).unwrap().target, None);
+}
+
+#[test]
+fn a_quick_link_to_a_hidden_document_is_as_one_to_none() {
+    let vault = linked_vault().unwrap();
+    let search = |query: &str, visible: Option<&[&str]>| {
+        let results = vault
+            .store
+            .search_with_comments(
+                &SearchRequest {
+                    visible: visible.map(|v| v.iter().map(|p| (*p).to_owned()).collect()),
+                    ..request(&["joedocs"], query, &Value::Null)
+                },
+                true,
+            )
+            .unwrap();
+        (named(&results), results.target.unwrap())
+    };
+    for (link, names, none) in [
+        ("", "((SE-1))", "((SE-9))"),
+        ("AMD01", "((SE-1/AMD01))", "((SE-9/AMD01))"),
+        (
+            "amendments/01-hidden",
+            "((SE-1/amendments/01-hidden))",
+            "((SE-9/amendments/01-hidden))",
+        ),
+        (
+            "Secret plan",
+            "((SE-1/Secret plan))",
+            "((SE-9/Secret plan))",
+        ),
+        ("r1", "((SE-1r1))", "((SE-9r1))"),
+    ] {
+        let (hidden, target) = search(names, Some(BOTH));
+        let (missing, no_target) = search(none, Some(BOTH));
+        assert_eq!(
+            target.missing.as_deref(),
+            Some("No document SE-1"),
+            "{link}"
+        );
+        // The same, but for the ID searched for: only the text that writes
+        // the ID (and the file, for one) is found.
+        assert_eq!(
+            LinkTarget {
+                document_id: "SE-9".into(),
+                missing: Some("No document SE-9".into()),
+                ..target
+            },
+            no_target,
+            "{link}"
+        );
+        let found = !link.contains(['/', ' ']);
+        assert_eq!(hidden, if found { vec!["JD-7"] } else { vec![] }, "{link}");
+        assert_eq!(missing, if found { vec!["JD-8"] } else { vec![] }, "{link}");
+    }
+    // Someone who sees the project finds the wiki links too.
+    let (hits, target) = search("((SE-1))", None);
+    assert_eq!(hits, ["JD-9", "JD-7"]);
+    assert_eq!(target.title.as_deref(), Some("Secret plan"));
+}
+
+#[test]
+fn comments_that_link_are_found_with_and_without_words() {
+    let vault = linked_vault().unwrap();
+    let (hits, _) = linked(&vault, "((JD-1/AMD02))", true).unwrap();
+    assert_eq!(hits, ["JD-6-1"]);
+    assert_eq!(linked(&vault, "((JD-1/AMD02))", false).unwrap().0, NONE);
+    let (hits, _) = linked(&vault, "((JD-1/AMD02)) cache", true).unwrap();
+    assert_eq!(hits, ["JD-6-1"]);
+    assert_eq!(
+        linked(&vault, "((JD-1/AMD02)) -cache", true).unwrap().0,
+        NONE
+    );
+    // Without words, newest first, the comments among the files; JD-1's own
+    // comment names it, and does not count.
+    let (hits, _) = linked(&vault, "((JD-1))", true).unwrap();
+    assert_eq!(hits[..2], ["JD-6-1", "JD-6"]);
+    assert_eq!(hits.len(), 8);
+    // `-` leaves out the comments that link to it too.
+    let (mut hits, _) = linked(&vault, "-((JD-1/AMD02)) cache of", true).unwrap();
+    hits.sort();
+    assert_eq!(hits, ["JD-5/notes/a"]);
+    // No comment has a title to match.
+    let (hits, _) = linked(&vault, "((JD-1)) title:no", true).unwrap();
+    assert_eq!(hits, ["JD-6"]);
+}
+
+#[test]
+fn a_quick_link_narrows_with_filters_documents_types_and_pages() {
+    let vault = linked_vault().unwrap();
+    let every = &["joedocs", "infra", "secret"][..];
+    let by =
+        |request: &SearchRequest| named(&vault.store.search_with_comments(request, true).unwrap());
+    let link = |projects: &[&str], filters: &Value| request(projects, "((JD-1))", filters);
+    assert_eq!(by(&link(&["infra"], &Value::Null)), ["IN-1"]);
+    assert_eq!(by(&link(every, &json!({"x_plan": "JD-1"}))), ["JD-2"]);
+    assert_eq!(
+        by(&SearchRequest {
+            document_id: Some("JD-5".into()),
+            ..link(every, &Value::Null)
+        }),
+        ["JD-5", "JD-5/notes/a"]
+    );
+    assert_eq!(
+        by(&SearchRequest {
+            doc_type: Some("plans".into()),
+            ..link(every, &Value::Null)
+        }),
+        NONE
+    );
+    // Page by page, each hit once, and the target on every page.
+    let whole = by(&link(every, &Value::Null));
+    let mut page = SearchRequest {
+        limit: 3,
+        ..link(every, &Value::Null)
+    };
+    let mut paged = Vec::new();
+    loop {
+        let results = vault.store.search_with_comments(&page, true).unwrap();
+        assert_eq!(results.total, 8);
+        assert!(results.target.is_some());
+        paged.extend(named(&results));
+        match results.next_start {
+            Some(next) => page.start = next,
+            None => break,
+        }
+    }
+    assert_eq!(paged, whole);
 }

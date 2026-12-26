@@ -289,6 +289,9 @@ pub struct SearchArgs {
     /// -word, word*, a OR b, title:word, body:word); leave out to search by
     /// front matter only.
     ///
+    /// A quick link finds what links to a document or a file; quote it for
+    /// the shell: `joedocs search '((JD-42)) cache'`.
+    ///
     /// Put options first, and `--` before words that start with `-`:
     /// `joedocs search -p NAME -- cache -redis`.
     #[arg(value_name = "QUERY")]

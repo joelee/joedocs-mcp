@@ -165,17 +165,7 @@ impl Store {
                 });
             }
         }
-        for field in db::incoming_fields(&self.conn, &id)? {
-            edges.push(Edge {
-                source: field.document_id,
-                source_file: field.file,
-                source_comment: None,
-                target: id.clone(),
-                target_file: None,
-                kind: LinkKind::Field(field.key),
-                direction: Direction::Incoming,
-            });
-        }
+        self.incoming_fields(&id, &mut edges)?;
         for link in text {
             if link.target != id && is_document_id(&link.target) && is_live(&link.target)? {
                 edges.push(Edge {
@@ -197,6 +187,43 @@ impl Store {
         Ok(edges)
     }
 
+    /// The links to `id` in the front matter of other live documents' live
+    /// files.
+    pub(super) fn incoming_fields(&self, id: &str, edges: &mut Vec<Edge>) -> Result<(), Error> {
+        for field in db::incoming_fields(&self.conn, id)? {
+            edges.push(Edge {
+                source: field.document_id,
+                source_file: field.file,
+                source_comment: None,
+                target: id.to_owned(),
+                target_file: None,
+                kind: LinkKind::Field(field.key),
+                direction: Direction::Incoming,
+            });
+        }
+        Ok(())
+    }
+
+    /// The links to `id` in other live documents' text that write the ID
+    /// itself, and any file as written: all a search may use of a document
+    /// that does not exist or that the caller may not see (JD-164 D-14).
+    pub(super) fn incoming_as_written(&self, id: &str, edges: &mut Vec<Edge>) -> Result<(), Error> {
+        for row in db::incoming_text_links(&self.conn, id)? {
+            if row.kind != "wiki" {
+                edges.push(Edge {
+                    source: row.document_id,
+                    source_file: row.file,
+                    source_comment: row.comment,
+                    target: id.to_owned(),
+                    target_file: row.target_file,
+                    kind: LinkKind::Mention,
+                    direction: Direction::Incoming,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// The links to `id` in the text of other live documents' live files
     /// and live comments (JD-138 D-04): one query of the links table; one
     /// title lookup per wiki page name and project, kept when it resolves
@@ -206,7 +233,7 @@ impl Store {
     /// as written (D-15). The key list, for a short form, is loaded at most
     /// once, and only when a short form is needed; an error loading it is
     /// logged and the short forms skipped (AMD01-REQ-02).
-    fn incoming_text(&self, id: &str, edges: &mut Vec<Edge>) -> Result<(), Error> {
+    pub(super) fn incoming_text(&self, id: &str, edges: &mut Vec<Edge>) -> Result<(), Error> {
         let rows = db::incoming_text_links(&self.conn, id)?;
         let mut resolves: HashMap<(String, String), bool> = HashMap::new();
         let mut files: Option<LinkFiles> = None;

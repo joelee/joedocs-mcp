@@ -66,9 +66,9 @@ pub use roles::{
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};
 pub use search::{
-    CommentHitRow, SearchQuery, SearchRow, clear_documents, file_fts_rowid, files_mentioning,
-    fts_rowid, index_document, index_file, main_writer_keys, search_comments, search_documents,
-    unindex_document, unindex_file,
+    CommentHitRow, LinkFilter, SearchQuery, SearchRow, clear_documents, file_fts_rowid,
+    files_mentioning, fts_rowid, index_document, index_file, main_writer_keys, search_comments,
+    search_documents, unindex_document, unindex_file,
 };
 pub use settings::{
     MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,

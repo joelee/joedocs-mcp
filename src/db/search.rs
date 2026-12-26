@@ -197,6 +197,10 @@ pub struct SearchQuery<'a> {
     pub doc_types: &'a [String],
     /// FTS5 match expression, if there is text to find.
     pub text: Option<&'a str>,
+    /// Without text to find, an FTS5 expression whose matches are left out.
+    pub without: Option<&'a str>,
+    /// What the results must link to, or not (JD-164 D-14).
+    pub links: &'a [LinkFilter],
     /// Front matter conditions, all of which must hold for the file that
     /// matched.
     pub conditions: &'a [Condition],
@@ -206,6 +210,28 @@ pub struct SearchQuery<'a> {
     pub offset: u64,
     /// Most rows to return.
     pub limit: u64,
+}
+
+/// The entries that link to what one quick link of a search names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkFilter {
+    /// The entries: a file as `JD-1` (a main file) or `JD-1/<path>`, a
+    /// comment as `JD-1-2`.
+    pub sources: Vec<String>,
+    /// Whether they are left out, rather than the only ones found.
+    pub excluded: bool,
+}
+
+impl LinkFilter {
+    /// The condition on `entry`, an SQL expression naming a row as
+    /// `sources` does, with its value added to `params`.
+    fn to_sql(&self, entry: &str, params: &mut Vec<SqlValue>) -> String {
+        params.push(SqlValue::Text(
+            serde_json::Value::from(self.sources.clone()).to_string(),
+        ));
+        let not = if self.excluded { "NOT " } else { "" };
+        format!("{entry} {not}IN (SELECT value FROM json_each(?))")
+    }
 }
 
 /// One search result.
@@ -220,6 +246,8 @@ pub struct SearchRow {
     /// The sub-file that matched, for a file of a multi-file document; the
     /// main file when `None`.
     pub file: Option<String>,
+    /// When the file, or a main file's document, last changed.
+    pub updated: String,
 }
 
 /// One page of results, best first, and the total number matching.
@@ -274,6 +302,18 @@ pub fn search_documents(
     for condition in query.conditions {
         filters.push(condition.to_sql(&mut params));
     }
+    for link in query.links {
+        filters.push(link.to_sql("d.id || coalesce('/' || df.path, '')", &mut params));
+    }
+    if let Some(without) = query.without.filter(|_| query.text.is_none()) {
+        // An entry's row in the index, as above.
+        filters.push(
+            "coalesce(-df.id, (d.project_id << 32) | d.seq) \
+             NOT IN (SELECT rowid FROM doc_fts WHERE doc_fts MATCH ?)"
+                .to_owned(),
+        );
+        params.push(SqlValue::Text(without.to_owned()));
+    }
     let filter = format!("{from} WHERE {}", filters.join(" AND "));
 
     let total = conn.query_row(
@@ -300,7 +340,8 @@ pub fn search_documents(
         i64::try_from(query.offset).unwrap_or(i64::MAX),
     ));
     let mut stmt = conn.prepare(&format!(
-        "SELECT {SELECT_COLUMNS}{extra} {filter} ORDER BY {order} LIMIT ? OFFSET ?"
+        "SELECT {SELECT_COLUMNS}{extra}, coalesce(df.updated_at, d.updated_at) \
+         {filter} ORDER BY {order} LIMIT ? OFFSET ?"
     ))?;
     let rows = stmt
         .query_map(params_from_iter(&params), |row| {
@@ -309,6 +350,7 @@ pub fn search_documents(
                 score: row.get(ROW_COLUMNS)?,
                 snippet: row.get(ROW_COLUMNS + 1)?,
                 file: row.get(ROW_COLUMNS + 2)?,
+                updated: row.get(ROW_COLUMNS + 3)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -320,18 +362,20 @@ pub fn search_documents(
 pub struct CommentHitRow {
     /// The comment's document.
     pub document: DocumentRow,
-    /// Relevance, higher is better.
-    pub score: f64,
-    /// The best-matching part of the comment.
-    pub snippet: String,
+    /// Relevance (higher is better), when there was text to find.
+    pub score: Option<f64>,
+    /// The best-matching part of the comment, when there was text to find.
+    pub snippet: Option<String>,
     /// The comment's number.
     pub number: u64,
+    /// When it was written or last edited.
+    pub updated: String,
 }
 
 /// The best `limit` live comments of live documents matching `query`'s
-/// text, best first, and how many match in all; `query`'s projects, types,
-/// document and conditions apply to the comment's document, through its
-/// main file's front matter. Nothing without text.
+/// text and links, best first (without text, the latest first), and how
+/// many match in all; `query`'s projects, types, document and conditions
+/// apply to the comment's document, through its main file's front matter.
 ///
 /// # Errors
 ///
@@ -341,18 +385,21 @@ pub fn search_comments(
     query: &SearchQuery<'_>,
     limit: u64,
 ) -> rusqlite::Result<(Vec<CommentHitRow>, u64)> {
-    let Some(text) = query.text else {
-        return Ok((Vec::new(), 0));
-    };
     if query.project_ids.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let mut params = vec![SqlValue::Text(text.to_owned())];
+    let mut params = Vec::new();
     let mut filters = vec![
-        "comment_fts MATCH ?".to_owned(),
         "c.removed_at IS NULL".to_owned(),
         "d.archived_at IS NULL".to_owned(),
     ];
+    let from = if let Some(text) = query.text {
+        filters.push("comment_fts MATCH ?".to_owned());
+        params.push(SqlValue::Text(text.to_owned()));
+        "comment_fts JOIN comments c ON c.id = comment_fts.rowid"
+    } else {
+        "comments c"
+    };
     let ids = vec!["?"; query.project_ids.len()].join(", ");
     filters.push(format!("d.project_id IN ({ids})"));
     params.extend(query.project_ids.iter().map(|id| SqlValue::Integer(*id)));
@@ -368,9 +415,18 @@ pub fn search_comments(
     for condition in query.conditions {
         filters.push(condition.to_sql(&mut params));
     }
+    for link in query.links {
+        filters.push(link.to_sql("d.id || '-' || c.number", &mut params));
+    }
+    if let Some(without) = query.without.filter(|_| query.text.is_none()) {
+        filters.push(
+            "c.id NOT IN (SELECT rowid FROM comment_fts WHERE comment_fts MATCH ?)".to_owned(),
+        );
+        params.push(SqlValue::Text(without.to_owned()));
+    }
     // No `document_files` row: the conditions test the main file's keys.
     let filter = format!(
-        "FROM comment_fts JOIN comments c ON c.id = comment_fts.rowid \
+        "FROM {from} \
          JOIN documents d ON d.id = c.document_id \
          LEFT JOIN document_files df ON 0 \
          JOIN projects p ON p.id = d.project_id WHERE {}",
@@ -382,10 +438,20 @@ pub fn search_comments(
         |row| row.get(0),
     )?;
     params.push(SqlValue::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+    let (extra, order) = if query.text.is_some() {
+        (
+            format!("-bm25(comment_fts), snippet(comment_fts, 0, '«', '»', '…', {SNIPPET_TOKENS})"),
+            "bm25(comment_fts), c.created_at DESC, c.id DESC",
+        )
+    } else {
+        (
+            "NULL, NULL".to_owned(),
+            "coalesce(c.edited_at, c.created_at) DESC, c.id DESC",
+        )
+    };
     let mut stmt = conn.prepare(&format!(
-        "SELECT {SELECT_COLUMNS}, -bm25(comment_fts), \
-             snippet(comment_fts, 0, '«', '»', '…', {SNIPPET_TOKENS}), c.number \
-         {filter} ORDER BY bm25(comment_fts), c.created_at DESC, c.id DESC LIMIT ?"
+        "SELECT {SELECT_COLUMNS}, {extra}, c.number, coalesce(c.edited_at, c.created_at) \
+         {filter} ORDER BY {order} LIMIT ?"
     ))?;
     let rows = stmt
         .query_map(params_from_iter(&params), |row| {
@@ -394,6 +460,7 @@ pub fn search_comments(
                 score: row.get(ROW_COLUMNS)?,
                 snippet: row.get(ROW_COLUMNS + 1)?,
                 number: row.get(ROW_COLUMNS + 2)?,
+                updated: row.get(ROW_COLUMNS + 3)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -527,6 +594,8 @@ mod tests {
             project_ids: &[1],
             doc_types: &[],
             text: None,
+            without: None,
+            links: &[],
             conditions: &planned,
             document_id: None,
             offset: 0,

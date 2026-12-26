@@ -5,12 +5,19 @@
 //! (match it as a prefix). `title:` or `body:` (any case) written right
 //! before a word or phrase limits it to that column; written with nothing
 //! after it, it is dropped. Terms must all match, except that terms joined
-//! by an upper-case `OR` match if any of them does. Every term is quoted
-//! when translated, so no input can produce an invalid FTS5 expression:
-//! an unclosed quote runs to the end of the query, and terms without a
-//! letter or digit are ignored.
+//! by an upper-case `OR` match if any of them does.
+//!
+//! A quick link (`((JD-88))`, its key in any case) is a term of its own,
+//! read before quotes and spaces: results must link to what it names, or
+//! must not after a `-` (JD-164 D-14). Beside an `OR`, right after a
+//! `title:` or `body:`, or in quotes, it is words like any other text.
+//!
+//! Every term is quoted when translated, so no input can produce an invalid
+//! FTS5 expression: an unclosed quote runs to the end of the query, and
+//! terms without a letter or digit are ignored.
 
 use super::Invalid;
+use crate::document::links::{QuickLink, typed_quick_link_at};
 
 /// Longest query accepted, in characters.
 pub const MAX_QUERY_CHARS: usize = 1000;
@@ -72,12 +79,36 @@ impl Term {
             .unwrap_or_default();
         format!("{column}\"{}\"{star}", self.text.replace('"', "\"\""))
     }
+
+    /// Whether a comment, which has no title, can match it.
+    fn in_comments(&self) -> bool {
+        self.column != Some(Column::Title)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
-    Term { term: Term, excluded: bool },
+    Term {
+        term: Term,
+        excluded: bool,
+    },
     Or,
+    /// A quick link, and the text it was read from, its `-` included.
+    Link {
+        link: QuickLink,
+        excluded: bool,
+        written: String,
+    },
+}
+
+/// A query's words for one full-text index, as FTS5 expressions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Words {
+    /// The words to find, with those to leave out; `None` for a query of
+    /// quick links only.
+    pub find: Option<String>,
+    /// The words to leave out, when there are none to find.
+    pub leave_out: Option<String>,
 }
 
 /// A parsed text query.
@@ -87,6 +118,10 @@ pub struct Query {
     groups: Vec<Vec<Term>>,
     /// No document matching one of these is returned.
     excluded: Vec<Term>,
+    /// The quick links every result must link to.
+    links: Vec<QuickLink>,
+    /// The quick links no result may link to.
+    excluded_links: Vec<QuickLink>,
 }
 
 impl Query {
@@ -104,21 +139,28 @@ impl Query {
             )));
         }
         let tokens = tokenize(input);
-        let terms = tokens
-            .iter()
-            .filter(|t| matches!(t, Token::Term { .. }))
-            .count();
+        let terms = tokens.iter().filter(|t| !matches!(t, Token::Or)).count();
         if terms > MAX_TERMS {
             return Err(Invalid(format!("must have at most {MAX_TERMS} terms")));
         }
         let mut query = Self {
             groups: Vec::new(),
             excluded: Vec::new(),
+            links: Vec::new(),
+            excluded_links: Vec::new(),
         };
         let mut joined = false;
         for token in tokens {
             match token {
                 Token::Or => joined = !query.groups.is_empty(),
+                Token::Link { link, excluded, .. } => {
+                    if excluded {
+                        query.excluded_links.push(link);
+                    } else {
+                        query.links.push(link);
+                    }
+                    joined = false;
+                }
                 Token::Term {
                     term,
                     excluded: true,
@@ -135,8 +177,8 @@ impl Query {
                 }
             }
         }
-        if query.groups.is_empty() {
-            if query.excluded.is_empty() {
+        if query.groups.is_empty() && query.links.is_empty() {
+            if query.excluded.is_empty() && query.excluded_links.is_empty() {
                 return Ok(None);
             }
             return Err(Invalid(
@@ -146,9 +188,51 @@ impl Query {
         Ok(Some(query))
     }
 
-    /// The FTS5 `MATCH` expression.
+    /// The quick links to find: a result links to every one (JD-164 D-14).
     #[must_use]
-    pub fn to_fts5(&self) -> String {
+    pub fn links(&self) -> &[QuickLink] {
+        &self.links
+    }
+
+    /// The quick links to leave out: a result links to none.
+    #[must_use]
+    pub fn excluded_links(&self) -> &[QuickLink] {
+        &self.excluded_links
+    }
+
+    /// The query's words for `doc_fts`.
+    #[must_use]
+    pub fn words(&self) -> Words {
+        Words {
+            find: self.to_fts5(),
+            leave_out: self.excluded_fts5().filter(|_| self.groups.is_empty()),
+        }
+    }
+
+    /// The query's words for `comment_fts`; `None` when no comment can
+    /// match them.
+    #[must_use]
+    pub fn comment_words(&self) -> Option<Words> {
+        if !self.groups.is_empty() {
+            return self.to_comment_fts5().map(|find| Words {
+                find: Some(find),
+                leave_out: None,
+            });
+        }
+        let excluded = self.excluded_in_comments();
+        Some(Words {
+            find: None,
+            leave_out: (!excluded.is_empty()).then(|| excluded.join(" OR ")),
+        })
+    }
+
+    /// The FTS5 `MATCH` expression, exclusions included. `None` when the
+    /// query has no words to find, only quick links.
+    #[must_use]
+    pub fn to_fts5(&self) -> Option<String> {
+        if self.groups.is_empty() {
+            return None;
+        }
         let groups: Vec<String> = self
             .groups
             .iter()
@@ -163,10 +247,10 @@ impl Query {
             .collect();
         let wanted = groups.join(" AND ");
         if self.excluded.is_empty() {
-            return wanted;
+            return Some(wanted);
         }
         let excluded: Vec<String> = self.excluded.iter().map(Term::to_fts5).collect();
-        format!("({wanted}) NOT ({})", excluded.join(" OR "))
+        Some(format!("({wanted}) NOT ({})", excluded.join(" OR ")))
     }
 
     /// The FTS5 `MATCH` expression for `comment_fts`, whose one column is
@@ -174,29 +258,35 @@ impl Query {
     /// terms are left out of their groups and of the exclusions. `None`
     /// when a group is left with no term: no comment can match it, and
     /// dropping the group would widen the match.
-    #[must_use]
-    pub fn to_comment_fts5(&self) -> Option<String> {
-        let body = |term: &&Term| term.column != Some(Column::Title);
+    fn to_comment_fts5(&self) -> Option<String> {
         let mut groups = Vec::new();
         for group in &self.groups {
-            let terms: Vec<String> = group.iter().filter(body).map(Term::to_fts5).collect();
+            let terms: Vec<String> = group
+                .iter()
+                .filter(|t| t.in_comments())
+                .map(Term::to_fts5)
+                .collect();
             if terms.is_empty() {
                 return None;
             }
             groups.push(one_of(&terms));
         }
         let wanted = groups.join(" AND ");
-        let excluded: Vec<String> = self
-            .excluded
-            .iter()
-            .filter(body)
-            .map(Term::to_fts5)
-            .collect();
+        let excluded = self.excluded_in_comments();
         if excluded.is_empty() {
             Some(wanted)
         } else {
             Some(format!("({wanted}) NOT ({})", excluded.join(" OR ")))
         }
+    }
+
+    /// The exclusions a comment can match.
+    fn excluded_in_comments(&self) -> Vec<String> {
+        self.excluded
+            .iter()
+            .filter(|t| t.in_comments())
+            .map(Term::to_fts5)
+            .collect()
     }
 }
 
@@ -399,7 +489,29 @@ fn all_of(parts: &[String]) -> String {
     }
 }
 
+/// The terms of `input`, a quick link beside an `OR` as words (JD-164
+/// D-14): an `OR` between a link and a word has no meaning yet.
 fn tokenize(input: &str) -> Vec<Token> {
+    let tokens = scan(input, true);
+    let or = |at: Option<usize>| {
+        at.and_then(|at| tokens.get(at))
+            .is_some_and(|token| *token == Token::Or)
+    };
+    let mut out = Vec::with_capacity(tokens.len());
+    for (at, token) in tokens.iter().enumerate() {
+        match token {
+            Token::Link { written, .. } if or(at.checked_sub(1)) || or(Some(at + 1)) => {
+                out.extend(scan(written, false));
+            }
+            _ => out.push(token.clone()),
+        }
+    }
+    out
+}
+
+/// The terms of `input`, with its quick links when `links` is set, else
+/// their text as words.
+fn scan(input: &str, links: bool) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
     while let Some(&c) = chars.peek() {
@@ -410,6 +522,19 @@ fn tokenize(input: &str) -> Vec<Token> {
         let excluded = c == '-';
         if excluded {
             chars.next();
+        }
+        if links && chars.peek() == Some(&'(') {
+            let rest: String = chars.clone().collect();
+            if let Some((link, len)) = typed_quick_link_at(&rest) {
+                let text = &rest[..len];
+                chars.by_ref().take(text.chars().count()).for_each(drop);
+                tokens.push(Token::Link {
+                    link,
+                    excluded,
+                    written: format!("{}{text}", if excluded { "-" } else { "" }),
+                });
+                continue;
+            }
         }
         let ahead: String = chars.clone().take(6).collect();
         let column = match Column::at(&ahead) {
@@ -482,7 +607,7 @@ mod tests {
     use super::*;
 
     fn fts(input: &str) -> Option<String> {
-        Query::parse(input).unwrap().map(|q| q.to_fts5())
+        Query::parse(input).unwrap().and_then(|q| q.to_fts5())
     }
 
     #[test]
@@ -798,7 +923,8 @@ mod tests {
     fn comment(input: &str) -> Option<String> {
         Query::parse(input)
             .unwrap()
-            .and_then(|q| q.to_comment_fts5())
+            .and_then(|q| q.comment_words())
+            .and_then(|words| words.find)
     }
 
     /// JD-137 AMD01-REQ-02: `comment_fts` has only `body`, so `title:`
@@ -817,5 +943,67 @@ mod tests {
             fts("a OR b c*").unwrap(),
             "without title terms it is the documents' expression"
         );
+    }
+
+    /// The quick links of `input`, to find and to leave out, as
+    /// `JD-1/<file>#<heading>`, and its words' expression.
+    fn links(input: &str) -> (Vec<String>, Vec<String>, Option<String>) {
+        let query = Query::parse(input).unwrap().unwrap();
+        let names = |links: &[QuickLink]| {
+            links
+                .iter()
+                .map(|link| format!("{} {:?} {:?}", link.id, link.target, link.heading))
+                .collect()
+        };
+        (
+            names(query.links()),
+            names(query.excluded_links()),
+            query.to_fts5(),
+        )
+    }
+
+    #[test]
+    fn a_quick_link_is_a_term_of_its_own() {
+        let whole = "JD-1 Document None";
+        for (input, found, left_out, words) in [
+            ("((JD-1))", vec![whole], vec![], None),
+            ("((jd-1)) a", vec![whole], vec![], Some(r#""a""#)),
+            ("a -((JD-1)) b", vec![], vec![whole], Some(r#""a" AND "b""#)),
+            ("((JD-1))a*", vec![whole], vec![], Some(r#""a"*"#)),
+            ("((JD-1)) -a", vec![whole], vec![], None),
+        ] {
+            let (links, excluded, fts) = links(input);
+            assert_eq!(links, found, "{input}");
+            assert_eq!(excluded, left_out, "{input}");
+            assert_eq!(fts.as_deref(), words, "{input}");
+        }
+        // Read before quotes and spaces.
+        let (found, _, words) = links(r#"((JD-1/notes/x (y)#In "the" - scope)) "a b""#);
+        assert_eq!(words.as_deref(), Some(r#""a b""#));
+        assert_eq!(
+            found,
+            [r#"JD-1 File { revision: None, path: "notes/x (y)" } Some("In \"the\" - scope")"#]
+        );
+    }
+
+    #[test]
+    fn a_quick_link_beside_or_and_one_that_is_none_are_words() {
+        for (input, words) in [
+            ("((JD-1)) OR a", r#"("((JD-1))" OR "a")"#),
+            ("a OR ((JD-1#x y))", r#"("a" OR "((JD-1#x") AND "y))""#),
+            // As `a -x OR b` is today.
+            ("a -((JD-1)) OR b", r#"(("a" OR "b")) NOT ("((JD-1))")"#),
+            ("((JD-1-2#x))", r#""((JD-1-2#x))""#),
+            ("((JD-1", r#""((JD-1""#),
+            ("x((JD-1))", r#""x((JD-1))""#),
+            (r#""((JD-1))""#, r#""((JD-1))""#),
+            ("title:((JD-1))", r#"title : "((JD-1))""#),
+        ] {
+            let (found, left_out, fts) = links(input);
+            assert_eq!((found.len(), left_out.len()), (0, 0), "{input}");
+            assert_eq!(fts.as_deref(), Some(words), "{input}");
+        }
+        assert!(Query::parse("-((JD-1))").is_err());
+        assert!(Query::parse(&"((JD-1)) ".repeat(MAX_TERMS + 1)).is_err());
     }
 }

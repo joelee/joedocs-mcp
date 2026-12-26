@@ -194,6 +194,7 @@
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
 │       ├── linked.rs       Store::document_links: a document's links as edges, and the graph of the documents they name (JD-122)
 │       ├── search.rs       Store::search
+│       ├── search_links.rs Quick links in a search: what one names, and the files and comments that link to it (JD-164)
 │       ├── suggest.rs      Store::suggest: the top bar's suggestion steps and their limits (JD-112)
 │       ├── reindex.rs      Rebuilding the index from the history
 │       ├── relink.rs       Rewriting the links to a renamed document (rewrite_links)
