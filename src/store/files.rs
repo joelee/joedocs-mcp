@@ -635,8 +635,9 @@ impl Store {
 
     /// The key list of the project of the live document `id` as it is now,
     /// for the short forms of its quick links (JD-138 D-14): the one step
-    /// of resolving a quick link's path that reads the history (A-02), so
-    /// callers ask only when a short form is needed, once per project.
+    /// of resolving a quick link's path that may read the history (A-02), at
+    /// the first use after a start or a key file change, so callers ask only
+    /// when a short form is needed, once per project.
     ///
     /// # Errors
     ///

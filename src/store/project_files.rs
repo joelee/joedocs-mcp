@@ -352,6 +352,9 @@ impl Store {
         })?;
         journal.complete();
         db::set_history_head(&tx, &commit_id)?;
+        if file == ProjectFile::Keys {
+            db::set_key_files_head(&tx, &commit_id)?;
+        }
         tx.commit()?;
         Ok(ProjectWritten {
             project: project.name,

@@ -19,6 +19,7 @@ use super::documents::{
     Action, FILE_CREATED_KEY_TRAILER, FILE_FROM_TRAILER, FILE_TRAILER, STATUS_CHANGED_TRAILER,
     sha256,
 };
+use super::key_files::is_key_file;
 use super::key_fix::KEYS_FIXED_TRAILER;
 use super::key_rename::KEY_RENAMED_TRAILER;
 use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, relink_summary};
@@ -216,9 +217,13 @@ impl Store {
         let mut replays: IndexMap<String, Replay> = IndexMap::new();
         let mut created = 0;
         let mut comments_added = 0;
+        let mut key_files_head = String::new();
         for commit in history.log()? {
             if let Some(why) = newer_history(&commit) {
                 return Err(bad(&commit.id, why));
+            }
+            if commit.changes.iter().any(|(_, path)| is_key_file(path)) {
+                key_files_head.clone_from(&commit.id);
             }
             if commit.trailer(DOCUMENT).is_some() {
                 replay(&mut replays, &commit, &mut created)?;
@@ -281,6 +286,7 @@ impl Store {
             Some(head) => db::set_history_head(&tx, head)?,
             None => db::clear_history_head(&tx)?,
         }
+        db::set_key_files_head(&tx, &key_files_head)?;
         db::set_index_format(&tx)?;
         tx.commit()?;
 

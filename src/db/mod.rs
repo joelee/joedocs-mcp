@@ -405,6 +405,11 @@ pub fn list_audit(
 /// Meta key holding the history commit the index was last updated to.
 const HISTORY_HEAD: &str = "history_head";
 
+/// Meta key holding the history commit that last changed a key file
+/// (`.joedocs.toml`), the server's or a project's; empty when none has
+/// (JD-164 REQ-11).
+const KEY_FILES_HEAD: &str = "key_files_head";
+
 /// Meta key holding the [`INDEX_FORMAT`] the index was last rebuilt with.
 const INDEX_FORMAT_KEY: &str = "index_format";
 
@@ -490,6 +495,25 @@ pub fn set_history_head(conn: &Connection, commit: &str) -> rusqlite::Result<()>
 pub fn clear_history_head(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM meta WHERE key = ?1", [HISTORY_HEAD])?;
     Ok(())
+}
+
+/// The history commit that last changed a key file, empty when none has.
+/// `None` in a database from before 0.7.7 that no rebuild has filled in.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn key_files_head(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    meta(conn, KEY_FILES_HEAD)
+}
+
+/// Records the history commit that last changed a key file, empty for none.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn set_key_files_head(conn: &Connection, commit: &str) -> rusqlite::Result<()> {
+    set_meta(conn, KEY_FILES_HEAD, commit)
 }
 
 /// Whether the index was built with this build's [`INDEX_FORMAT`].

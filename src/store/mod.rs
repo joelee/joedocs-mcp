@@ -738,6 +738,7 @@ impl Store {
         if history.head()?.is_none() {
             // An empty history needs no rebuild.
             db::set_index_format(&conn)?;
+            db::set_key_files_head(&conn, "")?;
         }
         Ok(if existed {
             InitOutcome::AlreadyInitialised

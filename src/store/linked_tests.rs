@@ -553,13 +553,14 @@ fn quick_link_files_read_the_history_only_for_a_short_form() {
         &format!("(({hub}/AMD01)) and (({hub}/AMD02))\n"),
         json!({}),
     );
-    // The first load after a write reads the key files; then the cache
-    // costs one `head` per page.
+    // The first load reads the key files; then a page reads no history,
+    // even after a write, until a key file changes (JD-164 REQ-11).
     fx.store.document_links(&hub, None, &[]).unwrap();
+    add_text(&mut fx, "joedocs", "Unrelated", "Text.\n", json!({}));
     fx.heads.store(0, SeqCst);
     fx.reads.store(0, SeqCst);
     let edges = fx.store.document_links(&hub, None, &[]).unwrap();
-    assert_eq!(calls(&fx), (1, 0));
+    assert_eq!(calls(&fx), (0, 0));
     assert_eq!(
         target(&edges, &short),
         [
@@ -568,8 +569,11 @@ fn quick_link_files_read_the_history_only_for_a_short_form() {
         ]
     );
 
-    // With the history failing, exact paths still resolve; a short form is
-    // kept as written.
+    // With a key file changed and the history failing, exact paths still
+    // resolve; a short form is kept as written.
+    fx.store
+        .write_key_file(&actor(), KeyScope::Server, "version = 1\n", 0, None)
+        .unwrap();
     fx.fail_head.store(true, SeqCst);
     let mut edges = Vec::new();
     let logs = super::captured_logs(|| {
