@@ -11224,6 +11224,23 @@ async fn a_quick_link_closes_itself_in_a_search_box(page: &Page) -> TestResult<(
         type_keys(s, "(").await?;
         expect_box(s, &case("a third ("), "(((|").await?;
 
+        // Over selected text it only replaces it (AMD02-D-10), and the next
+        // link typed closes itself again.
+        search_box_with(s, selector, "(abc", 0).await?;
+        s.run("document.activeElement.setSelectionRange(1, 4);", &[])
+            .await?;
+        type_keys(s, "(").await?;
+        expect_box(s, &case("a ( over a selection"), "((|").await?;
+        type_keys(s, " ((").await?;
+        expect_box(s, &case("typed straight after"), "(( ((|))").await?;
+        // As a phone's keyboard types it.
+        search_box_with(s, selector, "", 0).await?;
+        for _ in 0..2 {
+            s.run("document.execCommand('insertText', false, '(');", &[])
+                .await?;
+        }
+        expect_box(s, &case("typed (( on a phone"), "((|))").await?;
+
         // Pasted, it stays as it was copied.
         search_box_with(s, selector, "((", 0).await?;
         s.press_with(CONTROL, "a").await?;

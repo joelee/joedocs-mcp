@@ -2250,11 +2250,11 @@
   // A quick link closes itself in the search boxes, the top bar's and Words
   // on the Search page (JD-164 AMD01-D-04, D-05). A `(` typed to make `((`,
   // at the end of the text or before a space, gets `))` after the cursor;
-  // one pasted, dropped or being composed does not. Until the cursor leaves
-  // the link, typing `)` moves past the `))` added, so that a link typed
-  // whole is not closed twice, and Backspace straight after the closing
-  // takes it away. This listener comes before the suggestions', which then
-  // see the text as it is left.
+  // one typed over selected text (AMD02-D-10), pasted, dropped or being
+  // composed does not. Until the cursor leaves the link, typing `)` moves
+  // past the `))` added, so that a link typed whole is not closed twice, and
+  // Backspace straight after the closing takes it away. This listener comes
+  // before the suggestions', which then see the text as it is left.
   const searchBox = (target) =>
     target instanceof HTMLInputElement && target.matches("[data-search-box]") ? target : null;
   // Replaces `from`..`to` of `box` with `text`, the cursor then at `at`;
@@ -2292,8 +2292,12 @@
       closedLink = null;
     }
   };
+  // Whether the next `input` replaces selected text, which it no longer
+  // shows itself.
+  let replaces = false;
   document.addEventListener("beforeinput", (event) => {
     const box = searchBox(event.target);
+    replaces = box !== null && box.selectionStart !== box.selectionEnd;
     const at = box && box === closedLink?.box ? addedAt() : -1;
     if (
       at >= 0 &&
@@ -2310,13 +2314,15 @@
   });
   document.addEventListener("input", (event) => {
     const box = searchBox(event.target);
+    const replaced = replaces;
+    replaces = false;
     if (!box || event.isComposing) {
       return;
     }
     const cursor = box.selectionStart;
     const [before, after] = [box.value.slice(0, cursor), box.value.slice(box.selectionEnd)];
     const typed = event.inputType === "insertText" ? event.data : null;
-    if (typed === "(" && /(^|[^(])\(\($/.test(before) && /^(\s|$)/.test(after)) {
+    if (typed === "(" && !replaced && /(^|[^(])\(\($/.test(before) && /^(\s|$)/.test(after)) {
       closedLink = null;
       editBox(box, [cursor, cursor], "))", cursor);
       closedLink = { box, from: cursor, left: 2, rest: after };
