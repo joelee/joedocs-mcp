@@ -1206,7 +1206,8 @@ pub(crate) fn change_status(
 
 /// `POST /admin/documents/{id}/move-file` with `file`, `to`, an optional
 /// `as` and, when its box is ticked, `rewrite_links`, as `joedocs document
-/// move-file`.
+/// move-file`. The store checks the person's role on the document the file
+/// joins (JD-164 AMD01-REQ-01), the route the one it leaves.
 pub(crate) fn move_file(
     store: &mut Store,
     request: &WebRequest,
@@ -1215,8 +1216,9 @@ pub(crate) fn move_file(
 ) -> Result<Response, WebError> {
     let field = |key: &str| request.form(key).unwrap_or("").trim();
     let as_file = Some(field("as")).filter(|a| !a.is_empty());
-    let options = crate::store::RenameOptions {
+    let options = crate::store::MoveOptions {
         rewrite_links: field("rewrite_links") == "1",
+        mover: Some(&session.roles),
     };
     let (file, to) = (field("file"), field("to"));
     let moved = store

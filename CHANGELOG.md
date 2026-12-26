@@ -29,6 +29,10 @@ Agents that hear of a change, and quick links that go further. An agent can foll
 
 - Two headings of a page never share an address (JD-164): after two "Scope" headings, one named "Scope 2" got the address of the second, and its "On this page" link went there.
 
+### Security
+
+- **Moving a file to another document checks your role there** (JD-164). From 0.7.3, which brought roles, Move this file in the web interface and `POST /admin/v1/documents/{id}/files/move` checked the role on the project the file leaves, and not on the one it joins. An admin of one project could therefore put a file in a document of a project they may only read, or not see at all, and tell which of its documents exist. The move now needs `writer` or above there, and a document of a hidden project answers as a missing one. API keys are not affected: no MCP tool moves a file between documents. [Upgrading](docs/upgrading.md#076-to-077) says how to list past moves.
+
 ### Development
 
 - Debug builds hold line tables only, not full debug information (JD-160): a rebuild after a small change writes about 2 GB instead of 8. Backtraces keep files and lines. `CARGO_PROFILE_DEV_DEBUG=full` brings a debugger's variables back. Release builds are unchanged.

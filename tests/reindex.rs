@@ -11,7 +11,8 @@ use joedocs::clock::FixedClock;
 use joedocs::document::front_matter::Fields;
 use joedocs::history::{Commit, GitCli, History as _};
 use joedocs::store::{
-    Actor, Error, NewComment, NewDocument, NewFile, Paths, RenameOptions, Settings, Store, Update,
+    Actor, Error, MoveOptions, NewComment, NewDocument, NewFile, Paths, RenameOptions, Settings,
+    Store, Update,
 };
 use rusqlite::types::ValueRef;
 use serde_json::json;
@@ -573,8 +574,9 @@ fn file_moves_that_rewrote_links_are_replayed() {
     let target = create(&mut store, "Target", &link, true).unwrap();
     add_file(&mut store, &target, "log", &link).unwrap();
     let linker = create(&mut store, "Linker", &link, true).unwrap();
-    let relink = RenameOptions {
+    let relink = MoveOptions {
         rewrite_links: true,
+        ..MoveOptions::default()
     };
     let moved = store
         .move_file_with(&actor(), &source, "items/one", &target, Some("1"), relink)

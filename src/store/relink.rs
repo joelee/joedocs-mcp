@@ -38,7 +38,7 @@ pub(super) const RELINKED_TRAILER: &str = "JoeDocs-Relinked";
 pub(super) const RELINKED_FILE_TRAILER: &str = "JoeDocs-Relinked-File";
 
 /// How [`super::Store::rename_with`] and [`super::Store::rename_file_with`]
-/// rename, and [`super::Store::move_file_with`] moves.
+/// rename.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenameOptions {
     /// Rewrite the wiki links to the old title in the project's other live

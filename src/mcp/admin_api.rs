@@ -1973,7 +1973,7 @@ async fn document_command(
     body: Bytes,
     which: &'static str,
 ) -> Response {
-    authorized(state, call, move |store, _, _| {
+    authorized(state, call, move |store, _, admin| {
         let body = body_json(&body)?;
         let command = match which {
             "convert" => crate::cli::DocumentCommand::Convert {
@@ -1999,7 +1999,8 @@ async fn document_command(
                 })?,
             },
         };
-        text(|out| crate::admin::document(store, &command, out))
+        let roles = roles_of(store, admin)?;
+        text(|out| crate::admin::document(store, &command, Some(&roles), out))
     })
     .await
 }

@@ -1061,6 +1061,135 @@ async fn a_role_without_the_capability_is_refused_role_required() -> TestResult<
     server.stop().await
 }
 
+/// Bob, an admin of `joedocs` with `on_hideaway` on `hideaway`, and for a
+/// file to move JD-2 in `joedocs` and HW-3 in `hideaway`, both multi-file
+/// with the file `notes` (HW-4 the same, archived): the server and Bob's
+/// headers.
+async fn start_moves(on_hideaway: joedocs::store::Role) -> TestResult<(Server, String)> {
+    use joedocs::store::{Actor, GlobalRole, NewDocument, NewFile, Role};
+    let server = start_custom(&["alice", "bob"], true, move |store| {
+        store.add_project("hideaway", "HW", None)?;
+        let actor = Actor::new("agent", "test");
+        for (project, title, multifile) in [
+            ("joedocs", "Rollout", false),
+            ("joedocs", "Items", true),
+            ("hideaway", "Zebra plan", false),
+            ("hideaway", "Old", false),
+            ("hideaway", "Zebra items", true),
+            ("hideaway", "Old items", true),
+        ] {
+            let made = store.create(
+                &actor,
+                NewDocument {
+                    project: project.into(),
+                    title: title.into(),
+                    content: "Text.\n".into(),
+                    multifile,
+                    ..NewDocument::default()
+                },
+            )?;
+            if multifile {
+                store.create_file(
+                    &actor,
+                    &NewFile {
+                        document_id: made.id,
+                        file: "notes".into(),
+                        content: "Text.\n".into(),
+                        ..NewFile::default()
+                    },
+                )?;
+            }
+        }
+        store.archive(&actor, "HW-2", "done")?;
+        store.archive(&actor, "HW-4", "done")?;
+        store.set_user_role("bob", GlobalRole::Reader)?;
+        store.set_project_role("test", "joedocs", "bob", Some(Role::Admin))?;
+        store.set_project_role("test", "hideaway", "bob", Some(on_hideaway))?;
+        Ok(())
+    })
+    .await?;
+    let (_, bob) = server.set_up("bob", PASSWORD).await?;
+    Ok((server, Server::user_headers(&bob)))
+}
+
+#[tokio::test]
+async fn a_file_joins_only_a_document_its_mover_may_write_to() -> TestResult<()> {
+    use joedocs::store::Role;
+    let body = json!({"file": "notes", "to": "HW-3", "as": "moved"});
+    for (role, allowed) in [
+        (Role::Reader, false),
+        (Role::CommentOnly, false),
+        (Role::Writer, true),
+        (Role::Admin, true),
+    ] {
+        let (server, bob) = start_moves(role).await?;
+        let reply = server
+            .post("/admin/v1/documents/JD-2/files/move", &bob, &body)
+            .await?;
+        if allowed {
+            assert_eq!(reply.status, 200, "{role:?}: {}", reply.body);
+            assert!(
+                output(&reply).starts_with("Moved notes from JD-2 (now revision 3) to HW-3"),
+                "{role:?}: {}",
+                reply.body
+            );
+        } else {
+            assert!(role_required(&reply), "{role:?}: {}", reply.body);
+            assert_eq!(
+                reply.json["error"]["message"],
+                "This needs the writer role or above on project hideaway."
+            );
+            // Nothing moved: the same call finds the file where it was.
+            let still = server
+                .send("GET", "/admin/v1/documents/JD-2?part=notes", &bob, "")
+                .await?;
+            assert_eq!(still.status, 200, "{role:?}: {}", still.body);
+            let audit = server.audit()?;
+            assert!(
+                audit
+                    .iter()
+                    .any(|r| r.0 == "admin:document.move_file" && r.1 == "role_required"),
+                "{audit:?}"
+            );
+        }
+        server.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_move_answers_for_a_hidden_document_as_for_a_missing_one() -> TestResult<()> {
+    let (server, bob) = start_moves(joedocs::store::Role::NoAccess).await?;
+    for (source, file, new) in [
+        ("JD-2", "notes", "moved"),
+        ("JD-2", "notes", "notes"),
+        ("JD-2", "notes", "../out"),
+        ("JD-2", "none", "moved"),
+        ("JD-2", "Items", "moved"),
+        ("JD-1", "notes", "moved"),
+    ] {
+        for links in [false, true] {
+            let mut replies = Vec::new();
+            for to in ["HW-99", "HW-3", "HW-4", "HW-1", "HW-2"] {
+                let body = json!({"file": file, "to": to, "as": new, "rewrite_links": links});
+                let path = format!("/admin/v1/documents/{source}/files/move");
+                let reply = server.post(&path, &bob, &body).await?;
+                replies.push((to, reply.status, reply.body.replace(to, "ID")));
+            }
+            let (_, status, body) = replies.remove(0);
+            assert!(matches!(status, 400 | 404), "{source} {file}: {body}");
+            for (to, hidden, text) in replies {
+                assert_eq!(
+                    (hidden, &text),
+                    (status, &body),
+                    "{source} {file} as {new} to {to}"
+                );
+            }
+        }
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn global_and_project_roles_are_set_over_the_admin_api() -> TestResult<()> {
     let (server, alice, _) = start_roles(joedocs::store::GlobalRole::Reader, None).await?;

@@ -12,7 +12,7 @@ use joedocs::clock::FixedClock;
 use joedocs::document::front_matter::Fields;
 use joedocs::history::{GitCli, History as _, Logged};
 use joedocs::store::{
-    Actor, CommentsRequest, Error, NewComment, NewDocument, NewFile, Paths, Relinked,
+    Actor, CommentsRequest, Error, MoveOptions, NewComment, NewDocument, NewFile, Paths, Relinked,
     RenameOptions, Settings, Store,
 };
 use tempfile::TempDir;
@@ -97,6 +97,13 @@ fn file_body(store: &Store, id: &str, file: &str) -> TestResult<String> {
 fn relinking() -> RenameOptions {
     RenameOptions {
         rewrite_links: true,
+    }
+}
+
+fn moving() -> MoveOptions<'static> {
+    MoveOptions {
+        rewrite_links: true,
+        ..MoveOptions::default()
     }
 }
 
@@ -854,7 +861,7 @@ fn quick_links_to_a_moved_file_are_rewritten_in_one_commit() {
 
     let new = Some("items/new");
     let moved = store
-        .move_file_with(&actor(), &doc, "items/old", &target, new, relinking())
+        .move_file_with(&actor(), &doc, "items/old", &target, new, moving())
         .unwrap();
     assert_eq!((moved.source_revision, moved.target_revision), (5, 4));
     let relinked = |id: &str, revision| Relinked {
@@ -952,7 +959,7 @@ fn a_move_with_no_link_to_the_file_rewrites_none() {
     let doc = backlog(&mut store, "notes", "Main.\n", &[("a", "A.\n")]).unwrap();
     let target = create_typed(&mut store, "joedocs", "notes", "Done", "Done.\n", true).unwrap();
     let moved = store
-        .move_file_with(&actor(), &doc, "a", &target, None, relinking())
+        .move_file_with(&actor(), &doc, "a", &target, None, moving())
         .unwrap();
     assert_eq!(moved.relinked, []);
     let commit = last_commit(dir.path()).unwrap();
@@ -978,7 +985,7 @@ fn a_short_form_of_a_moved_file_becomes_its_path() {
     let target = create_typed(&mut store, "joedocs", "plans", "Next", "Next.\n", true).unwrap();
     let file = "amendments/01-review";
     let moved = store
-        .move_file_with(&actor(), &doc, file, &target, None, relinking())
+        .move_file_with(&actor(), &doc, file, &target, None, moving())
         .unwrap();
     assert_eq!(moved.relinked.len(), 1);
     assert_eq!(
@@ -996,7 +1003,7 @@ fn a_move_to_another_project_rewrites_the_links_of_the_project_it_leaves() {
     let ([doc, notes, _, infra], target) = linked_target(&mut store, "infra").unwrap();
     assert_eq!(target, "IN-2");
     let moved = store
-        .move_file_with(&actor(), &doc, "items/old", &target, None, relinking())
+        .move_file_with(&actor(), &doc, "items/old", &target, None, moving())
         .unwrap();
     let ids: Vec<&str> = moved
         .relinked
@@ -1032,7 +1039,7 @@ fn a_move_that_cannot_rewrite_every_link_changes_nothing() {
     let ids = [doc.as_str(), &target, &notes];
     let refused = |file: &str, new: &str, store: &mut Store| {
         store
-            .move_file_with(&actor(), "JD-1", file, "JD-2", Some(new), relinking())
+            .move_file_with(&actor(), "JD-1", file, "JD-2", Some(new), moving())
             .unwrap_err()
     };
     // Too large in another document, then in the moved file itself.

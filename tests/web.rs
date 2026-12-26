@@ -22079,6 +22079,140 @@ async fn a_document_stream_ends_once_its_project_is_hidden() -> TestResult<()> {
     server.stop().await
 }
 
+/// `HW-3` in the hidden project, a multi-file document with the file
+/// `items/first`, for files to join, and `HW-4`, archived with one.
+fn joinable_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile};
+    let actor = Actor::new("laptop-key", "claude-code");
+    for (id, title) in [("HW-3", "Zebra items"), ("HW-4", "Zebra old items")] {
+        let made = store.create(
+            &actor,
+            NewDocument {
+                project: "hideaway".into(),
+                title: title.into(),
+                content: "Items.\n".into(),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+        assert_eq!(made.id, id);
+        store.create_file(
+            &actor,
+            &NewFile {
+                document_id: made.id,
+                file: "items/first".into(),
+                content: "Taken.\n".into(),
+                ..NewFile::default()
+            },
+        )?;
+    }
+    store.archive(&actor, "HW-4", "obsolete")?;
+    Ok(())
+}
+
+/// The revision `id` is at, read from the database.
+fn revision_in_db(server: &Server, id: &str) -> TestResult<u64> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    Ok(
+        conn.query_row("SELECT revision FROM documents WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+#[tokio::test]
+async fn a_file_joins_only_a_document_its_mover_may_write_to() -> TestResult<()> {
+    let (server, alice) = start_hidden_with(joinable_fixture).await?;
+    set_alice_role_in_db(&server, "joedocs", Some("admin"))?;
+    let csrf = server.csrf(&alice).await?;
+    let path = "/admin/documents/JD-3/move-file";
+    let fields = [("file", "items/one"), ("to", "HW-3"), ("as", "moved")];
+    let before = revision_in_db(&server, "JD-3")?;
+    for role in ["reader", "comment_only"] {
+        set_alice_role_in_db(&server, "hideaway", Some(role))?;
+        let refused = server.post_form(path, &alice, Some(&csrf), &fields).await?;
+        assert_eq!(refused.status, 403, "{role}: {}", refused.body);
+        assert!(
+            refused
+                .body
+                .contains("This needs the writer role or above on project hideaway."),
+            "{role}: {}",
+            refused.body
+        );
+        let (action, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+        assert_eq!(
+            (action.as_str(), outcome.as_str()),
+            ("admin:document.move_file", "role_required")
+        );
+        assert_eq!(revision_in_db(&server, "JD-3")?, before, "{role}");
+        assert_eq!(revision_in_db(&server, "HW-3")?, 2, "{role}");
+    }
+    // A writer there adds files, so a file may join; its admin role on
+    // the project it leaves is as before.
+    set_alice_role_in_db(&server, "hideaway", Some("writer"))?;
+    let moved = server.post_form(path, &alice, Some(&csrf), &fields).await?;
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    assert_eq!(revision_in_db(&server, "HW-3")?, 3);
+    let back = server
+        .post_form(
+            "/admin/documents/HW-3/move-file",
+            &alice,
+            Some(&csrf),
+            &[("file", "moved"), ("to", "JD-3")],
+        )
+        .await?;
+    assert!(refused_for_role(&back), "{}", back.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_move_answers_for_a_hidden_document_as_for_a_missing_one() -> TestResult<()> {
+    let (server, alice) = start_hidden_with(joinable_fixture).await?;
+    set_alice_role_in_db(&server, "joedocs", Some("admin"))?;
+    let csrf = server.csrf(&alice).await?;
+    // A source that could move, and every kind of request that is wrong
+    // for another reason too: whichever is said first, it is the same.
+    for (source, file, new, links) in [
+        ("JD-3", "items/one", "moved", ""),
+        ("JD-3", "items/one", "moved", "1"),
+        ("JD-3", "items/one", "", ""),
+        ("JD-3", "items/one", "items/first", ""),
+        ("JD-3", "items/one", "../out", ""),
+        ("JD-3", "items/none", "moved", ""),
+        ("JD-3", "Backlog", "moved", ""),
+        ("JD-1", "items/one", "moved", ""),
+    ] {
+        let mut replies = Vec::new();
+        // Missing; then live, archived, and each without files.
+        for to in ["HW-99", "HW-3", "HW-4", "HW-1", "HW-2"] {
+            let reply = server
+                .post_form(
+                    &format!("/admin/documents/{source}/move-file"),
+                    &alice,
+                    Some(&csrf),
+                    &[
+                        ("file", file),
+                        ("to", to),
+                        ("as", new),
+                        ("rewrite_links", links),
+                    ],
+                )
+                .await?;
+            let (_, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+            replies.push((to, reply.status, outcome, reply.body.replace(to, "ID")));
+        }
+        let (_, status, outcome, body) = replies.remove(0);
+        assert!(matches!(status, 400 | 404), "{source} {file}: {body}");
+        for (to, hidden, said, text) in replies {
+            let case = format!("{source} {file} as '{new}' to {to}");
+            assert_eq!((hidden, &said), (status, &outcome), "{case}: {text}");
+            assert_eq!(text, body, "{case}");
+        }
+    }
+    assert_eq!(revision_in_db(&server, "HW-3")?, 2);
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_preview_answers_for_a_hidden_document_as_for_a_missing_one() -> TestResult<()> {
     let (server, alice) = start_hidden().await?;

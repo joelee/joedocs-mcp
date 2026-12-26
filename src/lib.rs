@@ -277,7 +277,7 @@ pub fn execute(
         }
         Command::Comment { command } => comment(command, loaded, ctx, out)?,
         Command::Document { command } => {
-            admin::document(&mut open_store(loaded, ctx)?, command, out)?;
+            admin::document(&mut open_store(loaded, ctx)?, command, None, out)?;
         }
         Command::Check => check(loaded, ctx, out)?,
         Command::Systemd { command } => systemd_command(command, loaded, ctx, out)?,

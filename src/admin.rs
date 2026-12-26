@@ -16,8 +16,8 @@ use crate::cli::{
 };
 use crate::db::{AdminTokenRow, KeyRow};
 use crate::store::{
-    self, Actor, CheckReport, InitOutcome, KeyChange, KeyFix, Paths, Reindexed, Relinked,
-    RenameOptions, Store,
+    self, Actor, CheckReport, InitOutcome, KeyChange, KeyFix, MoveOptions, Paths, Reindexed,
+    Relinked, Roles, Store,
 };
 
 /// The author recorded for changes made with admin commands.
@@ -926,7 +926,9 @@ fn rewritten_links(relinked: &[Relinked]) -> String {
     format!("Rewrote the links to it in {}", documents.join(", "))
 }
 
-/// Runs a `joedocs document` command and writes its report.
+/// Runs a `joedocs document` command and writes its report. `person` is
+/// the roles of who sent it over the admin API, for a move to check the
+/// document the file joins; `None` on the server's own command line.
 ///
 /// # Errors
 ///
@@ -934,6 +936,7 @@ fn rewritten_links(relinked: &[Relinked]) -> String {
 pub fn document(
     store: &mut Store,
     command: &DocumentCommand,
+    person: Option<&Roles>,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
@@ -954,8 +957,9 @@ pub fn document(
             as_file,
             rewrite_links,
         } => {
-            let options = RenameOptions {
+            let options = MoveOptions {
                 rewrite_links: *rewrite_links,
+                mover: person,
             };
             let new = as_file.as_deref();
             let moved = store.move_file_with(&actor, document_id, file, to, new, options)?;

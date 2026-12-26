@@ -19,8 +19,8 @@ use super::file_changes::{
 use super::files::{files_at, main_stem, read_verified_file, vault_path};
 use super::folders::clean_after_move;
 use super::journal::Journal;
-use super::relink::{self, Plan, Relinked, RenameOptions, RenamedFile, Written};
-use super::{Actor, Error, Settings, Store, begin_write};
+use super::relink::{self, Plan, Relinked, RenamedFile, Written};
+use super::{Actor, Capability, Error, Roles, Settings, Store, begin_write};
 use crate::db::{self, DocumentRow, FileChange, FileRow, RevisionFileRow, RevisionRow};
 use crate::document::keys::KeyList;
 use crate::document::{DocumentId, front_matter};
@@ -32,6 +32,16 @@ pub(super) const TARGET_DOCUMENT: &str = "JoeDocs-Target-Document";
 pub(super) const TARGET_REVISION: &str = "JoeDocs-Target-Revision";
 /// The trailer giving the file's path in the target document.
 pub(super) const TARGET_FILE: &str = "JoeDocs-Target-File";
+
+/// How [`Store::move_file_with`] moves a file, and for whom.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MoveOptions<'a> {
+    /// Rewrite the quick links to the file.
+    pub rewrite_links: bool,
+    /// The roles of the person who moves it, checked on the document it
+    /// joins; `None` for the command line on the server, which may do all.
+    pub mover: Option<&'a Roles>,
+}
 
 /// The result of [`Store::move_file`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,7 +214,7 @@ impl Store {
         to: &str,
         as_file: Option<&str>,
     ) -> Result<MovedFile, Error> {
-        self.move_file_with(actor, id, file, to, as_file, RenameOptions::default())
+        self.move_file_with(actor, id, file, to, as_file, MoveOptions::default())
     }
 
     /// [`Store::move_file`] that, with `rewrite_links`, also changes the
@@ -213,12 +223,19 @@ impl Store {
     /// D-19): in the source's and the target's new revisions, and in one
     /// `relink` revision of each other document, all in the same commit.
     ///
+    /// With `mover`, a person's roles, it also checks that they may write
+    /// to the document the file joins (JD-164 AMD01-REQ-01). The caller
+    /// checks the role on the one it leaves.
+    ///
     /// # Errors
     ///
-    /// Those of [`Store::move_file`], and with `rewrite_links`
-    /// [`Error::Integrity`] when a file of a document with such a link was
-    /// changed by hand, and [`Error::Invalid`] on `rewrite_links` when a
-    /// rewritten file would be too large or a link cannot name the new path.
+    /// Those of [`Store::move_file`]; with `mover`, [`Error::NotFound`] for
+    /// a joined document in a project hidden from them, as for a missing
+    /// one, and [`Error::RoleRequired`] without the writer role there; and
+    /// with `rewrite_links`, [`Error::Integrity`] when a file of a document
+    /// with such a link was changed by hand, and [`Error::Invalid`] on
+    /// `rewrite_links` when a rewritten file would be too large or a link
+    /// cannot name the new path.
     pub fn move_file_with(
         &mut self,
         actor: &Actor,
@@ -226,7 +243,7 @@ impl Store {
         file: &str,
         to: &str,
         as_file: Option<&str>,
-        options: RenameOptions,
+        options: MoveOptions<'_>,
     ) -> Result<MovedFile, Error> {
         let ids = move_ids(id, to)?;
         let at = self.clock.now();
@@ -245,7 +262,15 @@ impl Store {
         } = self;
         let home = &paths.home;
         let tx = conn.transaction()?;
-        let mut moving = checked_move(&tx, home, settings, (&ids.0, &ids.1), (file, as_file))?;
+        let documents = (&ids.0, &ids.1);
+        let mut moving = checked_move(
+            &tx,
+            home,
+            settings,
+            documents,
+            (file, as_file),
+            options.mover,
+        )?;
         let (mut plans, own_links) = if options.rewrite_links {
             moving.rewrite_links(&tx, home, short_forms)?
         } else {
@@ -630,19 +655,42 @@ impl Moving {
     }
 }
 
+/// The live document `id` a file joins, for `mover` (`None` may do all).
+/// One in a project hidden from them answers here, where a missing one
+/// does, so that no order of the other refusals tells the two apart
+/// (JD-164 AMD01-D-02).
+fn joined_row(
+    conn: &rusqlite::Connection,
+    id: &DocumentId,
+    mover: Option<&Roles>,
+) -> Result<DocumentRow, Error> {
+    let id = id.to_string();
+    let row = db::get_document(conn, &id)?
+        .filter(|row| mover.is_none_or(|roles| roles.sees(&row.project)))
+        .ok_or_else(|| Error::NotFound(id.clone()))?;
+    if row.archived_at.is_some() {
+        return Err(Error::Archived(id));
+    }
+    if mover.is_some_and(|roles| !roles.allows(&row.project, Capability::Write)) {
+        return Err(Error::role_required(Capability::Write, Some(&row.project)));
+    }
+    Ok(row)
+}
+
 /// Checks a move of `file` from one document to another, as `as_file` or
-/// under its own path, and every file of both against the index, before
-/// anything is written.
+/// under its own path, by `mover`, and every file of both against the
+/// index, before anything is written.
 fn checked_move(
     conn: &rusqlite::Connection,
     home: &std::path::Path,
     settings: &Settings,
     (source, target): (&DocumentId, &DocumentId),
     (file, as_file): (&str, Option<&str>),
+    mover: Option<&Roles>,
 ) -> Result<Moving, Error> {
     let source = live_row(conn, source)?;
     require_multifile(&source, "document_id")?;
-    let target = live_row(conn, target)?;
+    let target = joined_row(conn, target, mover)?;
     if !target.multifile {
         return Err(Error::invalid(
             "to",
