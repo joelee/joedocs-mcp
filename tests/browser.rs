@@ -6642,7 +6642,7 @@ async fn the_editor_keeps_drafts(page: &Page) -> TestResult<()> {
     s.wait_across_pages(
         "the refused page, its text kept as the draft",
         &format!(
-            "return document.readyState === 'complete' && document.querySelector('.notice.error') !== null && JSON.parse(localStorage.getItem('{key}') ?? 'null')?.text === '   ';"
+            "return location.pathname.endsWith('/comments') && document.readyState === 'complete' && document.querySelector('.notice.error') !== null && JSON.parse(localStorage.getItem('{key}') ?? 'null')?.text === '   ';"
         ),
         WAIT,
     )
