@@ -3,14 +3,17 @@
 //! file of every other live document of its project whose `[[Old title]]`
 //! resolves to it, and the quick links to a renamed or moved file (JD-164
 //! D-19) in every live file of every live document of its project, its own
-//! included. The rename or move and the rewrites are one history commit;
-//! each other document gets a `relink` revision, named by a
-//! [`RELINKED_TRAILER`] (and, for a multi-file document, a
-//! [`RELINKED_FILE_TRAILER`] per file). A renamed file's own document is
-//! rewritten in its rename revision, its files named by `JoeDocs-File`
-//! trailers as any other change of them. The two documents of a move are
-//! rewritten in the move's revisions, their files named by the same
-//! trailers as the other documents'.
+//! included. A rename and its rewrites are one history commit; each other
+//! document gets a `relink` revision, named by a [`RELINKED_TRAILER`] (and,
+//! for a multi-file document, a [`RELINKED_FILE_TRAILER`] per file). A
+//! renamed file's own document is rewritten in its rename revision, its
+//! files named by `JoeDocs-File` trailers as any other change of them.
+//!
+//! A move's rewrites are a commit of their own, [`moved_commit`], recorded
+//! together with the move's, since a version before 0.7.7 reads a move only
+//! when it changes the moved file and nothing else (JD-164 AMD02-D-02).
+//! Every document rewritten gets a `relink` revision there, the two of the
+//! move included.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -19,7 +22,9 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
-use super::documents::{Action, Changed, FileTouch, integrity, read_verified, write_revision};
+use super::documents::{
+    Action, Changed, FILE_TRAILER, FileTouch, integrity, read_verified, write_revision,
+};
 use super::file_changes::{FileDraft, bump, render, save, verify_all};
 use super::files::{FileMatch, LinkFiles, live_paths, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
@@ -28,6 +33,7 @@ use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionFile
 use crate::document::front_matter::{self, Fields};
 use crate::document::keys::KeyList;
 use crate::document::links::{file_links, replace_ranges, wiki_pages};
+use crate::history::Commit;
 
 /// The trailer naming each document a rename rewrote links in, with its
 /// new revision: `JoeDocs-Relinked: JD-7 3`.
@@ -69,11 +75,6 @@ pub struct Renamed {
 /// The summary of a `relink` revision, by a rename.
 pub(super) fn relink_summary(renamed: &str) -> String {
     format!("Rewrite links to renamed {renamed}")
-}
-
-/// The summary of a `relink` revision, by a file's move out of `source`.
-pub(super) fn moved_summary(source: &str) -> String {
-    format!("Rewrite links to a file moved from {source}")
 }
 
 /// A document with links to rewrite, read and checked before anything is
@@ -378,6 +379,52 @@ pub(super) fn own_plan(plans: &mut Vec<Plan>, row: DocumentRow) -> Plan {
     }
 }
 
+/// `plans` with those of `moved`, the documents of a move at its revisions,
+/// first and in that order, to be written on top of the move.
+pub(super) fn after_move(mut plans: Vec<Plan>, moved: [&DocumentRow; 2]) -> Vec<Plan> {
+    let own = |plan: &Plan| moved.iter().position(|row| row.id == plan.row.id);
+    for plan in &mut plans {
+        if let Some(at) = own(plan) {
+            plan.row.clone_from(moved[at]);
+        }
+    }
+    plans.sort_by_key(|plan| own(plan).unwrap_or(moved.len()));
+    plans
+}
+
+/// The commit of `rewritten`, the documents a file's move out of `source`
+/// rewrote links in, to follow the move's own: a `relink` of the first,
+/// which names the others as a rename does. Its subject is the summary of
+/// each. `None` when there are none.
+pub(super) fn moved_commit(
+    source: &str,
+    rewritten: &[Written],
+    actor: &Actor,
+    at: jiff::Timestamp,
+) -> Option<(Commit, String)> {
+    let (first, others) = rewritten.split_first()?;
+    let subject = format!("Rewrite links to a file moved from {source}");
+    let mut message = format!(
+        "{subject}\n\nJoeDocs-Document: {}\nJoeDocs-Revision: {}\nJoeDocs-Action: {}\nJoeDocs-Client: {}\n",
+        first.row.id,
+        first.row.revision,
+        Action::Relink.name(),
+        actor.client(),
+    );
+    for touch in &first.files {
+        let _ = writeln!(message, "{FILE_TRAILER}: {}.md", touch.path);
+    }
+    write_trailers(&mut message, others);
+    let paths = rewritten.iter().flat_map(|w| w.vaults.iter().cloned());
+    let commit = Commit {
+        paths: paths.collect(),
+        author: actor.name().to_owned(),
+        at,
+        message,
+    };
+    Some((commit, subject))
+}
+
 /// `body` with the page of each link `links_here` accepts set to
 /// `new_title`, or `None` when it accepts none.
 fn rewrite(
@@ -533,10 +580,7 @@ pub(super) fn write_plan(
 
 /// Adds the trailers naming each rewritten document and file to a commit
 /// message.
-pub(super) fn write_trailers<'a>(
-    message: &mut String,
-    relinked: impl IntoIterator<Item = &'a Written>,
-) {
+pub(super) fn write_trailers(message: &mut String, relinked: &[Written]) {
     for written in relinked {
         let id = &written.row.id;
         let _ = writeln!(message, "{RELINKED_TRAILER}: {id} {}", written.row.revision);
@@ -571,25 +615,19 @@ pub(super) fn record(
                 created_at: row.updated_at.clone(),
             },
         )?;
-        record_files(conn, written)?;
-    }
-    Ok(())
-}
-
-/// Records the files a revision rewrote.
-pub(super) fn record_files(conn: &Connection, written: &Written) -> Result<(), Error> {
-    for touch in &written.files {
-        db::insert_revision_file(
-            conn,
-            &RevisionFileRow {
-                document_id: written.row.id.clone(),
-                revision: written.row.revision,
-                path: touch.path.clone(),
-                main: touch.main,
-                change: touch.change,
-                from_path: None,
-            },
-        )?;
+        for touch in &written.files {
+            db::insert_revision_file(
+                conn,
+                &RevisionFileRow {
+                    document_id: row.id.clone(),
+                    revision: row.revision,
+                    path: touch.path.clone(),
+                    main: touch.main,
+                    change: touch.change,
+                    from_path: None,
+                },
+            )?;
+        }
     }
     Ok(())
 }

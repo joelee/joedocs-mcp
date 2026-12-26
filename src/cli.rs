@@ -607,7 +607,7 @@ pub enum DocumentCommand {
         all: bool,
     },
     /// Move a file of a multi-file document to another multi-file
-    /// document, in one commit that raises both revisions.
+    /// document. Both get a new revision.
     MoveFile {
         /// Document ID the file belongs to, e.g. JD-42.
         document_id: String,

@@ -48,11 +48,12 @@ pub struct MoveOptions<'a> {
 pub struct MovedFile {
     /// The document the file left.
     pub source: String,
-    /// Its new revision.
+    /// Its latest revision: the move's, or the one after it that rewrote
+    /// its links.
     pub source_revision: u64,
     /// The document the file joined.
     pub target: String,
-    /// Its new revision.
+    /// Its latest revision, as the source's.
     pub target_revision: u64,
     /// The file's path in the target document, without `.md`.
     pub file: String,
@@ -220,8 +221,10 @@ impl Store {
     /// [`Store::move_file`] that, with `rewrite_links`, also changes the
     /// quick links to the file in every live document of the project it
     /// leaves, and in its own text, to its new document and path (JD-164
-    /// D-19): in the source's and the target's new revisions, and in one
-    /// `relink` revision of each other document, all in the same commit.
+    /// D-19): in its own text in the move's revision, and in one `relink`
+    /// revision of each document with such a link in another file, the two
+    /// of the move included. Those are a second commit, recorded with the
+    /// move's or not at all (AMD02-D-02).
     ///
     /// With `mover`, a person's roles, it also checks that they may write
     /// to the document the file joins (JD-164 AMD01-REQ-01). The caller
@@ -271,14 +274,14 @@ impl Store {
             (file, as_file),
             options.mover,
         )?;
-        let (mut plans, own_links) = if options.rewrite_links {
+        let (plans, own_links) = if options.rewrite_links {
             moving.rewrite_links(&tx, home, short_forms)?
         } else {
             (Vec::new(), false)
         };
         let Moving {
-            source,
-            target,
+            mut source,
+            mut target,
             mut file,
             draft,
             new,
@@ -287,62 +290,63 @@ impl Store {
         let old_vault = vault_path(&source, &file.path);
         let new_vault = vault_path(&target, &new);
 
-        let by = (actor, now.as_str());
-        let (source, target) = (
-            relink::own_plan(&mut plans, source),
-            relink::own_plan(&mut plans, target),
-        );
-        let (journal, source) =
-            relink::write_plan(&tx, home, settings, by, source, relink::REWRITING)?;
-        let (target_journal, target) =
-            relink::write_plan(&tx, home, settings, by, target, relink::REWRITING)?;
-        let mut journal = journal.then(target_journal);
-        let rendered =
-            render(&target.row, &file, actor, &now, &draft, settings).map_err(|error| {
-                if options.rewrite_links {
-                    relink::too_large(&target.row.id, relink::REWRITING, error)
-                } else {
-                    error
-                }
-            })?;
+        bump(&tx, &mut source, actor, &now)?;
+        bump(&tx, &mut target, actor, &now)?;
+        let rendered = render(&target, &file, actor, &now, &draft, settings).map_err(|error| {
+            if options.rewrite_links {
+                relink::too_large(&target.id, relink::REWRITING, error)
+            } else {
+                error
+            }
+        })?;
         let old = std::mem::replace(&mut file.path, new);
-        target.row.id.clone_into(&mut file.document_id);
-        save(&tx, &target.row, actor, &mut file, &rendered)?;
+        target.id.clone_into(&mut file.document_id);
+        save(&tx, &target, actor, &mut file, &rendered)?;
+        let mut journal = Journal::default();
         journal.write(&home.join(&new_vault), rendered.as_bytes())?;
         journal.remove(&home.join(&old_vault))?;
-        let (others_journal, others) = relink::write(&tx, home, settings, actor, &now, plans)?;
+        let plans = relink::after_move(plans, [&source, &target]);
+        let (links_journal, rewritten) = relink::write(&tx, home, settings, actor, &now, plans)?;
         let moved = Move {
             source: &source,
             target: &target,
             old: &old,
             new: &file.path,
             vaults: [&old_vault, &new_vault],
-            others: &others,
+            rewritten: &rewritten,
         };
         finish_move(
             tx,
             history.as_ref(),
-            journal.then(others_journal),
+            journal.then(links_journal),
             &moved,
             at,
             actor,
         )?;
-        remove_empty_dirs(home, &source.row, &old_vault);
+        remove_empty_dirs(home, &source, &old_vault);
+        let latest = |row: &DocumentRow| {
+            let written = rewritten.iter().find(|w| w.row.id == row.id);
+            written.map_or(row.revision, |w| w.row.revision)
+        };
+        let (source_revision, target_revision) = (latest(&source), latest(&target));
+        let mut relinked = relink::refreshed(rewritten);
+        if own_links && target_revision == target.revision {
+            // The target's only links are in the moved file; it comes after
+            // the source.
+            let own = Relinked {
+                document_id: target.id.clone(),
+                revision: target_revision,
+            };
+            relinked.insert(usize::from(source_revision != source.revision), own);
+        }
         Ok(MovedFile {
-            source: source.row.id.clone(),
-            source_revision: source.row.revision,
-            target: target.row.id.clone(),
-            target_revision: target.row.revision,
+            source: source.id,
+            source_revision,
+            target: target.id,
+            target_revision,
             file: file.path,
             path: new_vault,
-            relinked: relink::refreshed(
-                (!source.files.is_empty())
-                    .then_some(source)
-                    .into_iter()
-                    .chain((own_links || !target.files.is_empty()).then_some(target))
-                    .chain(others)
-                    .collect(),
-            ),
+            relinked,
         })
     }
 
@@ -752,24 +756,24 @@ fn checked_move(
 
 /// A file moving between documents, for [`finish_move`].
 struct Move<'a> {
-    /// Both documents at their new revisions, with the files whose links to
-    /// the file were rewritten.
-    source: &'a Written,
-    target: &'a Written,
+    /// Both documents at the move's revisions.
+    source: &'a DocumentRow,
+    target: &'a DocumentRow,
     /// Its path in the source, and in the target, without `.md`.
     old: &'a str,
     new: &'a str,
     /// Its old and new vault paths.
     vaults: [&'a str; 2],
-    /// The other documents whose links to it were rewritten.
-    others: &'a [Written],
+    /// The documents whose links to it were rewritten, at the revisions
+    /// after the move's.
+    rewritten: &'a [Written],
 }
 
 /// Commits a file's move between documents as one history commit naming
-/// both, then records a revision of each, and a `relink` revision of each
-/// other document whose links it rewrote, and commits the transaction. If
-/// the history commit fails, the vault files are restored and the
-/// transaction rolls back.
+/// both, and the links it rewrote as a second, then records a revision of
+/// each document in each, and commits the transaction. If a history commit
+/// fails, neither is made, the vault files are restored and the transaction
+/// rolls back.
 fn finish_move(
     tx: Transaction<'_>,
     history: &dyn History,
@@ -784,13 +788,8 @@ fn finish_move(
         old,
         new,
         vaults,
-        others,
+        rewritten,
     } = *moved;
-    let rewritten = || {
-        let own = [source, target].into_iter().filter(|w| !w.files.is_empty());
-        own.chain(others)
-    };
-    let (source, target) = (&source.row, &target.row);
     let subject = format!(
         "{} {} to {}: {old} → {new}",
         Action::MoveFile.verb(),
@@ -809,16 +808,21 @@ fn finish_move(
         "{FILE_TRAILER}: {old}.md\n{TARGET_DOCUMENT}: {}\n{TARGET_REVISION}: {}\n{TARGET_FILE}: {new}.md\n",
         target.id, target.revision
     );
-    relink::write_trailers(&mut message, rewritten());
-    let mut paths: Vec<String> = vaults.iter().map(|p| (*p).to_owned()).collect();
-    paths.extend(rewritten().flat_map(|w| w.vaults.iter().cloned()));
-    let commit_id = history.commit(&Commit {
-        paths,
+    let mut commits = vec![Commit {
+        paths: vaults.iter().map(|p| (*p).to_owned()).collect(),
         author: actor.name().to_owned(),
         at,
         message,
-    })?;
+    }];
+    let links = relink::moved_commit(&source.id, rewritten, actor, at);
+    let summary = links.map(|(commit, summary)| {
+        commits.push(commit);
+        summary
+    });
+    let ids = history.commit_all(&commits)?;
     journal.complete();
+    // One ID for each commit: the move's, and the links' when there are any.
+    let (commit_id, last_id) = (&ids[0], &ids[ids.len() - 1]);
     for (row, path, change) in [
         (source, old, FileChange::Removed),
         (target, new, FileChange::Added),
@@ -849,12 +853,10 @@ fn finish_move(
             },
         )?;
     }
-    for written in [moved.source, moved.target] {
-        relink::record_files(&tx, written)?;
+    if let Some(summary) = summary {
+        relink::record(&tx, rewritten, last_id, actor, &summary)?;
     }
-    let summary = relink::moved_summary(&source.id);
-    relink::record(&tx, others, &commit_id, actor, &summary)?;
-    db::set_history_head(&tx, &commit_id)?;
+    db::set_history_head(&tx, last_id)?;
     tx.commit()?;
     Ok(())
 }

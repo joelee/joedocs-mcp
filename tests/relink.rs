@@ -851,7 +851,7 @@ fn file_revisions(store: &Store, id: &str) -> TestResult<Vec<(String, u64)>> {
 }
 
 #[test]
-fn quick_links_to_a_moved_file_are_rewritten_in_one_commit() {
+fn quick_links_to_a_moved_file_are_rewritten_right_after_the_move() {
     let dir = TempDir::new().unwrap();
     let mut store = open(dir.path()).unwrap();
     let ([doc, notes, quiet, other_project], target) =
@@ -863,18 +863,18 @@ fn quick_links_to_a_moved_file_are_rewritten_in_one_commit() {
     let moved = store
         .move_file_with(&actor(), &doc, "items/old", &target, new, moving())
         .unwrap();
-    assert_eq!((moved.source_revision, moved.target_revision), (5, 4));
+    assert_eq!((moved.source_revision, moved.target_revision), (6, 5));
     let relinked = |id: &str, revision| Relinked {
         document_id: id.to_owned(),
         revision,
     };
     assert_eq!(
         moved.relinked,
-        [relinked(&doc, 5), relinked(&target, 4), relinked(&notes, 4)]
+        [relinked(&doc, 6), relinked(&target, 5), relinked(&notes, 4)]
     );
 
-    // The source's other files, the moved file and the target's others, in
-    // the move's one revision of each document.
+    // The moved file in the move's revision of the target, and the other
+    // files of both documents in a `relink` revision of each after it.
     assert_eq!(body(&store, &doc).unwrap(), "Main ((JD-5/items/new)).\n");
     assert_eq!(file_body(&store, &doc, "items/other").unwrap(), FILE_MOVED);
     assert_eq!(
@@ -891,38 +891,64 @@ fn quick_links_to_a_moved_file_are_rewritten_in_one_commit() {
     };
     assert_eq!(
         file_revisions(&store, &doc).unwrap(),
-        named(&[("Backlog", 5), ("items/none", 4), ("items/other", 5)])
+        named(&[("Backlog", 6), ("items/none", 4), ("items/other", 6)])
     );
     assert_eq!(
         file_revisions(&store, &target).unwrap(),
-        named(&[("Done", 4), ("items/new", 4), ("log", 4), ("still", 3)])
+        named(&[("Done", 5), ("items/new", 4), ("log", 5), ("still", 3)])
     );
-    // Another document, in one `relink` revision.
+    // Another document has the `relink` revision only.
     assert_eq!(body(&store, &notes).unwrap(), FILE_MOVED);
-    let entry = store.history(&notes, 1, 1).unwrap().revisions.remove(0);
-    assert_eq!(entry.action, "relink");
-    assert_eq!(entry.summary, "Rewrite links to a file moved from JD-1");
+    let latest = |id: &str, n: u64| -> Vec<(u64, String, String)> {
+        let history = store.history(id, 1, n).unwrap().revisions.into_iter();
+        history.map(|r| (r.revision, r.action, r.summary)).collect()
+    };
+    let relink = |n: u64| {
+        let summary = "Rewrite links to a file moved from JD-1";
+        (n, "relink".to_owned(), summary.to_owned())
+    };
+    let move_file = |n: u64| {
+        let summary = "Move a file of JD-1 to JD-5: items/old → items/new";
+        (n, "move_file".to_owned(), summary.to_owned())
+    };
+    assert_eq!(latest(&doc, 2), [relink(6), move_file(5)]);
+    assert_eq!(latest(&target, 2), [relink(5), move_file(4)]);
+    assert_eq!(latest(&notes, 1), [relink(4)]);
     for id in [&quiet, &other_project] {
         assert_eq!(store.get(id, None).unwrap().document.revision, 1, "{id}");
     }
 
+    // The move is a commit 0.7.6 can read: two paths, and no other
+    // document. A second one holds every other rewritten file.
     let log = git(dir.path()).log().unwrap();
-    assert_eq!(log.len(), commits + 1);
-    let commit = log.last().unwrap();
+    assert_eq!(log.len(), commits + 2);
+    let (commit, links) = (&log[commits], &log[commits + 1]);
     assert_eq!(
         commit.subject,
         "Move a file of JD-1 to JD-5: items/old → items/new"
     );
+    assert_eq!(commit.changes.len(), 2, "{:?}", commit.changes);
+    assert_eq!(trailers(commit, "JoeDocs-Revision"), ["5"]);
+    assert_eq!(trailers(commit, "JoeDocs-Target-Revision"), ["4"]);
     assert_eq!(trailers(commit, "JoeDocs-File"), ["items/old.md"]);
+    assert_eq!(trailers(commit, "JoeDocs-Relinked"), Vec::<String>::new());
+    assert_eq!(links.subject, "Rewrite links to a file moved from JD-1");
+    assert_eq!((&links.author, links.at), (&commit.author, commit.at));
+    assert_eq!(trailers(links, "JoeDocs-Document"), ["JD-1"]);
+    assert_eq!(trailers(links, "JoeDocs-Revision"), ["6"]);
+    assert_eq!(trailers(links, "JoeDocs-Action"), ["relink"]);
     assert_eq!(
-        trailers(commit, "JoeDocs-Relinked"),
-        ["JD-1 5", "JD-5 4", "JD-2 4"]
+        trailers(links, "JoeDocs-Client"),
+        trailers(commit, "JoeDocs-Client")
     );
     assert_eq!(
-        trailers(commit, "JoeDocs-Relinked-File"),
+        trailers(links, "JoeDocs-File"),
+        ["Backlog.md", "items/other.md"]
+    );
+    assert_eq!(trailers(links, "JoeDocs-Relinked"), ["JD-5 5", "JD-2 4"]);
+    assert_eq!(
+        trailers(links, "JoeDocs-Relinked-File"),
         [
-            "JD-1 Backlog.md",
-            "JD-1 items/other.md",
             "JD-5 Done.md",
             "JD-5 log.md",
             "JD-2 Notes.md",
@@ -953,16 +979,35 @@ fn without_the_option_a_move_changes_no_link() {
 }
 
 #[test]
-fn a_move_with_no_link_to_the_file_rewrites_none() {
+fn a_move_that_changes_no_other_file_is_one_commit() {
     let dir = TempDir::new().unwrap();
     let mut store = open(dir.path()).unwrap();
-    let doc = backlog(&mut store, "notes", "Main.\n", &[("a", "A.\n")]).unwrap();
+    let files = [("a", "A.\n"), ("b", "Self ((JD-1/b)).\n")];
+    let doc = backlog(&mut store, "notes", "Main.\n", &files).unwrap();
     let target = create_typed(&mut store, "joedocs", "notes", "Done", "Done.\n", true).unwrap();
     let moved = store
         .move_file_with(&actor(), &doc, "a", &target, None, moving())
         .unwrap();
     assert_eq!(moved.relinked, []);
     let commit = last_commit(dir.path()).unwrap();
+    assert_eq!(trailers(&commit, "JoeDocs-Action"), ["move_file"]);
+
+    // Only its own text links to it: part of the move.
+    let moved = store
+        .move_file_with(&actor(), &doc, "b", &target, None, moving())
+        .unwrap();
+    assert_eq!((moved.source_revision, moved.target_revision), (5, 3));
+    let own = Relinked {
+        document_id: target.clone(),
+        revision: 3,
+    };
+    assert_eq!(moved.relinked, [own]);
+    assert_eq!(
+        file_body(&store, &target, "b").unwrap(),
+        "Self ((JD-2/b)).\n"
+    );
+    let commit = last_commit(dir.path()).unwrap();
+    assert_eq!(trailers(&commit, "JoeDocs-Action"), ["move_file"]);
     assert_eq!(trailers(&commit, "JoeDocs-Relinked"), Vec::<String>::new());
 }
 

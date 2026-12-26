@@ -559,8 +559,8 @@ fn file_renames_that_rewrote_links_are_replayed() {
     assert_eq!(actions(&linker), ["update", "relink", "create_file"]);
 }
 
-/// A move with `rewrite_links`: the source and the target name the files
-/// rewritten at the move's own revision, the others at a `relink` one.
+/// A move with `rewrite_links` is two commits: the move, in the form 0.7.6
+/// reads, and a `relink` of each document whose links changed.
 #[test]
 fn file_moves_that_rewrote_links_are_replayed() {
     let dir = TempDir::new().unwrap();
@@ -602,31 +602,23 @@ fn file_moves_that_rewrote_links_are_replayed() {
         let history = store.history(id, 1, 3).unwrap();
         history.revisions.into_iter().map(|r| r.action).collect()
     };
-    assert_eq!(actions(&source), ["move_file", "archive_file", "move_file"]);
-    assert_eq!(actions(&target), ["move_file", "move_file", "create_file"]);
+    assert_eq!(actions(&source), ["move_file", "archive_file", "relink"]);
+    assert_eq!(actions(&target), ["relink", "move_file", "relink"]);
     assert_eq!(actions(&linker), ["update", "relink", "relink"]);
 }
 
-/// The files a move names as rewritten are part of its two revisions, and
-/// are files the commit changes.
+/// A move changes its two paths and nothing else, as 0.7.6 has it: its own
+/// documents have no other file in the same commit.
 #[test]
-fn a_move_that_misnames_the_links_it_rewrote_is_refused() {
+fn a_move_that_names_links_in_its_own_documents_is_refused() {
     for (relinked, expected) in [
         (
-            "JoeDocs-Relinked: JD-4 5\n",
-            "JoeDocs-Relinked names JD-4 revision 5, not the move's 3",
-        ),
-        (
-            "JoeDocs-Relinked: JD-5 1\n",
-            "JoeDocs-Relinked names JD-5 revision 1, not the move's 2",
-        ),
-        (
-            "JoeDocs-Relinked: JD-4 3\n",
-            "the commit names none of its files",
-        ),
-        (
             "JoeDocs-Relinked: JD-4 3\nJoeDocs-Relinked-File: JD-4 Folder.md\n",
-            "the commit does not change joedocs/notes/Folder/Folder.md for JD-4",
+            "JoeDocs-Relinked names JD-4, the renamed document",
+        ),
+        (
+            "JoeDocs-Relinked: JD-5 2\nJoeDocs-Relinked-File: JD-5 Target.md\n",
+            "the commit does not change joedocs/notes/Target/Target.md for JD-5",
         ),
         ("", "a move must delete"),
     ] {

@@ -2049,8 +2049,8 @@ fn move_file_rewrites_the_links_to_the_file_only_when_asked() {
         run(&[&args[..], &["--rewrite-links"]].concat())
     };
     rewrite("b").success().stdout(format!(
-        "{}Rewrote the links to it in JD-1 (now revision 6), JD-3 (now revision 2)\n",
-        moved("b", (6, 3))
+        "{}Rewrote the links to it in JD-1 (now revision 7), JD-3 (now revision 2)\n",
+        moved("b", (7, 3))
     ));
     for id in ["JD-1", "JD-3"] {
         run(&["get", id, "--content-only"])
@@ -2059,7 +2059,7 @@ fn move_file_rewrites_the_links_to_the_file_only_when_asked() {
     }
     rewrite("c")
         .success()
-        .stdout(format!("{}No links to it were found\n", moved("c", (7, 4))));
+        .stdout(format!("{}No links to it were found\n", moved("c", (8, 4))));
     run(&["check"]).success();
 }
 
