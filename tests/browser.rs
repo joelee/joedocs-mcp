@@ -1391,7 +1391,12 @@ async fn firefox_the_map_fold_is_remembered() -> TestResult<()> {
 /// The page's session, signed out of the admin token and signed in as a
 /// new user, `alice`, through the first sign-in's setup page.
 async fn sign_in_as_a_user(page: &Page) -> TestResult<()> {
-    let created = cli(page.server.dir.path(), &["user", "create", "alice"])?;
+    sign_in_as(page, "alice").await
+}
+
+/// [`sign_in_as_a_user`] as a new user called `name`.
+async fn sign_in_as(page: &Page, name: &str) -> TestResult<()> {
+    let created = cli(page.server.dir.path(), &["user", "create", name])?;
     let initial = last_line(&created)?;
     let s = &page.session;
     s.run(
@@ -1405,7 +1410,7 @@ async fn sign_in_as_a_user(page: &Page) -> TestResult<()> {
         WAIT,
     )
     .await?;
-    s.type_into(&s.find("#user").await?, "alice").await?;
+    s.type_into(&s.find("#user").await?, name).await?;
     s.type_into(&s.find("#password").await?, &initial).await?;
     s.click(
         &s.find("form[action=\"/admin/sign-in\"] button[type=submit]")
@@ -11716,7 +11721,8 @@ async fn the_last_fifty_searches_are_kept(page: &Page) -> TestResult<()> {
 
 /// One person's searches, under one project set, show for nobody else and
 /// under no other set, and signing out removes them all (JD-164
-/// AMD01-D-09, D-10).
+/// AMD01-D-09, D-10). An admin token and a user of the same name are not
+/// one person (AMD02-D-09).
 async fn earlier_searches_are_one_persons_until_signing_out(page: &Page) -> TestResult<()> {
     let s = &page.session;
     let up_is_empty = async |what: &str| -> TestResult<()> {
@@ -11727,10 +11733,17 @@ async fn earlier_searches_are_one_persons_until_signing_out(page: &Page) -> Test
     };
     search_from_the_top_bar(page, "by the token").await?;
     // Signed out without the page noticing, as when a session ends by
-    // itself: the list stays, for that person alone.
-    sign_in_as_a_user(page).await?;
-    up_is_empty("another person").await?;
-    search_from_the_top_bar(page, "by alice").await?;
+    // itself: the list stays, for that token alone. The token's name is
+    // `browser`; a list under the name alone is nobody's.
+    s.run(
+        "localStorage.setItem('joedocs-searches:v1:browser:all', '[\"by either\"]');",
+        &[],
+    )
+    .await?;
+    sign_in_as(page, "browser").await?;
+    up_is_empty("a user of the token's name").await?;
+    search_from_the_top_bar(page, "by the user").await?;
+    expect_kept(s, "the user's own", &json!(["by the user"])).await?;
     s.run(
         "window.joedocsSet = '';
          const csrf = document.querySelector('input[name=csrf]').value;
@@ -11753,7 +11766,7 @@ async fn earlier_searches_are_one_persons_until_signing_out(page: &Page) -> Test
     let keys =
         "return Object.keys(localStorage).filter((k) => k.startsWith('joedocs-searches:')).length;";
     let lists = s.run(keys, &[]).await?;
-    ensure(lists == json!(3), || {
+    ensure(lists == json!(4), || {
         format!("{lists} lists before signing out")
     })?;
     s.run(

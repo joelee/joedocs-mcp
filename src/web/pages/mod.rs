@@ -34,7 +34,7 @@ use axum::response::Response;
 use super::assets::Urls;
 use super::pins::Pins;
 use super::{Route, Session, WebError, WebRequest, WebState};
-use crate::store::Store;
+use crate::store::{Admin, Store};
 
 /// The error page.
 #[derive(Template)]
@@ -257,7 +257,7 @@ pub(crate) struct Chrome<'a> {
     pub(crate) idle_expires_at: &'a str,
     pub(crate) csrf: &'a str,
     pub(crate) query: &'a str,
-    /// Where the browser keeps this person's earlier searches (JD-164
+    /// Where the browser keeps this login's earlier searches (JD-164
     /// AMD01-D-09), on both search boxes, for `app.js`.
     pub(crate) searches_key: String,
     pub(crate) nav: Vec<NavItem>,
@@ -290,13 +290,18 @@ pub(crate) struct Chrome<'a> {
 }
 
 /// The key `session`'s earlier searches are kept under in the browser
-/// (JD-164 AMD01-D-09): `joedocs-searches:v1:<user>:<project set>`, with
-/// the active set's ID, or `all` without one. So neither another user of a
-/// shared browser nor a set chosen to hide other projects brings them up;
-/// signing out removes them all.
+/// (JD-164 AMD01-D-09): `joedocs-searches:v1:user:<name>:<project set>`,
+/// with the active set's ID, or `all` without one, and `token:<name>` for an
+/// admin token, which may have a user's name (AMD02-D-09). So neither
+/// another login in a shared browser nor a set chosen to hide other projects
+/// brings them up; signing out removes them all.
 fn searches_key(session: &Session) -> String {
     let set = session.view.active().map_or(view::ALL_TOKEN, |set| &set.id);
-    format!("joedocs-searches:v1:{}:{set}", session.admin.name())
+    let kind = match session.admin {
+        Admin::Token(_) => "token",
+        Admin::User(_) => "user",
+    };
+    format!("joedocs-searches:v1:{kind}:{}:{set}", session.admin.name())
 }
 
 impl<'a> Chrome<'a> {

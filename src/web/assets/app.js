@@ -2356,7 +2356,7 @@
   // other typing, fires its own; from then on the box holds a text of its
   // own, whose keys are the suggestions'. Enter sends the search shown as
   // it stands. Leaving the box ends it, and the text stays. The list is in
-  // localStorage, for one person under one project set (`data-searches`),
+  // localStorage, for one login under one project set (`data-searches`),
   // newest first; without storage there is none, and the box still
   // searches.
   const SEARCHES_KEPT = 50;

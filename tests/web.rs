@@ -11733,6 +11733,16 @@ async fn start_with_sets_on(
     sets: &'static [SetSpec],
     active: Option<&'static str>,
 ) -> TestResult<(Server, String)> {
+    start_with_sets_of("alice", documents, sets, active).await
+}
+
+/// [`start_with_sets_on`] for a user called `name`.
+async fn start_with_sets_of(
+    name: &'static str,
+    documents: fn(&mut Store) -> TestResult<()>,
+    sets: &'static [SetSpec],
+    active: Option<&'static str>,
+) -> TestResult<(Server, String)> {
     let initial = Arc::new(std::sync::Mutex::new(String::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(
@@ -11741,7 +11751,7 @@ async fn start_with_sets_on(
             documents(store)?;
             let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
             let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
-            let user = store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
+            let user = store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
             for (name, projects) in sets {
                 let projects: Vec<String> = projects.iter().map(|p| (*p).to_owned()).collect();
                 let id = store.create_project_set(
@@ -14145,8 +14155,9 @@ fn search_boxes(body: &str) -> Vec<(String, String)> {
 }
 
 /// Both search boxes say where the browser keeps their earlier searches:
-/// for this person, and for the project set the page is shown under
-/// (JD-164 AMD01-D-09).
+/// for this login, a user or an admin token, which may have the same name,
+/// and for the project set the page is shown under (JD-164 AMD01-D-09,
+/// AMD02-D-09).
 #[tokio::test]
 async fn the_search_boxes_name_where_earlier_searches_are_kept() -> TestResult<()> {
     const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
@@ -14156,30 +14167,36 @@ async fn the_search_boxes_name_where_earlier_searches_are_kept() -> TestResult<(
             ("s-q".to_owned(), key.to_owned()),
         ]
     };
-    // An admin token's session, then a user without a set.
-    let (server, initial) = start_with_sets(&[], None).await?;
+    // The admin token `laptop`, then a user of that name without a set.
+    let (server, initial) = start_with_sets_of("laptop", fixture, &[], None).await?;
     let admin = server.login().await?;
     let page = server.get("/admin/search", Some(&admin)).await?;
     assert_eq!(
         search_boxes(&page.body),
-        boxes("joedocs-searches:v1:laptop:all")
+        boxes("joedocs-searches:v1:token:laptop:all")
     );
-    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let (cookie, _, _) = signed_in_as(&server, "laptop", &initial).await?;
     let page = server.get("/admin/search", Some(&cookie)).await?;
     assert_eq!(
         search_boxes(&page.body),
-        boxes("joedocs-searches:v1:alice:all")
+        boxes("joedocs-searches:v1:user:laptop:all")
     );
     let page = server.get("/admin/documents", Some(&cookie)).await?;
     assert_eq!(
         search_boxes(&page.body),
-        boxes("joedocs-searches:v1:alice:all")[..1]
+        boxes("joedocs-searches:v1:user:laptop:all")[..1]
     );
     server.stop().await?;
 
-    // Under a set: the set's ID, never its name.
-    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
-    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    // Under a set: the set's ID, never its name. A token has no sets.
+    let (server, initial) = start_with_sets_of("laptop", fixture, SETS, Some("Work")).await?;
+    let admin = server.login().await?;
+    let page = server.get("/admin/search", Some(&admin)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:token:laptop:all")
+    );
+    let (cookie, _, _) = signed_in_as(&server, "laptop", &initial).await?;
     let page = server.get("/admin/search", Some(&cookie)).await?;
     let (set, _, _) = set_choices(&page.body)
         .into_iter()
@@ -14188,7 +14205,7 @@ async fn the_search_boxes_name_where_earlier_searches_are_kept() -> TestResult<(
     assert_ne!(set, "all");
     assert_eq!(
         search_boxes(&page.body),
-        boxes(&format!("joedocs-searches:v1:alice:{set}"))
+        boxes(&format!("joedocs-searches:v1:user:laptop:{set}"))
     );
     server.stop().await
 }

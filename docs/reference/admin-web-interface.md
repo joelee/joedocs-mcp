@@ -88,7 +88,7 @@ The streams need the web session and the page's own origin (`403` otherwise), an
 
 Until you select or send one, nothing is asked for: no suggestions open, and the results under Words stay. In a box with text of its own the arrow keys choose a suggestion, as before. After a search the top bar still holds its words, so clear it first: `/` selects the text and Delete removes it.
 
-The browser keeps the last 50 searches, each once: the words you sent, and those whose suggestion or result you opened. Words over 1,000 characters are not kept. They stay in this browser, for you and the project set you were in: another person, or another set, does not see them, and nothing is sent to the server. Signing out removes them; a session that ends by itself keeps them. A browser that refuses storage keeps none, and searches as before.
+The browser keeps the last 50 searches, each once: the words you sent, and those whose suggestion or result you opened. Words over 1,000 characters are not kept. They stay in this browser, for the user or admin token signed in and the project set you were in: another person, an admin token with your name, or another set does not see them, and nothing is sent to the server. Signing out removes them; a session that ends by itself keeps them. A browser that refuses storage keeps none, and searches as before.
 
 **The `/` shortcut** (0.6.8). On any page, `/` puts the cursor in the top bar's search box, unless you are typing in a field or hold Ctrl, Alt or Meta. The username menu's **Keyboard shortcut: / to search** turns it off and on for this browser; while it is on, the box says "Press / to search".
 
