@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-26
+
+Agents that hear of a change, and quick links that go further. An agent can follow a document and sleep until it changes, or ask what changed since it last looked. Quick links reach a heading, work in searches, and follow a file that is renamed or moved. No migration; the index is rebuilt once at the first start. One new configuration key, `events.extension`. See [upgrading](docs/upgrading.md#076-to-077).
+
 ### Added
 
 - **MCP Events** (JD-164), beta and outside the stable interfaces: an agent in a host that supports the extension (`io.modelcontextprotocol/events`, SEP-3415, at `modelcontextprotocol/ext-events` commit `ce5539a`) can follow a document and sleep until it changes. The server sends one event, `document.changed`, for a new revision or comment, a status change or the `attention` flag, in the document or in a review of it, also one written later. An event names what changed, never the text. A key may have 16 streams open, and the server 64; a stream ends when its key loses access or the document is archived, and a restart loses no change. The new key `events.extension` (`JOEDOCS__EVENTS__EXTENSION`, default `true`) turns it off.
@@ -24,6 +28,10 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Two headings of a page never share an address (JD-164): after two "Scope" headings, one named "Scope 2" got the address of the second, and its "On this page" link went there.
+
+### Development
+
+- Debug builds hold line tables only, not full debug information (JD-160): a rebuild after a small change writes about 2 GB instead of 8. Backtraces keep files and lines. `CARGO_PROFILE_DEV_DEBUG=full` brings a debugger's variables back. Release builds are unchanged.
 
 ## [0.7.6] - 2026-12-25
 
@@ -953,7 +961,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...HEAD
+[0.7.7]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4
