@@ -28,8 +28,8 @@ pub use admin::{
     record_failed_login, record_login, revoke_admin_token, revoke_session, touch_session,
 };
 pub use comments::{
-    CommentRow, document_comments, get_comment, index_comment, insert_comment, last_comment_seq,
-    live_comment_counts, save_comment, set_last_comment_seq, unindex_comment,
+    CommentRow, document_comments, get_comment, index_comment, insert_comment, last_before,
+    last_comment_seq, live_comment_counts, save_comment, set_last_comment_seq, unindex_comment,
 };
 pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,

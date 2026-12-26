@@ -11,11 +11,19 @@
 //! ([`Store::changes_since`](crate::store::Store::changes_since)). `rmcp`
 //! does not know the extension, so its requests and notifications are
 //! custom ones, and the `Mcp-Name` header is checked here.
+//!
+//! A stream keeps its request's token, and checks it with each check it
+//! makes: before every event, and at every heartbeat. When the key, its
+//! access or the document is gone, the stream ends with `terminated`, which
+//! removes the subscription; when the server stops, with the empty result
+//! alone, so that the client comes back with its last position.
 
+use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::request::Parts;
 use rmcp::model::{
     CustomNotification, CustomRequest, CustomResult, ErrorCode, ProtocolVersion,
     ServerCapabilities, ServerNotification,
@@ -24,17 +32,20 @@ use rmcp::schemars::JsonSchema;
 use rmcp::schemars::generate::SchemaSettings;
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, schemars};
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
+use super::auth::{KEY_NOT_VALID, bearer};
 use super::change_tools::DocumentChangeOut;
+use super::event_streams::{Full, Kept};
 use super::tools::identify;
 use super::{Caller, EventsOptions, Shared, ToolError};
 use crate::change_signal::ChangeSignal;
 use crate::document::DocumentId;
-use crate::store::{Changes, DocumentChange, Followed, MAX_FOLLOWED_REVIEWS, Position, Standing};
+use crate::store::{DocumentChange, Followed, MAX_FOLLOWED_REVIEWS, Position, Standing};
 
 /// The extension's name in the server's capabilities.
 const EXTENSION: &str = "io.modelcontextprotocol/events";
@@ -85,6 +96,7 @@ struct StreamParams {
     #[serde(default)]
     arguments: Value,
     cursor: Option<String>,
+    max_age_ms: Option<u64>,
     heartbeat_ms: Option<u64>,
 }
 
@@ -151,10 +163,18 @@ fn no_such_event(name: &str) -> ErrorData {
     )
 }
 
-/// `Forbidden`: the caller may not follow the document, or there is none.
-/// The two are not told apart.
-fn forbidden(id: &str) -> ErrorData {
-    let reason = format!("no document {id} that this key may read");
+/// `ResourceExhausted`: the key or the server has no place for another
+/// stream.
+fn too_many(full: Full) -> ErrorData {
+    ErrorData::new(
+        ErrorCode(-32025),
+        format!("{} streams are open: close one first", full.max),
+        Some(json!({"limit": full.limit, "max": full.max})),
+    )
+}
+
+/// `Forbidden`: the stream may not start, or go on, for `reason`.
+fn forbidden(reason: &str) -> ErrorData {
     ErrorData::new(
         ErrorCode(-32024),
         "Forbidden",
@@ -192,7 +212,7 @@ fn list() -> Value {
 fn check_header(ctx: &RequestContext<RoleServer>, name: &str) -> Result<(), ErrorData> {
     let mut sent = ctx
         .extensions
-        .get::<axum::http::request::Parts>()
+        .get::<Parts>()
         .into_iter()
         .flat_map(|parts| parts.headers.get_all("mcp-name"));
     let same = match (sent.next(), sent.next()) {
@@ -267,45 +287,61 @@ async fn stream(
         .document_id
         .parse()
         .map_err(|error| invalid(format!("document_id: {error}")))?;
-    let start = match &params.cursor {
-        Some(text) => read_cursor(text, &id)
-            .ok_or_else(|| invalid("the cursor is not one of this stream's".to_owned()))?,
-        None => Followed {
-            at: Position {
-                document_id: id.to_string(),
-                ..Position::default()
-            },
-            reviews: Vec::new(),
-        },
-    };
     let (caller, _) = identify(ctx).map_err(|error| failed(&error))?;
+    let parts = ctx.extensions.get::<Parts>();
+    let token = parts.and_then(|parts| bearer(&parts.headers));
+    let token = token.ok_or_else(|| failed(&ToolError::unauthenticated()))?;
+    let kept = parts.and_then(|parts| parts.extensions.get::<Kept>());
+    let place = events.shared.streams.claim(&caller.key_id);
+    // The reply keeps the place until it is sent.
+    kept.cloned()
+        .unwrap_or_default()
+        .keep(place.map_err(too_many)?);
+
     // Listening before the first check: a change made after it is heard.
     let each = events.changes.each_change();
-    let first = events
-        .check(&caller, start.clone())
-        .await
-        .map_err(|error| failed(&error))?;
-    if first.standing == Standing::Unavailable {
-        return Err(forbidden(&id.to_string()));
-    }
+    let sent = params.cursor.map(|text| read_cursor(&text, &id));
+    let unreadable = sent == Some(None);
+    let start = sent.flatten().unwrap_or_else(|| Followed {
+        at: Position {
+            document_id: id.to_string(),
+            ..Position::default()
+        },
+        reviews: Vec::new(),
+    });
+    let max_age = params.max_age_ms.map(Duration::from_millis);
+    let mut first = match events.check(&token, start, max_age).await {
+        Ok(found) if found.changes.is_empty() && found.archived => {
+            return Err(forbidden(&archived(&id.to_string())));
+        }
+        Ok(found) => found,
+        Err(Stop::Forbidden(reason)) => return Err(forbidden(&reason)),
+        Err(Stop::Failed(error)) => return Err(failed(&error)),
+    };
+    first.truncated |= unreadable;
     let (least, most) = events.options.heartbeat.clone().into_inner();
     let asked = params.heartbeat_ms.map_or(most, Duration::from_millis);
-    let stream = Stream {
+    let mut stream = Stream {
         events,
         ctx,
-        at: if params.cursor.is_some() {
-            start
-        } else {
-            first.now.clone()
-        },
+        token,
+        at: first.since.clone(),
         heartbeat: asked.clamp(least, most),
         sent: Instant::now(),
-        caller,
     };
-    let key = stream.caller.name.clone();
-    tracing::info!(%key, document = %id, "event stream started");
-    stream.run(each, first).await;
-    tracing::info!(%key, document = %id, "event stream ended");
+    tracing::info!(key = %caller.name, document = %id, "event stream started");
+    let Err(end) = stream.follow(each, first).await;
+    let why = match &end {
+        End::Closed => "the client closed it",
+        End::Stopping => "the server stops",
+        End::Terminated(reason) => {
+            let error = json!(forbidden(reason));
+            // Whether it is sent or not, this is the end.
+            let _ = stream.send("terminated", json!({"error": error})).await;
+            reason
+        }
+    };
+    tracing::info!(key = %caller.name, document = %id, why, "event stream ended");
     Ok(CustomResult(json!({
         "resultType": "complete",
         "_meta": {SUBSCRIPTION: ctx.id},
@@ -322,11 +358,35 @@ fn failed(error: &ToolError) -> ErrorData {
     }
 }
 
+/// Why nothing more can come from an archived document.
+fn archived(id: &str) -> String {
+    format!("{id} is archived")
+}
+
 /// What a check found for the followed document.
 struct Checked {
     changes: Vec<DocumentChange>,
+    /// The position the changes were counted from.
+    since: Followed,
     now: Followed,
-    standing: Standing,
+    archived: bool,
+    /// Whether `since` is later than the position asked for.
+    truncated: bool,
+}
+
+impl Checked {
+    /// Whether there is nothing to tell.
+    fn quiet(&self) -> bool {
+        self.changes.is_empty() && !self.archived && !self.truncated
+    }
+}
+
+/// Why a check found nothing.
+enum Stop {
+    /// The key is no longer valid, or there is no such document for it.
+    Forbidden(String),
+    /// It could not be made.
+    Failed(ToolError),
 }
 
 impl Events {
@@ -346,35 +406,59 @@ impl Events {
         })
     }
 
-    /// What changed for `caller` since `at`.
-    async fn check(&self, caller: &Caller, at: Followed) -> Result<Checked, ToolError> {
-        let caller = caller.clone();
-        self.shared
-            .with_store(move |store| {
-                let readable = |project: &str| caller.reads(project);
-                let Changes {
-                    changes,
-                    mut documents,
-                    ..
-                } = store.changes_since(&[at], &readable)?;
-                let stands = documents
-                    .pop()
-                    .ok_or_else(|| ToolError::internal("the check has no document"))?;
-                Ok(Checked {
-                    changes,
-                    now: stands.now,
-                    standing: stands.standing,
-                })
-            })
-            .await
+    /// Checks the API key `token` and its access, then what changed since
+    /// `at`, but for what is older than `max_age`.
+    async fn check(
+        &self,
+        token: &SecretString,
+        at: Followed,
+        max_age: Option<Duration>,
+    ) -> Result<Checked, Stop> {
+        let token = token.clone();
+        let checked = self.shared.with_store(move |store| {
+            let Some(key) = store.valid_key(&token)? else {
+                return Ok(Err(Stop::Forbidden(KEY_NOT_VALID.to_owned())));
+            };
+            let caller = Caller::from(key);
+            let readable = |project: &str| caller.reads(project);
+            let mut found = store.changes_since(&[at], max_age, &readable)?;
+            let stands = found
+                .documents
+                .pop()
+                .ok_or_else(|| ToolError::internal("the check has no document"))?;
+            if stands.standing == Standing::Unavailable {
+                let id = stands.now.at.document_id;
+                let reason = format!("no document {id} that this key may read");
+                return Ok(Err(Stop::Forbidden(reason)));
+            }
+            Ok(Ok(Checked {
+                changes: found.changes,
+                since: stands.since,
+                now: stands.now,
+                archived: stands.standing == Standing::Archived,
+                truncated: found.passed_over || !found.ahead.is_empty(),
+            }))
+        });
+        checked.await.map_err(Stop::Failed)?
     }
+}
+
+/// Why a stream ends.
+enum End {
+    /// The client closed it, or is gone.
+    Closed,
+    /// The server stops; the client is to come back.
+    Stopping,
+    /// For good, for this reason: the client is to forget the subscription.
+    Terminated(String),
 }
 
 /// One open stream.
 struct Stream<'a> {
     events: &'a Events,
     ctx: &'a RequestContext<RoleServer>,
-    caller: Caller,
+    /// The API key's token, checked again with every check.
+    token: SecretString,
     /// The position everything up to which has been reported.
     at: Followed,
     heartbeat: Duration,
@@ -384,73 +468,124 @@ struct Stream<'a> {
 
 impl Stream<'_> {
     /// Sends the confirmation, what `first` found, then an event for each
-    /// burst of changes, and heartbeats between them.
-    async fn run(mut self, mut each: watch::Receiver<u64>, first: Checked) {
-        let active = json!({
-            "cursor": cursor(&self.at),
-            "truncated": false,
-            "heartbeatMs": u64::try_from(self.heartbeat.as_millis()).unwrap_or(u64::MAX),
-        });
-        if !self.send("active", active).await || !self.report(first).await {
-            return;
-        }
-        // When to look again for a change that was seen, or that could not
-        // be read.
+    /// burst of changes, and heartbeats between them, until the end.
+    async fn follow(
+        &mut self,
+        mut each: watch::Receiver<u64>,
+        first: Checked,
+    ) -> Result<Infallible, End> {
+        self.confirm(&first).await?;
+        self.report(first).await?;
+        // When to check again, for a change that was seen, or for a check
+        // that failed.
         let mut due: Option<Instant> = None;
         loop {
             let beat = self.sent + self.heartbeat;
-            let goes_on = tokio::select! {
-                () = self.ctx.ct.cancelled() => false,
+            tokio::select! {
+                () = self.ctx.ct.cancelled() => return Err(End::Closed),
+                () = self.events.shared.streams.ending().cancelled() => {
+                    return Err(End::Stopping);
+                }
                 changed = each.changed(), if due.is_none() => {
+                    changed.map_err(|_| End::Stopping)?;
                     due = self.look().await;
-                    changed.is_ok()
                 }
                 () = tokio::time::sleep_until(due.unwrap_or(beat)), if due.is_some() => {
                     // Whatever was written up to here is in this check.
                     each.mark_unchanged();
-                    match self.check().await {
-                        Ok(checked) => {
-                            due = None;
-                            self.report(checked).await
-                        }
-                        Err(error) => {
-                            due = Some(Instant::now() + self.heartbeat);
-                            self.send("error", json!({"error": failure(&error)})).await
-                        }
-                    }
+                    due = self.tell().await?;
                 }
-                () = tokio::time::sleep_until(beat) => {
-                    let at = cursor(&self.at);
-                    self.send("heartbeat", json!({"cursor": at})).await
-                }
-            };
-            if !goes_on {
-                return;
+                () = tokio::time::sleep_until(beat) => due = self.beat(due).await?,
             }
         }
     }
 
-    async fn check(&self) -> Result<Checked, ToolError> {
-        self.events.check(&self.caller, self.at.clone()).await
+    async fn check(&self) -> Result<Checked, Stop> {
+        self.events.check(&self.token, self.at.clone(), None).await
     }
 
-    /// Looks whether something changed for this stream, and when to report
-    /// it: later, with whatever follows it closely (D-09). A check that
-    /// fails is made again then.
+    /// When to check again to have what follows a change closely in the
+    /// same event (D-09).
+    fn settled(&self) -> Instant {
+        Instant::now() + self.events.options.settle
+    }
+
+    /// Looks whether something changed for this stream. Returns when to
+    /// tell it, whatever it is.
     async fn look(&mut self) -> Option<Instant> {
-        if let Ok(checked) = self.check().await
-            && checked.changes.is_empty()
-            && checked.standing == Standing::Live
-        {
-            self.at = checked.now;
-            return None;
+        match self.check().await {
+            Ok(found) if found.quiet() => {
+                self.at = found.now;
+                None
+            }
+            _ => Some(self.settled()),
         }
-        Some(Instant::now() + self.events.options.settle)
     }
 
-    /// Reports what a check found, in one event, and moves on. Returns
-    /// whether the stream goes on.
-    async fn report(&mut self, found: Checked) -> bool {
+    /// Checks and tells what is new. Returns when to check again, if the
+    /// check failed.
+    async fn tell(&mut self) -> Result<Option<Instant>, End> {
+        match self.check().await {
+            Ok(found) => {
+                if found.truncated {
+                    self.confirm(&found).await?;
+                }
+                self.report(found).await?;
+                Ok(None)
+            }
+            Err(stop) => self.stopped(stop).await.map(Some),
+        }
+    }
+
+    /// A heartbeat, with a check of the key and its access, and of what no
+    /// signal told of. `due` is when a check is due already.
+    async fn beat(&mut self, due: Option<Instant>) -> Result<Option<Instant>, End> {
+        let due = match self.check().await {
+            Ok(found) if found.quiet() => {
+                self.at = found.now;
+                None
+            }
+            Ok(_) => due.or_else(|| Some(self.settled())),
+            Err(stop) => return self.stopped(stop).await.map(Some),
+        };
+        let at = cursor(&self.at);
+        self.send("heartbeat", json!({"cursor": at})).await?;
+        Ok(due)
+    }
+
+    /// Ends the stream when the access is gone; otherwise tells that the
+    /// check failed, and returns when to make it again.
+    async fn stopped(&mut self, stop: Stop) -> Result<Instant, End> {
+        match stop {
+            Stop::Forbidden(reason) => Err(End::Terminated(reason)),
+            Stop::Failed(error) => {
+                let error = json!({
+                    "code": ErrorCode::INTERNAL_ERROR,
+                    "message": "internal error",
+                    "data": {"reason": error.message},
+                });
+                self.send("error", json!({"error": error})).await?;
+                Ok(self.sent + self.heartbeat)
+            }
+        }
+    }
+
+    /// Confirms where the stream goes on from: at its start, and where the
+    /// position it had is of no use any more.
+    async fn confirm(&mut self, found: &Checked) -> Result<(), End> {
+        self.at = found.since.clone();
+        let heartbeat = u64::try_from(self.heartbeat.as_millis()).unwrap_or(u64::MAX);
+        let active = json!({
+            "cursor": cursor(&self.at),
+            "truncated": found.truncated,
+            "heartbeatMs": heartbeat,
+        });
+        self.send("active", active).await
+    }
+
+    /// Reports what a check found, in one event, and moves on. An archived
+    /// document is the end.
+    async fn report(&mut self, found: Checked) -> Result<(), End> {
         self.at = found.now;
         if !found.changes.is_empty() {
             let at = cursor(&self.at);
@@ -466,34 +601,26 @@ impl Stream<'_> {
                 },
                 "cursor": at,
             });
-            if !self.send("event", event).await {
-                return false;
-            }
+            self.send("event", event).await?;
         }
-        found.standing == Standing::Live
+        if found.archived {
+            return Err(End::Terminated(archived(&self.at.at.document_id)));
+        }
+        Ok(())
     }
 
-    /// Sends `notifications/events/<kind>`; returns whether it was sent.
-    async fn send(&mut self, kind: &str, mut params: Value) -> bool {
+    /// Sends `notifications/events/<kind>`.
+    async fn send(&mut self, kind: &str, mut params: Value) -> Result<(), End> {
         params["_meta"] = json!({SUBSCRIPTION: self.ctx.id});
         let method = format!("notifications/events/{kind}");
         let message = CustomNotification::new(method, Some(params));
         let message = ServerNotification::CustomNotification(message);
         self.sent = Instant::now();
         tokio::select! {
-            sent = self.ctx.peer.send_notification(message) => sent.is_ok(),
-            () = self.ctx.ct.cancelled() => false,
+            sent = self.ctx.peer.send_notification(message) => sent.map_err(|_| End::Closed),
+            () = self.ctx.ct.cancelled() => Err(End::Closed),
         }
     }
-}
-
-/// The `error` of a check that failed, which the stream makes again.
-fn failure(error: &ToolError) -> Value {
-    json!({
-        "code": ErrorCode::INTERNAL_ERROR,
-        "message": "internal error",
-        "data": {"reason": error.message},
-    })
 }
 
 #[cfg(test)]

@@ -136,6 +136,7 @@
 │   │   ├── tools.rs        Tool parameters, results and handlers
 │   │   ├── change_tools.rs check_for_changes' parameters and result, and its position to send back
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
+│   │   ├── event_streams.rs    The open event streams: their limits, and ending them when the server stops
 │   │   ├── events_extension.rs The MCP Events extension (beta): events/list, events/stream, the event document.changed
 │   │   ├── skills_extension.rs The MCP Skills extension (beta): skills/list, skills/get, the skill:// resources
 │   │   └── errors.rs       ToolError: codes and structured results

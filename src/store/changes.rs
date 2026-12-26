@@ -6,11 +6,13 @@
 //! caller reads those with the other tools.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use super::comment_changes::read_comment;
 use super::comments::{RESOLVED_ATTENTION, comment_path};
 use super::documents::{ARCHIVE, integrity, parse_id};
 use super::{Error, Store};
+use crate::clock::format_timestamp;
 use crate::db::{self, DocumentRow};
 use crate::document::front_matter;
 
@@ -62,6 +64,10 @@ pub enum Standing {
 /// Where a checked document stands now, to send with the next check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stands {
+    /// Where its changes were counted from: the positions sent, but where
+    /// it stands now for one that was left out or was ahead, and later
+    /// where an age limit passed over older changes.
+    pub since: Followed,
     /// The document, and its live reviews, newest
     /// [`MAX_FOLLOWED_REVIEWS`], oldest first.
     pub now: Followed,
@@ -176,15 +182,17 @@ pub struct Changes {
     /// The documents the caller places ahead of where they are, as after
     /// a restore from a backup. They count as sent without a position.
     pub ahead: Vec<String>,
+    /// Whether an age limit passed over changes the caller did not know.
+    pub passed_over: bool,
 }
 
 impl Position {
-    /// `row`'s position now.
-    fn of(row: &DocumentRow, last_comment: u64) -> Self {
+    /// The position of `row` for one who knows it up to `known`.
+    fn of(row: &DocumentRow, known: Known) -> Self {
         Self {
             document_id: row.id.clone(),
-            revision: Some(row.revision),
-            last_comment: Some(last_comment),
+            revision: Some(known.revision),
+            last_comment: Some(known.last_comment),
         }
     }
 
@@ -225,12 +233,29 @@ impl Known {
         };
         (known.revision <= now.revision && known.last_comment <= now.last_comment).then_some(known)
     }
+
+    /// The later of the two, part by part.
+    fn or_later(self, other: Self) -> Self {
+        Self {
+            revision: self.revision.max(other.revision),
+            last_comment: self.last_comment.max(other.last_comment),
+        }
+    }
+}
+
+/// How the reviews of a document are looked at.
+#[derive(Clone, Copy)]
+struct Look<'a> {
+    /// The time before which changes are passed over.
+    floor: Option<&'a str>,
+    /// Whether a review the caller did not send is new to it.
+    tells_new: bool,
 }
 
 impl Store {
     /// What changed in `documents`, and in the reviews that name them,
-    /// since the positions given. `readable` says whether the caller may
-    /// read a project.
+    /// since the positions given, but for changes older than `max_age`.
+    /// `readable` says whether the caller may read a project.
     ///
     /// A review is a live document of type `reviews`, of the same project,
     /// whose front matter names the document. One the caller did not send
@@ -242,8 +267,12 @@ impl Store {
     pub fn changes_since(
         &self,
         documents: &[Followed],
+        max_age: Option<Duration>,
         readable: &dyn Fn(&str) -> bool,
     ) -> Result<Changes, Error> {
+        let floor = max_age.and_then(|age| self.clock.now().checked_sub(age).ok());
+        let floor = floor.map(format_timestamp);
+        let floor = floor.as_deref();
         // Everything is read from one moment, so a position never passes a
         // change this answer does not have.
         let _snapshot = self.conn.unchecked_transaction()?;
@@ -258,29 +287,38 @@ impl Store {
             let id = id_of(&followed.at)?;
             let row = db::get_document(&self.conn, &id)?.filter(|row| readable(&row.project));
             let Some(row) = row else {
+                let unknown = Followed {
+                    at: Position::unknown(id),
+                    reviews: Vec::new(),
+                };
                 answer.documents.push(Stands {
-                    now: Followed {
-                        at: Position::unknown(id),
-                        reviews: Vec::new(),
-                    },
+                    since: unknown.clone(),
+                    now: unknown,
                     standing: Standing::Unavailable,
                 });
                 continue;
             };
             let now = self.known_now(&row)?;
-            let known = Known::sent(&followed.at, now);
-            if known.is_none() {
+            let sent = Known::sent(&followed.at, now);
+            if sent.is_none() {
                 answer.ahead.push(row.id.clone());
             }
-            if let Some(known) = known {
-                answer.changes.extend(self.change_in(&row, known, now)?);
-            }
+            let known = self.not_before(floor, &row, sent.unwrap_or(now), &mut answer)?;
+            answer.changes.extend(self.change_in(&row, known, now)?);
             let placed = followed.at.revision.is_some() || followed.at.last_comment.is_some();
-            let tells_new = placed && known.is_some();
-            let reviews = self.review_changes(&row, followed, tells_new, &mut done, &mut answer)?;
+            let look = Look {
+                floor,
+                tells_new: placed && sent.is_some(),
+            };
+            let (since, reviews) =
+                self.review_changes(&row, followed, look, &mut done, &mut answer)?;
             answer.documents.push(Stands {
+                since: Followed {
+                    at: Position::of(&row, known),
+                    reviews: since,
+                },
                 now: Followed {
-                    at: Position::of(&row, now.last_comment),
+                    at: Position::of(&row, now),
                     reviews,
                 },
                 standing: if row.archived_at.is_some() {
@@ -294,17 +332,17 @@ impl Store {
     }
 
     /// Adds the changes in the reviews of `row` to `answer`, and returns
-    /// where its live reviews stand. A review sent that is of another
-    /// project or type is passed over in silence: the caller may not know
-    /// that it exists.
+    /// where those the caller knows were counted from and where the live
+    /// ones stand. A review sent that is of another project or type is
+    /// passed over in silence: the caller may not know that it exists.
     fn review_changes(
         &self,
         row: &DocumentRow,
         followed: &Followed,
-        tells_new: bool,
+        look: Look<'_>,
         done: &mut HashSet<String>,
         answer: &mut Changes,
-    ) -> Result<Vec<Position>, Error> {
+    ) -> Result<(Vec<Position>, Vec<Position>), Error> {
         let named = db::documents_naming(&self.conn, row, REVIEWS, MAX_FOLLOWED_REVIEWS)?;
         let mut sent: Vec<(String, Option<&Position>)> = Vec::new();
         for position in &followed.reviews {
@@ -315,24 +353,31 @@ impl Store {
                 sent.push((id.clone(), None));
             }
         }
+        let mut since = Vec::new();
         let mut stand = HashMap::new();
         for (id, position) in sent {
             let review = db::get_document(&self.conn, &id)?
                 .filter(|r| r.project_id == row.project_id && r.doc_type == REVIEWS);
             let Some(review) = review else { continue };
             let now = self.known_now(&review)?;
-            stand.insert(id.clone(), Position::of(&review, now.last_comment));
+            stand.insert(id.clone(), Position::of(&review, now));
             if done.contains(&id) {
+                since.extend(position.cloned());
                 continue;
             }
             let known = match position {
-                Some(position) => Known::sent(position, now),
-                None => Some(if tells_new { Known::NOTHING } else { now }),
+                Some(position) => Known::sent(position, now).unwrap_or_else(|| {
+                    answer.ahead.push(id.clone());
+                    now
+                }),
+                None if look.tells_new => Known::NOTHING,
+                None => now,
             };
-            let Some(known) = known else {
-                answer.ahead.push(id);
-                continue;
-            };
+            let known = self.not_before(look.floor, &review, known, answer)?;
+            // One that is new to the caller stays so for the position too.
+            if position.is_some() || !look.tells_new {
+                since.push(Position::of(&review, known));
+            }
             if let Some(mut change) = self.change_in(&review, known, now)? {
                 change.new = position.is_none();
                 change.review_of = Some(row.id.clone());
@@ -340,7 +385,30 @@ impl Store {
                 done.insert(id);
             }
         }
-        Ok(named.iter().filter_map(|id| stand.remove(id)).collect())
+        let stand = named.iter().filter_map(|id| stand.remove(id)).collect();
+        Ok((since, stand))
+    }
+
+    /// `known`, or later where `row` changed before `floor` after it: what
+    /// lies between is passed over, which `answer` notes.
+    fn not_before(
+        &self,
+        floor: Option<&str>,
+        row: &DocumentRow,
+        known: Known,
+        answer: &mut Changes,
+    ) -> Result<Known, Error> {
+        let Some(floor) = floor else {
+            return Ok(known);
+        };
+        let (revision, last_comment) = db::last_before(&self.conn, &row.id, floor)?;
+        let old = Known {
+            revision,
+            last_comment,
+        };
+        let later = known.or_later(old);
+        answer.passed_over |= later != known;
+        Ok(later)
     }
 
     /// Where `row` stands.

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use secrecy::SecretString;
@@ -11,6 +11,9 @@ use secrecy::SecretString;
 use super::Shared;
 use crate::auth::{Grant, Permission};
 use crate::db::KeyRow;
+
+/// What a caller is told whose key is not valid, or no longer.
+pub(super) const KEY_NOT_VALID: &str = "the API key is not valid or has been revoked";
 
 /// The authenticated API key, attached to each request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,12 +55,8 @@ impl From<KeyRow> for Caller {
 }
 
 /// The token from `Authorization: Bearer <token>`.
-fn bearer(request: &Request) -> Option<SecretString> {
-    let value = request
-        .headers()
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?;
+pub(super) fn bearer(headers: &HeaderMap) -> Option<SecretString> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value.split_once(' ')?;
     let token = token.trim();
     (scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
@@ -88,7 +87,7 @@ pub(super) async fn require_key(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let Some(token) = bearer(&request) else {
+    let Some(token) = bearer(request.headers()) else {
         return refuse(
             StatusCode::UNAUTHORIZED,
             "send an API key as Authorization: Bearer jd_...",
@@ -103,10 +102,7 @@ pub(super) async fn require_key(
             request.extensions_mut().insert(Caller::from(key));
             next.run(request).await
         }
-        Ok(None) => refuse(
-            StatusCode::UNAUTHORIZED,
-            "the API key is not valid or has been revoked",
-        ),
+        Ok(None) => refuse(StatusCode::UNAUTHORIZED, KEY_NOT_VALID),
         Err(error) => {
             tracing::error!(%error, "cannot check an API key");
             refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
@@ -131,7 +127,7 @@ mod tests {
     #[test]
     fn bearer_tokens_are_read_case_insensitively() {
         use secrecy::ExposeSecret as _;
-        let token = |value| bearer(&request(value)).map(|t| t.expose_secret().to_owned());
+        let token = |value| bearer(request(value).headers()).map(|t| t.expose_secret().to_owned());
         assert_eq!(token(Some("Bearer abc")).as_deref(), Some("abc"));
         assert_eq!(token(Some("bearer  abc ")).as_deref(), Some("abc"));
         assert_eq!(token(Some("Basic abc")), None);

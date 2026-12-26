@@ -148,6 +148,15 @@ docs.example.net {
 
 Add `docs.example.net` to `server.allowed_hosts`. If a browser-based client connects, also add its origin to `server.allowed_origins`.
 
+### Event streams through a proxy
+
+An agent that follows a document ([MCP Events](reference/mcp-tools.md#events-extension-beta), 0.7.7) keeps one HTTP response open for as long as it follows it. The server sends a message on it at least every 30 seconds.
+
+- **Let responses run long.** An idle timeout must be longer than 30 seconds, and nothing may limit how long a whole response takes. nginx's default `proxy_read_timeout`, 60 seconds between two reads, is enough.
+- **Pass each message on at once,** without waiting for more. The response has the header `X-Accel-Buffering: no`, which nginx follows by itself; with another proxy that collects responses, turn that off for `/mcp`.
+
+**A restart** ends the streams first, so stopping the server takes at most a few seconds with streams open. The host connects again and sends its last position, and the agent gets what changed in between. Some hosts give up when the server is away for longer: Claude Code connected again after a stop of under a second, but not after one of 50 seconds. The agent then has to follow the document again, and `check_for_changes` tells it what it missed.
+
 ### Post-quantum key exchange
 
 The connection in front of JoeDocs carries API keys, session cookies and every document. Someone who records it today could decrypt it later with a quantum computer. Hybrid key exchange (X25519 with ML-KEM-768, named `X25519MLKEM768` in TLS) protects against that. It is hybrid, not a replacement: it keeps classical X25519, so older clients still connect, with classical key exchange only. Keep X25519 in any list you set.

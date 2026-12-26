@@ -2527,7 +2527,11 @@ impl JoeDocsServer {
     ) -> Result<Json<CheckForChangesOut>, CallToolResult> {
         self.read(&ctx, move |store, caller| {
             let readable = |project: &str| caller.reads(project);
-            CheckForChangesOut::try_from(store.changes_since(&params.followed()?, &readable)?)
+            CheckForChangesOut::try_from(store.changes_since(
+                &params.followed()?,
+                None,
+                &readable,
+            )?)
         })
         .await
     }

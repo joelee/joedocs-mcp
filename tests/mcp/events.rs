@@ -1,4 +1,4 @@
-//! The MCP Events extension (JD-164 STEP-04, beta): `events/list` and
+//! The MCP Events extension (JD-164 STEP-04 and STEP-05, beta): `events/list` and
 //! `events/stream` as they are on the wire.
 
 use std::ops::RangeInclusive;
@@ -10,6 +10,9 @@ use super::*;
 
 /// How long an event may take after its change (AC-01).
 const SOON: Duration = Duration::from_secs(4);
+
+/// What reading past the end of a complete reply gives.
+const ENDED: &str = "the stream ended";
 
 const SUBSCRIPTION: &str = "io.modelcontextprotocol/subscriptionId";
 
@@ -31,7 +34,7 @@ struct EventStream {
 impl EventStream {
     /// Opens a stream, which must start with its confirmation. Returns
     /// both.
-    async fn open(wire: &Wire<'_>, params: Value) -> TestResult<(Self, Value)> {
+    async fn open(wire: &Wire, params: Value) -> TestResult<(Self, Value)> {
         let reply = wire.post("events/stream", &stream(&params)).await?;
         assert_eq!(reply.status(), 200);
         let mut stream = Self {
@@ -39,7 +42,9 @@ impl EventStream {
             text: String::new(),
         };
         let first = stream.next(SOON).await?;
-        assert_eq!(first["method"], "notifications/events/active", "{first}");
+        if first["method"] != "notifications/events/active" {
+            return Err(format!("not a confirmation: {first}").into());
+        }
         Ok((stream, first["params"].clone()))
     }
 
@@ -68,6 +73,28 @@ impl EventStream {
         }
     }
 
+    /// Reads to the stream's end, passing over heartbeats. Returns the
+    /// error it was terminated with, if it was. After that comes its
+    /// result, and then the reply ends as it should.
+    async fn end(&mut self) -> TestResult<Option<Value>> {
+        let mut terminated = None;
+        loop {
+            let message = self.next(SOON).await?;
+            match message["method"].as_str() {
+                Some("notifications/events/heartbeat") if terminated.is_none() => {}
+                Some("notifications/events/terminated") if terminated.is_none() => {
+                    terminated = Some(message["params"]["error"].clone());
+                }
+                None => break,
+                _ => return Err(format!("not the end: {message}").into()),
+            }
+        }
+        match tokio::time::timeout(SOON, self.read()).await? {
+            Err(ended) if ended.to_string() == ENDED => Ok(terminated),
+            other => Err(format!("more after the result: {other:?}").into()),
+        }
+    }
+
     async fn read(&mut self) -> TestResult<Value> {
         loop {
             while let Some(end) = self.text.find('\n') {
@@ -77,7 +104,7 @@ impl EventStream {
                     return Ok(serde_json::from_str(data)?);
                 }
             }
-            let chunk = self.reply.chunk().await?.ok_or("the stream ended")?;
+            let chunk = self.reply.chunk().await?.ok_or(ENDED)?;
             self.text.push_str(std::str::from_utf8(&chunk)?);
         }
     }
@@ -174,7 +201,7 @@ fn fits(value: &Value, schema: &Value, at: &str) -> TestResult<()> {
 }
 
 /// The one event type, as `events/list` gives it.
-async fn event_type(wire: &Wire<'_>) -> TestResult<Value> {
+async fn event_type(wire: &Wire) -> TestResult<Value> {
     let listed = wire.result("events/list", json!({})).await?;
     assert_eq!(listed["resultType"], "complete");
     let events = listed["events"].as_array().ok_or("no events")?;
@@ -190,6 +217,14 @@ async fn comment(client: &Client, id: &str) -> TestResult<Value> {
 async fn append(client: &Client, id: &str) -> TestResult<Value> {
     let args = json!({"document_id": id, "content": "BODY-TEXT", "summary": "SUMMARY-TEXT"});
     ok(client, "append_to_document", args).await
+}
+
+/// A review of the plan `of`.
+async fn new_review(client: &Client, of: &str) -> TestResult<Value> {
+    let args = json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT",
+        "content": "BODY-TEXT",
+        "front_matter": {"related_plans": [of], "reviewer_model": "unknown"}});
+    ok(client, "new_document", args).await
 }
 
 /// JD-164 D-25, D-26: the extension is announced to a client on
@@ -307,10 +342,7 @@ async fn a_stream_sends_what_changed_in_a_plan_and_its_reviews() {
     assert_eq!(changes[0]["attention"], "set");
     assert_eq!(changes[0]["comments"], json!([]));
 
-    let args = json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT",
-        "content": "BODY-TEXT",
-        "front_matter": {"related_plans": ["JD-1"], "reviewer_model": "unknown"}});
-    ok(&writer, "new_document", args).await.unwrap();
+    new_review(&writer, "JD-1").await.unwrap();
     let changes = next(&mut stream).await;
     assert_eq!(changes.as_array().unwrap().len(), 1, "{changes}");
     assert_eq!(changes[0]["document_id"], "JD-2");
@@ -593,4 +625,344 @@ async fn an_older_protocol_has_no_events() {
         assert_eq!(refused["error"]["code"], -32601, "{refused}");
     }
     server.stop().await.unwrap();
+}
+
+/// The error of a refused `events/stream` with `params`.
+async fn refusal(wire: &Wire, params: Value) -> TestResult<Value> {
+    let reply = wire.post("events/stream", &stream(&params)).await?;
+    Ok(Wire::message(reply).await?["error"].clone())
+}
+
+/// JD-164 AC-06, D-13: a key has at most 16 streams, and a closed one frees
+/// its place. Another key has its own.
+#[tokio::test]
+async fn a_key_has_at_most_sixteen_streams() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    new_plan(&writer, "Plan").await.unwrap();
+    let wire = Wire::open(&server, "2026-07-28").await.unwrap();
+    let arguments = json!({"arguments": {"document_id": "JD-1"}});
+    let mut streams = Vec::new();
+    for _ in 0..16 {
+        let (stream, _) = EventStream::open(&wire, arguments.clone()).await.unwrap();
+        streams.push(stream);
+    }
+    let refused = refusal(&wire, arguments.clone()).await.unwrap();
+    assert_eq!(refused["code"], -32025, "{refused}");
+    let limit = json!({"limit": "subscriptionsPerKey", "max": 16});
+    assert_eq!(refused["data"], limit);
+    let other = Wire::to(server.addr, &server.writer, "2026-07-28")
+        .await
+        .unwrap();
+    EventStream::open(&other, arguments.clone()).await.unwrap();
+
+    drop(streams.pop());
+    let end = Instant::now() + SOON;
+    while let Err(error) = EventStream::open(&wire, arguments.clone()).await {
+        assert!(Instant::now() < end, "the place is still taken: {error}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(streams);
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-164 AC-06, D-13: a stream ends for good when its key is revoked or
+/// rotated, or loses the project: at the next heartbeat when nothing
+/// changes, and before the next event, which is not sent.
+#[tokio::test]
+async fn a_stream_ends_when_its_key_loses_access() {
+    let revoke: &[&str] = &["key", "revoke", "viewer"];
+    let rotate: &[&str] = &["key", "rotate", "viewer"];
+    let ungrant: &[&str] = &["key", "ungrant", "viewer", "joedocs"];
+    let no_key = "the API key is not valid or has been revoked";
+    let no_document = "no document JD-1 that this key may read";
+    let beat = Duration::from_millis(400);
+    let long = Duration::from_secs(30);
+    for (beat, command, reason) in [
+        (beat, revoke, no_key),
+        (beat, ungrant, no_document),
+        (long, revoke, no_key),
+        (long, rotate, no_key),
+        (long, ungrant, no_document),
+    ] {
+        let server = start_with_options(|_| Ok(()), options(beat..=beat))
+            .await
+            .unwrap();
+        let writer = server.client(&server.writer).await.unwrap();
+        new_plan(&writer, "Plan").await.unwrap();
+        let wire = Wire::open(&server, "2026-07-28").await.unwrap();
+        let arguments = json!({"arguments": {"document_id": "JD-1"}});
+        let (mut stream, _) = EventStream::open(&wire, arguments).await.unwrap();
+        admin_output(&server.root, command).unwrap();
+        if beat == long {
+            comment(&writer, "JD-1").await.unwrap();
+        }
+        let error = stream.end().await.unwrap().expect("terminated");
+        let forbidden = json!({
+            "code": -32024, "message": "Forbidden", "data": {"reason": reason},
+        });
+        assert_eq!(error, forbidden, "{command:?} {beat:?}");
+        writer.cancel().await.unwrap();
+        server.stop().await.unwrap();
+    }
+}
+
+/// JD-164 AC-06, D-13: when the document is archived, a last event says so
+/// and the stream ends for good. A client that was away gets the same.
+#[tokio::test]
+async fn an_archived_document_ends_its_stream() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    new_plan(&writer, "Plan").await.unwrap();
+    let wire = Wire::open(&server, "2026-07-28").await.unwrap();
+    let mut params = json!({"arguments": {"document_id": "JD-1"}});
+    let (mut stream, active) = EventStream::open(&wire, params.clone()).await.unwrap();
+    let args = json!({"document_id": "JD-1", "reason": "Done"});
+    ok(&writer, "archive_document", args).await.unwrap();
+    let archived = json!({
+        "code": -32024, "message": "Forbidden", "data": {"reason": "JD-1 is archived"},
+    });
+    let event = stream.event(SOON).await.unwrap();
+    assert_eq!(event["data"]["changes"][0]["archived"], true, "{event}");
+    assert_eq!(stream.end().await.unwrap(), Some(archived.clone()));
+
+    params["cursor"] = active["cursor"].clone();
+    let (mut stream, _) = EventStream::open(&wire, params.clone()).await.unwrap();
+    assert_eq!(stream.event(SOON).await.unwrap(), event, "the same event");
+    assert_eq!(stream.end().await.unwrap(), Some(archived.clone()));
+
+    // Nothing more can come: from now, and from after the last event.
+    for cursor in [json!(null), event["cursor"].clone()] {
+        params["cursor"] = cursor;
+        assert_eq!(refusal(&wire, params.clone()).await.unwrap(), archived);
+    }
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-164 REQ-05: a position the server cannot read, or that is ahead of
+/// the store, starts from now, and the client is told that events may be
+/// missing.
+#[tokio::test]
+async fn a_position_the_server_cannot_use_starts_from_now() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    new_plan(&writer, "Plan").await.unwrap();
+    append(&writer, "JD-1").await.unwrap();
+    let wire = Wire::open(&server, "2026-07-28").await.unwrap();
+    let from = |cursor: &Value| json!({"arguments": {"document_id": "JD-1"}, "cursor": cursor});
+    let (_, active) = EventStream::open(&wire, from(&json!(null))).await.unwrap();
+    assert_eq!(active["truncated"], false);
+    let now = active["cursor"].as_str().unwrap();
+    for cursor in [
+        "",
+        &now.replace("JD-1", "JD-2"),
+        &now.replace(":2:", ":9:"),
+        &now.replace(":0", ":9"),
+    ] {
+        let (_, active) = EventStream::open(&wire, from(&json!(cursor)))
+            .await
+            .unwrap();
+        assert_eq!(active["truncated"], true, "{cursor}");
+        assert_eq!(active["cursor"], now, "{cursor}");
+    }
+    let (mut stream, _) = EventStream::open(&wire, from(&json!("elsewhere")))
+        .await
+        .unwrap();
+    comment(&writer, "JD-1").await.unwrap();
+    let event = stream.event(SOON).await.unwrap();
+    let change = &event["data"]["changes"][0];
+    assert_eq!(change["comments"][0]["id"], "JD-1-1", "{event}");
+    assert_eq!(change["revisions"], json!([]), "only what is new");
+    // The position of a confirmation has the reviews there are, so none of
+    // them is new to a client that comes back with it.
+    new_review(&writer, "JD-1").await.unwrap();
+    let (_, active) = EventStream::open(&wire, from(&json!("elsewhere")))
+        .await
+        .unwrap();
+    let now = active["cursor"].as_str().unwrap();
+    assert!(now.contains("JD-2:1:0"), "{now}");
+    // One it can use is kept, though it is behind.
+    let behind = json!(now.replace(":2:", ":1:"));
+    let (_, active) = EventStream::open(&wire, from(&behind)).await.unwrap();
+    assert_eq!(active["truncated"], false);
+    assert_eq!(active["cursor"], behind);
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-164 STEP-05: a client may say how old the changes it still wants are.
+#[tokio::test]
+async fn an_age_limit_leaves_out_older_changes() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    new_plan(&writer, "Plan").await.unwrap();
+    let wire = Wire::open(&server, "2026-07-28").await.unwrap();
+    let mut params = json!({"arguments": {"document_id": "JD-1"}});
+    let (_, start) = EventStream::open(&wire, params.clone()).await.unwrap();
+    append(&writer, "JD-1").await.unwrap();
+    append(&writer, "JD-1").await.unwrap();
+    let conn = joedocs::db::open(&server.root.join("state/joedocs.db")).unwrap();
+    conn.execute_batch(
+        "UPDATE revisions SET created_at = '2020-01-01T00:00:00Z' WHERE revision < 3",
+    )
+    .unwrap();
+
+    params["maxAgeMs"] = json!(60_000);
+    let (_, active) = EventStream::open(&wire, params.clone()).await.unwrap();
+    assert_eq!(active["truncated"], false, "ignored with no position");
+    params["cursor"] = start["cursor"].clone();
+    for (age, truncated, revisions) in [(60_000, true, vec![3]), (u64::MAX, false, vec![2, 3])] {
+        params["maxAgeMs"] = json!(age);
+        let (mut stream, active) = EventStream::open(&wire, params.clone()).await.unwrap();
+        assert_eq!(active["truncated"], truncated, "{age}");
+        assert_eq!(active["cursor"] == start["cursor"], !truncated, "{age}");
+        let event = stream.event(SOON).await.unwrap();
+        let listed: Vec<_> = event["data"]["changes"][0]["revisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["revision"].as_u64().unwrap())
+            .collect();
+        assert_eq!(listed, revisions, "{event}");
+    }
+    params["maxAgeMs"] = json!(-1);
+    assert_eq!(refusal(&wire, params).await.unwrap()["code"], -32602);
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// The binary on a store of its own.
+struct Binary {
+    dir: TempDir,
+}
+
+/// A running `joedocs serve`.
+struct Serving {
+    child: std::process::Child,
+    addr: std::net::SocketAddr,
+}
+
+impl Binary {
+    fn new() -> TestResult<Self> {
+        let binary = Self {
+            dir: TempDir::new()?,
+        };
+        admin_output(binary.dir.path(), &["init"])?;
+        admin_output(
+            binary.dir.path(),
+            &["project", "add", "joedocs", "--key", "JD"],
+        )?;
+        Ok(binary)
+    }
+
+    fn key(&self, name: &str, grant: &str) -> TestResult<String> {
+        let args = ["key", "create", name, "--grant", grant];
+        let printed = admin_output(self.dir.path(), &args)?;
+        Ok(printed.lines().last().ok_or("no token")?.to_owned())
+    }
+
+    fn serve(&self) -> TestResult<Serving> {
+        use std::io::{BufRead as _, BufReader};
+        let root = self.dir.path();
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_joedocs"));
+        command
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("JOEDOCS__STORAGE__HOME", root.join("vault"))
+            .env("JOEDOCS__STORAGE__STATE_DIR", root.join("state"))
+            .env("JOEDOCS__SERVER__BIND", "127.0.0.1:0")
+            .current_dir(root);
+        if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let mut child = command
+            .arg("serve")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().ok_or("no output")?).read_line(&mut line)?;
+        let addr = line
+            .trim()
+            .trim_start_matches("JoeDocs MCP endpoint: http://")
+            .trim_end_matches("/mcp")
+            .parse()?;
+        Ok(Serving { child, addr })
+    }
+}
+
+impl Serving {
+    fn terminate(&self) -> TestResult<()> {
+        let id = self.child.id().to_string();
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &id])
+            .status()?;
+        assert!(sent.success());
+        Ok(())
+    }
+
+    /// Waits for the server to stop by itself, for at most `limit`.
+    async fn stopped(mut self, limit: Duration) -> TestResult<()> {
+        let end = Instant::now() + limit;
+        loop {
+            if let Some(status) = self.child.try_wait()? {
+                assert!(status.success(), "{status}");
+                return Ok(());
+            }
+            if Instant::now() > end {
+                self.child.kill()?;
+                return Err(format!("still running after {limit:?}").into());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// JD-164 AC-07, D-12: a server told to stop ends its streams with the
+/// specification's empty result, and never as terminated, which would
+/// remove the subscription. It stops within 5 seconds. After a restart the
+/// old position gives every change that was missed.
+#[tokio::test]
+async fn a_restart_ends_streams_and_loses_nothing() {
+    let binary = Binary::new().unwrap();
+    let writer = binary.key("laptop", "joedocs:write").unwrap();
+    let reader = binary.key("viewer", "joedocs:read").unwrap();
+    let serving = binary.serve().unwrap();
+    let url = format!("http://{}/mcp", serving.addr);
+    let client = connect(&url, &writer).await.unwrap();
+    new_plan(&client, "Plan").await.unwrap();
+    client.cancel().await.unwrap();
+    let wire = Wire::to(serving.addr, &reader, "2026-07-28").await.unwrap();
+    let mut params = json!({"arguments": {"document_id": "JD-1"}});
+    let mut streams = Vec::new();
+    for _ in 0..3 {
+        streams.push(EventStream::open(&wire, params.clone()).await.unwrap());
+    }
+    serving.terminate().unwrap();
+    for (stream, _) in &mut streams {
+        assert_eq!(stream.end().await.unwrap(), None, "not terminated");
+    }
+    serving.stopped(Duration::from_secs(5)).await.unwrap();
+
+    let serving = binary.serve().unwrap();
+    let url = format!("http://{}/mcp", serving.addr);
+    let client = connect(&url, &writer).await.unwrap();
+    comment(&client, "JD-1").await.unwrap();
+    append(&client, "JD-1").await.unwrap();
+    client.cancel().await.unwrap();
+    let wire = Wire::to(serving.addr, &reader, "2026-07-28").await.unwrap();
+    params["cursor"] = streams[0].1["cursor"].clone();
+    let (mut stream, active) = EventStream::open(&wire, params).await.unwrap();
+    assert_eq!(active["truncated"], false);
+    let event = stream.event(SOON).await.unwrap();
+    let change = &event["data"]["changes"][0];
+    assert_eq!(change["comments"][0]["id"], "JD-1-1", "{event}");
+    assert_eq!(change["revisions"][0]["revision"], 2, "{event}");
+    // A client that has gone does not keep the server either.
+    drop(stream);
+    serving.terminate().unwrap();
+    serving.stopped(Duration::from_secs(5)).await.unwrap();
 }

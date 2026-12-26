@@ -4,6 +4,7 @@ use super::super::*;
 use super::{Fixture, actor, fields, fixture, update};
 use serde_json::json;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 fn new_doc(title: &str) -> NewDocument {
     NewDocument {
@@ -40,8 +41,14 @@ fn from(at: Position) -> Followed {
 
 /// A check by a caller who may read every project but `secret`.
 fn check(fx: &Fixture, documents: &[Followed]) -> Changes {
+    check_within(fx, documents, None)
+}
+
+/// [`check`], for changes at most `seconds` old.
+fn check_within(fx: &Fixture, documents: &[Followed], seconds: Option<u64>) -> Changes {
+    let max_age = seconds.map(Duration::from_secs);
     fx.store
-        .changes_since(documents, &|project| project != "secret")
+        .changes_since(documents, max_age, &|project| project != "secret")
         .unwrap()
 }
 
@@ -106,13 +113,15 @@ fn a_check_with_no_position_says_where_a_document_stands() {
     review(&mut fx, "Review", "JD-1");
     let answer = check(&fx, &[first("JD-1")]);
     assert_eq!(answer.changes, []);
+    let now = Followed {
+        at: at("JD-1", 1, 1),
+        reviews: vec![at("JD-2", 1, 0)],
+    };
     assert_eq!(
         answer.documents,
         [Stands {
-            now: Followed {
-                at: at("JD-1", 1, 1),
-                reviews: vec![at("JD-2", 1, 0)],
-            },
+            since: now.clone(),
+            now,
             standing: Standing::Live,
         }]
     );
@@ -470,7 +479,7 @@ fn a_position_ahead_of_the_document_is_named_and_counts_as_none() {
     assert_eq!(ahead.changes, []);
     assert_eq!(ahead.documents[0].now.at, at("JD-1", 1, 1));
     assert_eq!(check(&fx, &[from(at("JD-1", 1, 2))]).ahead, ["JD-1"]);
-    let malformed = fx.store.changes_since(&[first("plan")], &|_| true);
+    let malformed = fx.store.changes_since(&[first("plan")], None, &|_| true);
     assert!(matches!(malformed, Err(Error::Invalid { .. })));
 }
 
@@ -500,4 +509,75 @@ fn more_than_the_most_listed_are_cut_to_the_newest() {
     let reviews = check(&fx, &[first("JD-1")]).documents.remove(0).now.reviews;
     assert_eq!(reviews.len(), MAX_FOLLOWED_REVIEWS);
     assert_eq!(reviews[0].document_id, "JD-3");
+}
+
+/// JD-164 STEP-05: an age limit passes over what is older, in the document
+/// and in its reviews, and says where the check then counted from.
+#[test]
+fn an_age_limit_passes_over_older_changes() {
+    let mut fx = plan();
+    review(&mut fx, "Review", "JD-1");
+    let start = check(&fx, &[first("JD-1")]);
+    let sent = [start.documents[0].now.clone()];
+    set(&mut fx, "JD-1", json!({"tags": ["old"]}), &[]);
+    comment(&mut fx, &actor(), "JD-1", None);
+    comment(&mut fx, &actor(), "JD-2", None);
+    fx.clock.advance(600);
+    set(&mut fx, "JD-1", json!({"tags": ["new"]}), &[]);
+    comment(&mut fx, &actor(), "JD-1", None);
+
+    let answer = check_within(&fx, &sent, Some(300));
+    assert!(answer.passed_over);
+    let [change] = &answer.changes[..] else {
+        panic!("{:?}", answer.changes);
+    };
+    assert_eq!(change.document_id, "JD-1");
+    let revisions: Vec<u64> = change.revisions.iter().map(|r| r.revision).collect();
+    let comments: Vec<u64> = change.comments.iter().map(|c| c.number).collect();
+    assert_eq!((revisions, comments), (vec![3], vec![2]));
+    let since = Followed {
+        at: at("JD-1", 2, 1),
+        reviews: vec![at("JD-2", 1, 1)],
+    };
+    assert_eq!(answer.documents[0].since, since);
+    let again = check(&fx, &[since]);
+    assert_eq!(again.changes, answer.changes, "it counts from there");
+
+    // One that reaches back far enough, or further than time does, is as
+    // none.
+    let all = check(&fx, &sent);
+    assert_eq!(all.changes.len(), 2);
+    assert_eq!(all.documents[0].since, sent[0]);
+    for seconds in [3600, u64::MAX / 1000] {
+        assert_eq!(check_within(&fx, &sent, Some(seconds)), all);
+    }
+    // With no position there is nothing to pass over.
+    assert!(!check_within(&fx, &[first("JD-1")], Some(300)).passed_over);
+}
+
+/// A document the caller may not read is not given away by the age of what
+/// is in it, nor by a position ahead of it.
+#[test]
+fn an_age_limit_says_nothing_of_a_hidden_review() {
+    let mut fx = plan();
+    fx.store.add_project("secret", "SE", None).unwrap();
+    fx.store
+        .create(
+            &actor(),
+            NewDocument {
+                project: "secret".into(),
+                ..new_doc("Hidden")
+            },
+        )
+        .unwrap();
+    fx.clock.advance(600);
+    for hidden in [at("SE-1", 0, 0), at("SE-1", 9, 9), at("SE-9", 0, 0)] {
+        let sent = Followed {
+            at: at("JD-1", 1, 0),
+            reviews: vec![hidden],
+        };
+        let answer = check_within(&fx, &[sent], Some(300));
+        assert_eq!((answer.passed_over, answer.ahead), (false, vec![]));
+        assert_eq!(answer.documents[0].since, from(at("JD-1", 1, 0)));
+    }
 }

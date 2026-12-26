@@ -76,9 +76,14 @@ From 0.7.7 the server can tell a host that a document changed, so that an agent 
   - `notifications/events/heartbeat` when nothing else was sent for `heartbeatMs`. The host keeps it: it does not wake the agent;
   - `notifications/events/error` when the server could not look; it looks again by itself.
 - **Close together, one event:** the server waits 2 seconds after a change for more, then sends them all in one event.
-- **`cursor`** is the position after an event. A host that connects again sends its last one, and gets at once what changed since. An event's `eventId` is that position, so an event sent twice has the same one.
+- **`cursor`** is the position after an event. A host that connects again sends its last one, and gets at once what changed since. An event's `eventId` is that position, so an event sent twice has the same one. A position the server cannot use, for example after a restore from a backup, starts from now; `active` then has `truncated: true`, so read the document again. With `maxAgeMs`, changes older than that are passed over, which `truncated` tells too.
+- **How a stream ends:**
+  - `notifications/events/terminated` with `Forbidden` (`-32024`) and a `reason`, when the key is revoked or rotated or loses the project, or when the document is archived (after a last event with `archived: true`). The host drops the subscription. The key and its access are checked at the start, before each event and at each heartbeat.
+  - The empty result alone, when the server stops: the host connects again with its last `cursor`.
+- **Limits:** 16 streams for each API key and 64 for the server, apart from the web interface's own. One more is refused with `ResourceExhausted` (`-32025`), whose `data` has the `limit` (`subscriptionsPerKey` or `subscriptions`) and its `max`. A stream that ends or is closed frees its place.
+- **Not audited,** as reads are not. The server log records when a stream starts and ends, with the key's name, the document and why it ended.
 - **An agent's own writes** send events like any others: the agent recognises the numbers its own calls returned.
-- **Refusals:** an unknown event (`-32023`), a wrong argument or `cursor` (`-32602`), a document that does not exist or that the key may not read (`-32024`, the same answer for both), another delivery (`-32026`), and an `Mcp-Name` header that is missing or does not name the event (`-32020`, HTTP 400).
+- **Refusals:** an unknown event (`-32023`), a wrong argument (`-32602`), a document that does not exist or that the key may not read (`-32024`, the same answer for both), an archived document with nothing new (`-32024`), another delivery (`-32026`), and an `Mcp-Name` header that is missing or does not name the event (`-32020`, HTTP 400).
 
 ### Writing
 

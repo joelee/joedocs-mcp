@@ -3766,18 +3766,30 @@ fn fixture_skill(name: &str) -> TestResult<String> {
 
 /// Raw requests under one base protocol, and their replies as they are on
 /// the wire: a client's own types could add a default or drop a field.
-struct Wire<'a> {
-    server: &'a Server,
+struct Wire {
+    addr: std::net::SocketAddr,
+    /// The API key it sends.
+    token: String,
     protocol: &'static str,
     /// The session of an older protocol; `2026-07-28` has none, and each
     /// request says who sends it.
     session: Option<String>,
 }
 
-impl<'a> Wire<'a> {
-    async fn open(server: &'a Server, protocol: &'static str) -> TestResult<Self> {
+impl Wire {
+    /// A client of `server` with its reader's key.
+    async fn open(server: &Server, protocol: &'static str) -> TestResult<Self> {
+        Self::to(server.addr, &server.reader, protocol).await
+    }
+
+    async fn to(
+        addr: std::net::SocketAddr,
+        token: &str,
+        protocol: &'static str,
+    ) -> TestResult<Self> {
         let mut wire = Self {
-            server,
+            addr,
+            token: token.to_owned(),
             protocol,
             session: None,
         };
@@ -3801,8 +3813,8 @@ impl<'a> Wire<'a> {
     async fn post(&self, method: &str, body: &Value) -> TestResult<reqwest::Response> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut request = reqwest::Client::new()
-            .post(format!("http://{}/mcp", self.server.addr))
-            .header("Authorization", format!("Bearer {}", self.server.reader))
+            .post(format!("http://{}/mcp", self.addr))
+            .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", self.protocol);

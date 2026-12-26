@@ -16,6 +16,7 @@ mod auth;
 mod change_tools;
 mod comment_tools;
 mod errors;
+mod event_streams;
 mod events_extension;
 mod skills_extension;
 pub(crate) mod tools;
@@ -227,6 +228,8 @@ pub struct Shared {
     settings: Settings,
     /// Password hashing, kept off the store lock and to two at a time.
     hashing: crate::password::Gate,
+    /// The open streams of the MCP Events extension.
+    streams: Arc<event_streams::Streams>,
 }
 
 impl Shared {
@@ -238,6 +241,7 @@ impl Shared {
             store: Mutex::new(store),
             settings,
             hashing: crate::password::Gate::default(),
+            streams: event_streams::Streams::new(),
         })
     }
 
@@ -317,13 +321,13 @@ pub fn router(shared: &Arc<Shared>, options: &ServerOptions, ct: &CancellationTo
         Arc::new(LocalSessionManager::default()),
         config,
     );
-    let mcp =
-        Router::new()
-            .nest_service("/mcp", service)
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(shared),
-                auth::require_key,
-            ));
+    let mcp = Router::new()
+        .nest_service("/mcp", service)
+        .layer(axum::middleware::from_fn(event_streams::keep_place))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(shared),
+            auth::require_key,
+        ));
     let mut app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .merge(mcp);
@@ -362,10 +366,13 @@ pub async fn serve(
     }
     let ct = CancellationToken::new();
     let app = router(&shared, options, &ct);
+    let streams = Arc::clone(&shared.streams);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.await;
             tracing::info!("shutting down");
+            // First, since the token cuts every reply short.
+            streams.end().await;
             ct.cancel();
         })
         .await
