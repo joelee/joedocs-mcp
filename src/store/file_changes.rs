@@ -636,7 +636,8 @@ impl Store {
                 if let Some(body) = renamed.rewrite(&row.id, &draft.body)? {
                     draft.body = body;
                 }
-                relink::plan_file(&tx, home, row, &renamed)?
+                let mut plans = relink::plan_file(&tx, home, row.project_id, &renamed)?;
+                (relink::own_plan(&mut plans, row), plans)
             }
             _ => (Plan::nothing(row), Vec::new()),
         };

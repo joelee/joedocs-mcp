@@ -197,7 +197,7 @@
 │       ├── search_links.rs Quick links in a search: what one names, and the files and comments that link to it (JD-164)
 │       ├── suggest.rs      Store::suggest: the top bar's suggestion steps and their limits (JD-112)
 │       ├── reindex.rs      Rebuilding the index from the history
-│       ├── relink.rs       Rewriting the wiki links to a renamed document, and the quick links to a renamed file (rewrite_links)
+│       ├── relink.rs       Rewriting the wiki links to a renamed document, and the quick links to a renamed or moved file (rewrite_links)
 │       ├── journal.rs      Undoable vault file writes
 │       ├── comments.rs     Comments (JD-137): CommentId, the comment file and its commit, adding one under the write lock
 │       ├── attention.rs    Resolving a document's attention flag with a comment (JD-159)
@@ -235,8 +235,8 @@
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
     ├── mcp/events.rs       The MCP Events extension on the wire (a module of mcp.rs)
     ├── runner_gate.rs      scripts/runner-gate.sh: a job with no runner may pass with a warning, a job that ran and failed never does
-    ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames
-    ├── relink.rs           A rename that rewrites the links to it: forms, scope, all or nothing
+    ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames and moves
+    ├── relink.rs           A rename or a move that rewrites the links to it: forms, scope, all or nothing
     ├── search.rs           Search over a fixture vault
     ├── skills.rs           The agent skills in docs/skills match the built-in key list, always credit their model (JD-156) and need 0.7.4
     ├── store.rs            A document's lifecycle across files, git and index

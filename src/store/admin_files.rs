@@ -4,6 +4,7 @@
 //! revision.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use rusqlite::Transaction;
 
@@ -18,8 +19,10 @@ use super::file_changes::{
 use super::files::{files_at, main_stem, read_verified_file, vault_path};
 use super::folders::clean_after_move;
 use super::journal::Journal;
-use super::{Actor, Error, Store, begin_write};
+use super::relink::{self, Plan, Relinked, RenameOptions, RenamedFile, Written};
+use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, DocumentRow, FileChange, FileRow, RevisionFileRow, RevisionRow};
+use crate::document::keys::KeyList;
 use crate::document::{DocumentId, front_matter};
 use crate::history::{Commit, History};
 
@@ -45,6 +48,10 @@ pub struct MovedFile {
     pub file: String,
     /// Its vault path.
     pub path: String,
+    /// The documents whose links to the file were rewritten: the source and
+    /// the target when theirs were, then the others in document order.
+    /// Empty without `rewrite_links` or when no link was found.
+    pub relinked: Vec<Relinked>,
 }
 
 /// The row `row` (a single-file document) would have once converted: the
@@ -197,18 +204,38 @@ impl Store {
         to: &str,
         as_file: Option<&str>,
     ) -> Result<MovedFile, Error> {
-        let source_id = parse_id(id)?;
-        let target_id = parse_id(to).map_err(|_| {
-            Error::invalid("to", format!("\"{to}\" is not a document ID like JD-42"))
-        })?;
-        if source_id == target_id {
-            return Err(Error::invalid(
-                "to",
-                "is the same document; rename the file within it instead",
-            ));
-        }
+        self.move_file_with(actor, id, file, to, as_file, RenameOptions::default())
+    }
+
+    /// [`Store::move_file`] that, with `rewrite_links`, also changes the
+    /// quick links to the file in every live document of the project it
+    /// leaves, and in its own text, to its new document and path (JD-164
+    /// D-19): in the source's and the target's new revisions, and in one
+    /// `relink` revision of each other document, all in the same commit.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Store::move_file`], and with `rewrite_links`
+    /// [`Error::Integrity`] when a file of a document with such a link was
+    /// changed by hand, and [`Error::Invalid`] on `rewrite_links` when a
+    /// rewritten file would be too large or a link cannot name the new path.
+    pub fn move_file_with(
+        &mut self,
+        actor: &Actor,
+        id: &str,
+        file: &str,
+        to: &str,
+        as_file: Option<&str>,
+        options: RenameOptions,
+    ) -> Result<MovedFile, Error> {
+        let ids = move_ids(id, to)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
+        let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        let short_forms = options
+            .rewrite_links
+            .then(|| self.short_form_list(id))
+            .flatten();
         let Self {
             paths,
             settings,
@@ -216,87 +243,81 @@ impl Store {
             history,
             ..
         } = self;
-        let _lock = begin_write(paths, conn, history.as_ref())?;
+        let home = &paths.home;
         let tx = conn.transaction()?;
-        let mut source = live_row(&tx, &source_id)?;
-        require_multifile(&source, "document_id")?;
-        let mut target = live_row(&tx, &target_id)?;
-        if !target.multifile {
-            return Err(Error::invalid(
-                "to",
-                format!("{} is a single-file document", target.id),
-            ));
-        }
-        // An existing `~` file may be moved out (JD-137 D-04).
-        let path = crate::document::FilePath::parse(file, main_stem(&source))
-            .map_err(|message| Error::invalid("file", message))?;
-        let source_live = db::live_files(&tx, &source.id)?;
-        let mut moving = source_live
-            .iter()
-            .find(|f| f.path.to_lowercase() == path.key())
-            .cloned()
-            .ok_or_else(|| Error::FileNotFound {
-                id: source.id.clone(),
-                file: path.as_str(),
-                at: String::new(),
-            })?;
-        let new_path = parse_path(&target, as_file.unwrap_or(&moving.path), "as")?;
-        let target_live = db::live_files(&tx, &target.id)?;
-        if target_live
-            .iter()
-            .any(|f| f.path.to_lowercase() == new_path.key())
-        {
-            return Err(Error::AlreadyExists(format!(
-                "file {new_path} in {}",
-                target.id
-            )));
-        }
-        super::files::refuse_folder_case(
-            "file",
-            &target,
-            &new_path.as_str(),
-            super::files::live_paths(&target_live),
-        )?;
-        let new_vault = vault_path(&target, &new_path.as_str());
-        super::vault::refuse_unknown(&paths.home, &new_vault)?;
-        if target_live.len() as u64 >= settings.max_files {
-            return Err(Error::invalid(
-                "documents.max_files",
-                format!("{} already has the most files allowed", target.id),
-            ));
-        }
-        verify_all(&tx, &paths.home, &source, &source_live)?;
-        verify_all(&tx, &paths.home, &target, &target_live)?;
-        let old_vault = vault_path(&source, &moving.path);
-        let text = read_verified_file(&paths.home, &source, &moving)?;
-        let draft = FileDraft::of(&text).ok_or_else(|| integrity(&source))?;
-        super::legacy_keys::refuse_file(&source, &moving.path, &draft.extra)?;
+        let mut moving = checked_move(&tx, home, settings, (&ids.0, &ids.1), (file, as_file))?;
+        let (mut plans, own_links) = if options.rewrite_links {
+            moving.rewrite_links(&tx, home, short_forms)?
+        } else {
+            (Vec::new(), false)
+        };
+        let Moving {
+            source,
+            target,
+            mut file,
+            draft,
+            new,
+            ..
+        } = moving;
+        let old_vault = vault_path(&source, &file.path);
+        let new_vault = vault_path(&target, &new);
 
-        bump(&tx, &mut source, actor, &now)?;
-        bump(&tx, &mut target, actor, &now)?;
-        let rendered = render(&target, &moving, actor, &now, &draft, settings)?;
-        let old_rel = std::mem::replace(&mut moving.path, new_path.as_str());
-        target.id.clone_into(&mut moving.document_id);
-        save(&tx, &target, actor, &mut moving, &rendered)?;
-        let mut journal = Journal::default();
-        journal.write(&paths.home.join(&new_vault), rendered.as_bytes())?;
-        journal.remove(&paths.home.join(&old_vault))?;
+        let by = (actor, now.as_str());
+        let (source, target) = (
+            relink::own_plan(&mut plans, source),
+            relink::own_plan(&mut plans, target),
+        );
+        let (journal, source) =
+            relink::write_plan(&tx, home, settings, by, source, relink::REWRITING)?;
+        let (target_journal, target) =
+            relink::write_plan(&tx, home, settings, by, target, relink::REWRITING)?;
+        let mut journal = journal.then(target_journal);
+        let rendered =
+            render(&target.row, &file, actor, &now, &draft, settings).map_err(|error| {
+                if options.rewrite_links {
+                    relink::too_large(&target.row.id, relink::REWRITING, error)
+                } else {
+                    error
+                }
+            })?;
+        let old = std::mem::replace(&mut file.path, new);
+        target.row.id.clone_into(&mut file.document_id);
+        save(&tx, &target.row, actor, &mut file, &rendered)?;
+        journal.write(&home.join(&new_vault), rendered.as_bytes())?;
+        journal.remove(&home.join(&old_vault))?;
+        let (others_journal, others) = relink::write(&tx, home, settings, actor, &now, plans)?;
         let moved = Move {
             source: &source,
             target: &target,
-            old: &old_rel,
-            new: &moving.path,
+            old: &old,
+            new: &file.path,
             vaults: [&old_vault, &new_vault],
+            others: &others,
         };
-        finish_move(tx, history.as_ref(), journal, &moved, at, actor)?;
-        remove_empty_dirs(&paths.home, &source, &old_vault);
+        finish_move(
+            tx,
+            history.as_ref(),
+            journal.then(others_journal),
+            &moved,
+            at,
+            actor,
+        )?;
+        remove_empty_dirs(home, &source.row, &old_vault);
         Ok(MovedFile {
-            source: source.id,
-            source_revision: source.revision,
-            target: target.id,
-            target_revision: target.revision,
-            file: moving.path,
+            source: source.row.id.clone(),
+            source_revision: source.row.revision,
+            target: target.row.id.clone(),
+            target_revision: target.row.revision,
+            file: file.path,
             path: new_vault,
+            relinked: relink::refreshed(
+                (!source.files.is_empty())
+                    .then_some(source)
+                    .into_iter()
+                    .chain((own_links || !target.files.is_empty()).then_some(target))
+                    .chain(others)
+                    .collect(),
+            ),
         })
     }
 
@@ -552,19 +573,153 @@ fn current_name(changes: &[RevisionFileRow], since: u64, path: &str) -> Option<S
     Some(current)
 }
 
+/// The IDs of the document a file leaves and the other one it joins.
+fn move_ids(id: &str, to: &str) -> Result<(DocumentId, DocumentId), Error> {
+    let source = parse_id(id)?;
+    let target = parse_id(to)
+        .map_err(|_| Error::invalid("to", format!("\"{to}\" is not a document ID like JD-42")))?;
+    if source == target {
+        return Err(Error::invalid(
+            "to",
+            "is the same document; rename the file within it instead",
+        ));
+    }
+    Ok((source, target))
+}
+
+/// A file about to move between documents, read and checked.
+struct Moving {
+    source: DocumentRow,
+    /// The source's live files, the moving one included.
+    live: Vec<FileRow>,
+    target: DocumentRow,
+    /// The file, still at its path in the source, and its text.
+    file: FileRow,
+    draft: FileDraft,
+    /// Its path in the target, without `.md`.
+    new: String,
+}
+
+impl Moving {
+    /// Gives each quick link to the file in its own text its new document
+    /// and path, and plans the same in every document of the project it
+    /// leaves. Returns the plans, and whether its own text had one.
+    fn rewrite_links(
+        &mut self,
+        conn: &rusqlite::Connection,
+        home: &std::path::Path,
+        short_forms: Option<Arc<KeyList>>,
+    ) -> Result<(Vec<Plan>, bool), Error> {
+        let Self {
+            source,
+            live,
+            target,
+            file,
+            draft,
+            new,
+        } = self;
+        let to = (target.id.as_str(), new.as_str());
+        let renamed = RenamedFile::moved(source, live, &file.path, to, short_forms);
+        let body = renamed.rewrite(&target.id, &draft.body)?;
+        let own = body.is_some();
+        if let Some(body) = body {
+            draft.body = body;
+        }
+        let plans = relink::plan_file(conn, home, source.project_id, &renamed)?;
+        Ok((plans, own))
+    }
+}
+
+/// Checks a move of `file` from one document to another, as `as_file` or
+/// under its own path, and every file of both against the index, before
+/// anything is written.
+fn checked_move(
+    conn: &rusqlite::Connection,
+    home: &std::path::Path,
+    settings: &Settings,
+    (source, target): (&DocumentId, &DocumentId),
+    (file, as_file): (&str, Option<&str>),
+) -> Result<Moving, Error> {
+    let source = live_row(conn, source)?;
+    require_multifile(&source, "document_id")?;
+    let target = live_row(conn, target)?;
+    if !target.multifile {
+        return Err(Error::invalid(
+            "to",
+            format!("{} is a single-file document", target.id),
+        ));
+    }
+    // An existing `~` file may be moved out (JD-137 D-04).
+    let path = crate::document::FilePath::parse(file, main_stem(&source))
+        .map_err(|message| Error::invalid("file", message))?;
+    let live = db::live_files(conn, &source.id)?;
+    let file = live
+        .iter()
+        .find(|f| f.path.to_lowercase() == path.key())
+        .cloned()
+        .ok_or_else(|| Error::FileNotFound {
+            id: source.id.clone(),
+            file: path.as_str(),
+            at: String::new(),
+        })?;
+    let new_path = parse_path(&target, as_file.unwrap_or(&file.path), "as")?;
+    let target_live = db::live_files(conn, &target.id)?;
+    if target_live
+        .iter()
+        .any(|f| f.path.to_lowercase() == new_path.key())
+    {
+        return Err(Error::AlreadyExists(format!(
+            "file {new_path} in {}",
+            target.id
+        )));
+    }
+    super::files::refuse_folder_case(
+        "file",
+        &target,
+        &new_path.as_str(),
+        super::files::live_paths(&target_live),
+    )?;
+    let new = new_path.as_str();
+    super::vault::refuse_unknown(home, &vault_path(&target, &new))?;
+    if target_live.len() as u64 >= settings.max_files {
+        return Err(Error::invalid(
+            "documents.max_files",
+            format!("{} already has the most files allowed", target.id),
+        ));
+    }
+    verify_all(conn, home, &source, &live)?;
+    verify_all(conn, home, &target, &target_live)?;
+    let text = read_verified_file(home, &source, &file)?;
+    let draft = FileDraft::of(&text).ok_or_else(|| integrity(&source))?;
+    super::legacy_keys::refuse_file(&source, &file.path, &draft.extra)?;
+    Ok(Moving {
+        source,
+        live,
+        target,
+        file,
+        draft,
+        new,
+    })
+}
+
 /// A file moving between documents, for [`finish_move`].
 struct Move<'a> {
-    source: &'a DocumentRow,
-    target: &'a DocumentRow,
+    /// Both documents at their new revisions, with the files whose links to
+    /// the file were rewritten.
+    source: &'a Written,
+    target: &'a Written,
     /// Its path in the source, and in the target, without `.md`.
     old: &'a str,
     new: &'a str,
     /// Its old and new vault paths.
     vaults: [&'a str; 2],
+    /// The other documents whose links to it were rewritten.
+    others: &'a [Written],
 }
 
 /// Commits a file's move between documents as one history commit naming
-/// both, then records a revision of each and commits the transaction. If
+/// both, then records a revision of each, and a `relink` revision of each
+/// other document whose links it rewrote, and commits the transaction. If
 /// the history commit fails, the vault files are restored and the
 /// transaction rolls back.
 fn finish_move(
@@ -581,7 +736,13 @@ fn finish_move(
         old,
         new,
         vaults,
+        others,
     } = *moved;
+    let rewritten = || {
+        let own = [source, target].into_iter().filter(|w| !w.files.is_empty());
+        own.chain(others)
+    };
+    let (source, target) = (&source.row, &target.row);
     let subject = format!(
         "{} {} to {}: {old} → {new}",
         Action::MoveFile.verb(),
@@ -600,8 +761,11 @@ fn finish_move(
         "{FILE_TRAILER}: {old}.md\n{TARGET_DOCUMENT}: {}\n{TARGET_REVISION}: {}\n{TARGET_FILE}: {new}.md\n",
         target.id, target.revision
     );
+    relink::write_trailers(&mut message, rewritten());
+    let mut paths: Vec<String> = vaults.iter().map(|p| (*p).to_owned()).collect();
+    paths.extend(rewritten().flat_map(|w| w.vaults.iter().cloned()));
     let commit_id = history.commit(&Commit {
-        paths: vaults.iter().map(|p| (*p).to_owned()).collect(),
+        paths,
         author: actor.name().to_owned(),
         at,
         message,
@@ -637,6 +801,11 @@ fn finish_move(
             },
         )?;
     }
+    for written in [moved.source, moved.target] {
+        relink::record_files(&tx, written)?;
+    }
+    let summary = relink::moved_summary(&source.id);
+    relink::record(&tx, others, &commit_id, actor, &summary)?;
     db::set_history_head(&tx, &commit_id)?;
     tx.commit()?;
     Ok(())

@@ -1,13 +1,16 @@
-//! Rewriting links (`rename_document` with `rewrite_links`): the wiki links
-//! to a renamed document in every live file of every other live document of
-//! its project whose `[[Old title]]` resolves to it, and the quick links to
-//! a renamed file (JD-164 D-19) in every live file of every live document
-//! of its project, its own included. The rename and the rewrites are one
-//! history commit; each other document gets a `relink` revision, named by a
+//! Rewriting links (`rename_document` and `document move-file` with
+//! `rewrite_links`): the wiki links to a renamed document in every live
+//! file of every other live document of its project whose `[[Old title]]`
+//! resolves to it, and the quick links to a renamed or moved file (JD-164
+//! D-19) in every live file of every live document of its project, its own
+//! included. The rename or move and the rewrites are one history commit;
+//! each other document gets a `relink` revision, named by a
 //! [`RELINKED_TRAILER`] (and, for a multi-file document, a
 //! [`RELINKED_FILE_TRAILER`] per file). A renamed file's own document is
 //! rewritten in its rename revision, its files named by `JoeDocs-File`
-//! trailers as any other change of them.
+//! trailers as any other change of them. The two documents of a move are
+//! rewritten in the move's revisions, their files named by the same
+//! trailers as the other documents'.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -35,7 +38,7 @@ pub(super) const RELINKED_TRAILER: &str = "JoeDocs-Relinked";
 pub(super) const RELINKED_FILE_TRAILER: &str = "JoeDocs-Relinked-File";
 
 /// How [`super::Store::rename_with`] and [`super::Store::rename_file_with`]
-/// rename.
+/// rename, and [`super::Store::move_file_with`] moves.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RenameOptions {
     /// Rewrite the wiki links to the old title in the project's other live
@@ -43,7 +46,7 @@ pub struct RenameOptions {
     pub rewrite_links: bool,
 }
 
-/// A document whose links a rename rewrote.
+/// A document whose links a rename or a move rewrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Relinked {
     /// Its ID.
@@ -63,9 +66,14 @@ pub struct Renamed {
     pub relinked: Vec<Relinked>,
 }
 
-/// The summary of a `relink` revision.
+/// The summary of a `relink` revision, by a rename.
 pub(super) fn relink_summary(renamed: &str) -> String {
     format!("Rewrite links to renamed {renamed}")
+}
+
+/// The summary of a `relink` revision, by a file's move out of `source`.
+pub(super) fn moved_summary(source: &str) -> String {
+    format!("Rewrite links to a file moved from {source}")
 }
 
 /// A document with links to rewrite, read and checked before anything is
@@ -200,16 +208,19 @@ fn plans_of(
     Ok(plans)
 }
 
-/// A renamed sub-file, for the quick links that name it (JD-164 D-19).
+/// A renamed or moved sub-file, for the quick links that name it (JD-164
+/// D-19).
 pub(super) struct RenamedFile {
-    /// Its document's ID.
+    /// The document and path that name it before, and after.
     id: String,
     old: String,
+    new_id: String,
     new: String,
     /// The document's files before the rename and after it, as quick links
-    /// resolve a path against them.
+    /// resolve a path against them; `None` after a move, when no path in
+    /// the document names the file.
     before: LinkFiles,
-    after: LinkFiles,
+    after: Option<LinkFiles>,
     /// The key list with the short forms, when it could be read.
     keys: Option<Arc<KeyList>>,
 }
@@ -223,43 +234,65 @@ impl RenamedFile {
         (old, new): (&str, &str),
         keys: Option<Arc<KeyList>>,
     ) -> Self {
-        let files = |renamed: &str| {
-            let mut files: Vec<String> = live_paths(live)
-                .map(|path| if path == old { renamed } else { path })
-                .map(str::to_owned)
-                .collect();
-            files.sort();
-            LinkFiles {
+        let mut files: Vec<String> = live_paths(live)
+            .map(|path| if path == old { new } else { path })
+            .map(str::to_owned)
+            .collect();
+        files.sort();
+        let moved = Self::moved(row, live, old, (&row.id, new), keys);
+        Self {
+            after: Some(LinkFiles {
+                files,
+                ..moved.before.clone()
+            }),
+            ..moved
+        }
+    }
+
+    /// The file at `old` of `row`, whose live files (before the move) are
+    /// `live`, moved to document `to` as `new`.
+    pub(super) fn moved(
+        row: &DocumentRow,
+        live: &[FileRow],
+        old: &str,
+        (to, new): (&str, &str),
+        keys: Option<Arc<KeyList>>,
+    ) -> Self {
+        let mut files: Vec<String> = live_paths(live).map(str::to_owned).collect();
+        files.sort();
+        Self {
+            id: row.id.clone(),
+            old: old.to_owned(),
+            new_id: to.to_owned(),
+            new: new.to_owned(),
+            before: LinkFiles {
                 main: main_stem(row).to_owned(),
                 files,
                 doc_type: row.doc_type.clone(),
                 ..LinkFiles::default()
-            }
-        };
-        Self {
-            id: row.id.clone(),
-            old: old.to_owned(),
-            new: new.to_owned(),
-            before: files(old),
-            after: files(new),
+            },
+            after: None,
             keys,
         }
     }
 
     /// Whether a quick link's `path` names the file, resolved as the web
-    /// interface resolves it, and must change: one that writes the file's
-    /// path always, a short form only when it no longer names the file.
+    /// interface resolves it, and must change: always after a move; after a
+    /// rename one that writes the file's path, and a short form only when it
+    /// no longer names the file.
     fn is_named(&self, path: &str) -> bool {
         let names = |files: &LinkFiles, file: &str| matches!(files.find(path, || self.keys.clone()), FileMatch::Found(f) if f == file);
-        !path.eq_ignore_ascii_case(&self.before.main)
-            && path != self.new
-            && names(&self.before, &self.old)
-            && (path.eq_ignore_ascii_case(&self.old) || !names(&self.after, &self.new))
+        if path.eq_ignore_ascii_case(&self.before.main) || !names(&self.before, &self.old) {
+            return false;
+        }
+        self.after.as_ref().is_none_or(|after| {
+            path != self.new && (path.eq_ignore_ascii_case(&self.old) || !names(after, &self.new))
+        })
     }
 
     /// `body`, of a file of document `holder`, with each quick link that
-    /// names the file given its new path, or `None` when none does. A
-    /// heading in a link stays.
+    /// names the file given its new document and path, or `None` when none
+    /// does. A heading in a link stays.
     ///
     /// # Errors
     ///
@@ -271,7 +304,7 @@ impl RenamedFile {
         for link in file_links(body) {
             if link.id == self.id && self.is_named(&link.path) {
                 ranges.push(link.at);
-                links.push((link.id, self.new.clone()));
+                links.push((self.new_id.clone(), self.new.clone()));
             } else {
                 links.push((link.id, link.path));
             }
@@ -282,7 +315,7 @@ impl RenamedFile {
         // Markdown may read a character of the new path as formatting:
         // then it is escaped, and the links are read back to be sure.
         for path in [self.new.clone(), escaped(&self.new)] {
-            let text = replace_ranges(body, &ranges, &format!("{}/{path}", self.id));
+            let text = replace_ranges(body, &ranges, &format!("{}/{path}", self.new_id));
             let read = file_links(&text).into_iter().map(|l| (l.id, l.path));
             if read.eq(links.iter().cloned()) {
                 return Ok(Some(text));
@@ -291,7 +324,7 @@ impl RenamedFile {
         Err(Error::invalid(
             "rewrite_links",
             format!(
-                "a quick link in {holder} cannot name the new path {}: choose another path, or rename the file without rewrite_links",
+                "a quick link in {holder} cannot name the new path {}: choose another path, or leave the links as they are",
                 self.new
             ),
         ))
@@ -311,38 +344,38 @@ fn escaped(path: &str) -> String {
     out
 }
 
-/// Finds the quick links to `file`, renamed in `row`, that a rename
-/// rewrites, and checks every file of each document that has one against
-/// the index. Changes nothing. Returns the plan of `row` itself, without
-/// the renamed file (the caller has its text), and of each other document.
+/// Finds the quick links to `file`, renamed in or moved out of a document
+/// of project `project_id`, that the change rewrites, and checks every file
+/// of each document that has one against the index. Changes nothing.
+/// Returns the plan of each document, without the file itself (the caller
+/// has its text); [`own_plan`] takes out one the caller writes itself.
 ///
 /// Candidates come from the links table; each is then parsed and resolved
 /// as the web interface does.
 pub(super) fn plan_file(
     conn: &Connection,
     home: &Path,
-    row: DocumentRow,
+    project_id: i64,
     file: &RenamedFile,
-) -> Result<(Plan, Vec<Plan>), Error> {
+) -> Result<Vec<Plan>, Error> {
     let mut candidates = Candidates::new();
-    for (id, path) in db::files_quick_linking(conn, row.project_id, &row.id)? {
-        if id == row.id && path.as_ref() == Some(&file.old) {
+    for (id, path) in db::files_quick_linking(conn, project_id, &file.id)? {
+        if id == file.id && path.as_ref() == Some(&file.old) {
             continue;
         }
         candidates.entry(id).or_default().push(path);
     }
-    let mut own = Plan::nothing(row);
-    let mut others = Vec::new();
-    for plan in plans_of(conn, home, candidates, &mut |id, body| {
+    plans_of(conn, home, candidates, &mut |id, body| {
         file.rewrite(id, body)
-    })? {
-        if plan.row.id == own.row.id {
-            own = plan;
-        } else {
-            others.push(plan);
-        }
+    })
+}
+
+/// Takes the plan of `row` out of `plans`, or one that rewrites nothing.
+pub(super) fn own_plan(plans: &mut Vec<Plan>, row: DocumentRow) -> Plan {
+    match plans.iter().position(|plan| plan.row.id == row.id) {
+        Some(at) => plans.remove(at),
+        None => Plan::nothing(row),
     }
-    Ok((own, others))
 }
 
 /// `body` with the page of each link `links_here` accepts set to
@@ -500,7 +533,10 @@ pub(super) fn write_plan(
 
 /// Adds the trailers naming each rewritten document and file to a commit
 /// message.
-pub(super) fn write_trailers(message: &mut String, relinked: &[Written]) {
+pub(super) fn write_trailers<'a>(
+    message: &mut String,
+    relinked: impl IntoIterator<Item = &'a Written>,
+) {
     for written in relinked {
         let id = &written.row.id;
         let _ = writeln!(message, "{RELINKED_TRAILER}: {id} {}", written.row.revision);
@@ -511,13 +547,13 @@ pub(super) fn write_trailers(message: &mut String, relinked: &[Written]) {
 }
 
 /// Records the `relink` revision of each rewritten document, in commit
-/// `commit_id` of the rename of `renamed`.
+/// `commit_id`, with `summary`.
 pub(super) fn record(
     conn: &Connection,
     relinked: &[Written],
     commit_id: &str,
     actor: &Actor,
-    renamed: &str,
+    summary: &str,
 ) -> Result<(), Error> {
     for written in relinked {
         let row = &written.row;
@@ -531,23 +567,29 @@ pub(super) fn record(
                 action: Action::Relink.name().to_owned(),
                 author: actor.name().to_owned(),
                 client: actor.client().to_owned(),
-                summary: relink_summary(renamed),
+                summary: summary.to_owned(),
                 created_at: row.updated_at.clone(),
             },
         )?;
-        for touch in &written.files {
-            db::insert_revision_file(
-                conn,
-                &RevisionFileRow {
-                    document_id: row.id.clone(),
-                    revision: row.revision,
-                    path: touch.path.clone(),
-                    main: touch.main,
-                    change: touch.change,
-                    from_path: None,
-                },
-            )?;
-        }
+        record_files(conn, written)?;
+    }
+    Ok(())
+}
+
+/// Records the files a revision rewrote.
+pub(super) fn record_files(conn: &Connection, written: &Written) -> Result<(), Error> {
+    for touch in &written.files {
+        db::insert_revision_file(
+            conn,
+            &RevisionFileRow {
+                document_id: written.row.id.clone(),
+                revision: written.row.revision,
+                path: touch.path.clone(),
+                main: touch.main,
+                change: touch.change,
+                from_path: None,
+            },
+        )?;
     }
     Ok(())
 }

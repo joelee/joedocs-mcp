@@ -16,7 +16,8 @@ use crate::cli::{
 };
 use crate::db::{AdminTokenRow, KeyRow};
 use crate::store::{
-    self, Actor, CheckReport, InitOutcome, KeyChange, KeyFix, Paths, Reindexed, Store,
+    self, Actor, CheckReport, InitOutcome, KeyChange, KeyFix, Paths, Reindexed, Relinked,
+    RenameOptions, Store,
 };
 
 /// The author recorded for changes made with admin commands.
@@ -912,6 +913,19 @@ pub fn convert_all_after_backup(store: &mut Store) -> Result<ConvertAll, Error> 
     })
 }
 
+/// The line that says whose links `document move-file --rewrite-links`
+/// changed.
+fn rewritten_links(relinked: &[Relinked]) -> String {
+    if relinked.is_empty() {
+        return "No links to it were found".to_owned();
+    }
+    let documents: Vec<String> = relinked
+        .iter()
+        .map(|r| format!("{} (now revision {})", r.document_id, r.revision))
+        .collect();
+    format!("Rewrote the links to it in {}", documents.join(", "))
+}
+
 /// Runs a `joedocs document` command and writes its report.
 ///
 /// # Errors
@@ -938,8 +952,13 @@ pub fn document(
             file,
             to,
             as_file,
+            rewrite_links,
         } => {
-            let moved = store.move_file(&actor, document_id, file, to, as_file.as_deref())?;
+            let options = RenameOptions {
+                rewrite_links: *rewrite_links,
+            };
+            let new = as_file.as_deref();
+            let moved = store.move_file_with(&actor, document_id, file, to, new, options)?;
             writeln!(
                 out,
                 "Moved {file} from {} (now revision {}) to {} (now revision {}) as {}: {}",
@@ -950,6 +969,9 @@ pub fn document(
                 moved.file,
                 moved.path
             )?;
+            if *rewrite_links {
+                writeln!(out, "{}", rewritten_links(&moved.relinked))?;
+            }
         }
         DocumentCommand::RestoreFile {
             document_id,

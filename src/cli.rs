@@ -619,6 +619,11 @@ pub enum DocumentCommand {
         /// Its path in the target document (default: the same path).
         #[arg(long = "as", value_name = "FILE")]
         as_file: Option<String>,
+        /// Also change the quick links to the file, such as
+        /// ((JD-42/backlog/item-1)), in the project's documents, so they
+        /// open it where it is now.
+        #[arg(long)]
+        rewrite_links: bool,
     },
     /// Bring back one file of a multi-file document as it was at an
     /// earlier revision, even if it has since been renamed or archived.

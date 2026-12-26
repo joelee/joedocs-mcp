@@ -1384,8 +1384,8 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .kept-keys, .editor-draft button { scroll-margin-top: calc(var(--nav-top, var(--topbar-h)) + var(--space-3)); }
 .kept-keys fieldset { display: grid; gap: var(--space-2); min-width: 0; margin: 0; padding: 0; border: 0; }
 .kept-keys legend, .left-out p { margin: 0; padding: 0; font-weight: 600; }
-.kept-keys label { display: flex; gap: var(--space-2); align-items: baseline; font-weight: 400; }
-.kept-keys label span { min-width: 0; }
+.kept-keys label, .tick { display: flex; gap: var(--space-2); align-items: baseline; font-weight: 400; }
+.kept-keys label span, .tick > span { min-width: 0; overflow-wrap: anywhere; }
 .left-out ul { margin: var(--space-1) 0 0; padding-left: 1.25rem; }
 .head-buttons { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 /* The create page's project, type and status sit in a row over 720 px. */

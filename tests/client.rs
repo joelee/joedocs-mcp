@@ -42,7 +42,7 @@ fn seed(store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
             project: "joedocs".into(),
             title: "Book".into(),
             doc_type: Some("notes".into()),
-            content: "contents\n".into(),
+            content: "contents of ((JD-3/notes/a b&c))\n".into(),
             multifile: true,
             ..NewDocument::default()
         },
@@ -658,6 +658,25 @@ fn comment_steps() -> Vec<Vec<&'static str>> {
     ]
 }
 
+/// `document move-file --rewrite-links` (JD-164), once JD-1 is multi-file:
+/// JD-3's main file links to the file that moves; then a file no link names.
+fn move_steps() -> Vec<Vec<&'static str>> {
+    let to_plan = ["--to", "JD-1", "--as", "moved", "--rewrite-links"];
+    let back = ["--to", "JD-3", "--as", "back", "--rewrite-links"];
+    vec![
+        [
+            &["document", "move-file", "JD-3", "notes/a b&c"][..],
+            &to_plan,
+        ]
+        .concat(),
+        vec!["get", "JD-3", "--content-only"],
+        vec!["document", "move-file", "JD-1", "x", "--to", "JD-3"],
+        [&["document", "move-file", "JD-1", "moved"][..], &back].concat(),
+        vec!["get", "JD-3", "--content-only"],
+        vec!["check"],
+    ]
+}
+
 /// The `front-matter` steps (JD-124): `keys.toml` and `bad.toml` sit in
 /// both working directories.
 fn front_matter_steps() -> Vec<Vec<&'static str>> {
@@ -835,14 +854,23 @@ fn remote_commands_print_what_local_commands_print() {
         std::fs::write(dir.join("bad.toml"), "version = 2\n").unwrap();
     }
     std::fs::write(local.dir.path().join("vault/stray.md"), "x").unwrap();
-    let steps = [parity_steps(), project_set_steps(), comment_steps()].concat();
+    let steps = [
+        parity_steps(),
+        project_set_steps(),
+        comment_steps(),
+        move_steps(),
+    ]
+    .concat();
     let mut renamed = None;
+    let mut moved = Vec::new();
     for step in &steps {
         let local_run = outcome(local.cmd(), step).unwrap();
         let remote_run = outcome(server.cmd(), step).unwrap();
         assert_eq!(remote_run, local_run, "joedocs {}", step.join(" "));
         if step.starts_with(&["front-matter", "rename", "x_owner"]) && renamed.is_none() {
             renamed = Some(local_run);
+        } else if step.contains(&"--rewrite-links") {
+            moved.push(local_run);
         } else if step.get(4) == Some(&"git@github.com:a/b.git") {
             assert_eq!(local_run.0, Some(0), "{}", local_run.1);
             assert!(
@@ -852,6 +880,14 @@ fn remote_commands_print_what_local_commands_print() {
             );
         }
     }
+    for (code, output, error) in &moved {
+        assert_eq!(*code, Some(0), "{error}");
+        assert!(
+            output.contains("\nRewrote the links to it in JD-3 (now revision "),
+            "{output}"
+        );
+    }
+    assert_eq!(moved.len(), 2);
     let (code, output) = renamed.map(|run| (run.0, run.1)).unwrap();
     assert_eq!(code, Some(0), "{output}");
     assert!(

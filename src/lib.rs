@@ -773,8 +773,14 @@ fn remote_document(
             file,
             to,
             as_file,
+            rewrite_links,
         } => {
-            let body = serde_json::json!({"file": file, "to": to, "as": as_file});
+            let body = serde_json::json!({
+                "file": file,
+                "to": to,
+                "as": as_file,
+                "rewrite_links": rewrite_links,
+            });
             remote_text(
                 remote,
                 &Method::POST,

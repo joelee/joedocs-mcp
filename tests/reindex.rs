@@ -558,6 +558,97 @@ fn file_renames_that_rewrote_links_are_replayed() {
     assert_eq!(actions(&linker), ["update", "relink", "create_file"]);
 }
 
+/// A move with `rewrite_links`: the source and the target name the files
+/// rewritten at the move's own revision, the others at a `relink` one.
+#[test]
+fn file_moves_that_rewrote_links_are_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let source = create(&mut store, "Folder", "Main\n", true).unwrap();
+    let link = format!("(({source}/items/one#h)) (({source}/items/two))\n");
+    add_file(&mut store, &source, "items/one", &link).unwrap();
+    add_file(&mut store, &source, "items/two", "Two\n").unwrap();
+    add_file(&mut store, &source, "items/three", &link).unwrap();
+    let target = create(&mut store, "Target", &link, true).unwrap();
+    add_file(&mut store, &target, "log", &link).unwrap();
+    let linker = create(&mut store, "Linker", &link, true).unwrap();
+    let relink = RenameOptions {
+        rewrite_links: true,
+    };
+    let moved = store
+        .move_file_with(&actor(), &source, "items/one", &target, Some("1"), relink)
+        .unwrap();
+    assert_eq!(moved.relinked.len(), 3);
+    // Only the target's links are left to rewrite: the source's are gone.
+    store
+        .archive_file(&actor(), &source, "items/three", None, None)
+        .unwrap();
+    store
+        .move_file_with(&actor(), &source, "items/two", &target, Some("2"), relink)
+        .unwrap();
+    store
+        .update(&actor(), update(&linker, "Later\n", 3))
+        .unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+    let actions = |id: &str| -> Vec<String> {
+        let history = store.history(id, 1, 3).unwrap();
+        history.revisions.into_iter().map(|r| r.action).collect()
+    };
+    assert_eq!(actions(&source), ["move_file", "archive_file", "move_file"]);
+    assert_eq!(actions(&target), ["move_file", "move_file", "create_file"]);
+    assert_eq!(actions(&linker), ["update", "relink", "relink"]);
+}
+
+/// The files a move names as rewritten are part of its two revisions, and
+/// are files the commit changes.
+#[test]
+fn a_move_that_misnames_the_links_it_rewrote_is_refused() {
+    for (relinked, expected) in [
+        (
+            "JoeDocs-Relinked: JD-4 5\n",
+            "JoeDocs-Relinked names JD-4 revision 5, not the move's 3",
+        ),
+        (
+            "JoeDocs-Relinked: JD-5 1\n",
+            "JoeDocs-Relinked names JD-5 revision 1, not the move's 2",
+        ),
+        (
+            "JoeDocs-Relinked: JD-4 3\n",
+            "the commit names none of its files",
+        ),
+        (
+            "JoeDocs-Relinked: JD-4 3\nJoeDocs-Relinked-File: JD-4 Folder.md\n",
+            "the commit does not change joedocs/notes/Folder/Folder.md for JD-4",
+        ),
+        ("", "a move must delete"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open(dir.path()).unwrap();
+        populate(&mut store).unwrap();
+        let source = create(&mut store, "Folder", "Main\n", true).unwrap();
+        add_file(&mut store, &source, "one", "One\n").unwrap();
+        let target = create(&mut store, "Target", "Main\n", true).unwrap();
+        assert_eq!((source.as_str(), target.as_str()), ("JD-4", "JD-5"));
+        let before = snapshot(dir.path()).unwrap();
+        let message = format!(
+            "x\n\nJoeDocs-Document: JD-4\nJoeDocs-Revision: 3\nJoeDocs-Action: move_file\n\
+             JoeDocs-File: one.md\nJoeDocs-Target-Document: JD-5\nJoeDocs-Target-Revision: 2\n\
+             JoeDocs-Target-File: one.md\n{relinked}"
+        );
+        commit_raw(dir.path(), &message).unwrap();
+        let err = store.reindex().unwrap_err();
+        assert!(matches!(err, Error::Rebuild { .. }), "{err}");
+        assert!(err.to_string().contains(expected), "{expected}: {err}");
+        assert_eq!(snapshot(dir.path()).unwrap(), before, "{expected}");
+    }
+}
+
 #[test]
 fn an_index_from_an_older_build_needs_a_rebuild() {
     let dir = TempDir::new().unwrap();

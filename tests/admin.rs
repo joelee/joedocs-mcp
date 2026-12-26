@@ -1988,6 +1988,81 @@ fn document_commands_convert_move_and_restore_files() {
     run(&["check"]).success();
 }
 
+/// JD-164 D-19: `--rewrite-links` is off unless given, and says which
+/// documents it changed.
+#[test]
+fn move_file_rewrites_the_links_to_the_file_only_when_asked() {
+    use joedocs::store::{Actor, NewDocument, NewFile};
+    let root = TempDir::new().unwrap();
+    cmd(root.path()).arg("init").assert().success();
+    cmd(root.path())
+        .args(["project", "add", "joedocs", "--key", "JD"])
+        .assert()
+        .success();
+    let mut store = library_store(root.path()).unwrap();
+    let actor = Actor::new("laptop", "test");
+    let links = "((JD-1/a)) and ((JD-1/b#h))\n";
+    for (title, content) in [("Roadmap", links), ("Backlog", "x\n"), ("Notes", links)] {
+        store
+            .create(
+                &actor,
+                NewDocument {
+                    project: "joedocs".into(),
+                    title: title.into(),
+                    content: content.into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )
+            .unwrap();
+    }
+    for file in ["a", "b", "c"] {
+        store
+            .create_file(
+                &actor,
+                &NewFile {
+                    document_id: "JD-1".into(),
+                    file: file.into(),
+                    content: "x\n".into(),
+                    ..NewFile::default()
+                },
+            )
+            .unwrap();
+    }
+    drop(store);
+
+    let run = |args: &[&str]| cmd(root.path()).args(args).assert();
+    let moved = |file: &str, revisions: (u64, u64)| {
+        format!(
+            "Moved {file} from JD-1 (now revision {}) to JD-2 (now revision {}) as {file}: joedocs/home/Backlog/{file}.md\n",
+            revisions.0, revisions.1
+        )
+    };
+    run(&["document", "move-file", "JD-1", "a", "--to", "JD-2"])
+        .success()
+        .stdout(moved("a", (5, 2)));
+    run(&["get", "JD-3", "--content-only"])
+        .success()
+        .stdout(links);
+    let rewrite = |file: &str| {
+        let args = ["document", "move-file", "JD-1", file, "--to", "JD-2"];
+        run(&[&args[..], &["--rewrite-links"]].concat())
+    };
+    rewrite("b").success().stdout(format!(
+        "{}Rewrote the links to it in JD-1 (now revision 6), JD-3 (now revision 2)\n",
+        moved("b", (6, 3))
+    ));
+    for id in ["JD-1", "JD-3"] {
+        run(&["get", id, "--content-only"])
+            .success()
+            .stdout("((JD-1/a)) and ((JD-2/b#h))\n");
+    }
+    rewrite("c")
+        .success()
+        .stdout(format!("{}No links to it were found\n", moved("c", (7, 4))));
+    run(&["check"]).success();
+}
+
 /// A store with JD-1, a single-file "Plan", and JD-2, a multi-file
 /// "Roadmap" with the files `backlog/item one` (revision 2) and `notes` (3).
 fn folder_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {

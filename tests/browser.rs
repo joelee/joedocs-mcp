@@ -11011,3 +11011,110 @@ async fn firefox_a_cancelled_press_makes_the_tag() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-164 STEP-11: a moved file takes its links along ----------------------
+
+/// Whether the Move file dialog is open.
+const MOVE_DIALOG_OPEN: &str = "return document.getElementById('move-dialog').open;";
+
+/// The Move file dialog's box is off when it opens; ticked from the
+/// keyboard, the move changes the links to the file, which then open it in
+/// the document it joined.
+async fn a_moved_file_takes_its_links_along(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let done = server.new_document("Done", "# Done\n").await?;
+    let list = server.new_document("Backlog", "# Backlog\n").await?;
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": list, "file": "items/one", "content": "# One\n\n## Scope\n\nIn.\n" }),
+        )
+        .await?;
+    let link = format!("Next: (({list}/items/one#Scope))\n");
+    server.update_document(&list, 2, &link).await?;
+    let notes = server.new_document("Notes", &link).await?;
+
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{list}?file=items%2Fone"))
+        .await?;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("[commandfor=\"move-dialog\"][role=\"menuitem\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_for("the Move file dialog to open", MOVE_DIALOG_OPEN, WAIT)
+        .await?;
+    let ticked = "return document.getElementById('move-links').checked;";
+    let before = s.run(ticked, &[]).await?;
+    ensure(before == json!(false), || "the box started ticked".into())?;
+    let to = s.find("#move-to").await?;
+    s.type_into(&to, &done).await?;
+    // To, As, then the box: Space ticks it.
+    s.press(TAB).await?;
+    s.press(TAB).await?;
+    let focused = s.run("return document.activeElement.id;", &[]).await?;
+    ensure(focused == json!("move-links"), || {
+        format!("Tab went to {focused}")
+    })?;
+    s.press(" ").await?;
+    let after = s.run(ticked, &[]).await?;
+    ensure(after == json!(true), || "Space did not tick the box".into())?;
+    s.click(&s.find("#move-dialog button[type=\"submit\"]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the page after the move",
+        "return new URLSearchParams(location.search).get('done') === 'moved';",
+        WAIT,
+    )
+    .await?;
+    let notice = s
+        .run(
+            "return document.querySelector('.notice.ok').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(
+        notice.as_str().is_some_and(|n| {
+            n.starts_with(&format!("Moved here from {list};"))
+                && n.ends_with("The links to it in 2 documents were rewritten.")
+        }),
+        || format!("the notice read {notice}"),
+    )?;
+
+    // The link in another document opens the file where it is now.
+    page.goto(&format!("/admin/documents/{notes}")).await?;
+    s.click(&s.find(".markdown a.quicklink").await?).await?;
+    s.wait_across_pages(
+        "the moved file",
+        &format!(
+            "return location.pathname === '/admin/documents/{done}' && location.search === '?file=items%2Fone' && document.getElementById(location.hash.slice(1)) !== null;"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_moved_file_takes_its_links_along() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "move-links",
+        a_moved_file_takes_its_links_along,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_moved_file_takes_its_links_along() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "move-links",
+        a_moved_file_takes_its_links_along,
+    )
+    .await
+}

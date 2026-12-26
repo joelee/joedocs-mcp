@@ -4184,6 +4184,7 @@ async fn files_move_between_documents_with_the_messages_of_move_file() -> TestRe
         "/admin/documents/JD-2?file=items%2Ffirst&done=moved&from=JD-3"
     );
     let target = server.get(&location, Some(&cookie)).await?;
+    assert!(!target.body.contains("The links to it"), "not asked for");
     assert!(
         target
             .body
@@ -4243,6 +4244,79 @@ async fn files_move_between_documents_with_the_messages_of_move_file() -> TestRe
         "the main file cannot move: {}",
         main.body
     );
+    server.stop().await
+}
+
+/// [`move_fixture`], with quick links to JD-3's `items/first` in its main
+/// file and in `items/second`, and in JD-1.
+fn linked_move_fixture(store: &mut Store) -> TestResult<()> {
+    move_fixture(store)?;
+    let actor = joedocs::store::Actor::new("laptop-key", "claude-code");
+    let link = "See ((JD-3/items/first)).\n";
+    store.append(&actor, "JD-3", link, None, None)?;
+    store.append(&actor, "JD-1", link, None, None)?;
+    store.append_file(&actor, "JD-3", "items/second", link, None, None)?;
+    Ok(())
+}
+
+/// JD-164 D-19: the form's box, off by default, changes the quick links to
+/// the file, and the notice says in how many documents.
+#[tokio::test]
+async fn a_moved_file_takes_its_links_along_when_the_box_is_ticked() -> TestResult<()> {
+    let server = start_full(|_| {}, linked_move_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server
+        .get("/admin/documents/JD-3?file=items%2Ffirst", Some(&cookie))
+        .await?;
+    let (_, form) = page
+        .body
+        .split_once("/admin/documents/JD-3/move-file")
+        .ok_or("no form")?;
+    let (form, _) = form.split_once("</form>").ok_or("no end")?;
+    assert!(
+        form.contains(
+            "<label for=\"move-links\" class=\"tick\"><input type=\"checkbox\" id=\"move-links\" name=\"rewrite_links\" value=\"1\" autocomplete=\"off\"> "
+        ),
+        "{form}"
+    );
+    let post = async |file: &str, links: &[(&str, &str)]| -> TestResult<(String, String)> {
+        let fields = [&[("file", file), ("to", "JD-2"), ("as", "")], links].concat();
+        let path = "/admin/documents/JD-3/move-file";
+        let moved = server
+            .post_form(path, &cookie, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(moved.status, 303, "{}", moved.body);
+        let location = moved.header("location").ok_or("no location")?.to_owned();
+        let body = server.get(&location, Some(&cookie)).await?.body;
+        Ok((location, body))
+    };
+    let ticked = [("rewrite_links", "1")];
+    let (location, body) = post("items/first", &ticked).await?;
+    assert_eq!(
+        location,
+        "/admin/documents/JD-2?file=items%2Ffirst&done=moved&from=JD-3&links=2"
+    );
+    assert!(
+        body.contains(
+            "Moved here from JD-3; JD-2 is now at revision 3. The links to it in 2 documents were rewritten."
+        ),
+        "{body}"
+    );
+    for path in ["JD-1", "JD-3", "JD-3?file=items%2Fsecond"] {
+        let page = server
+            .get(&format!("/admin/documents/{path}"), Some(&cookie))
+            .await?;
+        assert!(
+            page.body
+                .contains("href=\"/admin/documents/JD-2?file=items%2Ffirst\">JD-2 › items/first<"),
+            "{path}: {}",
+            page.body
+        );
+    }
+    let (location, body) = post("items/second", &ticked).await?;
+    assert!(location.ends_with("&from=JD-3&links=0"), "{location}");
+    assert!(body.contains("No links to it were found."), "{body}");
     server.stop().await
 }
 

@@ -110,6 +110,7 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 - **The index is rebuilt once,** by itself, when 0.7.7 first starts, because quick links to headings (`((JD-88#Scope))`) were read differently before. No document changes, and the database stays at version 18. After going back, 0.7.6 rebuilds it the same way.
 - **A quick link in a search finds what links to it.** `((JD-137))` in `search_documents`, `joedocs search`, the admin API and the Search page found documents with the words "jd" and "137"; it now finds the documents and files that link to JD-137. Write `"JD-137"` to search for the words ([Search](reference/search.md#quick-links)).
+- **0.7.6 cannot read one new kind of commit:** a file moved to another document with `document move-file --rewrite-links`, `rewrite_links` in the admin API or the box in Move this file, when that also rewrote links in other files of the document it left or joined. Going back to 0.7.6 after one, its `reindex` refuses (`cannot rebuild the index from history commit ...: JoeDocs-Relinked names JD-1, the renamed document`, exit 70) and so `serve`, which rebuilds the index at its first start, does not start. The vault, the history and the index are not changed. Install 0.7.7 again, or restore a backup from before the move. Moves without the option, and file renames with `rewrite_links`, are read by 0.7.6 as before.
 
 ### 0.7.5 to 0.7.6
 

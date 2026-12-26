@@ -814,6 +814,263 @@ fn a_hand_edited_file_with_quick_links_is_refused_and_changes_nothing() {
     assert_eq!(state(dir.path(), &store, &[&doc, &notes]).unwrap(), before);
 }
 
+const FILE_MOVED: &str = "See ((JD-5/items/new)), ((JD-5/items/new#In scope)) and\n\
+                          ((JD-5/items/new)), **((JD-5/items/new#a (b)))**.\n\n\
+                          Not ((JD-1r2/items/old)), `((JD-1/items/old))`,\n\
+                          ((JD-1/items/other)), ((JD-1)), JD-1 nor\n\n\
+                          ```\n((JD-1/items/old))\n```\n";
+
+/// [`linked_backlog`], and `Done` of type `notes` in `project`, whose main
+/// file and one other file link to JD-1's `items/old`.
+fn linked_target(store: &mut Store, project: &str) -> Result<([String; 4], String), Error> {
+    let documents = linked_backlog(store)?;
+    let target = create_typed(
+        store,
+        project,
+        "notes",
+        "Done",
+        "Done ((JD-1/items/old)).\n",
+        true,
+    )?;
+    add_file(store, &target, "log", "((JD-1/items/old#x))\n")?;
+    add_file(store, &target, "still", "No link.\n")?;
+    Ok((documents, target))
+}
+
+/// Each file of `id` and the document revision that last changed it.
+fn file_revisions(store: &Store, id: &str) -> TestResult<Vec<(String, u64)>> {
+    let files = store.list_files(id, None)?;
+    Ok(files.into_iter().map(|f| (f.file, f.revision)).collect())
+}
+
+#[test]
+fn quick_links_to_a_moved_file_are_rewritten_in_one_commit() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let ([doc, notes, quiet, other_project], target) =
+        linked_target(&mut store, "joedocs").unwrap();
+    assert_eq!((doc.as_str(), target.as_str()), ("JD-1", "JD-5"));
+    let commits = git(dir.path()).log().unwrap().len();
+
+    let new = Some("items/new");
+    let moved = store
+        .move_file_with(&actor(), &doc, "items/old", &target, new, relinking())
+        .unwrap();
+    assert_eq!((moved.source_revision, moved.target_revision), (5, 4));
+    let relinked = |id: &str, revision| Relinked {
+        document_id: id.to_owned(),
+        revision,
+    };
+    assert_eq!(
+        moved.relinked,
+        [relinked(&doc, 5), relinked(&target, 4), relinked(&notes, 4)]
+    );
+
+    // The source's other files, the moved file and the target's others, in
+    // the move's one revision of each document.
+    assert_eq!(body(&store, &doc).unwrap(), "Main ((JD-5/items/new)).\n");
+    assert_eq!(file_body(&store, &doc, "items/other").unwrap(), FILE_MOVED);
+    assert_eq!(
+        file_body(&store, &target, "items/new").unwrap(),
+        "Self ((JD-5/items/new#Here)).\n"
+    );
+    assert_eq!(body(&store, &target).unwrap(), "Done ((JD-5/items/new)).\n");
+    assert_eq!(
+        file_body(&store, &target, "log").unwrap(),
+        "((JD-5/items/new#x))\n"
+    );
+    let named = |files: &[(&str, u64)]| -> Vec<(String, u64)> {
+        files.iter().map(|(f, r)| ((*f).to_owned(), *r)).collect()
+    };
+    assert_eq!(
+        file_revisions(&store, &doc).unwrap(),
+        named(&[("Backlog", 5), ("items/none", 4), ("items/other", 5)])
+    );
+    assert_eq!(
+        file_revisions(&store, &target).unwrap(),
+        named(&[("Done", 4), ("items/new", 4), ("log", 4), ("still", 3)])
+    );
+    // Another document, in one `relink` revision.
+    assert_eq!(body(&store, &notes).unwrap(), FILE_MOVED);
+    let entry = store.history(&notes, 1, 1).unwrap().revisions.remove(0);
+    assert_eq!(entry.action, "relink");
+    assert_eq!(entry.summary, "Rewrite links to a file moved from JD-1");
+    for id in [&quiet, &other_project] {
+        assert_eq!(store.get(id, None).unwrap().document.revision, 1, "{id}");
+    }
+
+    let log = git(dir.path()).log().unwrap();
+    assert_eq!(log.len(), commits + 1);
+    let commit = log.last().unwrap();
+    assert_eq!(
+        commit.subject,
+        "Move a file of JD-1 to JD-5: items/old → items/new"
+    );
+    assert_eq!(trailers(commit, "JoeDocs-File"), ["items/old.md"]);
+    assert_eq!(
+        trailers(commit, "JoeDocs-Relinked"),
+        ["JD-1 5", "JD-5 4", "JD-2 4"]
+    );
+    assert_eq!(
+        trailers(commit, "JoeDocs-Relinked-File"),
+        [
+            "JD-1 Backlog.md",
+            "JD-1 items/other.md",
+            "JD-5 Done.md",
+            "JD-5 log.md",
+            "JD-2 Notes.md",
+            "JD-2 deep/one.md",
+        ]
+    );
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+}
+
+#[test]
+fn without_the_option_a_move_changes_no_link() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let ([doc, notes, ..], target) = linked_target(&mut store, "joedocs").unwrap();
+    let moved = store
+        .move_file(&actor(), &doc, "items/old", &target, None)
+        .unwrap();
+    assert_eq!(moved.relinked, []);
+    assert_eq!(body(&store, &doc).unwrap(), "Main ((JD-1/items/old)).\n");
+    assert_eq!(body(&store, &target).unwrap(), "Done ((JD-1/items/old)).\n");
+    assert_eq!(
+        file_body(&store, &target, "items/old").unwrap(),
+        "Self ((JD-1/items/old#Here)).\n"
+    );
+    assert_eq!(body(&store, &notes).unwrap(), FILE_LINKS);
+    let commit = last_commit(dir.path()).unwrap();
+    assert_eq!(trailers(&commit, "JoeDocs-Relinked"), Vec::<String>::new());
+}
+
+#[test]
+fn a_move_with_no_link_to_the_file_rewrites_none() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let doc = backlog(&mut store, "notes", "Main.\n", &[("a", "A.\n")]).unwrap();
+    let target = create_typed(&mut store, "joedocs", "notes", "Done", "Done.\n", true).unwrap();
+    let moved = store
+        .move_file_with(&actor(), &doc, "a", &target, None, relinking())
+        .unwrap();
+    assert_eq!(moved.relinked, []);
+    let commit = last_commit(dir.path()).unwrap();
+    assert_eq!(trailers(&commit, "JoeDocs-Relinked"), Vec::<String>::new());
+}
+
+/// A short form names a file of its document, so after a move it always
+/// becomes the new path, even when the number is the same there.
+#[test]
+fn a_short_form_of_a_moved_file_becomes_its_path() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let doc = backlog(
+        &mut store,
+        "plans",
+        "((JD-1/AMD01#Scope)) and ((JD-1/AMD02))\n",
+        &[
+            ("amendments/01-review", "First.\n"),
+            ("amendments/02-more", "Second.\n"),
+        ],
+    )
+    .unwrap();
+    let target = create_typed(&mut store, "joedocs", "plans", "Next", "Next.\n", true).unwrap();
+    let file = "amendments/01-review";
+    let moved = store
+        .move_file_with(&actor(), &doc, file, &target, None, relinking())
+        .unwrap();
+    assert_eq!(moved.relinked.len(), 1);
+    assert_eq!(
+        body(&store, &doc).unwrap(),
+        "((JD-2/amendments/01-review#Scope)) and ((JD-1/AMD02))\n"
+    );
+}
+
+/// The links rewritten are those of the project the file leaves, as for a
+/// rename: a target in another project keeps its own as they are.
+#[test]
+fn a_move_to_another_project_rewrites_the_links_of_the_project_it_leaves() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let ([doc, notes, _, infra], target) = linked_target(&mut store, "infra").unwrap();
+    assert_eq!(target, "IN-2");
+    let moved = store
+        .move_file_with(&actor(), &doc, "items/old", &target, None, relinking())
+        .unwrap();
+    let ids: Vec<&str> = moved
+        .relinked
+        .iter()
+        .map(|r| r.document_id.as_str())
+        .collect();
+    assert_eq!(ids, [doc.as_str(), &target, &notes], "its own text moved");
+    assert_eq!(body(&store, &doc).unwrap(), "Main ((IN-2/items/old)).\n");
+    assert_eq!(
+        file_body(&store, &notes, "deep/one").unwrap(),
+        "((IN-2/items/old))\n"
+    );
+    assert_eq!(
+        file_body(&store, &target, "items/old").unwrap(),
+        "Self ((IN-2/items/old#Here)).\n"
+    );
+    assert_eq!(body(&store, &target).unwrap(), "Done ((JD-1/items/old)).\n");
+    assert_eq!(body(&store, &infra).unwrap(), "((JD-1/items/old))\n");
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+}
+
+#[test]
+fn a_move_that_cannot_rewrite_every_link_changes_nothing() {
+    let dir = TempDir::new().unwrap();
+    let mut config = Config::default();
+    config.server.max_document_bytes = 700;
+    let mut store = open_with(dir.path(), &config).unwrap();
+    let many = "((JD-1/a)) ".repeat(30);
+    let doc = backlog(&mut store, "notes", "Main.\n", &[("a", "A.\n")]).unwrap();
+    let target = create_typed(&mut store, "joedocs", "notes", "Done", "Done.\n", true).unwrap();
+    let notes = create_typed(&mut store, "joedocs", "notes", "Notes", &many, true).unwrap();
+    add_file(&mut store, &notes, "edited", "No link.\n").unwrap();
+    let ids = [doc.as_str(), &target, &notes];
+    let refused = |file: &str, new: &str, store: &mut Store| {
+        store
+            .move_file_with(&actor(), "JD-1", file, "JD-2", Some(new), relinking())
+            .unwrap_err()
+    };
+    // Too large in another document, then in the moved file itself.
+    let before = state(dir.path(), &store, &ids).unwrap();
+    let err = refused("a", "a-much-longer-name", &mut store);
+    assert!(
+        err.to_string().contains(&format!("the links in {notes}")),
+        "{err}"
+    );
+    assert_eq!(state(dir.path(), &store, &ids).unwrap(), before);
+    add_file(&mut store, &doc, "b", &many.replace("/a", "/b")).unwrap();
+    let before = state(dir.path(), &store, &ids).unwrap();
+    let err = refused("b", "a-much-longer-name", &mut store);
+    assert!(
+        matches!(
+            err,
+            Error::Invalid {
+                field: "rewrite_links",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(state(dir.path(), &store, &ids).unwrap(), before);
+
+    // A linking document with a file changed by hand.
+    let path = paths(dir.path()).home.join("joedocs/notes/Notes/edited.md");
+    let edited = format!("{}hand edit\n", fs::read_to_string(&path).unwrap());
+    fs::write(&path, &edited).unwrap();
+    let before = state(dir.path(), &store, &ids).unwrap();
+    let err = refused("a", "z", &mut store);
+    assert!(
+        matches!(err, Error::Integrity { ref id, .. } if *id == notes),
+        "{err:?}"
+    );
+    assert_eq!(state(dir.path(), &store, &ids).unwrap(), before);
+}
+
 /// The problems `check` finds besides the single-file documents this
 /// test's store has, as a store from before 0.7.0 does: the upgrade
 /// converts them (JD-124 REQ-12), and `check` names any left.

@@ -59,7 +59,7 @@ Replies to requests with an admin token carry `Deprecation: @1794441600` and `Li
 | `GET /admin/v1/documents/{id}/history` | `documents.history` | `?file=FILE`, `start`, `limit` | the `get_document_history` result: `{"document", "revisions", "total", "next_start"}` |
 | `GET /admin/v1/documents/{id}/diff` | `documents.diff` | `?from=N` (required), `to`, `context`, `file` | the `diff_document` result: `{"document_id", "from", "to", "changed", "diff", "files"?}` |
 | `POST /admin/v1/documents/{id}/convert` | `document.convert` | | `{"output"}` (one document; `convert --all` has no route) |
-| `POST /admin/v1/documents/{id}/files/move` | `document.move_file` | `{"file", "to", "as"}` (`as` optional) | `{"output"}` |
+| `POST /admin/v1/documents/{id}/files/move` | `document.move_file` | `{"file", "to", "as", "rewrite_links"}` (`as` and `rewrite_links` optional) | `{"output"}`, as `document move-file` prints. `rewrite_links` (0.7.7; `true` or `false`, the default) also changes the quick links to the file, as `--rewrite-links` does |
 | `POST /admin/v1/documents/{id}/files/restore` | `document.restore_file` | `{"file", "version"}` | `{"output"}` |
 | `GET /admin/v1/backup` | `backup` | | the backup archive (`application/gzip`), with `JoeDocs-Documents` and `JoeDocs-Skipped-Links` headers |
 

@@ -1553,7 +1553,8 @@ pub(super) fn finish_with(
             },
         )?;
     }
-    super::relink::record(&tx, relinked, &commit_id, actor, &row.id)?;
+    let relinking = super::relink::relink_summary(&row.id);
+    super::relink::record(&tx, relinked, &commit_id, actor, &relinking)?;
     db::set_history_head(&tx, &commit_id)?;
     tx.commit()?;
     Ok(())

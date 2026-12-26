@@ -988,8 +988,14 @@ fn notice(
         )),
         "moved" => {
             let source = from?.parse::<crate::document::DocumentId>().ok()?;
+            let links = match request.query("links").and_then(|n| n.parse::<u64>().ok()) {
+                None => String::new(),
+                Some(0) => " No links to it were found.".to_owned(),
+                Some(1) => " The links to it in 1 document were rewritten.".to_owned(),
+                Some(n) => format!(" The links to it in {n} documents were rewritten."),
+            };
             Some(format!(
-                "Moved here from {source}; {id} is now at revision {revision}."
+                "Moved here from {source}; {id} is now at revision {revision}.{links}"
             ))
         }
         "restored" => {
@@ -1198,8 +1204,9 @@ pub(crate) fn change_status(
     )))
 }
 
-/// `POST /admin/documents/{id}/move-file` with `file`, `to` and an
-/// optional `as`, as `joedocs document move-file`.
+/// `POST /admin/documents/{id}/move-file` with `file`, `to`, an optional
+/// `as` and, when its box is ticked, `rewrite_links`, as `joedocs document
+/// move-file`.
 pub(crate) fn move_file(
     store: &mut Store,
     request: &WebRequest,
@@ -1208,15 +1215,21 @@ pub(crate) fn move_file(
 ) -> Result<Response, WebError> {
     let field = |key: &str| request.form(key).unwrap_or("").trim();
     let as_file = Some(field("as")).filter(|a| !a.is_empty());
+    let options = crate::store::RenameOptions {
+        rewrite_links: field("rewrite_links") == "1",
+    };
+    let (file, to) = (field("file"), field("to"));
     let moved = store
-        .move_file(&actor(session), id, field("file"), field("to"), as_file)
+        .move_file_with(&actor(session), id, file, to, as_file, options)
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
+    let links = moved.relinked.len().to_string();
     Ok(super::super::redirect(&link(
         &back(&moved.target),
         &[
             ("file", Some(&moved.file)),
             ("done", Some("moved")),
             ("from", Some(&moved.source)),
+            ("links", options.rewrite_links.then_some(links.as_str())),
         ],
     )))
 }

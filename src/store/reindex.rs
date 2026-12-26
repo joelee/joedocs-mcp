@@ -22,7 +22,7 @@ use super::documents::{
 use super::key_files::is_key_file;
 use super::key_fix::KEYS_FIXED_TRAILER;
 use super::key_rename::KEY_RENAMED_TRAILER;
-use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, relink_summary};
+use super::relink::{RELINKED_FILE_TRAILER, RELINKED_TRAILER, moved_summary, relink_summary};
 use super::{Error, Store, index_file, lock};
 use crate::clock::format_timestamp;
 use crate::db::{
@@ -344,27 +344,11 @@ fn replay(
         .map_err(|_| bad(&commit.id, "the revision is not a number"))?;
     let action = trailer(ACTION)?;
     check_next(replays, commit, &id, revision)?;
-    let relinked = relinked_trailers(commit)?;
-    let without_relinked;
-    let commit = if relinked.is_empty() {
-        commit
-    } else {
-        // The rename's own paths are what the relinked documents leave.
-        let claimed = replay_relinked(replays, commit, &id, &relinked)?;
-        without_relinked = Logged {
-            changes: commit
-                .changes
-                .iter()
-                .filter(|(_, path)| !claimed.contains(path))
-                .cloned()
-                .collect(),
-            ..commit.clone()
-        };
-        &without_relinked
-    };
+    let (own_links, without_relinked) = replay_other_links(replays, commit, &id)?;
+    let commit = without_relinked.as_ref().unwrap_or(commit);
     refuse_created_key_without_file(commit)?;
     if commit.trailer(TARGET_DOCUMENT).is_some() {
-        return replay_move(replays, commit, &id, revision, action);
+        return replay_move(replays, commit, (&id, revision), action, &own_links);
     }
     let doc = replays.entry(id.clone()).or_default();
     let archive = action == "archive";
@@ -558,9 +542,9 @@ fn check_next(
 fn replay_move(
     replays: &mut IndexMap<String, Replay>,
     commit: &Logged,
-    id: &str,
-    revision: u64,
+    (id, revision): (&str, u64),
     action: &str,
+    relinked: &[RelinkedTrailer],
 ) -> Result<(), Error> {
     let fail = |message: String| bad(&commit.id, message);
     let trailer = |key| {
@@ -599,7 +583,11 @@ fn replay_move(
             .iter()
             .any(|(c, p)| *c == change && p == path)
     };
-    if commit.changes.len() != 2
+    let from = (id, revision, source_main.as_str());
+    let to = (target.as_str(), target_revision, target_main.as_str());
+    let claimed = replay_moved_links(replays, commit, relinked, [from, to])?;
+    let moved = commit.changes.iter().filter(|(_, p)| !claimed.contains(p));
+    if moved.count() != 2
         || !changed(Change::Deleted, &from_vault)
         || !changed(Change::Added, &to_vault)
     {
@@ -700,9 +688,66 @@ fn relinked_trailers(commit: &Logged) -> Result<Vec<RelinkedTrailer>, Error> {
     Ok(relinked)
 }
 
-/// Replays the `relink` revision of each document a rename of `renamed`
-/// rewrote links in: each changed path must be one of its live files, and
-/// was modified. Returns the vault paths they claim.
+/// Replays the documents a rename or a move of `id` rewrote links in, but
+/// for a move's own two: those name the files it rewrote at the move's
+/// revisions, and are returned for [`replay_move`]. Also returns `commit`
+/// without the paths of the documents replayed, when there are any.
+fn replay_other_links(
+    replays: &mut IndexMap<String, Replay>,
+    commit: &Logged,
+    id: &str,
+) -> Result<(Vec<RelinkedTrailer>, Option<Logged>), Error> {
+    let target = commit.trailer(TARGET_DOCUMENT);
+    let (own, others): (Vec<_>, Vec<_>) = relinked_trailers(commit)?
+        .into_iter()
+        .partition(|(named, _, _)| target.is_some_and(|t| named == id || named == t));
+    if others.is_empty() {
+        return Ok((own, None));
+    }
+    let claimed = replay_relinked(replays, commit, id, &others)?;
+    let mut left = commit.clone();
+    left.changes.retain(|(_, path)| !claimed.contains(path));
+    Ok((own, Some(left)))
+}
+
+/// Replays the files a move rewrote links in, of its own two documents,
+/// each given as its ID, its new revision and its main file. Returns their
+/// vault paths.
+fn replay_moved_links(
+    replays: &mut IndexMap<String, Replay>,
+    commit: &Logged,
+    relinked: &[RelinkedTrailer],
+    moved: [(&str, u64, &str); 2],
+) -> Result<HashSet<String>, Error> {
+    let mut claimed = HashSet::new();
+    for (named, at, files) in relinked {
+        for (id, revision, main) in moved.iter().filter(|(id, _, _)| id == named) {
+            if at != revision {
+                return Err(bad(
+                    &commit.id,
+                    format!(
+                        "{RELINKED_TRAILER} names {id} revision {at}, not the move's {revision}"
+                    ),
+                ));
+            }
+            let touched = Touched {
+                id,
+                revision: *revision,
+                files: TouchedFiles::Named(files),
+                action: Action::MoveFile,
+                summary: commit.subject.clone(),
+            };
+            let doc = replays.entry(named.clone()).or_default();
+            claimed.extend(replay_folder(doc, commit, &touched, main)?);
+        }
+    }
+    Ok(claimed)
+}
+
+/// Replays the `relink` revision of each document a rename of `renamed`, or
+/// a move of a file out of it, rewrote links in: each changed path must be
+/// one of its live files, and was modified. Returns the vault paths they
+/// claim.
 fn replay_relinked(
     replays: &mut IndexMap<String, Replay>,
     commit: &Logged,
@@ -722,7 +767,11 @@ fn replay_relinked(
             revision: *revision,
             files: TouchedFiles::Named(files),
             action: Action::Relink,
-            summary: relink_summary(renamed),
+            summary: if commit.trailer(TARGET_DOCUMENT).is_some() {
+                moved_summary(renamed)
+            } else {
+                relink_summary(renamed)
+            },
         };
         claimed.extend(replay_touched(replays, commit, &touched)?);
     }

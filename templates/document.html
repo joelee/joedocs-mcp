@@ -107,6 +107,7 @@
       <input id="move-to" name="to" required placeholder="JD-42" autocomplete="off">
       <label for="move-as">As <span class="hint">optional new path in that document</span></label>
       <input id="move-as" name="as" placeholder="{{ name }}" autocomplete="off">
+      <label for="move-links" class="tick"><input type="checkbox" id="move-links" name="rewrite_links" value="1" autocomplete="off"> <span>Rewrite the links to it <span class="hint">quick links such as (({{ fetched.document.id }}/{{ name }})) in the documents of {{ fetched.document.project }}, so they still open it</span></span></label>
       <div class="dialog-actions">
         <button type="button" class="secondary" commandfor="move-dialog" command="close">Cancel</button>
         <button type="submit">Move {{ name }}</button>

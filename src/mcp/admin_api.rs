@@ -1210,6 +1210,19 @@ fn field(body: &Value, name: &str) -> Result<String, ApiError> {
         })
 }
 
+/// The optional field `name`, true or false; false when it is not given.
+fn flag(body: &Value, name: &str) -> Result<bool, ApiError> {
+    match body.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!("`{name}` must be true or false"),
+        )),
+    }
+}
+
 fn grants(body: &Value) -> Result<Vec<crate::auth::Grant>, ApiError> {
     body.get("grants")
         .and_then(Value::as_array)
@@ -1952,7 +1965,7 @@ async fn comment_command(
 }
 
 /// `POST /admin/v1/documents/{id}/convert`, `.../files/move` with
-/// `{"file", "to", "as"?}` and `.../files/restore` with `{"file", "version"}`.
+/// `{"file", "to", "as"?, "rewrite_links"?}` and `.../files/restore` with `{"file", "version"}`.
 async fn document_command(
     state: Arc<ApiState>,
     call: Call,
@@ -1972,6 +1985,7 @@ async fn document_command(
                 file: field(&body, "file")?,
                 to: field(&body, "to")?,
                 as_file: body.get("as").and_then(Value::as_str).map(str::to_owned),
+                rewrite_links: flag(&body, "rewrite_links")?,
             },
             _ => crate::cli::DocumentCommand::RestoreFile {
                 document_id: id,
