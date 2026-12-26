@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [0.7.7] - 2026-12-26
 
-Agents that hear of a change, and quick links that go further. An agent can follow a document and sleep until it changes, or ask what changed since it last looked. Quick links reach a heading, work in searches, and follow a file that is renamed or moved. No migration; the index is rebuilt once at the first start. One new configuration key, `events.extension`. See [upgrading](docs/upgrading.md#076-to-077).
+Agents that hear of a change, and quick links that go further. An agent can follow a document and sleep until it changes, or ask what changed since it last looked. Quick links reach a heading, work in searches, and follow a file that is renamed or moved. The web interface's search boxes close a quick link for you and bring back your earlier searches. Moving a file to another document now checks your role there too. No migration; the index is rebuilt once at the first start. One new configuration key, `events.extension`. See [upgrading](docs/upgrading.md#076-to-077).
 
 ### Added
 

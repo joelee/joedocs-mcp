@@ -251,7 +251,7 @@ From 0.7.7 an agent can hear of a new comment, revision or review by itself, whi
 To use it:
 
 1. Start a new session, and say for example *"Subscribe to changes of JD-31"*, or *"yes"* when the builder offers it after a build.
-2. Approve the prompt. Claude Code asks for each subscription, so an agent cannot start one while you are away. One subscription to a plan covers its reviews.
+2. Approve the prompt. Claude Code asks for each subscription, so an agent cannot start one while you are away. You cannot allow it in advance: as of Claude Code 2.1.358, no permission rule or hook takes the place of the prompt. One approval covers a plan and its reviews, also those written later, until the session ends.
 3. Leave the session open. When something changes, the agent reads it and answers.
 4. `/tasks` lists the subscriptions; select one and press `x` to end it, or ask the agent to. `/clear` and leaving Claude Code end them too.
 
