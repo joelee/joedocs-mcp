@@ -420,6 +420,160 @@ fn a_later_review_and_its_rounds_come_with_the_plan() {
     assert_eq!(next(&fx, &archived).changes, []);
 }
 
+/// `of` at `position`, with `reviews` as its reviews.
+fn with_reviews(position: Position, reviews: &[Position]) -> Followed {
+    Followed {
+        at: position,
+        reviews: reviews.to_vec(),
+    }
+}
+
+/// The IDs, revisions and comment numbers reported.
+fn reported(answer: &Changes) -> Vec<(&str, Vec<u64>, Vec<u64>)> {
+    let entry = |change: &'_ DocumentChange| {
+        let revisions = change.revisions.iter().map(|r| r.revision).collect();
+        let comments = change.comments.iter().map(|c| c.number).collect();
+        (revisions, comments)
+    };
+    let changes = answer.changes.iter();
+    changes
+        .map(|change| {
+            let (revisions, comments) = entry(change);
+            (change.document_id.as_str(), revisions, comments)
+        })
+        .collect()
+}
+
+/// The answers to `documents` in the order given and in the other one,
+/// which report the same; the next check of each is quiet.
+fn check_both_ways(fx: &Fixture, documents: &[Followed]) -> Changes {
+    let answer = check(fx, documents);
+    let mut turned = documents.to_vec();
+    turned.reverse();
+    let other = check(fx, &turned);
+    assert_eq!(reported(&other), reported(&answer), "in the other order");
+    for answer in [&answer, &other] {
+        assert_eq!(next(fx, answer).changes, [], "{answer:?}");
+    }
+    answer
+}
+
+/// JD-164 AMD02-D-07: a review sent on its own beside its plan counts from
+/// the numbers sent with it, else from the plan's.
+#[test]
+fn an_id_alone_hides_no_change_in_a_review_of_a_plan() {
+    let mut fx = plan();
+    review(&mut fx, "Review", "JD-1");
+    let plan = check(&fx, &[first("JD-1")]).documents.remove(0).now;
+    comment(&mut fx, &actor(), "JD-2", None);
+    let answer = check_both_ways(&fx, &[plan.clone(), first("JD-2")]);
+    assert_eq!(reported(&answer), [("JD-2", vec![], vec![1])]);
+    assert_eq!(answer.changes[0].review_of.as_deref(), Some("JD-1"));
+    assert!(!answer.changes[0].new);
+
+    fx.store
+        .update(&actor(), update("JD-2", "Round 2\n", 1))
+        .unwrap();
+    let sent = |revision, last_comment| {
+        let mut review = first("JD-2");
+        (review.at.revision, review.at.last_comment) = (revision, last_comment);
+        [plan.clone(), review]
+    };
+    for (revision, last_comment, expected) in [
+        (None, None, Some((vec![2], vec![1]))),
+        (Some(2), None, Some((vec![], vec![1]))),
+        (None, Some(1), Some((vec![2], vec![]))),
+        (Some(2), Some(1), None),
+        (Some(1), Some(1), Some((vec![2], vec![]))),
+    ] {
+        let answer = check_both_ways(&fx, &sent(revision, last_comment));
+        let expected = expected.map(|(revisions, comments)| ("JD-2", revisions, comments));
+        assert_eq!(
+            reported(&answer),
+            expected.into_iter().collect::<Vec<_>>(),
+            "{revision:?} {last_comment:?}"
+        );
+    }
+
+    // Nothing says where the caller knows it from: from now on.
+    let answer = check_both_ways(&fx, &[first("JD-1"), first("JD-2")]);
+    assert_eq!(answer.changes, []);
+}
+
+/// JD-164 AMD02-D-07: a review the plan's position does not hold is new,
+/// also when its ID is sent.
+#[test]
+fn an_id_alone_leaves_a_new_review_new() {
+    let mut fx = plan();
+    let id = review(&mut fx, "Review", "JD-1");
+    comment(&mut fx, &actor(), &id, None);
+    let plan = from(at("JD-1", 1, 0));
+    let alone = check(&fx, std::slice::from_ref(&plan));
+    let answer = check_both_ways(&fx, &[plan.clone(), first(&id)]);
+    assert_eq!(answer.changes, alone.changes);
+    assert!(answer.changes[0].new);
+    assert_eq!(reported(&answer), [("JD-2", vec![1], vec![1])]);
+
+    // With a number of its own it is one the caller has seen.
+    let mut seen = first(&id);
+    seen.at.revision = Some(1);
+    let answer = check_both_ways(&fx, &[plan, seen]);
+    assert_eq!(reported(&answer), [("JD-2", vec![], vec![1])]);
+    assert!(!answer.changes[0].new);
+}
+
+/// JD-164 AMD02-D-07: of two plans that hold a review at different
+/// positions, the earlier of each number counts.
+#[test]
+fn a_review_two_plans_share_counts_from_the_earlier_position() {
+    let mut fx = plan();
+    let id = review(&mut fx, "Review", "JD-1");
+    fx.store.create(&actor(), new_doc("Plan 2")).unwrap();
+    let both = json!({"related_plans": ["JD-1", "JD-3"]});
+    set(&mut fx, &id, both, &[]);
+    set(&mut fx, &id, json!({"x_n": 1}), &[]);
+    comment(&mut fx, &actor(), &id, None);
+    comment(&mut fx, &actor(), &id, None);
+    let plans = [
+        with_reviews(at("JD-1", 1, 0), &[at(&id, 1, 2)]),
+        with_reviews(at("JD-3", 1, 0), &[at(&id, 2, 1)]),
+    ];
+    let expected = [("JD-2", vec![2, 3], vec![2])];
+    assert_eq!(reported(&check_both_ways(&fx, &plans)), expected);
+    let [one, two] = plans.clone();
+    let answer = check_both_ways(&fx, &[one, first(&id), two]);
+    assert_eq!(reported(&answer), expected);
+
+    // Known through one plan, it is not new to the other.
+    let [one, _] = plans;
+    let answer = check_both_ways(&fx, &[one, from(at("JD-3", 1, 0))]);
+    assert_eq!(reported(&answer), [("JD-2", vec![2, 3], vec![])]);
+    assert!(!answer.changes[0].new);
+}
+
+/// JD-164 AMD02-D-08, and a document sent twice.
+#[test]
+fn a_number_too_high_is_found_wherever_it_is_sent() {
+    let mut fx = plan();
+    let id = review(&mut fx, "Review", "JD-1");
+    let start = |reviews: &[Position]| with_reviews(at("JD-1", 1, 0), reviews);
+    for ahead in [at(&id, 2, 0), at(&id, 1, 1)] {
+        for own in [first(&id), from(at(&id, 1, 0)), from(ahead.clone())] {
+            let plan = start(std::slice::from_ref(&ahead));
+            let answer = check_both_ways(&fx, &[plan, own]);
+            assert_eq!(answer.ahead, ["JD-2"], "named once");
+        }
+        let answer = check(&fx, &[start(&[at(&id, 1, 0)]), from(ahead)]);
+        assert_eq!(answer.ahead, ["JD-2"]);
+    }
+
+    set(&mut fx, "JD-1", json!({"x_n": 1}), &[]);
+    let twice = [start(&[at(&id, 1, 0)]), first("JD-1")];
+    let answer = check_both_ways(&fx, &twice);
+    assert_eq!(reported(&answer), [("JD-1", vec![2], vec![])]);
+    assert_eq!(answer.documents.len(), 2);
+}
+
 #[test]
 fn an_archived_or_unreadable_document_is_marked() {
     let mut fx = plan();

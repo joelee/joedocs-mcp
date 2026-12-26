@@ -4328,6 +4328,56 @@ async fn check_for_changes_says_what_changed_and_no_text() {
     server.stop().await.unwrap();
 }
 
+/// JD-164 AMD02-D-07, D-08: a review sent beside its plan by its ID alone
+/// hides no change in it, in either order, nor a number that is too high.
+#[tokio::test]
+async fn check_for_changes_reports_a_review_also_sent_alone() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    new_plan(&writer, "Plan").await.unwrap();
+    ok(
+        &writer,
+        "new_document",
+        json!({"project": "joedocs", "type": "reviews", "title": "Review", "content": "Body",
+               "front_matter": {"related_plans": ["JD-1"], "reviewer_model": "unknown"}}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &writer,
+        "add_comment",
+        json!({"document_id": "JD-2", "content": "Please look again"}),
+    )
+    .await
+    .unwrap();
+    let plan = |revision: u64| {
+        json!({"document_id": "JD-1", "revision": 1, "last_comment": 0,
+               "reviews": [{"document_id": "JD-2", "revision": revision, "last_comment": 0}]})
+    };
+    let review = json!({"document_id": "JD-2"});
+    for sent in [json!([plan(1), review]), json!([review, plan(1)])] {
+        let answer = ok(&writer, "check_for_changes", json!({"documents": sent}))
+            .await
+            .unwrap();
+        let changes = answer["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1, "{answer}");
+        assert_eq!(changes[0]["document_id"], "JD-2");
+        assert_eq!(changes[0]["review_of"], "JD-1");
+        assert_eq!(changes[0]["comments"][0]["id"], "JD-2-1");
+        let again = check_again(&writer, &answer).await.unwrap();
+        assert_eq!(again["changes"], json!([]));
+    }
+    for sent in [json!([plan(2), review]), json!([review, plan(2)])] {
+        let refused = error(&writer, "check_for_changes", json!({"documents": sent}))
+            .await
+            .unwrap();
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+        assert_eq!(refused["field"], "documents", "{refused}");
+    }
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
 /// A plan in `joedocs`.
 async fn new_plan(client: &Client, title: &str) -> TestResult<Value> {
     ok(

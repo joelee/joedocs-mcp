@@ -5,7 +5,7 @@
 //! text of a document, a comment, a summary or the flag, nor a title: the
 //! caller reads those with the other tools.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
 use super::comment_changes::read_comment;
@@ -28,8 +28,9 @@ pub const MAX_LISTED_CHANGES: usize = 50;
 /// The document type whose documents are followed with those they name.
 const REVIEWS: &str = "reviews";
 
-/// Where a document stood when the caller last looked. A part left out is
-/// taken as where it stands now, so nothing of it is reported.
+/// Where a document stood when the caller last looked. A part left out
+/// counts from where the document stands now, so nothing of it is reported,
+/// unless the call says more of it elsewhere (see [`Store::changes_since`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Position {
     /// The document's ID.
@@ -219,21 +220,6 @@ struct Known {
 }
 
 impl Known {
-    const NOTHING: Self = Self {
-        revision: 0,
-        last_comment: 0,
-    };
-
-    /// What `sent` knows of a document that stands at `now`; `None` when
-    /// it is ahead of it.
-    fn sent(sent: &Position, now: Self) -> Option<Self> {
-        let known = Self {
-            revision: sent.revision.unwrap_or(now.revision),
-            last_comment: sent.last_comment.unwrap_or(now.last_comment),
-        };
-        (known.revision <= now.revision && known.last_comment <= now.last_comment).then_some(known)
-    }
-
     /// The later of the two, part by part.
     fn or_later(self, other: Self) -> Self {
         Self {
@@ -243,13 +229,91 @@ impl Known {
     }
 }
 
-/// How the reviews of a document are looked at.
-#[derive(Clone, Copy)]
-struct Look<'a> {
-    /// The time before which changes are passed over.
-    floor: Option<&'a str>,
-    /// Whether a review the caller did not send is new to it.
+/// The numbers a call sends of one document, the earliest of each kind.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Sent {
+    revision: Option<u64>,
+    last_comment: Option<u64>,
+}
+
+impl Sent {
+    /// Adds the numbers of `position`, of a document that stands at `now`.
+    /// Returns whether it can be right: one ahead of `now` counts as `now`.
+    fn add(&mut self, position: &Position, now: Known) -> bool {
+        let latest = (Some(now.revision), Some(now.last_comment));
+        let ahead = position.revision > latest.0 || position.last_comment > latest.1;
+        let (revision, last_comment) = if ahead {
+            latest
+        } else {
+            (position.revision, position.last_comment)
+        };
+        let earliest = |known: Option<u64>, sent| known.into_iter().chain(sent).min();
+        self.revision = earliest(self.revision, revision);
+        self.last_comment = earliest(self.last_comment, last_comment);
+        !ahead
+    }
+}
+
+/// All that a call says of one document: on its own, and as a review of
+/// others it checks (JD-164 AMD02-D-07).
+#[derive(Default)]
+struct Said {
+    /// What it was sent with itself.
+    itself: Sent,
+    /// What the documents it is a review of were sent with for it.
+    as_review: Sent,
+    /// Whether one of those came with a position of its own, but without it.
+    left_out: bool,
+    /// The first document checked that it is a review of.
+    review_of: Option<String>,
+    /// Whether its changes are in the answer.
+    reported: bool,
+}
+
+impl Said {
+    /// Where the changes of the document, which stands at `now`, count
+    /// from. Of each number: the one sent with it, else the one a document
+    /// it reviews was sent with, else none of it is known when it is new
+    /// to such a document, and all of it when nothing says otherwise.
+    fn known(&self, now: Known) -> Known {
+        let part = |itself: Option<u64>, as_review: Option<u64>, now| {
+            let unsaid = if self.left_out { 0 } else { now };
+            itself.or(as_review).unwrap_or(unsaid)
+        };
+        Known {
+            revision: part(self.itself.revision, self.as_review.revision, now.revision),
+            last_comment: part(
+                self.itself.last_comment,
+                self.as_review.last_comment,
+                now.last_comment,
+            ),
+        }
+    }
+
+    /// Whether the document is a review the caller does not know.
+    fn is_new(&self) -> bool {
+        self.left_out && [self.itself, self.as_review] == [Sent::default(); 2]
+    }
+}
+
+/// A document to check, found.
+struct Checked {
+    row: DocumentRow,
+    now: Known,
+    /// Whether a review it was sent without is new to the caller.
     tells_new: bool,
+    /// Its reviews: those sent with it, then the others.
+    reviews: Vec<CheckedReview>,
+    /// The IDs of its live reviews, oldest first.
+    named: Vec<String>,
+}
+
+/// A review of a document to check.
+struct CheckedReview {
+    row: DocumentRow,
+    now: Known,
+    /// Whether the document was sent with it.
+    listed: bool,
 }
 
 impl Store {
@@ -260,6 +324,11 @@ impl Store {
     /// A review is a live document of type `reviews`, of the same project,
     /// whose front matter names the document. One the caller did not send
     /// is new to it, unless the document came without a position.
+    ///
+    /// The order of `documents` does not matter, and each document is
+    /// reported once: two may share a review, and a review may be sent on
+    /// its own too. The numbers sent with it count then, else the earliest
+    /// of those its documents were sent with, so its ID alone hides nothing.
     ///
     /// # Errors
     ///
@@ -277,16 +346,16 @@ impl Store {
         // change this answer does not have.
         let _snapshot = self.conn.unchecked_transaction()?;
         let mut answer = Changes::default();
-        // The documents checked on their own, and those reported so far:
-        // two plans may share a review.
-        let mut done = documents
-            .iter()
-            .map(|d| id_of(&d.at))
-            .collect::<Result<HashSet<_>, _>>()?;
+        // All that was sent is gathered before anything is counted.
+        let mut said = HashMap::new();
+        let mut checked = Vec::with_capacity(documents.len());
         for followed in documents {
             let id = id_of(&followed.at)?;
-            let row = db::get_document(&self.conn, &id)?.filter(|row| readable(&row.project));
-            let Some(row) = row else {
+            let found = self.find_checked(&id, followed, readable, &mut said, &mut answer)?;
+            checked.push((id, found));
+        }
+        for (id, found) in checked {
+            let Some(found) = found else {
                 let unknown = Followed {
                     at: Position::unknown(id),
                     reviews: Vec::new(),
@@ -298,28 +367,23 @@ impl Store {
                 });
                 continue;
             };
-            let now = self.known_now(&row)?;
-            let sent = Known::sent(&followed.at, now);
-            if sent.is_none() {
-                answer.ahead.push(row.id.clone());
+            let (row, now) = (&found.row, found.now);
+            let at = self.report(row, now, floor, &mut said, &mut answer)?;
+            let mut since = Vec::new();
+            for review in &found.reviews {
+                let at = self.report(&review.row, review.now, floor, &mut said, &mut answer)?;
+                // One that is new to the caller stays so for the position too.
+                if review.listed || !found.tells_new {
+                    since.push(at);
+                }
             }
-            let known = self.not_before(floor, &row, sent.unwrap_or(now), &mut answer)?;
-            answer.changes.extend(self.change_in(&row, known, now)?);
-            let placed = followed.at.revision.is_some() || followed.at.last_comment.is_some();
-            let look = Look {
-                floor,
-                tells_new: placed && sent.is_some(),
-            };
-            let (since, reviews) =
-                self.review_changes(&row, followed, look, &mut done, &mut answer)?;
+            let live = |id: &String| found.reviews.iter().find(|review| review.row.id == *id);
+            let live = found.named.iter().filter_map(live);
             answer.documents.push(Stands {
-                since: Followed {
-                    at: Position::of(&row, known),
-                    reviews: since,
-                },
+                since: Followed { at, reviews: since },
                 now: Followed {
-                    at: Position::of(&row, now),
-                    reviews,
+                    at: Position::of(row, now),
+                    reviews: live.map(|r| Position::of(&r.row, r.now)).collect(),
                 },
                 standing: if row.archived_at.is_some() {
                     Standing::Archived
@@ -331,19 +395,37 @@ impl Store {
         Ok(answer)
     }
 
-    /// Adds the changes in the reviews of `row` to `answer`, and returns
-    /// where those the caller knows were counted from and where the live
-    /// ones stand. A review sent that is of another project or type is
-    /// passed over in silence: the caller may not know that it exists.
-    fn review_changes(
+    /// Finds the document `followed` names and its reviews, and adds what
+    /// was sent of each to `said`, and to `answer` those placed ahead of
+    /// where they are. `None` for a document that is not there or that the
+    /// caller may not read. A review sent that is of another project or
+    /// type is passed over in silence: the caller may not know that it
+    /// exists.
+    fn find_checked(
         &self,
-        row: &DocumentRow,
+        id: &str,
         followed: &Followed,
-        look: Look<'_>,
-        done: &mut HashSet<String>,
+        readable: &dyn Fn(&str) -> bool,
+        said: &mut HashMap<String, Said>,
         answer: &mut Changes,
-    ) -> Result<(Vec<Position>, Vec<Position>), Error> {
-        let named = db::documents_naming(&self.conn, row, REVIEWS, MAX_FOLLOWED_REVIEWS)?;
+    ) -> Result<Option<Checked>, Error> {
+        let row = db::get_document(&self.conn, id)?.filter(|row| readable(&row.project));
+        let Some(row) = row else { return Ok(None) };
+        let mut note_ahead = |id: &str| {
+            if !answer.ahead.iter().any(|ahead| ahead == id) {
+                answer.ahead.push(id.to_owned());
+            }
+        };
+        let now = self.known_now(&row)?;
+        let itself = &mut said.entry(row.id.clone()).or_default().itself;
+        let placed = itself.add(&followed.at, now);
+        if !placed {
+            note_ahead(&row.id);
+        }
+        let numbered = followed.at.revision.is_some() || followed.at.last_comment.is_some();
+        let tells_new = placed && numbered;
+
+        let named = db::documents_naming(&self.conn, &row, REVIEWS, MAX_FOLLOWED_REVIEWS)?;
         let mut sent: Vec<(String, Option<&Position>)> = Vec::new();
         for position in &followed.reviews {
             sent.push((id_of(position)?, Some(position)));
@@ -353,40 +435,54 @@ impl Store {
                 sent.push((id.clone(), None));
             }
         }
-        let mut since = Vec::new();
-        let mut stand = HashMap::new();
+        let mut reviews = Vec::with_capacity(sent.len());
         for (id, position) in sent {
             let review = db::get_document(&self.conn, &id)?
                 .filter(|r| r.project_id == row.project_id && r.doc_type == REVIEWS);
             let Some(review) = review else { continue };
             let now = self.known_now(&review)?;
-            stand.insert(id.clone(), Position::of(&review, now));
-            if done.contains(&id) {
-                since.extend(position.cloned());
-                continue;
+            let of = said.entry(id).or_default();
+            of.review_of.get_or_insert_with(|| row.id.clone());
+            match position {
+                Some(position) if !of.as_review.add(position, now) => note_ahead(&review.id),
+                Some(_) => {}
+                None => of.left_out |= tells_new,
             }
-            let known = match position {
-                Some(position) => Known::sent(position, now).unwrap_or_else(|| {
-                    answer.ahead.push(id.clone());
-                    now
-                }),
-                None if look.tells_new => Known::NOTHING,
-                None => now,
-            };
-            let known = self.not_before(look.floor, &review, known, answer)?;
-            // One that is new to the caller stays so for the position too.
-            if position.is_some() || !look.tells_new {
-                since.push(Position::of(&review, known));
-            }
-            if let Some(mut change) = self.change_in(&review, known, now)? {
-                change.new = position.is_none();
-                change.review_of = Some(row.id.clone());
-                answer.changes.push(change);
-                done.insert(id);
-            }
+            reviews.push(CheckedReview {
+                row: review,
+                now,
+                listed: position.is_some(),
+            });
         }
-        let stand = named.iter().filter_map(|id| stand.remove(id)).collect();
-        Ok((since, stand))
+        Ok(Some(Checked {
+            row,
+            now,
+            tells_new,
+            reviews,
+            named,
+        }))
+    }
+
+    /// Adds what changed in `row`, which stands at `now`, to `answer`,
+    /// unless it is there, and returns where that was counted from.
+    fn report(
+        &self,
+        row: &DocumentRow,
+        now: Known,
+        floor: Option<&str>,
+        said: &mut HashMap<String, Said>,
+        answer: &mut Changes,
+    ) -> Result<Position, Error> {
+        let said = said.entry(row.id.clone()).or_default();
+        let known = self.not_before(floor, row, said.known(now), answer)?;
+        if !std::mem::replace(&mut said.reported, true)
+            && let Some(mut change) = self.change_in(row, known, now)?
+        {
+            change.new = said.is_new();
+            change.review_of.clone_from(&said.review_of);
+            answer.changes.push(change);
+        }
+        Ok(Position::of(row, known))
     }
 
     /// `known`, or later where `row` changed before `floor` after it: what

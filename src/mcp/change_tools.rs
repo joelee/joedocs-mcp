@@ -27,11 +27,13 @@ pub struct CheckForChangesParams {
 pub struct DocumentPosition {
     /// Document ID, e.g. JD-42.
     pub document_id: String,
-    /// The latest revision you know. Left out, no revision is reported.
+    /// The latest revision you know. Left out, no revision is reported,
+    /// unless this is a review of another document you send: then it counts
+    /// from what that one's `reviews` say, and is new when they leave it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<u64>,
     /// The number of the last comment you know, 0 for none. Left out, no
-    /// comment is reported.
+    /// comment is reported, unless this is such a review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_comment: Option<u64>,
     /// Only in an answer, and ignored when sent back: `archived`, or
@@ -155,7 +157,8 @@ pub struct DocumentChangeOut {
     /// For a review: the checked document it reviews.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review_of: Option<String>,
-    /// Present, and true, for a review you did not send: all of it is new.
+    /// Present, and true, for a review that is new to you, as you sent no
+    /// revision or comment of it: all of it is new.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[schemars(default)]
     pub new: bool,
@@ -241,7 +244,7 @@ impl TryFrom<Changes> for CheckForChangesOut {
                 "documents",
                 format!(
                     "{} is not as far on as the position sent, as after a restore from a backup: \
-                     send its document_id alone to start from where it stands now",
+                     send its document_id without a revision or last_comment to start from now",
                     changes.ahead.join(", ")
                 ),
             )
