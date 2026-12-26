@@ -14131,6 +14131,68 @@ async fn the_top_bar_search_box_is_a_combobox_over_the_suggestion_list() -> Test
     server.stop().await
 }
 
+/// The search boxes of `body`: each box's ID, and where its page keeps the
+/// earlier searches.
+fn search_boxes(body: &str) -> Vec<(String, String)> {
+    tags(body)
+        .iter()
+        .filter(|t| t.get("data-search-box").is_some())
+        .map(|t| {
+            let text = |name| t.get(name).unwrap_or("").to_owned();
+            (text("id"), text("data-searches"))
+        })
+        .collect()
+}
+
+/// Both search boxes say where the browser keeps their earlier searches:
+/// for this person, and for the project set the page is shown under
+/// (JD-164 AMD01-D-09).
+#[tokio::test]
+async fn the_search_boxes_name_where_earlier_searches_are_kept() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let boxes = |key: &str| {
+        vec![
+            ("global-search".to_owned(), key.to_owned()),
+            ("s-q".to_owned(), key.to_owned()),
+        ]
+    };
+    // An admin token's session, then a user without a set.
+    let (server, initial) = start_with_sets(&[], None).await?;
+    let admin = server.login().await?;
+    let page = server.get("/admin/search", Some(&admin)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:laptop:all")
+    );
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:alice:all")
+    );
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:alice:all")[..1]
+    );
+    server.stop().await?;
+
+    // Under a set: the set's ID, never its name.
+    let (server, initial) = start_with_sets(SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let (set, _, _) = set_choices(&page.body)
+        .into_iter()
+        .find(|(_, name, _)| name == "Work")
+        .ok_or("no set")?;
+    assert_ne!(set, "all");
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes(&format!("joedocs-searches:v1:alice:{set}"))
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_username_menu_switches_the_slash_shortcut() -> TestResult<()> {
     let server = start().await?;

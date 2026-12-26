@@ -15,7 +15,7 @@
       hx-get="/admin/search" hx-trigger="input changed delay:300ms, change, submit" hx-target="#results" hx-push-url="true">
   <div class="search-words">
     <label for="s-q">Words</label>
-    <input id="s-q" name="q" type="search" value="{{ query }}" autocomplete="off" aria-describedby="search-help-summary" data-search-box>
+    <input id="s-q" name="q" type="search" value="{{ query }}" autocomplete="off" aria-describedby="search-help-summary" data-search-box data-searches="{{ chrome.searches_key }}">
   </div>
   <div class="fbar" data-filter-bar>
     <span class="fbar-title" id="sf-bar-label">Filters</span> <span class="fbar-count" data-filter-count{% if active == 0 %} hidden{% endif %}>{{ active }}</span>
@@ -74,6 +74,7 @@
     </tbody>
   </table>
   <p>A search of exclusions only is refused. Without words, results are newest first.</p>
+  <p>In an empty box the up arrow brings back your earlier searches.</p>
   <p><strong>Filters</strong> must all hold. <code>key=value</code> means equals. The JSON filters take an object keyed by front matter key, with a plain value or operators:</p>
   <table>
     <thead><tr><th scope="col">Operator</th><th scope="col">Example</th></tr></thead>

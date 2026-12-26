@@ -257,6 +257,9 @@ pub(crate) struct Chrome<'a> {
     pub(crate) idle_expires_at: &'a str,
     pub(crate) csrf: &'a str,
     pub(crate) query: &'a str,
+    /// Where the browser keeps this person's earlier searches (JD-164
+    /// AMD01-D-09), on both search boxes, for `app.js`.
+    pub(crate) searches_key: String,
     pub(crate) nav: Vec<NavItem>,
     /// The menu icons' sprite, once at the start of the page (JD-103).
     pub(crate) sprite: &'static str,
@@ -286,6 +289,16 @@ pub(crate) struct Chrome<'a> {
     pub(crate) server_admin: bool,
 }
 
+/// The key `session`'s earlier searches are kept under in the browser
+/// (JD-164 AMD01-D-09): `joedocs-searches:v1:<user>:<project set>`, with
+/// the active set's ID, or `all` without one. So neither another user of a
+/// shared browser nor a set chosen to hide other projects brings them up;
+/// signing out removes them all.
+fn searches_key(session: &Session) -> String {
+    let set = session.view.active().map_or(view::ALL_TOKEN, |set| &set.id);
+    format!("joedocs-searches:v1:{}:{set}", session.admin.name())
+}
+
 impl<'a> Chrome<'a> {
     /// The layout for `session`, with `section` marked as the current page.
     pub(crate) fn new(session: &'a Session, section: Section, query: &'a str) -> Self {
@@ -313,6 +326,7 @@ impl<'a> Chrome<'a> {
             idle_expires_at: &session.idle_expires_at,
             csrf: &session.csrf,
             query,
+            searches_key: searches_key(session),
             set_name,
             sets,
             path: &session.path,

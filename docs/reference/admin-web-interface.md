@@ -77,6 +77,19 @@ The streams need the web session and the page's own origin (`403` otherwise), an
 
 **A quick link closes itself** (0.7.7). Type `((` in the top bar's search box, or in Words on the Search page, and the `))` is added after the cursor, so you only type the ID: Enter searches from where you are. Typing the `))` yourself moves past the one added, and Backspace right after the `((`, or Ctrl+Z, takes it away. It is added at the end of the text or before a space, never before a word, nor when you paste.
 
+**Earlier searches** (0.7.7). In an empty search box, the top bar's or Words on the Search page, the up arrow shows your last search and again older ones; the down arrow comes back to newer ones, and then to the empty box.
+
+| While an earlier search is shown | It |
+| --- | --- |
+| Enter | sends it |
+| Right arrow | selects it: the suggestions open (under Words, the results follow), and the arrows then choose one |
+| Space, or typing on | selects it too, and types |
+| Escape | gives the empty box back |
+
+Until you select or send one, nothing is asked for: no suggestions open, and the results under Words stay. In a box with text of its own the arrow keys choose a suggestion, as before. After a search the top bar still holds its words, so clear it first: `/` selects the text and Delete removes it.
+
+The browser keeps the last 50 searches, each once: the words you sent, and those whose suggestion or result you opened. Words over 1,000 characters are not kept. They stay in this browser, for you and the project set you were in: another person, or another set, does not see them, and nothing is sent to the server. Signing out removes them; a session that ends by itself keeps them. A browser that refuses storage keeps none, and searches as before.
+
 **The `/` shortcut** (0.6.8). On any page, `/` puts the cursor in the top bar's search box, unless you are typing in a field or hold Ctrl, Alt or Meta. The username menu's **Keyboard shortcut: / to search** turns it off and on for this browser; while it is on, the box says "Press / to search".
 
 **The edit page** (0.7.3). A signed-in user who is a `writer` or above on the project ([Roles](roles.md)) edits the latest revision of a file of a document whose type is listed in `documents.editable_types` (`notes` and `briefs` by default) on a project their session views: **Edit** in the Actions menu opens `GET /admin/documents/{id}/edit` (`?file=` for a file other than the main one), the file's body in the editor, its tags (each a capsule: a comma, Tab or Enter adds the one typed, and the form sends them separated by commas; 0.7.6), and, for the main file, its status (the current status and those it may go to, with the [status workflow](../configuration.md#the-status-workflow) on or off; before 0.7.5, every status with it off), with a summary. **Save** (`POST /admin/documents/{id}/edit` with `revision`, `content`, `tags`, `status`, `summary` and `file`) writes the body, and the tags and status when they changed, in one revision with the summary, as the user, client `joedocs-web`, then shows the file's page with a notice; an empty tags field leaves the file with no tags. While the workflow is on a status change needs the summary as its reason and follows the transitions. A file changed since the page was opened is refused with `409 conflict`, the text kept and a link to the diff from the revision shown; while the page is open, the document's live stream shows a warning with the same link when another write lands. A type not listed is refused with `403 forbidden`, an admin token's session with `403 user_required`. The page is audited as `admin:web.edit_page`, the save as `admin:documents.update`; the save reads a body up to `server.max_request_bytes`.
