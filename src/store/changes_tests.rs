@@ -1,0 +1,494 @@
+//! Store tests of what changed since a position (JD-164 STEP-03).
+
+use super::super::*;
+use super::{Fixture, actor, fields, fixture, update};
+use serde_json::json;
+use std::sync::atomic::Ordering;
+
+fn new_doc(title: &str) -> NewDocument {
+    NewDocument {
+        multifile: true,
+        ..super::new_doc(title)
+    }
+}
+
+fn at(id: &str, revision: u64, last_comment: u64) -> Position {
+    Position {
+        document_id: id.into(),
+        revision: Some(revision),
+        last_comment: Some(last_comment),
+    }
+}
+
+/// `id` with no position: "where does it stand now?".
+fn first(id: &str) -> Followed {
+    Followed {
+        at: Position {
+            document_id: id.into(),
+            ..Position::default()
+        },
+        reviews: Vec::new(),
+    }
+}
+
+fn from(at: Position) -> Followed {
+    Followed {
+        at,
+        reviews: Vec::new(),
+    }
+}
+
+/// A check by a caller who may read every project but `secret`.
+fn check(fx: &Fixture, documents: &[Followed]) -> Changes {
+    fx.store
+        .changes_since(documents, &|project| project != "secret")
+        .unwrap()
+}
+
+/// The next check, from where `last` left off.
+fn next(fx: &Fixture, last: &Changes) -> Changes {
+    let sent: Vec<Followed> = last.documents.iter().map(|d| d.now.clone()).collect();
+    check(fx, &sent)
+}
+
+fn set(fx: &mut Fixture, id: &str, change: serde_json::Value, remove: &[&str]) -> u64 {
+    let remove: Vec<String> = remove.iter().map(|k| (*k).to_owned()).collect();
+    fx.store
+        .change_front_matter(&actor(), id, &fields(change), &remove, None)
+        .unwrap()
+        .revision
+}
+
+/// A comment by `by`, with an API key: only a key or a user comments.
+fn comment(fx: &mut Fixture, by: &Actor, id: &str, reply_to: Option<&str>) -> String {
+    fx.store
+        .add_comment(
+            &by.clone().with_key("k1"),
+            &NewComment {
+                document_id: id,
+                content: "COMMENT-TEXT",
+                reply_to,
+            },
+        )
+        .unwrap()
+        .comment_id
+}
+
+/// JD-1, a plan, at revision 1.
+fn plan() -> Fixture {
+    let mut fx = fixture();
+    fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fx
+}
+
+fn review(fx: &mut Fixture, title: &str, of: &str) -> String {
+    let front_matter = fields(json!({
+        "related_plans": [of], "reviewer_model": "unknown",
+    }));
+    fx.store
+        .create(
+            &Actor::new("reviewer", "codex"),
+            NewDocument {
+                doc_type: Some("reviews".into()),
+                status: Some("review".into()),
+                front_matter,
+                ..new_doc(title)
+            },
+        )
+        .unwrap()
+        .id
+}
+
+#[test]
+fn a_check_with_no_position_says_where_a_document_stands() {
+    let mut fx = plan();
+    comment(&mut fx, &actor(), "JD-1", None);
+    review(&mut fx, "Review", "JD-1");
+    let answer = check(&fx, &[first("JD-1")]);
+    assert_eq!(answer.changes, []);
+    assert_eq!(
+        answer.documents,
+        [Stands {
+            now: Followed {
+                at: at("JD-1", 1, 1),
+                reviews: vec![at("JD-2", 1, 0)],
+            },
+            standing: Standing::Live,
+        }]
+    );
+    let again = next(&fx, &answer);
+    assert_eq!(again, answer, "nothing is reported while nothing changes");
+}
+
+#[test]
+fn a_new_revision_and_its_files_are_reported_once() {
+    let mut fx = plan();
+    let start = check(&fx, &[first("JD-1")]);
+    fx.store
+        .create_file(
+            &actor(),
+            &NewFile {
+                document_id: "JD-1".into(),
+                file: "builder/log".into(),
+                content: "Log\n".into(),
+                ..NewFile::default()
+            },
+        )
+        .unwrap();
+    fx.store
+        .update(&Actor::new("web", "browser"), update("JD-1", "Again\n", 1))
+        .unwrap();
+    let reads = fx.reads.load(Ordering::SeqCst);
+    let answer = next(&fx, &start);
+    assert_eq!(fx.reads.load(Ordering::SeqCst), reads + 1, "one old file");
+    let change = &answer.changes[0];
+    assert_eq!(answer.changes.len(), 1);
+    assert_eq!(
+        (change.document_id.as_str(), change.doc_type.as_str()),
+        ("JD-1", "plans")
+    );
+    assert_eq!(
+        change.revisions,
+        [
+            NewRevision {
+                revision: 2,
+                action: "create_file".into(),
+                main_file: false,
+                files: vec!["builder/log".into()],
+                author: "laptop".into(),
+                client: "claude-code".into(),
+            },
+            NewRevision {
+                revision: 3,
+                action: "update".into(),
+                main_file: true,
+                files: Vec::new(),
+                author: "web".into(),
+                client: "browser".into(),
+            },
+        ]
+    );
+    assert!(!change.new && !change.archived && !change.more_revisions && !change.more_comments);
+    assert_eq!((&change.status, change.attention), (&None, None));
+    assert_eq!(answer.documents[0].now.at, at("JD-1", 3, 0));
+    assert_eq!(next(&fx, &answer).changes, []);
+}
+
+#[test]
+fn a_change_to_another_file_reads_no_history() {
+    let mut fx = plan();
+    let start = check(&fx, &[first("JD-1")]);
+    fx.store
+        .create_file(
+            &actor(),
+            &NewFile {
+                document_id: "JD-1".into(),
+                file: "notes".into(),
+                content: "Notes\n".into(),
+                ..NewFile::default()
+            },
+        )
+        .unwrap();
+    let reads = fx.reads.load(Ordering::SeqCst);
+    assert_eq!(next(&fx, &start).changes.len(), 1);
+    assert_eq!(fx.reads.load(Ordering::SeqCst), reads);
+}
+
+#[test]
+fn new_comments_are_reported_with_what_they_answer() {
+    let mut fx = plan();
+    comment(&mut fx, &actor(), "JD-1", None);
+    let start = check(&fx, &[first("JD-1")]);
+    comment(&mut fx, &Actor::new("reviewer", "codex"), "JD-1", None);
+    comment(&mut fx, &actor(), "JD-1", Some("JD-1-2"));
+    let removed = comment(&mut fx, &actor(), "JD-1", None);
+    fx.store
+        .remove_comment(&Actor::new("admin", "cli"), &removed, "spam")
+        .unwrap();
+    let answer = next(&fx, &start);
+    let change = &answer.changes[0];
+    assert_eq!(change.revisions, []);
+    assert_eq!(
+        change.comments,
+        [
+            NewCommentMade {
+                number: 2,
+                author: "reviewer".into(),
+                client: "codex".into(),
+                reply_to: None,
+                resolved_attention: false,
+            },
+            NewCommentMade {
+                number: 3,
+                author: "laptop".into(),
+                client: "claude-code".into(),
+                reply_to: Some(2),
+                resolved_attention: false,
+            },
+        ],
+        "a comment removed since is not listed"
+    );
+    assert_eq!(answer.documents[0].now.at, at("JD-1", 1, 4));
+
+    // Only a removed comment is new: nothing to report, but it is passed.
+    let removed = comment(&mut fx, &actor(), "JD-1", None);
+    fx.store
+        .remove_comment(&Actor::new("admin", "cli"), &removed, "spam")
+        .unwrap();
+    let after = next(&fx, &answer);
+    assert_eq!(after.changes, []);
+    assert_eq!(after.documents[0].now.at, at("JD-1", 1, 5));
+}
+
+#[test]
+fn a_status_change_and_the_attention_flag_are_reported() {
+    let mut fx = plan();
+    let start = check(&fx, &[first("JD-1")]);
+    set(
+        &mut fx,
+        "JD-1",
+        json!({"status": "review", "attention": "FLAG-TEXT"}),
+        &[],
+    );
+    let flagged = next(&fx, &start);
+    let change = &flagged.changes[0];
+    assert_eq!(
+        change.status,
+        Some(StatusChange {
+            from: Some("draft".into()),
+            to: "review".into(),
+        })
+    );
+    assert_eq!(change.attention, Some(AttentionChange::Set));
+
+    set(&mut fx, "JD-1", json!({"attention": "FLAG-TEXT 2"}), &[]);
+    let changed = next(&fx, &flagged);
+    assert_eq!(changed.changes[0].status, None);
+    assert_eq!(changed.changes[0].attention, Some(AttentionChange::Changed));
+
+    // A person resolves it with a comment: the comment says so, and the
+    // flag is gone.
+    let person = Actor::new("alice", "joedocs-web").with_user("u1");
+    let shown = AttentionShown {
+        document_id: "JD-1",
+        text: "FLAG-TEXT 2",
+    };
+    let resolved = fx
+        .store
+        .resolve_attention(&person, &shown, "COMMENT-TEXT")
+        .unwrap();
+    assert!(resolved.cleared.is_ok());
+    let removed = next(&fx, &changed);
+    let change = &removed.changes[0];
+    assert_eq!(change.attention, Some(AttentionChange::Removed));
+    assert_eq!(change.comments.len(), 1);
+    assert!(change.comments[0].resolved_attention);
+    assert_eq!(change.comments[0].author, "alice");
+
+    // Set and removed again between two checks: nothing to say of it.
+    set(&mut fx, "JD-1", json!({"attention": "x"}), &[]);
+    set(&mut fx, "JD-1", json!({}), &["attention"]);
+    let answer = next(&fx, &removed);
+    assert_eq!(answer.changes[0].attention, None);
+    assert_eq!(answer.changes[0].revisions.len(), 2);
+}
+
+#[test]
+fn no_answer_holds_text_from_a_document() {
+    let mut fx = plan();
+    let start = check(&fx, &[first("JD-1")]);
+    fx.store
+        .change_front_matter_with_summary(
+            &actor(),
+            "JD-1",
+            &fields(json!({"attention": "FLAG-TEXT"})),
+            &[],
+            None,
+            Some("SUMMARY-TEXT"),
+        )
+        .unwrap();
+    fx.store
+        .rename(&actor(), "JD-1", "TITLE-TEXT", None)
+        .unwrap();
+    fx.store
+        .update(&actor(), update("JD-1", "BODY-TEXT\n", 3))
+        .unwrap();
+    comment(&mut fx, &actor(), "JD-1", None);
+    review(&mut fx, "REVIEW-TITLE-TEXT", "JD-1");
+    let answer = next(&fx, &start);
+    assert_eq!(answer.changes.len(), 2);
+    let shown = format!("{answer:?}");
+    assert!(!shown.contains("-TEXT"), "{shown}");
+}
+
+#[test]
+fn a_later_review_and_its_rounds_come_with_the_plan() {
+    let mut fx = plan();
+    fx.store.add_project("other", "OT", None).unwrap();
+    let start = check(&fx, &[first("JD-1")]);
+    let id = review(&mut fx, "Review", "JD-1");
+    // Neither names the plan as a review of this project does.
+    fx.store
+        .create(
+            &actor(),
+            NewDocument {
+                project: "other".into(),
+                doc_type: Some("reviews".into()),
+                front_matter: fields(json!({
+                    "related_plans": ["JD-1"], "reviewer_model": "unknown",
+                })),
+                ..new_doc("Elsewhere")
+            },
+        )
+        .unwrap();
+    fx.store
+        .create(
+            &actor(),
+            NewDocument {
+                front_matter: fields(json!({"related_plans": ["JD-1"]})),
+                doc_type: Some("notes".into()),
+                ..new_doc("Note")
+            },
+        )
+        .unwrap();
+    let answer = next(&fx, &start);
+    assert_eq!(answer.changes.len(), 1, "{answer:?}");
+    let change = &answer.changes[0];
+    assert_eq!((change.document_id.as_str(), change.new), ("JD-2", true));
+    assert_eq!(change.doc_type, "reviews");
+    assert_eq!(change.review_of.as_deref(), Some("JD-1"));
+    assert_eq!(change.revisions.len(), 1);
+    assert_eq!(
+        change.status,
+        Some(StatusChange {
+            from: None,
+            to: "review".into(),
+        })
+    );
+    assert_eq!(answer.documents[0].now.reviews, [at(&id, 1, 0)]);
+
+    // Round 2, and a comment on the review.
+    fx.store
+        .update(&actor(), update(&id, "Round 2\n", 1))
+        .unwrap();
+    comment(&mut fx, &actor(), &id, None);
+    let round = next(&fx, &answer);
+    assert_eq!(round.changes.len(), 1);
+    let change = &round.changes[0];
+    assert_eq!((change.document_id.as_str(), change.new), ("JD-2", false));
+    assert_eq!((change.revisions.len(), change.comments.len()), (1, 1));
+
+    // The two plans it reviews share one report.
+    fx.store.create(&actor(), new_doc("Plan 2")).unwrap();
+    set(
+        &mut fx,
+        &id,
+        json!({"related_plans": ["JD-1", "JD-4"]}),
+        &[],
+    );
+    let mut sent = vec![round.documents[0].now.clone(), first("JD-4")];
+    sent[1].at = at("JD-4", 1, 0);
+    let both = check(&fx, &sent);
+    assert_eq!(both.changes.len(), 1, "{both:?}");
+    assert!(!both.changes[0].new);
+    assert_eq!(both.documents[1].now.reviews, [at(&id, 3, 1)]);
+
+    // Archived: said once, then no longer followed.
+    fx.store.archive(&actor(), &id, "done").unwrap();
+    let archived = next(&fx, &both);
+    assert_eq!(archived.changes.len(), 1);
+    assert!(archived.changes[0].archived);
+    assert_eq!(archived.documents[0].now.reviews, []);
+    assert_eq!(next(&fx, &archived).changes, []);
+}
+
+#[test]
+fn an_archived_or_unreadable_document_is_marked() {
+    let mut fx = plan();
+    fx.store.add_project("secret", "SE", None).unwrap();
+    fx.store
+        .create(
+            &actor(),
+            NewDocument {
+                project: "secret".into(),
+                ..new_doc("Secret")
+            },
+        )
+        .unwrap();
+    let start = check(&fx, &[first("JD-1")]);
+    set(&mut fx, "JD-1", json!({"status": "review"}), &[]);
+    fx.store.archive(&actor(), "JD-1", "REASON-TEXT").unwrap();
+    let answer = next(&fx, &start);
+    let change = &answer.changes[0];
+    assert!(change.archived);
+    let actions: Vec<_> = change.revisions.iter().map(|r| r.action.as_str()).collect();
+    assert_eq!(actions, ["front_matter", "archive"]);
+    assert_eq!(answer.documents[0].standing, Standing::Archived);
+    assert_eq!(answer.documents[0].now.at, at("JD-1", 3, 0));
+    let again = next(&fx, &answer);
+    assert_eq!(again.changes, []);
+    assert_eq!(again.documents[0].standing, Standing::Archived);
+
+    // Back in the vault: compared with the revision before the archive.
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    let back = next(&fx, &again);
+    assert!(!back.changes[0].archived);
+    assert_eq!(back.changes[0].status, None);
+    assert_eq!(back.documents[0].standing, Standing::Live);
+
+    // A project the caller may not read, and a document that is not there.
+    let sent = [from(at("SE-1", 9, 9)), from(at("JD-9", 9, 9))];
+    let hidden = check(&fx, &sent);
+    assert_eq!((&hidden.changes, &hidden.ahead), (&vec![], &vec![]));
+    for (stands, id) in hidden.documents.iter().zip(["SE-1", "JD-9"]) {
+        assert_eq!(stands.standing, Standing::Unavailable);
+        assert_eq!(stands.now, first(id));
+    }
+    // Nor through a review it claims to know.
+    let mut claims = from(at("JD-1", 4, 0));
+    claims.reviews = vec![at("SE-1", 99, 0), at("JD-9", 99, 0)];
+    let answer = check(&fx, &[claims]);
+    assert_eq!((answer.changes, answer.ahead), (vec![], vec![]));
+    assert_eq!(answer.documents[0].now.reviews, []);
+}
+
+#[test]
+fn a_position_ahead_of_the_document_is_named_and_counts_as_none() {
+    let mut fx = plan();
+    comment(&mut fx, &actor(), "JD-1", None);
+    let ahead = check(&fx, &[from(at("JD-1", 2, 0))]);
+    assert_eq!(ahead.ahead, ["JD-1"]);
+    assert_eq!(ahead.changes, []);
+    assert_eq!(ahead.documents[0].now.at, at("JD-1", 1, 1));
+    assert_eq!(check(&fx, &[from(at("JD-1", 1, 2))]).ahead, ["JD-1"]);
+    let malformed = fx.store.changes_since(&[first("plan")], &|_| true);
+    assert!(matches!(malformed, Err(Error::Invalid { .. })));
+}
+
+#[test]
+fn more_than_the_most_listed_are_cut_to_the_newest() {
+    let mut fx = plan();
+    for n in 0..=MAX_LISTED_CHANGES as u64 {
+        set(&mut fx, "JD-1", json!({"x_n": n}), &[]);
+        comment(&mut fx, &actor(), "JD-1", None);
+    }
+    let answer = check(&fx, &[from(at("JD-1", 1, 0))]);
+    let change = &answer.changes[0];
+    assert!(change.more_revisions && change.more_comments);
+    let revisions: Vec<_> = change.revisions.iter().map(|r| r.revision).collect();
+    let numbers: Vec<_> = change.comments.iter().map(|c| c.number).collect();
+    let most = MAX_LISTED_CHANGES as u64;
+    assert_eq!(revisions, (3..=most + 2).collect::<Vec<_>>());
+    assert_eq!(numbers, (2..=most + 1).collect::<Vec<_>>());
+    let exact = check(&fx, &[from(at("JD-1", 2, 1))]);
+    assert!(!exact.changes[0].more_revisions && !exact.changes[0].more_comments);
+    assert_eq!(exact.changes[0].revisions.len(), MAX_LISTED_CHANGES);
+
+    // The newest reviews, oldest first.
+    for n in 0..=MAX_FOLLOWED_REVIEWS {
+        review(&mut fx, &format!("Review {n}"), "JD-1");
+    }
+    let reviews = check(&fx, &[first("JD-1")]).documents.remove(0).now.reviews;
+    assert_eq!(reviews.len(), MAX_FOLLOWED_REVIEWS);
+    assert_eq!(reviews[0].document_id, "JD-3");
+}

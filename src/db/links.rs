@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use super::DocumentRow;
 use crate::document::links::{BodyLink, body_links, first_heading};
 
 /// One front matter value that may name a document.
@@ -82,6 +83,35 @@ pub fn main_field(
         |row| row.get(0),
     )
     .optional()
+}
+
+/// The live documents of `doc_type`, in the project of `row`, whose main
+/// file's front matter has `row`'s ID as a value: the newest `limit`,
+/// oldest first.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn documents_naming(
+    conn: &Connection,
+    row: &DocumentRow,
+    doc_type: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM (
+             SELECT d.id, d.seq FROM documents d
+             WHERE d.project_id = ?1 AND d.archived_at IS NULL AND d.type = ?2 AND d.id <> ?3
+               AND EXISTS (SELECT 1 FROM doc_fields f
+                           WHERE f.document_id = d.id AND f.file_id IS NULL AND f.value = ?3)
+             ORDER BY d.seq DESC LIMIT ?4)
+         ORDER BY seq",
+    )?;
+    stmt.query_map(
+        params![row.project_id, doc_type, row.id, limit as u64],
+        |row| row.get(0),
+    )?
+    .collect()
 }
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldLink> {

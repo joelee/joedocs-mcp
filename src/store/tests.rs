@@ -66,6 +66,9 @@ mod attention;
 #[path = "user_email_tests.rs"]
 mod user_email;
 
+#[path = "changes_tests.rs"]
+mod changes;
+
 /// A history that delegates to git but can be told to fail commits, or
 /// its `head`, and counts its reads.
 struct Flaky {

@@ -133,6 +133,7 @@
 │   │   ├── user_api.rs     The admin API's user routes: sign-in, setup, me, devices, users
 │   │   ├── auth.rs         Bearer key middleware and Caller
 │   │   ├── tools.rs        Tool parameters, results and handlers
+│   │   ├── change_tools.rs check_for_changes' parameters and result, and its position to send back
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
 │   │   ├── skills_extension.rs The MCP Skills extension (beta): skills/list, skills/get, the skill:// resources
 │   │   └── errors.rs       ToolError: codes and structured results
@@ -196,6 +197,8 @@
 │       ├── attention.rs    Resolving a document's attention flag with a comment (JD-159)
 │       ├── comment_changes.rs Editing (its author only), removing and restoring a comment
 │       ├── comment_list.rs Listing a document's comments a page at a time (list_comments)
+│       ├── changes.rs      What changed in some documents and their reviews since a position (check_for_changes)
+│       ├── changes_tests.rs Store tests of what changed since a position (a module of tests.rs)
 │       ├── comment_replay.rs Replaying comment commits in reindex, through moves and archives
 │       ├── attention_tests.rs Store tests of resolving an attention flag (a module of tests.rs)
 │       ├── comments_tests.rs Store tests of comments (a module of tests.rs)

@@ -215,7 +215,7 @@ To use one server from several machines, run it on a server and publish it over 
 | --- | --- |
 | Discover | `list_projects`, `list_documents`, `search_documents`, `list_front_matter_keys` |
 | Projects | `get_project` (a project's details and its `AGENTS.md` and `ABOUT.md`), `update_project` |
-| Read | `get_document` (any revision), `get_document_history`, `diff_document`, `list_document_files` |
+| Read | `get_document` (any revision), `get_document_history`, `diff_document`, `list_document_files`, `check_for_changes` (what changed since you last looked) |
 | Write | `new_document`, `update_document`, `edit_document`, `append_to_document`, `change_document_front_matter`, `new_document_file`, `write_document_files` |
 | Comment | `add_comment`, `edit_comment` (its author only), `list_comments` |
 | Organise | `rename_document`, `move_document`, `restore_document_version`, `archive_document`, `archive_document_file` |

@@ -161,6 +161,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "archive_document",
             "archive_document_file",
             "change_document_front_matter",
+            "check_for_changes",
             "diff_document",
             "edit_comment",
             "edit_document",
@@ -185,7 +186,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "write_document_files",
         ]
     );
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 28);
     assert!(
         names
             .iter()
@@ -200,6 +201,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
         );
         let read_only = tool.annotations.as_ref().and_then(|a| a.read_only_hint);
         let expected = [
+            "check_for_changes",
             "diff_document",
             "get_document",
             "get_document_history",
@@ -4094,4 +4096,214 @@ async fn list_comments_names_the_attention_flag_resolved() -> TestResult<()> {
         "{listed}"
     );
     Ok(())
+}
+
+/// A check with the `documents` of `last` sent back as they are.
+async fn check_again(client: &Client, last: &Value) -> TestResult<Value> {
+    let sent = json!({"documents": last["documents"]});
+    ok(client, "check_for_changes", sent).await
+}
+
+/// JD-164 REQ-15: `check_for_changes` says what changed since the
+/// positions sent, by number, name and ID, and never any text.
+#[tokio::test]
+async fn check_for_changes_says_what_changed_and_no_text() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    let viewer = server.client(&server.reader).await.unwrap();
+    new_plan(&writer, "Plan TITLE-TEXT").await.unwrap();
+
+    let start = ok(
+        &viewer,
+        "check_for_changes",
+        json!({"documents": [{"document_id": "JD-1"}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        start,
+        json!({
+            "changes": [],
+            "documents": [{"document_id": "JD-1", "revision": 1, "last_comment": 0}],
+        })
+    );
+    assert_eq!(check_again(&viewer, &start).await.unwrap(), start);
+
+    ok(
+        &writer,
+        "write_document_files",
+        json!({"document_id": "JD-1", "expected_revision": 1, "summary": "SUMMARY-TEXT",
+               "files": [{"file": "builder/log", "content": "LOG-TEXT"}]}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &writer,
+        "change_document_front_matter",
+        json!({"document_id": "JD-1", "expected_revision": 2,
+               "set": {"status": "review", "attention": "FLAG-TEXT"}}),
+    )
+    .await
+    .unwrap();
+    for reply_to in [Value::Null, json!("JD-1-1")] {
+        ok(
+            &writer,
+            "add_comment",
+            json!({"document_id": "JD-1", "content": "COMMENT-TEXT", "reply_to": reply_to}),
+        )
+        .await
+        .unwrap();
+    }
+    ok(
+        &writer,
+        "new_document",
+        json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT",
+               "content": "BODY-TEXT",
+               "front_matter": {"related_plans": ["JD-1"], "reviewer_model": "unknown"}}),
+    )
+    .await
+    .unwrap();
+    let answer = check_again(&viewer, &start).await.unwrap();
+    let client = answer["changes"][0]["revisions"][0]["client"].clone();
+    assert_eq!(
+        answer,
+        json!({
+            "changes": [
+                {
+                    "document_id": "JD-1", "type": "plans",
+                    "revisions": [
+                        {"revision": 2, "action": "write_files", "main_file": false,
+                         "files": ["builder/log"], "author": "laptop", "client": client},
+                        {"revision": 3, "action": "front_matter", "main_file": true,
+                         "files": [], "author": "laptop", "client": client},
+                    ],
+                    "comments": [
+                        {"id": "JD-1-1", "author": "laptop", "client": client},
+                        {"id": "JD-1-2", "author": "laptop", "client": client,
+                         "reply_to": "JD-1-1"},
+                    ],
+                    "status": {"from": "draft", "to": "review"},
+                    "attention": "set",
+                },
+                {
+                    "document_id": "JD-2", "type": "reviews", "review_of": "JD-1", "new": true,
+                    "revisions": [
+                        {"revision": 1, "action": "create", "main_file": true, "files": [],
+                         "author": "laptop", "client": client},
+                    ],
+                    "comments": [],
+                    "status": {"to": "draft"},
+                },
+            ],
+            "documents": [
+                {"document_id": "JD-1", "revision": 3, "last_comment": 2,
+                 "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0}]},
+            ],
+        })
+    );
+    assert!(!answer.to_string().contains("-TEXT"), "{answer}");
+    assert_eq!(
+        check_again(&viewer, &answer).await.unwrap()["changes"],
+        json!([])
+    );
+    writer.cancel().await.unwrap();
+    viewer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// A plan in `joedocs`.
+async fn new_plan(client: &Client, title: &str) -> TestResult<Value> {
+    ok(
+        client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": title, "content": "BODY-TEXT",
+               "front_matter": {"planner_model": "unknown"}}),
+    )
+    .await
+}
+
+/// JD-164 AC-19: 20 documents at once, some changed, some not, one
+/// archived and one the key may not read, which answers as one that does
+/// not exist; and what the tool refuses.
+#[tokio::test]
+async fn check_for_changes_takes_twenty_documents_and_hides_what_it_must() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    for n in 1..=18 {
+        new_plan(&writer, &format!("Plan {n}")).await.unwrap();
+    }
+    let mut sent: Vec<Value> = (1..=18)
+        .map(|n| json!({"document_id": format!("JD-{n}"), "revision": 1, "last_comment": 0}))
+        .collect();
+    // The secret project has SC-1; JD-99 does not exist.
+    for id in ["SC-1", "JD-99"] {
+        sent.push(json!({"document_id": id, "revision": 1, "last_comment": 0}));
+    }
+    for id in ["JD-3", "JD-7"] {
+        ok(
+            &writer,
+            "append_to_document",
+            json!({"document_id": id, "content": "More"}),
+        )
+        .await
+        .unwrap();
+    }
+    ok(
+        &writer,
+        "archive_document",
+        json!({"document_id": "JD-9", "reason": "REASON-TEXT"}),
+    )
+    .await
+    .unwrap();
+    let answer = ok(&writer, "check_for_changes", json!({"documents": sent}))
+        .await
+        .unwrap();
+    let changed: Vec<&Value> = answer["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["document_id"])
+        .collect();
+    assert_eq!(changed, ["JD-3", "JD-7", "JD-9"]);
+    assert_eq!(answer["changes"][2]["archived"], true);
+    let documents = answer["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 20);
+    assert_eq!(documents[8]["state"], "archived");
+    assert!(documents[0].get("state").is_none());
+    assert_eq!(
+        documents[18..],
+        [
+            json!({"document_id": "SC-1", "state": "unavailable"}),
+            json!({"document_id": "JD-99", "state": "unavailable"}),
+        ]
+    );
+    assert!(!answer.to_string().contains("-TEXT"), "{answer}");
+    // The whole answer goes back as it is, its states included.
+    let again = check_again(&writer, &answer).await.unwrap();
+    assert_eq!(again["changes"], json!([]));
+
+    sent.push(json!({"document_id": "JD-1"}));
+    let reviews = vec![json!({"document_id": "JD-2"}); 21];
+    for (args, field) in [
+        (json!([]), "documents"),
+        (json!(sent), "documents"),
+        (
+            json!([{"document_id": "JD-1", "reviews": reviews}]),
+            "documents",
+        ),
+        (json!([{"document_id": "JD-1", "revision": 2}]), "documents"),
+        (
+            json!([{"document_id": "JD-1", "last_comment": 1}]),
+            "documents",
+        ),
+        (json!([{"document_id": "Plan 1"}]), "document_id"),
+    ] {
+        let refused = error(&writer, "check_for_changes", json!({"documents": args}))
+            .await
+            .unwrap();
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+        assert_eq!(refused["field"], field, "{refused}");
+    }
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
 }

@@ -13,6 +13,7 @@
 
 mod admin_api;
 mod auth;
+mod change_tools;
 mod comment_tools;
 mod errors;
 mod skills_extension;
