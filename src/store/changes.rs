@@ -84,6 +84,8 @@ pub struct NewRevision {
     pub author: String,
     /// The client it was written with.
     pub client: String,
+    /// When (UTC).
+    pub at: String,
 }
 
 /// One new comment.
@@ -95,6 +97,8 @@ pub struct NewCommentMade {
     pub author: String,
     /// The client it was written with.
     pub client: String,
+    /// When (UTC).
+    pub at: String,
     /// The number of the comment it answers.
     pub reply_to: Option<u64>,
     /// Whether it resolved the document's `attention` flag.
@@ -150,6 +154,16 @@ pub struct DocumentChange {
     pub status: Option<StatusChange>,
     /// Its `attention` flag, when it changed.
     pub attention: Option<AttentionChange>,
+}
+
+impl DocumentChange {
+    /// When the newest of its revisions and comments was made.
+    #[must_use]
+    pub fn at(&self) -> Option<&str> {
+        let revision = self.revisions.last().map(|r| r.at.as_str());
+        let comment = self.comments.last().map(|c| c.at.as_str());
+        revision.max(comment)
+    }
 }
 
 /// The answer to a check.
@@ -407,6 +421,7 @@ impl Store {
                     action: revision.action,
                     author: revision.author,
                     client: revision.client,
+                    at: revision.created_at,
                 }
             })
             .collect();
@@ -431,6 +446,7 @@ impl Store {
                 number: comment.number,
                 author: comment.author,
                 client: comment.client,
+                at: comment.created_at,
                 reply_to: comment.reply_to,
             })
             .collect();

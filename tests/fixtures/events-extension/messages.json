@@ -1,0 +1,84 @@
+{
+  "active": {
+    "jsonrpc": "2.0",
+    "method": "notifications/events/active",
+    "params": {
+      "cursor": "historyId_99840",
+      "truncated": false,
+      "heartbeatMs": 15000,
+      "_meta": {
+        "io.modelcontextprotocol/subscriptionId": 1
+      }
+    }
+  },
+  "event": {
+    "jsonrpc": "2.0",
+    "method": "notifications/events/event",
+    "params": {
+      "eventId": "evt_001",
+      "name": "email.received",
+      "timestamp": "2026-02-19T15:30:00Z",
+      "data": {
+        "messageId": "msg_xyz",
+        "from": "dsp@anthropic.com",
+        "subject": "MCP spec review"
+      },
+      "cursor": "historyId_99842",
+      "_meta": {
+        "io.modelcontextprotocol/subscriptionId": 1
+      }
+    }
+  },
+  "error": {
+    "jsonrpc": "2.0",
+    "method": "notifications/events/error",
+    "params": {
+      "error": {
+        "code": -32603,
+        "message": "UpstreamError",
+        "data": {
+          "reason": "Gmail API 503"
+        }
+      },
+      "_meta": {
+        "io.modelcontextprotocol/subscriptionId": 1
+      }
+    }
+  },
+  "result": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "result": {
+      "resultType": "complete",
+      "_meta": {
+        "io.modelcontextprotocol/subscriptionId": 1
+      }
+    }
+  },
+  "heartbeat": {
+    "jsonrpc": "2.0",
+    "method": "notifications/events/heartbeat",
+    "params": {
+      "cursor": "historyId_99850",
+      "_meta": {
+        "io.modelcontextprotocol/subscriptionId": 1
+      }
+    }
+  },
+  "terminated": {
+    "jsonrpc": "2.0",
+    "method": "notifications/events/terminated",
+    "params": {
+      "error": {
+        "code": -32024,
+        "message": "Forbidden",
+        "data": {
+          "reason": "Access revoked"
+        }
+      },
+      "_meta": {
+        "io.modelcontextprotocol/subscriptionId": 1
+      }
+    }
+  }
+}

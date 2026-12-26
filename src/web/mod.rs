@@ -264,12 +264,13 @@ impl WebState {
 }
 
 /// The routes: `/` and `/admin` redirect to `/admin/`, and everything under
-/// `/admin/` that is not `/admin/v1/` is a page or a static file.
+/// `/admin/` that is not `/admin/v1/` is a page or a static file. The live
+/// pages listen to `changes`.
 pub(crate) fn routes(
     shared: &Arc<Shared>,
     web: &WebOptions,
     server: &ServerOptions,
-    shutdown: &tokio_util::sync::CancellationToken,
+    changes: &Arc<crate::change_signal::ChangeSignal>,
 ) -> Router {
     let csp = HeaderValue::from_str(&content_security_policy(web.diagrams.server_url()))
         .unwrap_or_else(|_| HeaderValue::from_static("default-src 'none'"));
@@ -283,14 +284,7 @@ pub(crate) fn routes(
         config_file: server.admin.as_ref().and_then(|a| a.config_file.clone()),
         token_login: server.token_login,
         device_days: server.device_days,
-        board_signal: board_signal::BoardSignal::new(
-            {
-                let shared = Arc::clone(shared);
-                Arc::new(move || shared.store().lock().ok()?.change_marker().ok().flatten())
-            },
-            std::time::Duration::from_millis(u64::from(web.board.refresh_ms)),
-            shutdown.child_token(),
-        ),
+        board_signal: board_signal::BoardSignal::new(Arc::clone(changes)),
         diagram_slots: Arc::new(tokio::sync::Semaphore::new(plantuml::DRAW_SLOTS)),
         content_limit: server.max_request_bytes,
         skills: server.catalogue.clone(),

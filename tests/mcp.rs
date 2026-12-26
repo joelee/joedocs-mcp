@@ -7,6 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod common;
+#[path = "mcp/events.rs"]
+mod events;
 
 use joedocs::Config;
 use joedocs::auth::CountingRandom;
@@ -3809,8 +3811,9 @@ impl<'a> Wire<'a> {
         }
         if self.protocol == "2026-07-28" {
             request = request.header("Mcp-Method", method);
-            if let Some(uri) = body["params"]["uri"].as_str() {
-                request = request.header("Mcp-Name", uri);
+            let named = ["uri", "name"].map(|key| body["params"][key].as_str());
+            if let Some(name) = named.into_iter().flatten().next() {
+                request = request.header("Mcp-Name", name);
             }
         }
         Ok(request.body(body.to_string()).send().await?)
@@ -3935,7 +3938,10 @@ async fn the_extension_serves_the_built_in_skills() {
 
     let capabilities = serde_json::to_value(&client.peer_info().unwrap().capabilities).unwrap();
     let discover = fixture("2026-07-28/server-discover.json").unwrap();
-    assert_eq!(capabilities, discover["reply"]["result"]["capabilities"]);
+    let mut expected = discover["reply"]["result"]["capabilities"].clone();
+    // Since 0.7.7 (JD-164); the fixture is from before.
+    expected["extensions"]["io.modelcontextprotocol/events"] = json!({});
+    assert_eq!(capabilities, expected);
 
     let listed = serde_json::to_value(client.list_skills(None).await.unwrap()).unwrap();
     let skills = listed["skills"].as_array().unwrap();
@@ -4028,6 +4034,7 @@ async fn with_the_extension_off_nothing_is_declared_and_the_tools_still_serve() 
     use rmcp::model::{ClientRequest, Extensions, ListSkillsRequest, ListSkillsRequestMethod};
     let mut options = ServerOptions::from_config(&Config::default());
     options.skills.extension = false;
+    options.events.extension = false;
     let server = start_with_options(|_| Ok(()), options).await.unwrap();
     let url = format!("http://{}/mcp", server.addr);
     let client = connect_discover(&url, &server.reader).await.unwrap();

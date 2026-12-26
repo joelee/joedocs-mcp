@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- **MCP Events** (JD-164), beta and outside the stable interfaces: an agent in a host that supports the extension (`io.modelcontextprotocol/events`, SEP-3415, at `modelcontextprotocol/ext-events` commit `ce5539a`) can follow a document and sleep until it changes. The server sends one event, `document.changed`, for a new revision or comment, a status change or the `attention` flag, in the document or in a review of it, also one written later. An event names what changed, never the text. The new key `events.extension` (`JOEDOCS__EVENTS__EXTENSION`, default `true`) turns it off.
 - **`check_for_changes`** (JD-164): a new MCP tool that says at once what changed in up to 20 documents, and in their reviews, since the agent last looked: new revisions with their files, new comments, a status change, and the `attention` flag set, changed or removed. It gives numbers, names and IDs, never the text.
 - **Short forms are listed** (JD-164): `list_front_matter_keys` and the admin API's key list give `short_forms`, the short names quick links may use for a type's files, such as `((JD-137/AMD01))`, each with its file pattern. `joedocs front-matter show` and the web interface's Front matter keys and project pages show them too.
 

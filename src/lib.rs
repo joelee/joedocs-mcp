@@ -17,6 +17,7 @@ pub mod app_id;
 pub mod auth;
 pub mod backup;
 pub mod browse;
+mod change_signal;
 pub mod cli;
 pub mod client;
 pub mod clock;

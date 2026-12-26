@@ -59,7 +59,7 @@
 │   ├── reference/          The reference, one file per section
 │   │   ├── index.md        What each file covers
 │   │   ├── command-line.md  Commands, flags, client mode, exit codes
-│   │   ├── mcp-tools.md    MCP tools, the Skills extension, errors
+│   │   ├── mcp-tools.md    MCP tools, the Skills and Events extensions, errors
 │   │   ├── admin-api.md    The admin HTTP API
 │   │   ├── roles.md        Global and project roles
 │   │   ├── admin-web-interface.md  The web interface's pages, the Board, themes
@@ -100,6 +100,7 @@
 │   ├── totp.rs             TOTP (RFC 6238), base32, otpauth URIs
 │   ├── password.rs         Password rules, Argon2id PHC hashing, one-time passwords, the hashing gate
 │   ├── auth.rs             API key format, hashing, grants, RandomSource
+│   ├── change_signal.rs    The one watcher of the store's change marker: the live pages and the event streams listen to it
 │   ├── clock.rs            Clock trait, SystemClock, FixedClock
 │   ├── db/
 │   │   ├── mod.rs          Connection setup, migrations, history head, index format, audit log
@@ -135,6 +136,7 @@
 │   │   ├── tools.rs        Tool parameters, results and handlers
 │   │   ├── change_tools.rs check_for_changes' parameters and result, and its position to send back
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
+│   │   ├── events_extension.rs The MCP Events extension (beta): events/list, events/stream, the event document.changed
 │   │   ├── skills_extension.rs The MCP Skills extension (beta): skills/list, skills/get, the skill:// resources
 │   │   └── errors.rs       ToolError: codes and structured results
 │   ├── systemd.rs          joedocs systemd install|remove, ServiceManager
@@ -218,6 +220,7 @@
     ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
+    ├── fixtures/events-extension/  The MCP Events extension's example messages (README.md names the spec commit)
     ├── fixtures/skills-extension/  Replies of the MCP Skills extension under both protocol versions, and the two skills they serve (README.md names the spec commit)
     ├── cli.rs              End-to-end tests of the binary
     ├── config_example.rs   config.example.toml matches the schema
@@ -226,6 +229,7 @@
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker; both release workflows install cargo-about with its command
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
+    ├── mcp/events.rs       The MCP Events extension on the wire (a module of mcp.rs)
     ├── runner_gate.rs      scripts/runner-gate.sh: a job with no runner may pass with a warning, a job that ran and failed never does
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames
     ├── relink.rs           A rename that rewrites the links to it: forms, scope, all or nothing

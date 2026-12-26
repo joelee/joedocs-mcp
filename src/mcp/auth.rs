@@ -32,6 +32,13 @@ impl Caller {
             .find(|g| g.project == project)
             .map(|g| g.permission)
     }
+
+    /// Whether this key may read `project`.
+    #[must_use]
+    pub fn reads(&self, project: &str) -> bool {
+        self.permission(project)
+            .is_some_and(|p| p.allows(Permission::Read))
+    }
 }
 
 impl From<KeyRow> for Caller {

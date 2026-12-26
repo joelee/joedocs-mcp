@@ -158,6 +158,13 @@ dir = ""
 # tools still work.
 extension = true
 
+[events]
+# Serve the MCP Events extension (0.7.7, beta, outside the stable
+# interfaces), so an agent in a host that supports it can sleep until a
+# document it follows changes. false leaves it out; the tool
+# check_for_changes still works.
+extension = true
+
 [status_workflow]
 # Check every status change against the transitions below (0.7.1): a write
 # from MCP or the web interface that changes a document's status must follow

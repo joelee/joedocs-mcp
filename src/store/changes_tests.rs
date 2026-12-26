@@ -142,6 +142,7 @@ fn a_new_revision_and_its_files_are_reported_once() {
     let answer = next(&fx, &start);
     assert_eq!(fx.reads.load(Ordering::SeqCst), reads + 1, "one old file");
     let change = &answer.changes[0];
+    let now = fx.store.now();
     assert_eq!(answer.changes.len(), 1);
     assert_eq!(
         (change.document_id.as_str(), change.doc_type.as_str()),
@@ -157,6 +158,7 @@ fn a_new_revision_and_its_files_are_reported_once() {
                 files: vec!["builder/log".into()],
                 author: "laptop".into(),
                 client: "claude-code".into(),
+                at: now.clone(),
             },
             NewRevision {
                 revision: 3,
@@ -165,6 +167,7 @@ fn a_new_revision_and_its_files_are_reported_once() {
                 files: Vec::new(),
                 author: "web".into(),
                 client: "browser".into(),
+                at: now,
             },
         ]
     );
@@ -199,7 +202,10 @@ fn new_comments_are_reported_with_what_they_answer() {
     let mut fx = plan();
     comment(&mut fx, &actor(), "JD-1", None);
     let start = check(&fx, &[first("JD-1")]);
+    let second = fx.store.now();
     comment(&mut fx, &Actor::new("reviewer", "codex"), "JD-1", None);
+    fx.clock.advance(60);
+    let third = fx.store.now();
     comment(&mut fx, &actor(), "JD-1", Some("JD-1-2"));
     let removed = comment(&mut fx, &actor(), "JD-1", None);
     fx.store
@@ -207,6 +213,7 @@ fn new_comments_are_reported_with_what_they_answer() {
         .unwrap();
     let answer = next(&fx, &start);
     let change = &answer.changes[0];
+    assert_eq!(change.at(), Some(third.as_str()), "the newest");
     assert_eq!(change.revisions, []);
     assert_eq!(
         change.comments,
@@ -215,6 +222,7 @@ fn new_comments_are_reported_with_what_they_answer() {
                 number: 2,
                 author: "reviewer".into(),
                 client: "codex".into(),
+                at: second,
                 reply_to: None,
                 resolved_attention: false,
             },
@@ -222,6 +230,7 @@ fn new_comments_are_reported_with_what_they_answer() {
                 number: 3,
                 author: "laptop".into(),
                 client: "claude-code".into(),
+                at: third.clone(),
                 reply_to: Some(2),
                 resolved_attention: false,
             },

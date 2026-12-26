@@ -10,9 +10,10 @@ use std::sync::Arc;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CacheScope, CallToolResult, GetSkillRequestParams, GetSkillResult, Implementation,
-    ListResourcesResult, ListSkillsResult, ListToolsResult, PaginatedRequestParams,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ResultType, ServerConfig,
+    CacheScope, CallToolResult, CustomRequest, CustomResult, GetSkillRequestParams, GetSkillResult,
+    Implementation, InitializeRequestParams, InitializeResult, ListResourcesResult,
+    ListSkillsResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResponse, ResultType, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, Json, RoleServer, ServerHandler, schemars, tool, tool_handler, tool_router};
@@ -23,7 +24,8 @@ use super::comment_tools::{
     AddCommentParams, AddedCommentOut, EditCommentParams, EditedCommentOut, ListCommentsOut,
     ListCommentsParams,
 };
-use super::{Caller, Shared, ToolError, skills_extension};
+use super::events_extension::Events;
+use super::{Caller, Shared, ToolError, events_extension, skills_extension};
 use crate::auth::Permission;
 use crate::document::front_matter::Fields;
 use crate::store::{
@@ -82,6 +84,8 @@ pub struct JoeDocsServer {
     instructions: Arc<str>,
     /// Whether the Skills extension (beta) is served (`skills.extension`).
     extension: bool,
+    /// The Events extension (beta), when it is served (`events.extension`).
+    events: Option<Arc<Events>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -1255,7 +1259,7 @@ pub struct ArchivedOut {
 
 // ----------------------------------------------------------------- tools
 
-fn identify(ctx: &RequestContext<RoleServer>) -> Result<(Caller, Actor), ToolError> {
+pub(super) fn identify(ctx: &RequestContext<RoleServer>) -> Result<(Caller, Actor), ToolError> {
     let caller = ctx
         .extensions
         .get::<axum::http::request::Parts>()
@@ -1371,6 +1375,7 @@ impl JoeDocsServer {
             skills,
             instructions,
             extension: true,
+            events: None,
             tool_router: Self::tool_router(),
         }
     }
@@ -1380,6 +1385,13 @@ impl JoeDocsServer {
     #[must_use]
     pub fn with_skills_extension(mut self, extension: bool) -> Self {
         self.extension = extension;
+        self
+    }
+
+    /// The server with the Events extension (beta), when there is one.
+    #[must_use]
+    pub(super) fn with_events(mut self, events: Option<Arc<Events>>) -> Self {
+        self.events = events;
         self
     }
 
@@ -2514,11 +2526,7 @@ impl JoeDocsServer {
         ctx: RequestContext<RoleServer>,
     ) -> Result<Json<CheckForChangesOut>, CallToolResult> {
         self.read(&ctx, move |store, caller| {
-            let readable = |project: &str| {
-                caller
-                    .permission(project)
-                    .is_some_and(|p| p.allows(Permission::Read))
-            };
+            let readable = |project: &str| caller.reads(project);
             CheckForChangesOut::try_from(store.changes_since(&params.followed()?, &readable)?)
         })
         .await
@@ -2593,8 +2601,35 @@ impl ServerHandler for JoeDocsServer {
         })
     }
 
+    // The Events extension (beta), which `rmcp` does not know.
+    fn on_custom_request(
+        &self,
+        request: CustomRequest,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<CustomResult, ErrorData>> + Send + '_ {
+        events_extension::answer(self.events.as_deref(), request, context)
+    }
+
+    // Events need protocol 2026-07-28, which has no `initialize`: a client
+    // that sends one is not told of them, and would be refused.
+    fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<InitializeResult, ErrorData>> + Send + '_ {
+        context.peer.set_peer_info(request.clone());
+        std::future::ready(self.negotiate_initialize(&request).map(|mut info| {
+            info.capabilities = skills_extension::capabilities(self.extension);
+            info
+        }))
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(skills_extension::capabilities(self.extension))
+        let mut capabilities = skills_extension::capabilities(self.extension);
+        if self.events.is_some() {
+            events_extension::announce(&mut capabilities);
+        }
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new("joedocs", env!("CARGO_PKG_VERSION")))
             .with_instructions(self.instructions.to_string())
     }

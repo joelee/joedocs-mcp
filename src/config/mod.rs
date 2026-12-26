@@ -48,6 +48,8 @@ pub struct Config {
     pub client: ClientConfig,
     /// The skills served over MCP (`[skills]`, JD-153).
     pub skills: SkillsConfig,
+    /// The MCP Events extension (`[events]`, JD-164).
+    pub events: EventsConfig,
     /// The status workflow (`[status_workflow]`, JD-128).
     pub status_workflow: StatusWorkflowConfig,
 }
@@ -517,6 +519,21 @@ impl Default for SkillsConfig {
             dir: PathBuf::new(),
             extension: true,
         }
+    }
+}
+
+/// The MCP Events extension (`[events]`, JD-164 D-26).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct EventsConfig {
+    /// Whether to serve the MCP Events extension (beta). The tool
+    /// `check_for_changes` works either way.
+    pub extension: bool,
+}
+
+impl Default for EventsConfig {
+    fn default() -> Self {
+        Self { extension: true }
     }
 }
 

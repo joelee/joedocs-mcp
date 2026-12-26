@@ -64,6 +64,22 @@ From 0.7.4 the server also serves the skills through the MCP Skills extension (`
 - **`resources/list`** and **`resources/read`**: each skill's `SKILL.md`, `text/markdown`, its exact text. An unknown URI is refused as resource not found (`-32002`).
 - **Caching:** under base protocol `2026-07-28` each reply carries `resultType: complete`, `ttlMs: 300000` (five minutes) and `cacheScope: public`; under older protocol versions rmcp leaves the three fields out.
 
+### Events extension (beta)
+
+From 0.7.7 the server can tell a host that a document changed, so that an agent sleeps until it does. This is the MCP Events extension (`io.modelcontextprotocol/events`, SEP-3415). It follows the extension's **beta** specification, at [`modelcontextprotocol/ext-events`](https://github.com/modelcontextprotocol/ext-events) commit `ce5539af01ec8fd75f97f6f4978dffd041b15411` (`specification/beta/events/events.mdx`), and is **outside the stable interfaces**: it may change in any release as the specification does. [`check_for_changes`](#checking-for-changes) is the stable way to ask what changed.
+
+- **Declared** in the server's capabilities while [`events.extension`](../configuration.md#keys) is `true` (the default), to clients on base protocol `2026-07-28` or later, which it needs. Otherwise nothing is declared, and `events/*` is refused as an unknown method (`-32601`).
+- **`events/list`**: the one event type, `document.changed`, with the JSON Schemas of its argument and its data.
+- **`events/stream`** follows one document: `arguments` is `{"document_id": "JD-42"}`. It stays open and sends notifications (`delivery` is `push`; polling and webhooks are not offered):
+  - `notifications/events/active` first, with the `cursor` it starts from and the `heartbeatMs` granted: 30 seconds, or what the client asked for, but at least 10;
+  - `notifications/events/event` when the document, or a [review of it](#checking-for-changes), changed. Its `data` is `{"changes": [...]}`, with the same entries as `check_for_changes` and, like them, no text. A review written after the stream started is followed too;
+  - `notifications/events/heartbeat` when nothing else was sent for `heartbeatMs`. The host keeps it: it does not wake the agent;
+  - `notifications/events/error` when the server could not look; it looks again by itself.
+- **Close together, one event:** the server waits 2 seconds after a change for more, then sends them all in one event.
+- **`cursor`** is the position after an event. A host that connects again sends its last one, and gets at once what changed since. An event's `eventId` is that position, so an event sent twice has the same one.
+- **An agent's own writes** send events like any others: the agent recognises the numbers its own calls returned.
+- **Refusals:** an unknown event (`-32023`), a wrong argument or `cursor` (`-32602`), a document that does not exist or that the key may not read (`-32024`, the same answer for both), another delivery (`-32026`), and an `Mcp-Name` header that is missing or does not name the event (`-32020`, HTTP 400).
+
 ### Writing
 
 Every change is one new revision and one git commit, except a comment's (`add_comment`, `edit_comment`), which is one commit and no revision. From 0.7.0 every front matter key a write sets or removes is checked against the [key list](documents.md#front-matter-keys) first; with `documents.front_matter_keys = "warn"` a write with a problem goes through and its result lists the problems in `warnings`. `update_document`, `edit_document` and `change_document_front_matter` refuse a call that would change nothing with `invalid_argument`, and write nothing. `rename_document` and `move_document` likewise refuse the current title or type, and `restore_document_version` refuses the latest revision. Restoring an earlier revision whose content equals the latest still writes a revision. `summary`, where accepted, becomes the commit message. `expected_revision` is the revision you last read: the change is refused with `conflict` if the document has moved on since. It is required by `update_document` and optional elsewhere.
