@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - Checking a write's front matter keys, and drawing a page with a quick link to a file's short form, no longer read the history unless a key file changed (JD-164).
+- With a project set active, a quick link to a document outside the set shows only what its author wrote, such as `JD-137 › AMD01`, and no longer its title or a heading (JD-164). It still opens. Agents are not affected.
 
 ### Fixed
 

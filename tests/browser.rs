@@ -3065,6 +3065,21 @@ async fn a_quick_link_opens_its_heading(page: &Page) -> TestResult<()> {
         )
         .await?;
     }
+    // The address a link outside the reader's project set has, which names
+    // only what was written, opens there too (D-21).
+    page.goto(&format!("/admin/documents/{target}?open=%23STEP-25"))
+        .await?;
+    s.wait_for(
+        "the heading, from the written link",
+        &format!(
+            "const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
+             const top = document.getElementById('h-step-25-part-25').getBoundingClientRect().top;
+             return location.search === '' && location.hash === '#h-step-25-part-25'
+               && location.pathname === '/admin/documents/{target}' && top >= bar && top < innerHeight / 2;"
+        ),
+        WAIT,
+    )
+    .await?;
     // The one with no such heading looks unlike the others, and says why.
     page.goto(&format!("/admin/documents/{id}")).await?;
     let marked = s

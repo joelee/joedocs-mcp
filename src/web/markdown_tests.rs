@@ -31,6 +31,7 @@ impl Resolver for Fixed {
         let live = |title: &str, revision| QuickDocument::Live {
             title: title.into(),
             revision,
+            inside: id != "ZZ-1",
         };
         match id {
             "JD-1" => live("First plan", 3),
@@ -39,6 +40,7 @@ impl Resolver for Fixed {
             "JD-6" => live("Plan with amendments", 6),
             "JD-9" => live("<b>Bold</b> & \"co\"", 1),
             "NT-14" => live("A note", 1),
+            "ZZ-1" => live("Secret plan", 3),
             "JD-7" => QuickDocument::Archived,
             _ => QuickDocument::Missing,
         }
@@ -47,7 +49,7 @@ impl Resolver for Fixed {
     fn comment(&self, id: &str, number: u64) -> CommentState {
         match (id, number) {
             // 3 was removed and restored: live again.
-            ("JD-2", 1 | 3) => CommentState::Live,
+            ("JD-2", 1 | 3) | ("ZZ-1", 4) => CommentState::Live,
             ("JD-2", 2) => CommentState::Removed,
             _ => CommentState::Missing,
         }
@@ -81,6 +83,18 @@ impl Resolver for Fixed {
             ]),
             // Revision 2, before the amendments.
             ("JD-6", Some(_)) => amended(&["AMD03"]),
+            ("ZZ-1", _) => LinkFiles {
+                main: "Secret plan".into(),
+                headings: [("notes/x".to_owned(), "Secret notes".to_owned())]
+                    .into_iter()
+                    .collect(),
+                ..amended(&[
+                    "amendments/01-secret",
+                    "amendments/02-secret-a",
+                    "amendments/02-secret-b",
+                    "notes/x",
+                ])
+            },
             (_, _) => LinkFiles {
                 main: "Main".into(),
                 ..LinkFiles::default()
@@ -97,6 +111,7 @@ impl Resolver for Fixed {
             ("JD-5", None) => BACKLOG,
             ("JD-5", Some("items/one")) => "# One\n\n## In scope\n",
             ("JD-6", Some("amendments/01-x")) => "## AMD01-03 - Later\n",
+            ("ZZ-1", _) => "# Scope\n\n## STEP-03 - Secret step\n",
             _ => "",
         }))
     }
@@ -1104,6 +1119,80 @@ fn an_unknown_heading_still_opens_the_document_and_says_so() {
             "{written}: {out}"
         );
     }
+}
+
+#[test]
+fn a_quick_link_outside_the_project_set_shows_only_what_was_written() {
+    // JD-164 D-21: neither the page nor an address on it has a title, a
+    // heading or a file's name that the author did not write.
+    for (written, link) in [
+        ("((ZZ-1))", "/admin/documents/ZZ-1\">ZZ-1</a>"),
+        (
+            "((ZZ-1r2))",
+            "/admin/documents/ZZ-1?version=2\">ZZ-1 r2</a>",
+        ),
+        (
+            "((ZZ-1-4))",
+            "/admin/documents/ZZ-1/comments#c4\">ZZ-1-4</a>",
+        ),
+        (
+            "((ZZ-1/notes/X))",
+            "/admin/documents/ZZ-1?file=notes%2Fx\">ZZ-1 › notes/X</a>",
+        ),
+        (
+            "((ZZ-1/AMD01))",
+            "/admin/documents/ZZ-1?open=%2FAMD01\">ZZ-1 › AMD01</a>",
+        ),
+        (
+            "((ZZ-1r2/AMD01))",
+            "/admin/documents/ZZ-1?open=r2%2FAMD01\">ZZ-1 r2 › AMD01</a>",
+        ),
+        (
+            "((ZZ-1#scope))",
+            "/admin/documents/ZZ-1#h-scope\">ZZ-1 › scope</a>",
+        ),
+        (
+            "((ZZ-1#STEP-03))",
+            "/admin/documents/ZZ-1?open=%23STEP-03\">ZZ-1 › STEP-03</a>",
+        ),
+        (
+            "((ZZ-1r2#STEP-03))",
+            "/admin/documents/ZZ-1?version=2#h-step-03\">ZZ-1 r2 › STEP-03</a>",
+        ),
+        (
+            "((ZZ-1/AMD01#STEP-03))",
+            "/admin/documents/ZZ-1?open=%2FAMD01%23STEP-03\">ZZ-1 › AMD01 › STEP-03</a>",
+        ),
+    ] {
+        let rendered = render(written, &Fixed, "");
+        let out = &rendered.html;
+        assert!(
+            out.contains(&format!("<a class=\"quicklink\" href=\"{link}")),
+            "{written}: {out}"
+        );
+        assert!(!out.to_lowercase().contains("secret"), "{written}: {out}");
+        assert_eq!(rendered.links.len(), 1, "{written}");
+    }
+    for (written, reason) in [
+        ("((ZZ-1/AMD02))", "AMD02 matches 2 files of ZZ-1"),
+        ("((ZZ-1/AMD03))", "ZZ-1 has no file AMD03"),
+        ("((ZZ-1r9))", "ZZ-1 has no revision 9"),
+    ] {
+        let out = html(written);
+        assert!(
+            out.contains(&format!(
+                "<span class=\"quicklink unresolved\" title=\"{reason}\">{written}</span>"
+            )),
+            "{written}: {out}"
+        );
+    }
+    let out = html("((ZZ-1/AMD01#Gone))");
+    assert!(
+        out.contains(
+            "<a class=\"quicklink no-heading\" href=\"/admin/documents/ZZ-1?open=%2FAMD01%23Gone\" title=\"AMD01 of ZZ-1 has no heading Gone\">ZZ-1 › AMD01 › Gone</a>"
+        ),
+        "{out}"
+    );
 }
 
 #[test]

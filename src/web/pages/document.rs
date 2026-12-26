@@ -15,12 +15,14 @@ use super::super::assets::{self, Urls};
 use super::super::link_map::{self, LinkMap};
 use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
 use super::super::plantuml::Diagrams;
+use super::super::quick_links::QuickLinks;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::view::SessionView;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
 use crate::document::headings::Headings;
 use crate::document::is_project_key;
+use crate::document::links::{QuickParse, quick_link_at};
 use crate::store::{self, Capability, Fetched, FileInfo, Store};
 use crate::web::key_names::{Author, KeyNames};
 
@@ -116,6 +118,7 @@ impl Resolver for StoreResolver<'_> {
         }
         match self.store.document_info(id) {
             Ok(info) => QuickDocument::Live {
+                inside: self.view.covers(&info.project),
                 title: info.title,
                 revision: info.revision,
             },
@@ -494,6 +497,23 @@ fn main_file_address(
         .then(|| redirect(&href(id, None, version, source)))
 }
 
+/// The address the quick link in `?open=` opens: what follows the ID in
+/// it, as in `/admin/documents/JD-137?open=%2FAMD01`. A link to a document
+/// outside the reader's project set has such an address when its own would
+/// show a file's name or a heading that its author did not write (JD-164
+/// D-21). `None` without one, or when it names nothing: the page is then
+/// the document's.
+fn opened(store: &Store, session: &Session, request: &WebRequest, id: &str) -> Option<Response> {
+    let after = request.query("open").filter(|open| !open.is_empty())?;
+    let text = format!("(({id}{after}))");
+    let (QuickParse::Link(link), len) = quick_link_at(&text)? else {
+        return None;
+    };
+    let resolver = StoreResolver::new(store, None, None, &session.view);
+    let address = QuickLinks::new(&resolver).address(&link).ok()?;
+    (len == text.len()).then(|| redirect(&address))
+}
+
 /// A multi-file document's files at `version` (none for a single file).
 fn listed_files(
     store: &Store,
@@ -519,7 +539,9 @@ pub(crate) fn view(
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
     let source = request.query("view") == Some("source");
-    if let Some(to) = main_file_address(store, id, file, version, source) {
+    if let Some(to) = opened(store, session, request, id)
+        .or_else(|| main_file_address(store, id, file, version, source))
+    {
         return Ok(to);
     }
     let fetched = fetch(store, id, file, version)?;

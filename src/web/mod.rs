@@ -133,6 +133,7 @@ pub(crate) mod markdown_help;
 mod pages;
 mod pins;
 pub mod plantuml;
+mod quick_links;
 mod session;
 pub mod themes;
 

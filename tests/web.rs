@@ -14734,6 +14734,187 @@ async fn an_outside_node_names_nothing_of_the_outside_document() -> TestResult<(
     server.stop().await
 }
 
+/// Quick links to every kind of thing in ZZ-1, of a project outside the
+/// set of the test below.
+const OUTSIDE_LINKS: &str = "((ZZ-1)), ((ZZ-1r1)), ((ZZ-1-1)), ((ZZ-1/hidden/topic)), \
+                             ((ZZ-1/AMD01)), ((ZZ-1r3/AMD01)), ((ZZ-1#STEP-03)), \
+                             ((ZZ-1/AMD01#AMD01-03)), ((ZZ-1/AMD01#Gone)) and ((ZZ-1/AMD02)).\n";
+
+/// JD-1 and its file, a comment on it and the project's `ABOUT.md` with
+/// [`OUTSIDE_LINKS`]; ZZ-1 with titles, headings and files that say
+/// "hush".
+fn outside_links_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile, ProjectFile, ProjectWrite};
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    store.add_project("zz-out", "ZZ", Some("Outside"))?;
+    for (project, title, content, files) in [
+        (
+            "joedocs",
+            "Hub",
+            OUTSIDE_LINKS,
+            &[("notes/more", OUTSIDE_LINKS)][..],
+        ),
+        (
+            "zz-out",
+            "Hush plan",
+            "# Hush\n\n## STEP-03 - Hush step\n",
+            &[
+                ("hidden/topic", "# Hush topic\n"),
+                ("amendments/01-hush", "# Hush fixes\n\n## AMD01-03 - Hush\n"),
+                ("amendments/02-hush-a", "# Hush a\n"),
+                ("amendments/02-hush-b", "# Hush b\n"),
+            ],
+        ),
+    ] {
+        let id = store
+            .create(
+                &actor,
+                NewDocument {
+                    project: project.into(),
+                    doc_type: Some("plans".into()),
+                    title: title.into(),
+                    content: content.into(),
+                    multifile: true,
+                    front_matter: model_keys("plans", None),
+                    ..NewDocument::default()
+                },
+            )?
+            .id;
+        for (path, content) in files {
+            store.create_file(
+                &actor,
+                &NewFile {
+                    document_id: id.clone(),
+                    file: (*path).into(),
+                    content: (*content).into(),
+                    front_matter: model_keys("plans", Some(path)),
+                    ..NewFile::default()
+                },
+            )?;
+        }
+        store.add_comment(
+            &actor,
+            &NewComment {
+                document_id: &id,
+                content,
+                reply_to: None,
+            },
+        )?;
+    }
+    store.write_project_file(
+        &actor,
+        &ProjectWrite {
+            project: "joedocs",
+            file: ProjectFile::About,
+            content: OUTSIDE_LINKS,
+            expected_revision: 0,
+            summary: None,
+        },
+    )?;
+    Ok(())
+}
+
+/// JD-164 D-21 and AC-15: with a set active, quick links to a document
+/// outside it show and address only what was written, on every page that
+/// renders Markdown, and still open.
+#[tokio::test]
+async fn quick_links_outside_the_set_show_only_what_was_written() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    const PAGES: &[&str] = &[
+        "/admin/documents/JD-1",
+        "/admin/documents/JD-1?version=1",
+        "/admin/documents/JD-1?file=notes/more",
+        "/admin/documents/JD-1/print",
+        "/admin/documents/JD-1/comments",
+        "/admin/projects/joedocs",
+    ];
+    let (server, initial) = start_with_sets_on(outside_links_fixture, SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let links = [
+        ("/admin/documents/ZZ-1", "ZZ-1"),
+        ("/admin/documents/ZZ-1?version=1", "ZZ-1 r1"),
+        ("/admin/documents/ZZ-1/comments#c1", "ZZ-1-1"),
+        (
+            "/admin/documents/ZZ-1?file=hidden%2Ftopic",
+            "ZZ-1 › hidden/topic",
+        ),
+        ("/admin/documents/ZZ-1?open=%2FAMD01", "ZZ-1 › AMD01"),
+        ("/admin/documents/ZZ-1?open=r3%2FAMD01", "ZZ-1 r3 › AMD01"),
+        ("/admin/documents/ZZ-1?open=%23STEP-03", "ZZ-1 › STEP-03"),
+        (
+            "/admin/documents/ZZ-1?open=%2FAMD01%23AMD01-03",
+            "ZZ-1 › AMD01 › AMD01-03",
+        ),
+    ];
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &cookie,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-1"),
+                ("content", OUTSIDE_LINKS),
+            ],
+        )
+        .await?;
+    let mut bodies = vec![("the preview", preview.body)];
+    for path in PAGES {
+        bodies.push((path, server.get(path, Some(&cookie)).await?.body));
+    }
+    for (path, body) in &bodies {
+        assert!(!body.to_lowercase().contains("hush"), "{path}: {body}");
+        for (href, label) in links {
+            let link = format!("<a class=\"quicklink\" href=\"{href}\">{label}</a>");
+            assert!(body.contains(&link), "{path}: {link}: {body}");
+        }
+        for part in [
+            "<a class=\"quicklink no-heading\" href=\"/admin/documents/ZZ-1?open=%2FAMD01%23Gone\" title=\"AMD01 of ZZ-1 has no heading Gone\">ZZ-1 › AMD01 › Gone</a>",
+            "title=\"AMD02 matches 2 files of ZZ-1\">((ZZ-1/AMD02))</span>",
+        ] {
+            assert!(body.contains(part), "{path}: {part}: {body}");
+        }
+    }
+    // They still open, at what they name.
+    for (open, address) in [
+        ("%2FAMD01", "?file=amendments%2F01-hush"),
+        ("r3%2FAMD01", "?file=amendments%2F01-hush&version=3"),
+        ("%23STEP-03", "#h-step-03-hush-step"),
+        (
+            "%2FAMD01%23AMD01-03",
+            "?file=amendments%2F01-hush#h-amd01-03-hush",
+        ),
+        ("%2FAMD01%23Gone", "?file=amendments%2F01-hush"),
+        ("-1", "/comments#c1"),
+    ] {
+        let page = server
+            .get(&format!("/admin/documents/ZZ-1?open={open}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 303, "{open}: {}", page.body);
+        let expected = format!("/admin/documents/ZZ-1{address}");
+        assert_eq!(page.header("location"), Some(expected.as_str()), "{open}");
+    }
+    // One that names nothing (any more) opens the document itself.
+    for open in ["%2FAMD09", "%2F..", "x", ""] {
+        let page = server
+            .get(&format!("/admin/documents/ZZ-1?open={open}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{open}: {}", page.body);
+    }
+    // Without a set, the links name what they open, as before.
+    let admin = server.login().await?;
+    let full = server.get(PAGES[0], Some(&admin)).await?;
+    for part in [
+        "href=\"/admin/documents/ZZ-1\">ZZ-1: Hush plan</a>",
+        "href=\"/admin/documents/ZZ-1?file=amendments%2F01-hush#h-amd01-03-hush\">ZZ-1 › Hush fixes › AMD01-03 - Hush</a>",
+        "title=\"AMD02 matches 2 files of ZZ-1: amendments/02-hush-a, amendments/02-hush-b\"",
+    ] {
+        assert!(full.body.contains(part), "{part}: {}", full.body);
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn ac12_archived_and_missing_documents_are_left_out() -> TestResult<()> {
     let server = start_full(|_| {}, map_fixture).await?;
