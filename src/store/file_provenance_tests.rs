@@ -546,6 +546,7 @@ fn forged(fx: &Fixture) -> Vec<Option<String>> {
     };
     fx.store
         .search(&SearchRequest {
+            visible: None,
             projects: vec!["joedocs".into()],
             doc_type: None,
             doc_types: Vec::new(),
@@ -969,6 +970,7 @@ fn search_filters_on_the_provenance_keys_find_sub_files() {
         };
         fx.store
             .search(&SearchRequest {
+                visible: None,
                 projects: vec!["joedocs".into()],
                 doc_type: None,
                 doc_types: Vec::new(),

@@ -770,6 +770,7 @@ fn matching_all(
     loop {
         let found = store
             .search(&SearchRequest {
+                visible: None,
                 projects: projects.to_vec(),
                 doc_type: doc_type.map(str::to_owned),
                 doc_types: Vec::new(),

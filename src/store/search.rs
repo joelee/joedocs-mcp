@@ -3,9 +3,10 @@
 use serde_json::{Map, Value};
 
 use super::documents::{DocumentInfo, check_member, document_info};
+use super::search_links::{LinkFilters, LinkTarget};
 use super::{Error, Store};
 use crate::db::{self, SearchQuery};
-use crate::search::{Query, filter};
+use crate::search::{Query, Words, filter};
 
 /// Most results one search page may return.
 pub const MAX_SEARCH_LIMIT: u64 = 200;
@@ -32,6 +33,11 @@ pub struct SearchRequest {
     pub limit: u64,
     /// Only this document's files (its main file included), if set.
     pub document_id: Option<String>,
+    /// The projects the caller may see, when some are hidden from them: a
+    /// quick link in `query` to a document of another names nothing, as if
+    /// there were no such document (JD-164 D-14). `None` when they see
+    /// every project.
+    pub visible: Option<Vec<String>>,
 }
 
 /// One search result.
@@ -61,6 +67,8 @@ pub struct SearchResults {
     pub total: u64,
     /// `start` for the next page, if there is one.
     pub next_start: Option<u64>,
+    /// What the query's quick link names, if it has one (JD-164 D-14).
+    pub target: Option<LinkTarget>,
 }
 
 impl Store {
@@ -92,9 +100,10 @@ impl Store {
     }
 
     /// [`Store::search`], with the live comments of the documents searched
-    /// too when `include_comments` is set and there is text to find
-    /// (JD-137 D-10): their hits are merged with the files' by relevance,
-    /// and `total` and paging cover both. A comment hit names its comment.
+    /// too when `include_comments` is set and there is text or a quick link
+    /// to find (JD-137 D-10, JD-164 D-14): their hits are merged with the
+    /// files', by relevance or, without text, the latest first, and `total`
+    /// and paging cover both. A comment hit names its comment.
     ///
     /// # Errors
     ///
@@ -104,6 +113,105 @@ impl Store {
         request: &SearchRequest,
         include_comments: bool,
     ) -> Result<SearchResults, Error> {
+        let doc_types = self.searched_types(request)?;
+        let parsed = Query::parse(&request.query).map_err(|e| Error::invalid("query", e.0))?;
+        let conditions =
+            filter::parse(&request.filters).map_err(|e| Error::invalid("filters", e.0))?;
+        let project_ids = self.project_ids(&request.projects)?;
+        let document_id = request
+            .document_id
+            .as_deref()
+            .map(|id| {
+                id.parse::<crate::document::DocumentId>()
+                    .map(|id| id.to_string())
+                    .map_err(|e| Error::invalid("document_id", e.to_string()))
+            })
+            .transpose()?;
+        let visible = request.visible.as_deref();
+        let (words, comment_words, links, target) = match &parsed {
+            Some(query) => (
+                query.words(),
+                query.comment_words(),
+                self.link_filters(query, visible)?,
+                self.search_target(query, visible)?,
+            ),
+            None => (Words::default(), None, LinkFilters::default(), None),
+        };
+        let offset = request.start - 1;
+        let mut query = SearchQuery {
+            project_ids: &project_ids,
+            doc_types: &doc_types,
+            text: words.find.as_deref(),
+            without: words.leave_out.as_deref(),
+            links: &links.files,
+            conditions: &conditions,
+            document_id: document_id.as_deref(),
+            offset,
+            limit: request.limit,
+        };
+        let comment_words = comment_words.filter(|_| include_comments);
+        if comment_words.is_some() {
+            // The best offset + limit of each, merged, then paged.
+            query.offset = 0;
+            query.limit = offset.saturating_add(request.limit);
+        }
+        let (rows, mut total) = db::search_documents(&self.conn, &query)?;
+        // Each hit counts its document's files, as `get` and `list` do.
+        let mut items: Vec<(String, SearchHit)> = rows
+            .into_iter()
+            .map(|row| {
+                let hit = SearchHit {
+                    document: document_info(&self.conn, &row.document)?,
+                    score: row.score,
+                    snippet: row.snippet,
+                    file: row.file,
+                    comment: None,
+                };
+                Ok((row.updated, hit))
+            })
+            .collect::<Result<_, Error>>()?;
+        if let Some(words) = comment_words {
+            let comment_query = SearchQuery {
+                text: words.find.as_deref(),
+                without: words.leave_out.as_deref(),
+                links: &links.comments,
+                ..query.clone()
+            };
+            let (comments, comment_total) =
+                db::search_comments(&self.conn, &comment_query, query.limit)?;
+            total += comment_total;
+            for found in comments {
+                let hit = SearchHit {
+                    comment: Some(format!("{}-{}", found.document.id, found.number)),
+                    document: document_info(&self.conn, &found.document)?,
+                    score: found.score,
+                    snippet: found.snippet,
+                    file: None,
+                };
+                items.push((found.updated, hit));
+            }
+            // Stable: on equal scores files stay before comments.
+            items.sort_by(|(a_updated, a), (b_updated, b)| match (a.score, b.score) {
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                _ => b_updated.cmp(a_updated),
+            });
+            items = items
+                .into_iter()
+                .skip(usize::try_from(offset).unwrap_or(usize::MAX))
+                .take(usize::try_from(request.limit).unwrap_or(usize::MAX))
+                .collect();
+        }
+        let shown = offset + items.len() as u64;
+        Ok(SearchResults {
+            items: items.into_iter().map(|(_, hit)| hit).collect(),
+            total,
+            next_start: (shown < total).then_some(shown + 1),
+            target,
+        })
+    }
+
+    /// The types `request` asks for, once its types and paging are checked.
+    fn searched_types(&self, request: &SearchRequest) -> Result<Vec<String>, Error> {
         let mut doc_types = request.doc_types.clone();
         if let Some(doc_type) = request.doc_type.as_deref().filter(|t| *t != "all")
             && !doc_types.iter().any(|t| t == doc_type)
@@ -122,86 +230,6 @@ impl Store {
                 format!("must be 1 to {MAX_SEARCH_LIMIT}"),
             ));
         }
-        let parsed = Query::parse(&request.query).map_err(|e| Error::invalid("query", e.0))?;
-        let text = parsed.as_ref().map(Query::to_fts5);
-        // `title:` terms match no comment (JD-137 AMD01-REQ-02).
-        let comment_text = parsed.as_ref().and_then(Query::to_comment_fts5);
-        let conditions =
-            filter::parse(&request.filters).map_err(|e| Error::invalid("filters", e.0))?;
-        let project_ids = self.project_ids(&request.projects)?;
-        let document_id = request
-            .document_id
-            .as_deref()
-            .map(|id| {
-                id.parse::<crate::document::DocumentId>()
-                    .map(|id| id.to_string())
-                    .map_err(|e| Error::invalid("document_id", e.to_string()))
-            })
-            .transpose()?;
-        let offset = request.start - 1;
-        let mut query = SearchQuery {
-            project_ids: &project_ids,
-            doc_types: &doc_types,
-            text: text.as_deref(),
-            conditions: &conditions,
-            document_id: document_id.as_deref(),
-            offset,
-            limit: request.limit,
-        };
-        let with_comments = include_comments && comment_text.is_some();
-        if with_comments {
-            // The best offset + limit of each, merged, then paged.
-            query.offset = 0;
-            query.limit = offset.saturating_add(request.limit);
-        }
-        let (rows, mut total) = db::search_documents(&self.conn, &query)?;
-        // Each hit counts its document's files, as `get` and `list` do.
-        let mut items: Vec<SearchHit> = rows
-            .into_iter()
-            .map(|row| {
-                Ok(SearchHit {
-                    document: document_info(&self.conn, &row.document)?,
-                    score: row.score,
-                    snippet: row.snippet,
-                    file: row.file,
-                    comment: None,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
-        if with_comments {
-            let comment_query = SearchQuery {
-                text: comment_text.as_deref(),
-                ..query.clone()
-            };
-            let (comments, comment_total) =
-                db::search_comments(&self.conn, &comment_query, query.limit)?;
-            total += comment_total;
-            for hit in comments {
-                items.push(SearchHit {
-                    comment: Some(format!("{}-{}", hit.document.id, hit.number)),
-                    document: document_info(&self.conn, &hit.document)?,
-                    score: Some(hit.score),
-                    snippet: Some(hit.snippet),
-                    file: None,
-                });
-            }
-            // Stable: on equal scores files stay before comments.
-            items.sort_by(|a, b| {
-                b.score
-                    .unwrap_or_default()
-                    .total_cmp(&a.score.unwrap_or_default())
-            });
-            items = items
-                .into_iter()
-                .skip(usize::try_from(offset).unwrap_or(usize::MAX))
-                .take(usize::try_from(request.limit).unwrap_or(usize::MAX))
-                .collect();
-        }
-        let shown = offset + items.len() as u64;
-        Ok(SearchResults {
-            items,
-            total,
-            next_start: (shown < total).then_some(shown + 1),
-        })
+        Ok(doc_types)
     }
 }

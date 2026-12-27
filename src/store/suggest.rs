@@ -74,11 +74,20 @@ impl Store {
     ///    titles found for text in double quotes or a `body:` term. Never
     ///    close matches; never a document already in the titles.
     ///
+    /// A quick link typed with words narrows both to what links to it, for
+    /// a reader who sees the projects `visible` (JD-164 D-14); what the
+    /// link itself names is the caller's to offer.
+    ///
     /// # Errors
     ///
     /// Returns [`Error::ProjectNotFound`], [`Error::Invalid`] for a query
     /// over [`MAX_QUERY_CHARS`] characters, and database errors.
-    pub fn suggest(&self, projects: &[String], input: &str) -> Result<Suggestions, Error> {
+    pub fn suggest(
+        &self,
+        projects: &[String],
+        visible: Option<&[String]>,
+        input: &str,
+    ) -> Result<Suggestions, Error> {
         if input.chars().count() > MAX_QUERY_CHARS {
             return Err(Error::invalid(
                 "query",
@@ -115,6 +124,7 @@ impl Store {
         // Every step leaves out what the query's exclusions leave out of
         // the full search (JD-112 AMD01-02), and a document already listed.
         let excluded = query.excluded_fts5();
+        let links = self.link_filters(&query, visible)?.files;
         let titles = |expr: &str, close: bool, found: &mut Suggestions| {
             let room = MAX_TITLE_ROWS.saturating_sub(found.titles.len());
             for (document, file) in db::title_matches(
@@ -122,6 +132,7 @@ impl Store {
                 expr,
                 &project_ids,
                 excluded.as_deref(),
+                &links,
                 &shown(found),
                 room,
             )? {
@@ -169,6 +180,7 @@ impl Store {
                 &expr,
                 &project_ids,
                 excluded.as_deref(),
+                &links,
                 &shown(&found),
                 MAX_TEXT_ROWS,
             )? {

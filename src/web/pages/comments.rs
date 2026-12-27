@@ -16,7 +16,7 @@ use axum::response::Response;
 
 use super::super::assets::{self, Urls};
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
-use super::document::{href, refused, render_markdown, with_pele_policy};
+use super::document::{StoreResolver, href, refused, render_body, with_pele_policy};
 use super::editing::Editor;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::db::CommentRow;
@@ -162,6 +162,7 @@ pub(crate) fn list(
     let mut texts = removed_texts(store, &document.id, &removed);
     let mut needs_pele = false;
     let mut highlight = None;
+    let resolver = StoreResolver::of(store, &document, &session.view);
     let comments = page
         .comments
         .into_iter()
@@ -169,7 +170,7 @@ pub(crate) fn list(
             let row = &comment.row;
             let (html, gone) = match &comment.content {
                 Some(text) => {
-                    let rendered = render_markdown(store, state, &session.view, &document, text);
+                    let rendered = render_body(store, state, text, &resolver);
                     needs_pele |= rendered.needs_pele;
                     highlight = highlight.or(super::document::highlight_src(&rendered));
                     (rendered.html, None)

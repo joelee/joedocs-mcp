@@ -5,6 +5,7 @@
 
 mod file;
 pub mod front_matter;
+pub mod headings;
 mod id;
 pub mod keys;
 pub mod links;

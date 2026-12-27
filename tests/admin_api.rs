@@ -626,6 +626,19 @@ async fn document_routes_are_audited_by_operation() -> TestResult<()> {
             .unwrap_or("")
             .contains("`file` is required")
     );
+    let bad_option = server
+        .send(
+            "POST",
+            "/admin/v1/documents/JD-1/files/move",
+            &auth,
+            r#"{"file":"a","to":"JD-2","rewrite_links":"yes"}"#,
+        )
+        .await?;
+    assert_eq!(bad_option.status, 400, "{:?}", bad_option.json);
+    assert_eq!(
+        bad_option.json["error"]["message"],
+        "`rewrite_links` must be true or false"
+    );
     let no_version = server
         .send(
             "POST",
@@ -643,9 +656,13 @@ async fn document_routes_are_audited_by_operation() -> TestResult<()> {
     );
     let audit = server.audit()?;
     assert_eq!(
-        audit[audit.len() - 3..],
+        audit[audit.len() - 4..],
         [
             ("admin:document.convert".to_owned(), "not_found".to_owned()),
+            (
+                "admin:document.move_file".to_owned(),
+                "invalid_argument".to_owned()
+            ),
             (
                 "admin:document.move_file".to_owned(),
                 "invalid_argument".to_owned()
@@ -1373,6 +1390,16 @@ async fn project_key_file_routes(server: &Server, auth: &str) -> TestResult<()> 
         output.contains("Project key file: project revision 1"),
         "{output}"
     );
+    // Short forms of quick links, as fields and in the text (JD-164 REQ-10).
+    assert_eq!(
+        shown.json["short_forms"],
+        json!([{"pattern": "amendments/*", "form": "AMD{n}", "file": "{n}-*"}])
+    );
+    let form = output
+        .lines()
+        .find(|l| l.starts_with("amendments/* "))
+        .map(|l| l.split_whitespace().collect::<Vec<_>>());
+    assert_eq!(form, Some(vec!["amendments/*", "AMD{n}", "{n}-*"]));
     let team = output
         .lines()
         .find(|l| l.starts_with("team "))

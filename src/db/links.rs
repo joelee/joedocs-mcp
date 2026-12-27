@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension as _, params};
 
+use super::DocumentRow;
 use crate::document::links::{BodyLink, body_links, first_heading};
 
 /// One front matter value that may name a document.
@@ -82,6 +83,35 @@ pub fn main_field(
         |row| row.get(0),
     )
     .optional()
+}
+
+/// The live documents of `doc_type`, in the project of `row`, whose main
+/// file's front matter has `row`'s ID as a value: the newest `limit`,
+/// oldest first.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn documents_naming(
+    conn: &Connection,
+    row: &DocumentRow,
+    doc_type: &str,
+    limit: usize,
+) -> rusqlite::Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT id FROM (
+             SELECT d.id, d.seq FROM documents d
+             WHERE d.project_id = ?1 AND d.archived_at IS NULL AND d.type = ?2 AND d.id <> ?3
+               AND EXISTS (SELECT 1 FROM doc_fields f
+                           WHERE f.document_id = d.id AND f.file_id IS NULL AND f.value = ?3)
+             ORDER BY d.seq DESC LIMIT ?4)
+         ORDER BY seq",
+    )?;
+    stmt.query_map(
+        params![row.project_id, doc_type, row.id, limit as u64],
+        |row| row.get(0),
+    )?
+    .collect()
 }
 
 fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FieldLink> {
@@ -254,6 +284,36 @@ pub struct IncomingTextLink {
     pub target: String,
     /// A quick link's file, as written.
     pub target_file: Option<String>,
+}
+
+/// The live files of the live documents in `project_id` whose text has a
+/// quick link to a sub-file of `document_id`, that document's own
+/// included, as `(document ID, sub-file path)` with `None` for a main
+/// file, in document order: the candidates for links to a renamed file.
+/// Comments are left out.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn files_quick_linking(
+    conn: &Connection,
+    project_id: i64,
+    document_id: &str,
+) -> rusqlite::Result<Vec<(String, Option<String>)>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT d.seq, d.id, df.path
+         FROM doc_links l
+         JOIN documents d ON d.id = l.document_id
+         LEFT JOIN document_files df ON df.id = l.file_id
+         WHERE l.target_document = ?1 AND l.kind = 'quick' AND l.target_file IS NOT NULL
+           AND l.comment_id IS NULL AND d.project_id = ?2 AND d.archived_at IS NULL
+           AND (l.file_id IS NULL OR df.archived_at IS NULL)
+         ORDER BY d.seq, df.path IS NOT NULL, df.path",
+    )?;
+    let rows = stmt.query_map(params![document_id, project_id], |row| {
+        Ok((row.get(1)?, row.get(2)?))
+    })?;
+    rows.collect()
 }
 
 /// The links in the text of other live documents' live files and live

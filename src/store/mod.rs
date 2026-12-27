@@ -24,6 +24,7 @@ mod archive;
 mod attention;
 mod audit;
 mod backup;
+mod changes;
 mod check;
 mod comment_changes;
 mod comment_list;
@@ -53,6 +54,7 @@ mod relink;
 mod revisions;
 mod roles;
 mod search;
+mod search_links;
 mod settings;
 mod sign_in;
 mod suggest;
@@ -68,7 +70,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use admin_files::MovedFile;
+pub use admin_files::{MoveOptions, MovedFile};
 pub use admin_tokens::{
     AdminRefusal, CreatedAdminToken, LOCK_SECONDS, MAX_FAILED_LOGINS, OpenedSession, WebSession,
 };
@@ -76,6 +78,11 @@ pub use archive::ArchivedInfo;
 pub use attention::{AttentionShown, ResolvedAttention};
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
+pub use changes::{
+    AttentionChange, Changes, DocumentChange, Followed, MAX_CHECKED_DOCUMENTS,
+    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewCommentMade, NewRevision, Position, Standing,
+    Stands, StatusChange,
+};
 pub use check::CheckReport;
 pub use comment_changes::{EditedComment, RemovedComment, RestoredComment};
 pub use comment_list::{CommentPage, CommentsRequest, ListedComment, MAX_COMMENT_LIMIT};
@@ -114,6 +121,7 @@ pub use roles::{
     Capability, GlobalRole, GlobalRoleSet, ProjectRoleListing, Role, Roles, effective_role,
 };
 pub use search::{MAX_SEARCH_LIMIT, SearchHit, SearchRequest, SearchResults};
+pub use search_links::LinkTarget;
 pub use settings::{ALL_PROJECTS, MAX_SET_NAME_CHARS, ProjectSet, ProjectSets, ThemeChoice};
 pub use sign_in::{
     NewDevice, NewTotp, SETUP_MINUTES, SetupBegin, SetupView, SignInBegin, SignInRequest, SignedIn,
@@ -738,6 +746,7 @@ impl Store {
         if history.head()?.is_none() {
             // An empty history needs no rebuild.
             db::set_index_format(&conn)?;
+            db::set_key_files_head(&conn, "")?;
         }
         Ok(if existed {
             InitOutcome::AlreadyInitialised

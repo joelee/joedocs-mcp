@@ -1391,7 +1391,12 @@ async fn firefox_the_map_fold_is_remembered() -> TestResult<()> {
 /// The page's session, signed out of the admin token and signed in as a
 /// new user, `alice`, through the first sign-in's setup page.
 async fn sign_in_as_a_user(page: &Page) -> TestResult<()> {
-    let created = cli(page.server.dir.path(), &["user", "create", "alice"])?;
+    sign_in_as(page, "alice").await
+}
+
+/// [`sign_in_as_a_user`] as a new user called `name`.
+async fn sign_in_as(page: &Page, name: &str) -> TestResult<()> {
+    let created = cli(page.server.dir.path(), &["user", "create", name])?;
     let initial = last_line(&created)?;
     let s = &page.session;
     s.run(
@@ -1405,7 +1410,7 @@ async fn sign_in_as_a_user(page: &Page) -> TestResult<()> {
         WAIT,
     )
     .await?;
-    s.type_into(&s.find("#user").await?, "alice").await?;
+    s.type_into(&s.find("#user").await?, name).await?;
     s.type_into(&s.find("#password").await?, &initial).await?;
     s.click(
         &s.find("form[action=\"/admin/sign-in\"] button[type=submit]")
@@ -2992,6 +2997,234 @@ async fn firefox_needs_attention_sorts_by_time() -> TestResult<()> {
         Browser::Firefox,
         "attention-sort",
         needs_attention_sorts_by_time,
+    )
+    .await
+}
+
+// --- JD-164 STEP-06: quick links to headings ---------------------------------
+
+/// A quick link to a heading opens the document or the file with that
+/// heading under the top bar, for each way of naming one; one that names
+/// no heading opens the document at its top, and says so (D-18).
+async fn a_quick_link_opens_its_heading(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let mut content = String::from("# The plan\n\n");
+    for n in 1..=40 {
+        writeln!(content, "## STEP-{n:02} - Part {n}\n\nText of part {n}.\n")?;
+        if n % 20 == 10 {
+            writeln!(content, "## Notes\n\nNotes on {n}.\n")?;
+        }
+    }
+    let target = server.new_document("Long plan", &content).await?;
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": target, "file": "amendments/01-more", "content": content, "expected_revision": 1 }),
+        )
+        .await?;
+    let cases = [
+        (
+            "#step-30 - part 30",
+            "#h-step-30-part-30",
+            "STEP-30 - Part 30",
+        ),
+        ("#STEP-25", "#h-step-25-part-25", "STEP-25 - Part 25"),
+        ("#notes-2", "#h-notes-2", "Notes"),
+        (
+            "/amendments/01-more#STEP-28",
+            "#h-step-28-part-28",
+            "STEP-28 - Part 28",
+        ),
+        (
+            "r1#STEP-22 - Part 22",
+            "#h-step-22-part-22",
+            "STEP-22 - Part 22",
+        ),
+        ("#Nowhere", "", "The plan"),
+    ];
+    let mut links = String::new();
+    for (written, _, _) in &cases {
+        writeln!(links, "(({target}{written}))\n")?;
+    }
+    let id = server.new_document("Links", &links).await?;
+    let s = &page.session;
+    s.window_size(1280, 800).await?;
+    for (n, (written, hash, heading)) in cases.iter().enumerate() {
+        page.goto(&format!("/admin/documents/{id}")).await?;
+        let link = s
+            .find(&format!(".markdown p:nth-of-type({}) a.quicklink", n + 1))
+            .await?;
+        s.click(&link).await?;
+        s.wait_for(
+            &format!("{written} to open at its heading"),
+            &format!(
+                "const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
+                 const seen = [...document.querySelectorAll('.markdown :is(h2, h3)')]
+                   .find((h) => h.getBoundingClientRect().top >= bar);
+                 return location.pathname === '/admin/documents/{target}' && location.hash === '{hash}'
+                   && seen?.textContent.trim() === '{heading}'
+                   && ({} ? scrollY === 0 : seen.getBoundingClientRect().top < innerHeight / 2);",
+                hash.is_empty()
+            ),
+            WAIT,
+        )
+        .await?;
+    }
+    // The address a link outside the reader's project set has, which names
+    // only what was written, opens there too (D-21).
+    page.goto(&format!("/admin/documents/{target}?open=%23STEP-25"))
+        .await?;
+    s.wait_for(
+        "the heading, from the written link",
+        &format!(
+            "const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
+             const top = document.getElementById('h-step-25-part-25').getBoundingClientRect().top;
+             return location.search === '' && location.hash === '#h-step-25-part-25'
+               && location.pathname === '/admin/documents/{target}' && top >= bar && top < innerHeight / 2;"
+        ),
+        WAIT,
+    )
+    .await?;
+    // The one with no such heading looks unlike the others, and says why.
+    page.goto(&format!("/admin/documents/{id}")).await?;
+    let marked = s
+        .run(
+            "const [good, bad] = [1, 6].map((n) => document.querySelector(`.markdown p:nth-of-type(${n}) a.quicklink`));
+             return { title: bad.title, differs: getComputedStyle(good).color !== getComputedStyle(bad).color };",
+            &[],
+        )
+        .await?;
+    ensure(
+        marked == json!({ "title": format!("{target} has no heading Nowhere"), "differs": true }),
+        || format!("the link to no heading: {marked}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_opens_its_heading() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "quick-link-heading",
+        a_quick_link_opens_its_heading,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_opens_its_heading() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "quick-link-heading",
+        a_quick_link_opens_its_heading,
+    )
+    .await
+}
+
+// --- JD-164 STEP-09: quick links in the search box ----------------------------
+
+/// A quick link typed in the top bar opens the file it names with Enter,
+/// its first suggestion; the last suggestion lists what links to it, and so
+/// does typing it on the Search page.
+async fn a_quick_link_typed_in_search_opens_and_lists(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let plan = server
+        .mcp(
+            "new_document",
+            json!({ "project": "demo", "type": "plans", "title": "Search plan", "content": "The plan.\n",
+                    "front_matter": { "planner_model": "unknown" } }),
+        )
+        .await?;
+    let target = plan["document_id"].as_str().ok_or("no id")?.to_owned();
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": target, "file": "amendments/01-fixes", "content": "# The fixes\n",
+                    "front_matter": { "planner_model": "unknown" }, "expected_revision": 1 }),
+        )
+        .await?;
+    let link = format!("(({target}/AMD01))");
+    let source = server
+        .new_document("Links", &format!("See {link}.\n"))
+        .await?;
+    let s = &page.session;
+    let suggested = format!(
+        "const l = document.getElementById('suggest-list'); const rows = [...l.querySelectorAll('[role=option]')];
+         return !l.hidden && l.getAttribute('aria-busy') !== 'true' && rows.length === 2
+           && rows[0].dataset.id === '{target}' && rows[1].textContent === 'What links to ‘{link}’';"
+    );
+    page.goto("/admin/").await?;
+    s.type_into(&s.find("#global-search").await?, &link).await?;
+    s.wait_for("the file the link names, suggested", &suggested, WAIT)
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Enter to open the file",
+        &format!(
+            "return location.pathname === '/admin/documents/{target}' && new URLSearchParams(location.search).get('file') === 'amendments/01-fixes'
+               && document.readyState === 'complete' && document.querySelector('.markdown')?.textContent.trim() === 'The fixes';"
+        ),
+        WAIT,
+    )
+    .await?;
+    let listed = format!(
+        "const links = [...document.querySelectorAll('#results .id-match-link, #results .hit-link')].map((a) => a.getAttribute('href'));
+         return location.pathname === '/admin/search' && links.length === 2
+           && links[0] === '/admin/documents/{target}?file=amendments%2F01-fixes' && links[1] === '/admin/documents/{source}';"
+    );
+    // The last suggestion, from the keyboard.
+    page.goto("/admin/").await?;
+    s.type_into(&s.find("#global-search").await?, &link).await?;
+    s.wait_for("the suggestions again", &suggested, WAIT)
+        .await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages("the list of what links to it", &listed, WAIT)
+        .await?;
+    // Typed on the Search page.
+    page.goto("/admin/search").await?;
+    s.type_into(&s.find("#s-q").await?, &link).await?;
+    s.wait_for("the results as typed", &listed, WAIT).await?;
+    // Reloaded, the page still lists; it does not open the file.
+    s.wait_for(
+        "the address of the results",
+        &format!("return new URLSearchParams(location.search).get('q') === '{link}';"),
+        WAIT,
+    )
+    .await?;
+    s.run("window.beforeReload = true; location.reload();", &[])
+        .await?;
+    s.wait_across_pages(
+        "the results after a reload",
+        &format!(
+            "if (window.beforeReload || document.readyState !== 'complete') return false; {listed}"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_typed_in_search_opens_and_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "quick-link-search",
+        a_quick_link_typed_in_search_opens_and_lists,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_typed_in_search_opens_and_lists() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "quick-link-search",
+        a_quick_link_typed_in_search_opens_and_lists,
     )
     .await
 }
@@ -6414,7 +6647,7 @@ async fn the_editor_keeps_drafts(page: &Page) -> TestResult<()> {
     s.wait_across_pages(
         "the refused page, its text kept as the draft",
         &format!(
-            "return document.readyState === 'complete' && document.querySelector('.notice.error') !== null && JSON.parse(localStorage.getItem('{key}') ?? 'null')?.text === '   ';"
+            "return location.pathname.endsWith('/comments') && document.readyState === 'complete' && document.querySelector('.notice.error') !== null && JSON.parse(localStorage.getItem('{key}') ?? 'null')?.text === '   ';"
         ),
         WAIT,
     )
@@ -10780,6 +11013,883 @@ async fn firefox_a_cancelled_press_makes_the_tag() -> TestResult<()> {
         Browser::Firefox,
         "tag-press",
         a_cancelled_press_makes_the_tag,
+    )
+    .await
+}
+
+// --- JD-164 STEP-11: a moved file takes its links along ----------------------
+
+/// Whether the Move file dialog is open.
+const MOVE_DIALOG_OPEN: &str = "return document.getElementById('move-dialog').open;";
+
+/// The Move file dialog's box is off when it opens; ticked from the
+/// keyboard, the move changes the links to the file, which then open it in
+/// the document it joined.
+async fn a_moved_file_takes_its_links_along(page: &Page) -> TestResult<()> {
+    let server = &page.server;
+    let done = server.new_document("Done", "# Done\n").await?;
+    let list = server.new_document("Backlog", "# Backlog\n").await?;
+    server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": list, "file": "items/one", "content": "# One\n\n## Scope\n\nIn.\n" }),
+        )
+        .await?;
+    let link = format!("Next: (({list}/items/one#Scope))\n");
+    server.update_document(&list, 2, &link).await?;
+    let notes = server.new_document("Notes", &link).await?;
+
+    sign_in_as_a_user(page).await?;
+    let s = &page.session;
+    page.goto(&format!("/admin/documents/{list}?file=items%2Fone"))
+        .await?;
+    s.click(&s.find("#doc-actions-button").await?).await?;
+    s.click(
+        &s.find("[commandfor=\"move-dialog\"][role=\"menuitem\"]")
+            .await?,
+    )
+    .await?;
+    s.wait_for("the Move file dialog to open", MOVE_DIALOG_OPEN, WAIT)
+        .await?;
+    let ticked = "return document.getElementById('move-links').checked;";
+    let before = s.run(ticked, &[]).await?;
+    ensure(before == json!(false), || "the box started ticked".into())?;
+    let to = s.find("#move-to").await?;
+    s.type_into(&to, &done).await?;
+    // To, As, then the box: Space ticks it.
+    s.press(TAB).await?;
+    s.press(TAB).await?;
+    let focused = s.run("return document.activeElement.id;", &[]).await?;
+    ensure(focused == json!("move-links"), || {
+        format!("Tab went to {focused}")
+    })?;
+    s.press(" ").await?;
+    let after = s.run(ticked, &[]).await?;
+    ensure(after == json!(true), || "Space did not tick the box".into())?;
+    s.click(&s.find("#move-dialog button[type=\"submit\"]").await?)
+        .await?;
+    s.wait_across_pages(
+        "the page after the move",
+        "return new URLSearchParams(location.search).get('done') === 'moved';",
+        WAIT,
+    )
+    .await?;
+    let notice = s
+        .run(
+            "return document.querySelector('.notice.ok').textContent.trim();",
+            &[],
+        )
+        .await?;
+    ensure(
+        notice.as_str().is_some_and(|n| {
+            n.starts_with(&format!("Moved here from {list};"))
+                && n.ends_with("The links to it in 2 documents were rewritten.")
+        }),
+        || format!("the notice read {notice}"),
+    )?;
+
+    // The link in another document opens the file where it is now.
+    page.goto(&format!("/admin/documents/{notes}")).await?;
+    s.click(&s.find(".markdown a.quicklink").await?).await?;
+    s.wait_across_pages(
+        "the moved file",
+        &format!(
+            "return location.pathname === '/admin/documents/{done}' && location.search === '?file=items%2Fone' && document.getElementById(location.hash.slice(1)) !== null;"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_moved_file_takes_its_links_along() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "move-links",
+        a_moved_file_takes_its_links_along,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_moved_file_takes_its_links_along() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "move-links",
+        a_moved_file_takes_its_links_along,
+    )
+    .await
+}
+
+// --- JD-164 AMD01-02: a quick link that closes itself in the search boxes -----
+
+/// The two search boxes: a page, and the box on it.
+const SEARCH_BOXES: [(&str, &str); 2] = [("/admin/", "#global-search"), ("/admin/search", "#s-q")];
+
+/// Types `text` a key at a time, on whatever has focus.
+async fn type_keys(s: &Session, text: &str) -> TestResult<()> {
+    for key in text.chars() {
+        s.press(&key.to_string()).await?;
+    }
+    Ok(())
+}
+
+/// Puts focus in the search box `selector` with `text` in it and the
+/// cursor at `at`, as if it had been there before.
+async fn search_box_with(s: &Session, selector: &str, text: &str, at: usize) -> TestResult<()> {
+    s.run(
+        "const b = document.querySelector(arguments[0]); b.blur(); b.value = arguments[1]; b.focus(); b.setSelectionRange(arguments[2], arguments[2]);",
+        &[json!(selector), json!(text), json!(at)],
+    )
+    .await?;
+    Ok(())
+}
+
+/// What the box with focus holds, with `|` where the cursor is.
+async fn box_text(s: &Session) -> TestResult<String> {
+    let shown = s
+        .run(
+            "const b = document.activeElement; const [from, to] = [b.selectionStart, b.selectionEnd];
+             return from === to ? `${b.value.slice(0, from)}|${b.value.slice(from)}` : `${b.value} [${from}, ${to}]`;",
+            &[],
+        )
+        .await?;
+    Ok(shown.as_str().unwrap_or_default().to_owned())
+}
+
+/// Fails unless the box with focus shows `wanted` (`|` for the cursor).
+async fn expect_box(s: &Session, what: &str, wanted: &str) -> TestResult<()> {
+    let shown = box_text(s).await?;
+    ensure(shown == wanted, || {
+        format!("{what}: the box holds {shown}, not {wanted}")
+    })
+}
+
+/// `((` typed in a search box gets its `))` after the cursor, which typing
+/// `))` moves past, and Backspace and Ctrl+Z take away; only where a link
+/// is begun (JD-164 AMD01-D-04, D-05).
+async fn a_quick_link_closes_itself_in_a_search_box(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    for (path, selector) in SEARCH_BOXES {
+        let case = |what: &str| format!("{selector}: {what}");
+        page.goto(path).await?;
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((").await?;
+        expect_box(s, &case("typed (("), "((|))").await?;
+        type_keys(s, "DEMO-1").await?;
+        expect_box(s, &case("the ID inside"), "((DEMO-1|))").await?;
+        type_keys(s, ")").await?;
+        expect_box(s, &case("one )"), "((DEMO-1)|)").await?;
+        type_keys(s, ") x)").await?;
+        expect_box(s, &case("typed whole, then on"), "((DEMO-1)) x)|").await?;
+
+        // A keyboard whose typing cannot be stopped first, as on a phone.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((DEMO-1").await?;
+        for _ in 0..2 {
+            s.run("document.execCommand('insertText', false, ')');", &[])
+                .await?;
+        }
+        expect_box(s, &case("typed whole on a phone"), "((DEMO-1))|").await?;
+
+        // Taken away again.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((").await?;
+        s.press(BACKSPACE).await?;
+        expect_box(s, &case("Backspace after the closing"), "(|").await?;
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((").await?;
+        s.press_with(CONTROL, "z").await?;
+        expect_box(s, &case("Ctrl+Z after the closing"), "((|").await?;
+        // With something inside, Backspace deletes that alone.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((J").await?;
+        s.press(BACKSPACE).await?;
+        expect_box(s, &case("Backspace after a letter"), "((|))").await?;
+
+        // Before a space it closes, before a word it does not, nor for a
+        // third (.
+        search_box_with(s, selector, " cache", 0).await?;
+        type_keys(s, "((").await?;
+        expect_box(s, &case("before a space"), "((|)) cache").await?;
+        type_keys(s, "J)").await?;
+        expect_box(s, &case("a ) before a space"), "((J)|) cache").await?;
+        search_box_with(s, selector, "cache", 0).await?;
+        type_keys(s, "((").await?;
+        expect_box(s, &case("before a word"), "((|cache").await?;
+        search_box_with(s, selector, "((", 2).await?;
+        type_keys(s, "(").await?;
+        expect_box(s, &case("a third ("), "(((|").await?;
+
+        // Over selected text it only replaces it (AMD02-D-10), and the next
+        // link typed closes itself again.
+        search_box_with(s, selector, "(abc", 0).await?;
+        s.run("document.activeElement.setSelectionRange(1, 4);", &[])
+            .await?;
+        type_keys(s, "(").await?;
+        expect_box(s, &case("a ( over a selection"), "((|").await?;
+        type_keys(s, " ((").await?;
+        expect_box(s, &case("typed straight after"), "(( ((|))").await?;
+        // As a phone's keyboard types it.
+        search_box_with(s, selector, "", 0).await?;
+        for _ in 0..2 {
+            s.run("document.execCommand('insertText', false, '(');", &[])
+                .await?;
+        }
+        expect_box(s, &case("typed (( on a phone"), "((|))").await?;
+
+        // Pasted, it stays as it was copied.
+        search_box_with(s, selector, "((", 0).await?;
+        s.press_with(CONTROL, "a").await?;
+        s.press_with(CONTROL, "x").await?;
+        expect_box(s, &case("cut"), "|").await?;
+        s.press_with(CONTROL, "v").await?;
+        expect_box(s, &case("pasted"), "((|").await?;
+
+        // Once the cursor has left the link, a ) is a ) again.
+        search_box_with(s, selector, "", 0).await?;
+        type_keys(s, "((J").await?;
+        s.press(END).await?;
+        expect_box(s, &case("End"), "((J))|").await?;
+        // The browser says once a frame that the cursor moved.
+        s.run(
+            "return new Promise((done) => requestAnimationFrame(() => setTimeout(done)));",
+            &[],
+        )
+        .await?;
+        s.press(ARROW_LEFT).await?;
+        s.press(ARROW_LEFT).await?;
+        type_keys(s, ")").await?;
+        expect_box(s, &case("a ) after coming back"), "((J)|))").await?;
+    }
+    Ok(())
+}
+
+/// The suggestions wait for something inside the link, and Enter from
+/// inside it opens what it names, or lists what links to it on the Search
+/// page.
+async fn a_quick_link_is_searched_from_inside_it(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Search plan", "The plan.\n")
+        .await?;
+    let source = page
+        .server
+        .new_document("Links", &format!("See (({id})).\n"))
+        .await?;
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    s.run(HOLD_SUGGESTIONS, &[]).await?;
+    type_keys(s, "((").await?;
+    expect_box(s, "typed ((", "((|))").await?;
+    let asked = s.run("return window.joedocsHeld;", &[]).await?;
+    ensure(asked == json!(0), || {
+        format!("{asked} suggestion requests for an empty link")
+    })?;
+    s.run("window.joedocsRelease();", &[]).await?;
+    type_keys(s, &id).await?;
+    s.wait_for(
+        "the document the link names, suggested",
+        &format!(
+            "const l = document.getElementById('suggest-list'); const rows = [...l.querySelectorAll('[role=option]')];
+             return !l.hidden && l.getAttribute('aria-busy') !== 'true' && rows.length === 2
+               && rows[0].dataset.id === '{id}' && rows[1].textContent === 'What links to ‘(({id}))’';"
+        ),
+        WAIT,
+    )
+    .await?;
+    expect_box(s, "the ID typed", &format!("(({id}|))")).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Enter to open the document",
+        &format!("return location.pathname === '/admin/documents/{id}';"),
+        WAIT,
+    )
+    .await?;
+    page.goto("/admin/search").await?;
+    s.click(&s.find("#s-q").await?).await?;
+    type_keys(s, &format!("(({id}")).await?;
+    s.press(ENTER).await?;
+    s.wait_for(
+        "what links to the document, listed",
+        &format!(
+            "return [...document.querySelectorAll('#results .hit-link')].some((a) => a.getAttribute('href') === '/admin/documents/{source}');"
+        ),
+        WAIT,
+    )
+    .await?;
+    expect_box(s, "Enter in Words", &format!("(({id}|))")).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_closes_itself_in_a_search_box() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "link-closes",
+        a_quick_link_closes_itself_in_a_search_box,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_closes_itself_in_a_search_box() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "link-closes",
+        a_quick_link_closes_itself_in_a_search_box,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_quick_link_is_searched_from_inside_it() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "link-inside",
+        a_quick_link_is_searched_from_inside_it,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_quick_link_is_searched_from_inside_it() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "link-inside",
+        a_quick_link_is_searched_from_inside_it,
+    )
+    .await
+}
+
+// --- JD-164 AMD01-03: earlier searches on the arrow keys ----------------------
+
+/// The up arrow key.
+const ARROW_UP: &str = "\u{e013}";
+
+/// The searches kept for the page's search box, newest first; null for
+/// none.
+const KEPT: &str = "return JSON.parse(localStorage.getItem(document.getElementById('global-search').dataset.searches) ?? 'null');";
+
+/// Counts the `input` events of the page's search boxes from here on, in
+/// `window.joedocsInputs`, and holds every suggestion request back.
+async fn watch_the_search_boxes(s: &Session) -> TestResult<()> {
+    s.run(
+        "window.joedocsInputs = 0; document.addEventListener('input', () => { window.joedocsInputs += 1; }, true);",
+        &[],
+    )
+    .await?;
+    s.run(HOLD_SUGGESTIONS, &[]).await?;
+    Ok(())
+}
+
+/// Fails unless the page kept `wanted`, newest first.
+async fn expect_kept(s: &Session, what: &str, wanted: &Value) -> TestResult<()> {
+    let kept = s.run(KEPT, &[]).await?;
+    ensure(kept == *wanted, || {
+        format!("{what}: kept {kept}, not {wanted}")
+    })
+}
+
+/// Searches for `words` from the Overview's search box with Enter, and
+/// waits for the Search page.
+async fn search_from_the_top_bar(page: &Page, words: &str) -> TestResult<()> {
+    page.goto("/admin/").await?;
+    let s = &page.session;
+    s.type_into(&s.find("#global-search").await?, words).await?;
+    s.press(ENTER).await?;
+    on_the_search_page(s, words).await
+}
+
+/// Waits for the Search page for `words`.
+async fn on_the_search_page(s: &Session, words: &str) -> TestResult<()> {
+    s.wait_across_pages(
+        &format!("the search for {words}"),
+        &format!(
+            "return location.pathname === '/admin/search' && document.readyState === 'complete' && new URLSearchParams(location.search).get('q') === '{words}' && document.documentElement.classList.contains('js');"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Up and Down go through the earlier searches from an empty box, asking
+/// for nothing; Space or the right arrow selects the one shown, Enter sends
+/// it and Escape gives the empty box back; a box with text of its own keeps
+/// the suggestions' keys (JD-164 AMD01-D-07, D-13).
+async fn the_arrow_keys_recall_earlier_searches(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Cache plan", "The plan.\n")
+        .await?;
+    let s = &page.session;
+    for words in ["redis", " cache ", "plan"] {
+        page.goto("/admin/").await?;
+        s.type_into(&s.find("#global-search").await?, words).await?;
+        s.press(ENTER).await?;
+        s.wait_across_pages(
+            &format!("the search for {words}"),
+            "return location.pathname === '/admin/search' && document.readyState === 'complete';",
+            WAIT,
+        )
+        .await?;
+    }
+    page.goto("/admin/").await?;
+    expect_kept(s, "after three", &json!(["plan", "cache", "redis"])).await?;
+    s.click(&s.find("#global-search").await?).await?;
+    watch_the_search_boxes(s).await?;
+    s.press(ARROW_DOWN).await?;
+    expect_box(s, "Down in an empty box", "|").await?;
+    for (key, wanted) in [
+        (ARROW_UP, "plan|"),
+        (ARROW_UP, "cache|"),
+        (ARROW_DOWN, "plan|"),
+        (ARROW_DOWN, "|"),
+        (ARROW_UP, "plan|"),
+        (ARROW_UP, "cache|"),
+        (ARROW_UP, "redis|"),
+        (ARROW_UP, "redis|"),
+    ] {
+        s.press(key).await?;
+        expect_box(s, "going through them", wanted).await?;
+    }
+    let said = "return document.getElementById('live-region').textContent;";
+    let place = s.run(said, &[]).await?;
+    ensure(place == json!("Search 3 of 3"), || {
+        format!("announced {place}")
+    })?;
+    // Moving the cursor, or a key held with Shift, neither selects it nor
+    // asks for anything.
+    s.press(ARROW_LEFT).await?;
+    expect_box(s, "Left", "redi|s").await?;
+    s.press_with(SHIFT, ARROW_UP).await?;
+    s.press(END).await?;
+    s.press(ARROW_DOWN).await?;
+    expect_box(s, "Down after moving the cursor", "cache|").await?;
+    s.press(ESCAPE).await?;
+    expect_box(s, "Escape", "|").await?;
+    let quiet = "return [window.joedocsHeld, window.joedocsInputs, document.getElementById('suggest-list').hidden];";
+    let asked = s.run(quiet, &[]).await?;
+    ensure(asked == json!([0, 0, true]), || {
+        format!("while going through them: {asked}")
+    })?;
+
+    // The right arrow selects: the suggestions are asked for, once, and the
+    // arrows then choose one.
+    s.press(ARROW_UP).await?;
+    s.press(ARROW_RIGHT).await?;
+    let asked = s.run(quiet, &[]).await?;
+    ensure(asked == json!([1, 1, true]), || {
+        format!("after the right arrow: {asked}")
+    })?;
+    s.run("window.joedocsRelease();", &[]).await?;
+    let listed = format!(
+        "const l = document.getElementById('suggest-list'); return !l.hidden && l.getAttribute('aria-busy') !== 'true' && !!l.querySelector('[data-id=\"{id}\"]');"
+    );
+    s.wait_for("the suggestions for the search selected", &listed, WAIT)
+        .await?;
+    let chosen =
+        "return document.querySelector('#suggest-list [aria-selected=true]')?.dataset.id ?? null;";
+    s.press(ARROW_DOWN).await?;
+    let first = s.run(chosen, &[]).await?;
+    s.press(ARROW_UP).await?;
+    let last = s.run(chosen, &[]).await?;
+    ensure(first == json!(id) && last == json!("search"), || {
+        format!("the arrows chose {first}, then {last}")
+    })?;
+    expect_box(s, "choosing a suggestion", "plan|").await?;
+
+    // With text of its own and the list closed, an arrow opens it again.
+    s.press(ESCAPE).await?;
+    expect_box(s, "Escape with the list open", "plan|").await?;
+    s.press(ARROW_UP).await?;
+    s.wait_for("the suggestions again", &listed, WAIT).await?;
+    expect_box(s, "Up in a box with text", "plan|").await?;
+
+    typing_or_enter_takes_the_search_shown(page, &listed).await
+}
+
+/// Space selects the search shown and types itself, and so does any other
+/// typing; Enter sends it. `listed` waits for the suggestions.
+async fn typing_or_enter_takes_the_search_shown(page: &Page, listed: &str) -> TestResult<()> {
+    let s = &page.session;
+    for (typed, wanted) in [(" plan", "cache plan|"), ("s", "caches|")] {
+        search_box_with(s, "#global-search", "", 0).await?;
+        s.press(ARROW_UP).await?;
+        s.press(ARROW_UP).await?;
+        type_keys(s, typed).await?;
+        expect_box(s, "typing", wanted).await?;
+        s.press(ARROW_DOWN).await?;
+        expect_box(s, "Down after typing", wanted).await?;
+    }
+    search_box_with(s, "#global-search", "", 0).await?;
+    s.press(ARROW_UP).await?;
+    s.press(ARROW_UP).await?;
+    s.press(SPACE).await?;
+    s.wait_for("the suggestions after Space", listed, WAIT)
+        .await?;
+
+    // Enter sends the one shown, which is then the newest.
+    search_box_with(s, "#global-search", "", 0).await?;
+    for _ in 0..3 {
+        s.press(ARROW_UP).await?;
+    }
+    s.press(ENTER).await?;
+    on_the_search_page(s, "redis").await?;
+    expect_kept(s, "after Enter", &json!(["redis", "plan", "cache"])).await
+}
+
+/// In Words on the Search page the keys do the same, and the results stay
+/// as they are until an earlier search is selected or sent (JD-164
+/// AMD01-D-14). Opening a result keeps the search that found it, and a
+/// filter keeps nothing (AMD01-D-08).
+async fn earlier_searches_in_words_leave_the_results(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Cache plan", "The plan.\n")
+        .await?;
+    let s = &page.session;
+    for words in ["redis", "cache"] {
+        search_from_the_top_bar(page, words).await?;
+    }
+    page.goto("/admin/search").await?;
+    s.click(&s.find("#s-q").await?).await?;
+    // What the results are for, once a pending request had its time.
+    let settled = "return new Promise((done) => setTimeout(() => done(new URLSearchParams(location.search).get('q')), 700));";
+    s.press(ARROW_UP).await?;
+    s.press(ARROW_UP).await?;
+    expect_box(s, "Up twice in Words", "redis|").await?;
+    let q = s.run(settled, &[]).await?;
+    ensure(q.is_null(), || format!("the results changed to {q}"))?;
+    // Leaving the box keeps the text and still asks for nothing.
+    s.press(TAB).await?;
+    let q = s.run(settled, &[]).await?;
+    let text = s
+        .run("return document.getElementById('s-q').value;", &[])
+        .await?;
+    ensure(q.is_null() && text == json!("redis"), || {
+        format!("after leaving Words: {text}, results for {q}")
+    })?;
+
+    // Selected, its results show.
+    search_box_with(s, "#s-q", "", 0).await?;
+    s.press(ARROW_UP).await?;
+    s.press(ARROW_RIGHT).await?;
+    let results = |words: &str| {
+        format!(
+            "return new URLSearchParams(location.search).get('q') === '{words}' && !document.querySelector('#results.htmx-request');"
+        )
+    };
+    s.wait_for("the results for cache", &results("cache"), WAIT)
+        .await?;
+    expect_box(s, "the right arrow in Words", "cache|").await?;
+
+    // Cleared and Up at once: the request then due is for the empty box.
+    s.press_with(CONTROL, "a").await?;
+    s.press(BACKSPACE).await?;
+    s.press(ARROW_UP).await?;
+    s.press(ARROW_UP).await?;
+    expect_box(s, "cleared, then Up twice", "redis|").await?;
+    let q = s.run(settled, &[]).await?;
+    ensure(q.is_null() || q == json!(""), || {
+        format!("a search only shown gave the results for {q}")
+    })?;
+    // Sent, its results show.
+    s.press(ENTER).await?;
+    s.wait_for("the results for redis", &results("redis"), WAIT)
+        .await?;
+    expect_kept(s, "after Enter in Words", &json!(["redis", "cache"])).await?;
+
+    // Words typed are kept once a result is opened, not while typing, nor
+    // when a filter sends the form.
+    s.press_with(CONTROL, "a").await?;
+    type_keys(s, "plan").await?;
+    s.wait_for("the results for plan", &results("plan"), WAIT)
+        .await?;
+    s.run(
+        "document.getElementById('search-filters').dispatchEvent(new CustomEvent('filters:changed', { bubbles: true }));",
+        &[],
+    )
+    .await?;
+    expect_kept(s, "while typing", &json!(["redis", "cache"])).await?;
+    // The form was sent again: its results take the place of the old.
+    s.run(settled, &[]).await?;
+    s.wait_for(
+        "the document found",
+        &format!("return document.querySelector('#results .hit-link')?.getAttribute('href') === '/admin/documents/{id}';"),
+        WAIT,
+    )
+    .await?;
+    s.click(&s.find("#results .hit-link").await?).await?;
+    s.wait_across_pages(
+        "the document opened from the results",
+        &format!("return location.pathname === '/admin/documents/{id}' && document.readyState === 'complete';"),
+        WAIT,
+    )
+    .await?;
+    expect_kept(
+        s,
+        "after opening a result",
+        &json!(["plan", "redis", "cache"]),
+    )
+    .await
+}
+
+/// What is kept: at most 50, each once, none over 1,000 characters, the
+/// newest first, a suggestion opened included; a list this page did not
+/// write counts as empty, and a browser that keeps nothing still searches
+/// (JD-164 AMD01-D-08, AMD01-REQ-03).
+async fn the_last_fifty_searches_are_kept(page: &Page) -> TestResult<()> {
+    let id = page
+        .server
+        .new_document("Cache plan", "The plan.\n")
+        .await?;
+    let s = &page.session;
+    let keep = "localStorage.setItem(document.getElementById('global-search').dataset.searches, arguments[0]);";
+    page.goto("/admin/").await?;
+    let fifty: Vec<String> = (1..=50).map(|n| format!("search {n}")).collect();
+    s.run(keep, &[json!(serde_json::to_string(&fifty)?)])
+        .await?;
+    search_from_the_top_bar(page, "one more").await?;
+    let mut wanted = vec!["one more".to_owned()];
+    wanted.extend_from_slice(&fifty[..49]);
+    expect_kept(s, "the 51st", &json!(wanted)).await?;
+    // Kept already, it moves to the front.
+    search_from_the_top_bar(page, "search 7").await?;
+    wanted.retain(|words| words != "search 7");
+    wanted.insert(0, "search 7".to_owned());
+    expect_kept(s, "one again", &json!(wanted)).await?;
+
+    // Another tab wrote one meanwhile: it stays.
+    page.goto("/admin/").await?;
+    s.run(keep, &[json!("[\"from another tab\"]")]).await?;
+    s.type_into(&s.find("#global-search").await?, "cache")
+        .await?;
+    s.wait_for(
+        "the suggestion",
+        &format!("return !document.getElementById('suggest-list').hidden && !!document.querySelector('#suggest-list [data-id=\"{id}\"]');"),
+        WAIT,
+    )
+    .await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the suggested document",
+        &format!("return location.pathname === '/admin/documents/{id}' && document.readyState === 'complete';"),
+        WAIT,
+    )
+    .await?;
+    expect_kept(
+        s,
+        "after a suggestion",
+        &json!(["cache", "from another tab"]),
+    )
+    .await?;
+
+    // Over 1,000 characters: the server refuses it, and it is not kept.
+    page.goto("/admin/").await?;
+    s.run(keep, &[json!("[\"cache\"]")]).await?;
+    search_box_with(s, "#global-search", &"x".repeat(1001), 1001).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the reply to a search too long",
+        "return location.pathname === '/admin/search' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    page.goto("/admin/").await?;
+    expect_kept(s, "one too long", &json!(["cache"])).await?;
+
+    // Not a list of texts: as none.
+    for other in ["{\"a\": 1}", "[\"cache\", 2]", "null", "not JSON"] {
+        page.goto("/admin/").await?;
+        s.run(keep, &[json!(other)]).await?;
+        s.click(&s.find("#global-search").await?).await?;
+        s.press(ARROW_UP).await?;
+        expect_box(s, &format!("Up over {other}"), "|").await?;
+    }
+    search_from_the_top_bar(page, "plan").await?;
+    expect_kept(s, "after a list that was none", &json!(["plan"])).await?;
+
+    // Storage refused: nothing is recalled, and Enter still searches.
+    page.goto("/admin/").await?;
+    s.run(
+        "const refuse = () => { throw new DOMException('refused', 'SecurityError'); };
+         Storage.prototype.getItem = refuse; Storage.prototype.setItem = refuse;",
+        &[],
+    )
+    .await?;
+    s.click(&s.find("#global-search").await?).await?;
+    s.press(ARROW_UP).await?;
+    expect_box(s, "Up with storage refused", "|").await?;
+    type_keys(s, "cache").await?;
+    s.press(ENTER).await?;
+    on_the_search_page(s, "cache").await?;
+    expect_kept(s, "with storage refused", &json!(["plan"])).await
+}
+
+/// One person's searches, under one project set, show for nobody else and
+/// under no other set, and signing out removes them all (JD-164
+/// AMD01-D-09, D-10). An admin token and a user of the same name are not
+/// one person (AMD02-D-09).
+async fn earlier_searches_are_one_persons_until_signing_out(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    let up_is_empty = async |what: &str| -> TestResult<()> {
+        page.goto("/admin/").await?;
+        s.click(&s.find("#global-search").await?).await?;
+        s.press(ARROW_UP).await?;
+        expect_box(s, what, "|").await
+    };
+    search_from_the_top_bar(page, "by the token").await?;
+    // Signed out without the page noticing, as when a session ends by
+    // itself: the list stays, for that token alone. The token's name is
+    // `browser`; a list under the name alone is nobody's.
+    s.run(
+        "localStorage.setItem('joedocs-searches:v1:browser:all', '[\"by either\"]');",
+        &[],
+    )
+    .await?;
+    sign_in_as(page, "browser").await?;
+    up_is_empty("a user of the token's name").await?;
+    search_from_the_top_bar(page, "by the user").await?;
+    expect_kept(s, "the user's own", &json!(["by the user"])).await?;
+    s.run(
+        "window.joedocsSet = '';
+         const csrf = document.querySelector('input[name=csrf]').value;
+         const post = (path, fields) => fetch(path, { method: 'POST', redirect: 'manual', body: new URLSearchParams({ csrf, ...fields }) });
+         (async () => {
+           await post('/admin/account/sets', { name: 'Nothing' });
+           const account = await (await fetch('/admin/account')).text();
+           const set = account.match(/action=\"\\/admin\\/account\\/sets\\/(s[0-9a-f]+)\"/)[1];
+           await post('/admin/account/project-set', { set, back: '/admin/' });
+           window.joedocsSet = set;
+         })();",
+        &[],
+    )
+    .await?;
+    s.wait_for("the other set", "return window.joedocsSet !== '';", WAIT)
+        .await?;
+    up_is_empty("another project set").await?;
+    search_from_the_top_bar(page, "in the set").await?;
+    expect_kept(s, "under the set", &json!(["in the set"])).await?;
+    let keys =
+        "return Object.keys(localStorage).filter((k) => k.startsWith('joedocs-searches:')).length;";
+    let lists = s.run(keys, &[]).await?;
+    ensure(lists == json!(4), || {
+        format!("{lists} lists before signing out")
+    })?;
+    s.run(
+        "localStorage.setItem('joedocs-theme', 'dark'); document.querySelector('form[action=\"/admin/logout\"]').requestSubmit();",
+        &[],
+    )
+    .await?;
+    s.wait_across_pages(
+        "the sign-in page",
+        "return location.pathname === '/admin/login' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    let lists = s.run(keys, &[]).await?;
+    let theme = s
+        .run("return localStorage.getItem('joedocs-theme');", &[])
+        .await?;
+    ensure(lists == json!(0) && theme == json!("dark"), || {
+        format!("{lists} lists after signing out, the theme {theme}")
+    })
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_arrow_keys_recall_earlier_searches() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "searches-recalled",
+        the_arrow_keys_recall_earlier_searches,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_arrow_keys_recall_earlier_searches() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "searches-recalled",
+        the_arrow_keys_recall_earlier_searches,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_earlier_searches_in_words_leave_the_results() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "searches-in-words",
+        earlier_searches_in_words_leave_the_results,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_earlier_searches_in_words_leave_the_results() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "searches-in-words",
+        earlier_searches_in_words_leave_the_results,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_last_fifty_searches_are_kept() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "searches-kept",
+        the_last_fifty_searches_are_kept,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_last_fifty_searches_are_kept() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "searches-kept",
+        the_last_fifty_searches_are_kept,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_earlier_searches_are_one_persons_until_signing_out() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "searches-whose",
+        earlier_searches_are_one_persons_until_signing_out,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_earlier_searches_are_one_persons_until_signing_out() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "searches-whose",
+        earlier_searches_are_one_persons_until_signing_out,
     )
     .await
 }

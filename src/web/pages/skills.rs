@@ -2,6 +2,7 @@
 //! from the same snapshot, and each skill's own page with its text. Both
 //! only read: they have no form, and write nothing.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use askama::Template;
@@ -15,6 +16,7 @@ use super::super::{Session, WebError, WebState, render};
 use super::document::{PropValue, Property, highlight_src, property, with_pele_policy};
 use super::{Chrome, Section};
 use crate::document::front_matter;
+use crate::document::headings::Headings;
 use crate::document::keys::KeyList;
 use crate::skills::{Entry, Kind, Origin, is_built_in};
 use crate::store::LinkFiles;
@@ -46,6 +48,10 @@ impl Resolver for NoDocuments {
 
     fn key_list(&self, _: &str) -> Option<Arc<KeyList>> {
         None
+    }
+
+    fn headings(&self, _: &str, _: Option<&str>) -> Rc<Headings> {
+        Rc::default()
     }
 }
 

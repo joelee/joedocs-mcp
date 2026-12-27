@@ -1467,7 +1467,7 @@ pub(super) fn finish(
 /// by a `JoeDocs-Relinked` trailer (and its files by
 /// `JoeDocs-Relinked-File`) and gets a `relink` revision in the same
 /// commit.
-fn finish_with(
+pub(super) fn finish_with(
     tx: Transaction<'_>,
     history: &dyn History,
     journal: Journal,
@@ -1553,7 +1553,8 @@ fn finish_with(
             },
         )?;
     }
-    super::relink::record(&tx, relinked, &commit_id, actor, &row.id)?;
+    let relinking = super::relink::relink_summary(&row.id);
+    super::relink::record(&tx, relinked, &commit_id, actor, &relinking)?;
     db::set_history_head(&tx, &commit_id)?;
     tx.commit()?;
     Ok(())

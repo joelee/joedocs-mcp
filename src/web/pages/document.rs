@@ -2,6 +2,10 @@
 //! as stored, with its properties, its other files, its revisions and an
 //! "On this page" list.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use askama::Template;
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -11,11 +15,14 @@ use super::super::assets::{self, Urls};
 use super::super::link_map::{self, LinkMap};
 use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
 use super::super::plantuml::Diagrams;
+use super::super::quick_links::QuickLinks;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
 use super::view::SessionView;
 use super::{Chrome, Section, actor, link, refused_with_link};
 use crate::document::front_matter::{self, SERVER_OWNED};
+use crate::document::headings::Headings;
 use crate::document::is_project_key;
+use crate::document::links::{QuickParse, quick_link_at};
 use crate::store::{self, Capability, Fetched, FileInfo, Store};
 use crate::web::key_names::{Author, KeyNames};
 
@@ -27,7 +34,7 @@ const PICKER_REVISIONS: u64 = 30;
 const BACK_TO_OVERVIEW: &str = "overview";
 
 /// Links resolved against the store, for the renderer.
-struct StoreResolver<'s> {
+pub(crate) struct StoreResolver<'s> {
     store: &'s Store,
     /// The project whose titles wiki links name; `None` before the create
     /// page's is chosen, when they name nothing (JD-159 AMD02-D-02).
@@ -37,9 +44,42 @@ struct StoreResolver<'s> {
     /// What the reader views: a link to a document of a project hidden
     /// from them names nothing (JD-148 REQ-03).
     view: &'s SessionView,
+    /// The headings of the files read so far, by document and file.
+    headings: RefCell<HashMap<HeadingsOf, Rc<Headings>>>,
 }
 
-impl StoreResolver<'_> {
+/// A document's ID and one of its files (`None`: its main file).
+type HeadingsOf = (String, Option<String>);
+
+impl<'s> StoreResolver<'s> {
+    /// A resolver for a text of `project`, in the multi-file document
+    /// `folder`, as `view` sees it. One serves a whole page, so what it
+    /// keeps is read once.
+    pub(super) fn new(
+        store: &'s Store,
+        project: Option<&'s str>,
+        folder: Option<&'s str>,
+        view: &'s SessionView,
+    ) -> Self {
+        Self {
+            store,
+            project,
+            folder,
+            view,
+            headings: RefCell::default(),
+        }
+    }
+
+    /// The resolver for a text of `document`: its own or a comment's.
+    pub(crate) fn of(
+        store: &'s Store,
+        document: &'s store::DocumentInfo,
+        view: &'s SessionView,
+    ) -> Self {
+        let folder = document.multifile.then_some(document.id.as_str());
+        Self::new(store, Some(&document.project), folder, view)
+    }
+
     /// Whether the document `id` is in a project the reader may see; one
     /// that does not exist is left to the caller.
     fn sees(&self, id: &str) -> bool {
@@ -78,6 +118,7 @@ impl Resolver for StoreResolver<'_> {
         }
         match self.store.document_info(id) {
             Ok(info) => QuickDocument::Live {
+                inside: self.view.covers(&info.project),
                 title: info.title,
                 revision: info.revision,
             },
@@ -109,6 +150,28 @@ impl Resolver for StoreResolver<'_> {
 
     fn key_list(&self, id: &str) -> Option<std::sync::Arc<crate::document::keys::KeyList>> {
         self.store.short_form_list(id)
+    }
+
+    fn headings(&self, id: &str, file: Option<&str>) -> Rc<Headings> {
+        let key = (id.to_owned(), file.map(str::to_owned));
+        if let Some(known) = self.headings.borrow().get(&key) {
+            return Rc::clone(known);
+        }
+        let mut read = Rc::default();
+        if self.sees(id) {
+            let fetched = match file {
+                Some(file) => self.store.get_file(id, file, None),
+                None => self.store.get(id, None),
+            };
+            match fetched {
+                Ok(fetched) => read = Rc::new(Headings::of(&fetched.markdown)),
+                Err(error) => {
+                    tracing::warn!(document = id, %error, "a quick link's headings could not be read");
+                }
+            }
+        }
+        self.headings.borrow_mut().insert(key, Rc::clone(&read));
+        read
     }
 }
 
@@ -434,6 +497,23 @@ fn main_file_address(
         .then(|| redirect(&href(id, None, version, source)))
 }
 
+/// The address the quick link in `?open=` opens: what follows the ID in
+/// it, as in `/admin/documents/JD-137?open=%2FAMD01`. A link to a document
+/// outside the reader's project set has such an address when its own would
+/// show a file's name or a heading that its author did not write (JD-164
+/// D-21). `None` without one, or when it names nothing: the page is then
+/// the document's.
+fn opened(store: &Store, session: &Session, request: &WebRequest, id: &str) -> Option<Response> {
+    let after = request.query("open").filter(|open| !open.is_empty())?;
+    let text = format!("(({id}{after}))");
+    let (QuickParse::Link(link), len) = quick_link_at(&text)? else {
+        return None;
+    };
+    let resolver = StoreResolver::new(store, None, None, &session.view);
+    let address = QuickLinks::new(&resolver).address(&link).ok()?;
+    (len == text.len()).then(|| redirect(&address))
+}
+
 /// A multi-file document's files at `version` (none for a single file).
 fn listed_files(
     store: &Store,
@@ -459,7 +539,9 @@ pub(crate) fn view(
     let version = version(request)?;
     let file = request.query("file").filter(|f| !f.is_empty());
     let source = request.query("view") == Some("source");
-    if let Some(to) = main_file_address(store, id, file, version, source) {
+    if let Some(to) = opened(store, session, request, id)
+        .or_else(|| main_file_address(store, id, file, version, source))
+    {
         return Ok(to);
     }
     let fetched = fetch(store, id, file, version)?;
@@ -467,12 +549,7 @@ pub(crate) fn view(
     record_view(store, session, &document.id);
     let files = listed_files(store, document, version)?;
     let view = &session.view;
-    let resolver = StoreResolver {
-        store,
-        project: Some(&document.project),
-        folder: document.multifile.then_some(document.id.as_str()),
-        view,
-    };
+    let resolver = StoreResolver::of(store, document, view);
     let rendered = if source {
         markdown::Rendered::default()
     } else {
@@ -584,12 +661,7 @@ pub(crate) fn render_project_file(
     project: Option<&str>,
     markdown: &str,
 ) -> markdown::Rendered {
-    let resolver = StoreResolver {
-        store,
-        project,
-        folder: None,
-        view,
-    };
+    let resolver = StoreResolver::new(store, project, None, view);
     render_body(store, state, markdown, &resolver)
 }
 
@@ -619,8 +691,6 @@ fn page_link_map(
         .map_err(|e| WebError::from_store(&e))
 }
 
-/// `markdown` rendered, with its `PlantUML` sources saved for the image
-/// cache when the server draws them.
 /// `markdown` (a comment's text) rendered as the body of `document` is,
 /// its links resolved in its project and folder (JD-137 REQ-13).
 pub(crate) fn render_markdown(
@@ -630,12 +700,7 @@ pub(crate) fn render_markdown(
     document: &store::DocumentInfo,
     markdown: &str,
 ) -> markdown::Rendered {
-    let resolver = StoreResolver {
-        store,
-        project: Some(&document.project),
-        folder: document.multifile.then_some(document.id.as_str()),
-        view,
-    };
+    let resolver = StoreResolver::of(store, document, view);
     render_body(store, state, markdown, &resolver)
 }
 
@@ -647,7 +712,9 @@ pub(crate) fn highlight_src(rendered: &markdown::Rendered) -> Option<&'static st
         .then(|| crate::web::assets::url("highlight.min.js"))
 }
 
-fn render_body(
+/// `markdown` rendered, with its `PlantUML` sources saved for the image
+/// cache when the server draws them.
+pub(crate) fn render_body(
     store: &Store,
     state: &WebState,
     markdown: &str,
@@ -694,12 +761,7 @@ pub(crate) fn print(
     let file = request.query("file").filter(|f| !f.is_empty());
     let fetched = fetch(store, id, file, version)?;
     let document = &fetched.document;
-    let resolver = StoreResolver {
-        store,
-        project: Some(&document.project),
-        folder: document.multifile.then_some(document.id.as_str()),
-        view,
-    };
+    let resolver = StoreResolver::of(store, document, view);
     let rendered = render_body(store, state, &fetched.markdown, &resolver);
     let fields = front_matter::parse(&fetched.markdown)
         .map(|parsed| parsed.fields)
@@ -926,8 +988,14 @@ fn notice(
         )),
         "moved" => {
             let source = from?.parse::<crate::document::DocumentId>().ok()?;
+            let links = match request.query("links").and_then(|n| n.parse::<u64>().ok()) {
+                None => String::new(),
+                Some(0) => " No links to it were found.".to_owned(),
+                Some(1) => " The links to it in 1 document were rewritten.".to_owned(),
+                Some(n) => format!(" The links to it in {n} documents were rewritten."),
+            };
             Some(format!(
-                "Moved here from {source}; {id} is now at revision {revision}."
+                "Moved here from {source}; {id} is now at revision {revision}.{links}"
             ))
         }
         "restored" => {
@@ -1136,8 +1204,10 @@ pub(crate) fn change_status(
     )))
 }
 
-/// `POST /admin/documents/{id}/move-file` with `file`, `to` and an
-/// optional `as`, as `joedocs document move-file`.
+/// `POST /admin/documents/{id}/move-file` with `file`, `to`, an optional
+/// `as` and, when its box is ticked, `rewrite_links`, as `joedocs document
+/// move-file`. The store checks the person's role on the document the file
+/// joins (JD-164 AMD01-REQ-01), the route the one it leaves.
 pub(crate) fn move_file(
     store: &mut Store,
     request: &WebRequest,
@@ -1146,15 +1216,22 @@ pub(crate) fn move_file(
 ) -> Result<Response, WebError> {
     let field = |key: &str| request.form(key).unwrap_or("").trim();
     let as_file = Some(field("as")).filter(|a| !a.is_empty());
+    let options = crate::store::MoveOptions {
+        rewrite_links: field("rewrite_links") == "1",
+        mover: Some(&session.roles),
+    };
+    let (file, to) = (field("file"), field("to"));
     let moved = store
-        .move_file(&actor(session), id, field("file"), field("to"), as_file)
+        .move_file_with(&actor(session), id, file, to, as_file, options)
         .map_err(|e| refused_with_link(&e, &back(id), "Back to the document"))?;
+    let links = moved.relinked.len().to_string();
     Ok(super::super::redirect(&link(
         &back(&moved.target),
         &[
             ("file", Some(&moved.file)),
             ("done", Some("moved")),
             ("from", Some(&moved.source)),
+            ("links", options.rewrite_links.then_some(links.as_str())),
         ],
     )))
 }
@@ -1377,8 +1454,63 @@ fn prop_value(value: &Value, resolver: &dyn Resolver) -> PropValue {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileItem, download_name, file_tree};
-    use crate::store::FileInfo;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use super::super::super::markdown::Resolver as _;
+    use super::super::view::SessionView;
+    use super::{FileItem, StoreResolver, download_name, file_tree};
+    use crate::store::{FileInfo, NewDocument, Store};
+
+    #[test]
+    fn a_page_reads_a_files_headings_once_and_none_of_a_hidden_document() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let paths = crate::store::Paths {
+            home: dir.path().join("vault"),
+            state_dir: dir.path().join("state"),
+        };
+        let git = crate::history::GitCli::new(paths.git_dir(), &paths.home);
+        Store::init(&paths, &git).unwrap();
+        let mut store = Store::open(
+            paths,
+            crate::store::Settings::from_config(&crate::Config::default()),
+            Box::new(git),
+            Arc::new(crate::clock::FixedClock::at(1_793_000_000)),
+        )
+        .unwrap();
+        store.add_project("joedocs", "JD", None).unwrap();
+        store
+            .create(
+                &crate::store::Actor::new("laptop", "test"),
+                NewDocument {
+                    project: "joedocs".into(),
+                    doc_type: Some("notes".into()),
+                    title: "One".into(),
+                    content: "# Scope\n".into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )
+            .unwrap();
+        let all = SessionView::all();
+        let resolver = StoreResolver::new(&store, Some("joedocs"), None, &all);
+        let first = resolver.headings("JD-1", None);
+        assert!(first.find("scope").is_some());
+        assert!(Rc::ptr_eq(&first, &resolver.headings("JD-1", None)));
+        // A file that is not there, and a document hidden from the person.
+        assert!(
+            resolver
+                .headings("JD-1", Some("no/file"))
+                .find("scope")
+                .is_none()
+        );
+        let none = SessionView::within(
+            crate::store::ProjectSets::default(),
+            Some(std::collections::BTreeSet::new()),
+        );
+        let resolver = StoreResolver::new(&store, None, None, &none);
+        assert!(resolver.headings("JD-1", None).find("scope").is_none());
+    }
 
     fn info(file: &str, main: bool) -> FileInfo {
         FileInfo {

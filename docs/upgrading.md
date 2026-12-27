@@ -106,6 +106,16 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.6 to 0.7.7
+
+- **No migration.** The database stays at version 18, so 0.7.6 can be installed again over the same store.
+- **The index is rebuilt once,** by itself, when 0.7.7 first starts, because quick links to headings (`((JD-88#Scope))`) were read differently before. No document changes. After going back, 0.7.6 rebuilds it the same way.
+- **One new configuration key,** `events.extension` (default `true`): whether hosts may follow a document through [MCP Events](reference/mcp-tools.md#events-extension-beta) (beta). Set it to `false` to turn that off; `check_for_changes` still answers. 0.7.6 refuses to start with a key it does not know, so take it, or `JOEDOCS__EVENTS__EXTENSION`, out before you go back.
+- **Agents pick up the new tool and the changed skills when they reload them:** start a new session in each agent. `check_for_changes` only reads; allow it where you allow `get_document`.
+- **To wake Claude Code when a document changes,** set `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` in your user settings or the shell. [Let an agent follow a document](deployment.md#let-an-agent-follow-a-document) has everything it needs. Without the setting nothing changes. Behind a proxy of your own, check that [event streams](deployment.md#event-streams-through-a-proxy) pass through it.
+- **A quick link in a search finds what links to it.** `((JD-137))` in `search_documents`, `joedocs search`, the admin API and the Search page found documents with the words "jd" and "137"; it now finds the documents and files that link to JD-137. Write `"JD-137"` to search for the words ([Search](reference/search.md#quick-links)).
+- **Moving a file to another document needs a role there too.** In the web interface and with `document move-file --server`, a project admin now also needs `writer` or above on the project of the document the file joins, and is refused (`403 role_required`) without it. Before, nothing checked it. If people on your server have different roles on different projects, look through the past moves: `joedocs audit --tool admin:document.move_file` lists them. An admin token and the command on the server move files as before.
+
 ### 0.7.5 to 0.7.6
 
 - **No migration.** The database stays at version 18, so 0.7.5 can be installed again over the same store.

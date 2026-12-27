@@ -59,7 +59,7 @@
 │   ├── reference/          The reference, one file per section
 │   │   ├── index.md        What each file covers
 │   │   ├── command-line.md  Commands, flags, client mode, exit codes
-│   │   ├── mcp-tools.md    MCP tools, the Skills extension, errors
+│   │   ├── mcp-tools.md    MCP tools, the Skills and Events extensions, errors
 │   │   ├── admin-api.md    The admin HTTP API
 │   │   ├── roles.md        Global and project roles
 │   │   ├── admin-web-interface.md  The web interface's pages, the Board, themes
@@ -100,6 +100,7 @@
 │   ├── totp.rs             TOTP (RFC 6238), base32, otpauth URIs
 │   ├── password.rs         Password rules, Argon2id PHC hashing, one-time passwords, the hashing gate
 │   ├── auth.rs             API key format, hashing, grants, RandomSource
+│   ├── change_signal.rs    The one watcher of the store's change marker: the live pages and the event streams listen to it
 │   ├── clock.rs            Clock trait, SystemClock, FixedClock
 │   ├── db/
 │   │   ├── mod.rs          Connection setup, migrations, history head, index format, audit log
@@ -122,7 +123,8 @@
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
 │   │   ├── title.rs        Title rules and file stems
 │   │   ├── file.rs         FilePath: paths of files inside a multi-file document
-│   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options; quick links, every link in a body for the links table, and a file's first heading
+│   │   ├── headings.rs     A file's headings and their addresses on its page, and finding the one a quick link names
+│   │   ├── links.rs        Wiki links in a body, by the web renderer's parser options; quick links, every link in a body for the links table, where a body writes its quick links to files, and a file's first heading
 │   │   ├── front_matter.rs Key classes, parse, render, change rules (documents and their files)
 │   │   ├── keys.rs         The front matter key list: key files, merging the layers, checking a change, the project fields' rules (JD-124)
 │   │   └── keys_default.toml The built-in key list, compiled into the binary
@@ -133,7 +135,10 @@
 │   │   ├── user_api.rs     The admin API's user routes: sign-in, setup, me, devices, users
 │   │   ├── auth.rs         Bearer key middleware and Caller
 │   │   ├── tools.rs        Tool parameters, results and handlers
+│   │   ├── change_tools.rs check_for_changes' parameters and result, and its position to send back
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
+│   │   ├── event_streams.rs    The open event streams: their limits, and ending them when the server stops
+│   │   ├── events_extension.rs The MCP Events extension (beta): events/list, events/stream, the event document.changed
 │   │   ├── skills_extension.rs The MCP Skills extension (beta): skills/list, skills/get, the skill:// resources
 │   │   └── errors.rs       ToolError: codes and structured results
 │   ├── systemd.rs          joedocs systemd install|remove, ServiceManager
@@ -147,6 +152,7 @@
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── markdown_help.rs  The editor's Markdown help: each example and key (each example checked against the renderer)
 │   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
+│   │   ├── quick_links.rs  What a quick link opens and how it reads, inside and outside the reader's project set
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
 │   │   ├── themes/         Themes (0.6.6): mod.rs (the catalogue: the built-in, bundled and themes-directory themes, the keys' checks, themes.css), palette.rs (the palette reader), colour.rs (contrast, mixing, OKLCH), generate.rs (the tokens from a palette and the pair list), palettes/ (the bundled palettes and their licences)
 │   │   └── pages/          One module per workspace: login, setup, overview, documents, document, comments (the Comments tab, the comment page, removal and restore; JD-137), editing (the editor's preview, the edit and create pages and the one check every web action asks, `may`, with the person's roles; JD-141, JD-148), upload (the create page or the new file page filled in from a `.md` file, whose front matter it reads; JD-159), attention (the page that resolves a document's attention flag with a comment; JD-159), history, search, projects (and each project's page, with its history, diffs, `AGENTS.md` notice, fields and key file), project_roles and project_keys (a project page's Roles and Keys sections, for its admins; JD-148), front_matter (the Front matter keys page, JD-124), keys (and each key's page), users (and Account), user (a user's own page, with their email and their role on every project; JD-148 amendment 01), skills (the skills the server serves, and each one's page; JD-156), audit, archive, maintenance; filters.rs, the filter parts' server side shared by the Board and Documents; view.rs, the projects a session views under its active project set (JD-100)
@@ -188,14 +194,17 @@
 │       ├── registry.rs     Projects and API keys (renames, and the names keys gave up)
 │       ├── linked.rs       Store::document_links: a document's links as edges, and the graph of the documents they name (JD-122)
 │       ├── search.rs       Store::search
+│       ├── search_links.rs Quick links in a search: what one names, and the files and comments that link to it (JD-164)
 │       ├── suggest.rs      Store::suggest: the top bar's suggestion steps and their limits (JD-112)
 │       ├── reindex.rs      Rebuilding the index from the history
-│       ├── relink.rs       Rewriting the links to a renamed document (rewrite_links)
+│       ├── relink.rs       Rewriting the wiki links to a renamed document, and the quick links to a renamed or moved file (rewrite_links)
 │       ├── journal.rs      Undoable vault file writes
 │       ├── comments.rs     Comments (JD-137): CommentId, the comment file and its commit, adding one under the write lock
 │       ├── attention.rs    Resolving a document's attention flag with a comment (JD-159)
 │       ├── comment_changes.rs Editing (its author only), removing and restoring a comment
 │       ├── comment_list.rs Listing a document's comments a page at a time (list_comments)
+│       ├── changes.rs      What changed in some documents and their reviews since a position (check_for_changes)
+│       ├── changes_tests.rs Store tests of what changed since a position (a module of tests.rs)
 │       ├── comment_replay.rs Replaying comment commits in reindex, through moves and archives
 │       ├── attention_tests.rs Store tests of resolving an attention flag (a module of tests.rs)
 │       ├── comments_tests.rs Store tests of comments (a module of tests.rs)
@@ -215,6 +224,7 @@
     ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
+    ├── fixtures/events-extension/  The MCP Events extension's example messages (README.md names the spec commit)
     ├── fixtures/skills-extension/  Replies of the MCP Skills extension under both protocol versions, and the two skills they serve (README.md names the spec commit)
     ├── cli.rs              End-to-end tests of the binary
     ├── config_example.rs   config.example.toml matches the schema
@@ -223,9 +233,10 @@
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker; both release workflows install cargo-about with its command
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
+    ├── mcp/events.rs       The MCP Events extension on the wire (a module of mcp.rs)
     ├── runner_gate.rs      scripts/runner-gate.sh: a job with no runner may pass with a warning, a job that ran and failed never does
-    ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames
-    ├── relink.rs           A rename that rewrites the links to it: forms, scope, all or nothing
+    ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames and moves
+    ├── relink.rs           A rename or a move that rewrites the links to it: forms, scope, all or nothing
     ├── search.rs           Search over a fixture vault
     ├── skills.rs           The agent skills in docs/skills match the built-in key list, always credit their model (JD-156) and need 0.7.4
     ├── store.rs            A document's lifecycle across files, git and index

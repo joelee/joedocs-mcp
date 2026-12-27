@@ -11,7 +11,8 @@ use joedocs::clock::FixedClock;
 use joedocs::document::front_matter::Fields;
 use joedocs::history::{Commit, GitCli, History as _};
 use joedocs::store::{
-    Actor, Error, NewComment, NewDocument, NewFile, Paths, RenameOptions, Settings, Store, Update,
+    Actor, Error, MoveOptions, NewComment, NewDocument, NewFile, Paths, RenameOptions, Settings,
+    Store, Update,
 };
 use rusqlite::types::ValueRef;
 use serde_json::json;
@@ -512,6 +513,134 @@ fn renames_that_rewrote_links_are_replayed() {
         actions,
         ["rename", "relink", "create_file", "create_file", "create"]
     );
+}
+
+/// JD-164 STEP-10: a file rename that rewrote quick links names the
+/// renamed document's other files in its own `JoeDocs-File` trailers, and
+/// each other document as a title rename does.
+#[test]
+fn file_renames_that_rewrote_links_are_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let folder = create(&mut store, "Folder", "Main\n", true).unwrap();
+    let link = format!("(({folder}/items/one#h))\n");
+    add_file(&mut store, &folder, "items/one", &link).unwrap();
+    add_file(&mut store, &folder, "items/two", &link).unwrap();
+    add_file(&mut store, &folder, "items/three", "No links\n").unwrap();
+    store.update(&actor(), update(&folder, &link, 4)).unwrap();
+    let linker = create(&mut store, "Linker", &link, true).unwrap();
+    add_file(&mut store, &linker, "deep/x", &link).unwrap();
+    let relink = RenameOptions {
+        rewrite_links: true,
+    };
+    let renamed = store
+        .rename_file_with(&actor(), &folder, "items/one", "items/1", None, relink)
+        .unwrap();
+    assert_eq!(renamed.relinked.len(), 1);
+    // Later changes replay on top.
+    store
+        .rename_file_with(&actor(), &folder, "items/two", "items/2", None, relink)
+        .unwrap();
+    store
+        .update(&actor(), update(&linker, "Later\n", 3))
+        .unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+    let actions = |id: &str| -> Vec<String> {
+        let history = store.history(id, 1, 3).unwrap();
+        history.revisions.into_iter().map(|r| r.action).collect()
+    };
+    assert_eq!(actions(&folder), ["rename", "rename", "update"]);
+    assert_eq!(actions(&linker), ["update", "relink", "create_file"]);
+}
+
+/// A move with `rewrite_links` is two commits: the move, in the form 0.7.6
+/// reads, and a `relink` of each document whose links changed.
+#[test]
+fn file_moves_that_rewrote_links_are_replayed() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    populate(&mut store).unwrap();
+    let source = create(&mut store, "Folder", "Main\n", true).unwrap();
+    let link = format!("(({source}/items/one#h)) (({source}/items/two))\n");
+    add_file(&mut store, &source, "items/one", &link).unwrap();
+    add_file(&mut store, &source, "items/two", "Two\n").unwrap();
+    add_file(&mut store, &source, "items/three", &link).unwrap();
+    let target = create(&mut store, "Target", &link, true).unwrap();
+    add_file(&mut store, &target, "log", &link).unwrap();
+    let linker = create(&mut store, "Linker", &link, true).unwrap();
+    let relink = MoveOptions {
+        rewrite_links: true,
+        ..MoveOptions::default()
+    };
+    let moved = store
+        .move_file_with(&actor(), &source, "items/one", &target, Some("1"), relink)
+        .unwrap();
+    assert_eq!(moved.relinked.len(), 3);
+    // Only the target's links are left to rewrite: the source's are gone.
+    store
+        .archive_file(&actor(), &source, "items/three", None, None)
+        .unwrap();
+    store
+        .move_file_with(&actor(), &source, "items/two", &target, Some("2"), relink)
+        .unwrap();
+    store
+        .update(&actor(), update(&linker, "Later\n", 3))
+        .unwrap();
+
+    let before = snapshot(dir.path()).unwrap();
+    let report = store.reindex().unwrap();
+    assert!(report.drifted.is_empty(), "{report:?}");
+    assert_eq!(snapshot(dir.path()).unwrap(), before);
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+    let actions = |id: &str| -> Vec<String> {
+        let history = store.history(id, 1, 3).unwrap();
+        history.revisions.into_iter().map(|r| r.action).collect()
+    };
+    assert_eq!(actions(&source), ["move_file", "archive_file", "relink"]);
+    assert_eq!(actions(&target), ["relink", "move_file", "relink"]);
+    assert_eq!(actions(&linker), ["update", "relink", "relink"]);
+}
+
+/// A move changes its two paths and nothing else, as 0.7.6 has it: its own
+/// documents have no other file in the same commit.
+#[test]
+fn a_move_that_names_links_in_its_own_documents_is_refused() {
+    for (relinked, expected) in [
+        (
+            "JoeDocs-Relinked: JD-4 3\nJoeDocs-Relinked-File: JD-4 Folder.md\n",
+            "JoeDocs-Relinked names JD-4, the renamed document",
+        ),
+        (
+            "JoeDocs-Relinked: JD-5 2\nJoeDocs-Relinked-File: JD-5 Target.md\n",
+            "the commit does not change joedocs/notes/Target/Target.md for JD-5",
+        ),
+        ("", "a move must delete"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let mut store = open(dir.path()).unwrap();
+        populate(&mut store).unwrap();
+        let source = create(&mut store, "Folder", "Main\n", true).unwrap();
+        add_file(&mut store, &source, "one", "One\n").unwrap();
+        let target = create(&mut store, "Target", "Main\n", true).unwrap();
+        assert_eq!((source.as_str(), target.as_str()), ("JD-4", "JD-5"));
+        let before = snapshot(dir.path()).unwrap();
+        let message = format!(
+            "x\n\nJoeDocs-Document: JD-4\nJoeDocs-Revision: 3\nJoeDocs-Action: move_file\n\
+             JoeDocs-File: one.md\nJoeDocs-Target-Document: JD-5\nJoeDocs-Target-Revision: 2\n\
+             JoeDocs-Target-File: one.md\n{relinked}"
+        );
+        commit_raw(dir.path(), &message).unwrap();
+        let err = store.reindex().unwrap_err();
+        assert!(matches!(err, Error::Rebuild { .. }), "{err}");
+        assert!(err.to_string().contains(expected), "{expected}: {err}");
+        assert_eq!(snapshot(dir.path()).unwrap(), before, "{expected}");
+    }
 }
 
 #[test]

@@ -21,19 +21,21 @@
 //! no element, attribute or URL scheme this module did not write.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, HeadingLevel, LinkType, Tag, TagEnd};
 
 use super::plantuml;
+use super::quick_links::QuickLinks;
 use crate::document::front_matter;
+pub use crate::document::headings::Heading;
+use crate::document::headings::{self, Headings, slug};
 use crate::document::keys::KeyList;
 use crate::document::links::{
-    QuickLink, QuickParse, QuickTarget, document_id_at, highlight_parts, quick_link_at, tag_at,
+    QuickLink, QuickParse, document_id_at, highlight_parts, quick_link_at, tag_at,
 };
-use crate::store::{FileMatch, LinkFiles, TextLink};
+use crate::store::{LinkFiles, TextLink};
 
 /// Where a wiki link points.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +55,9 @@ pub enum QuickDocument {
         title: String,
         /// Its latest revision.
         revision: u64,
+        /// Whether its project is one the reader views: outside their
+        /// project set, a link shows only what was written (JD-164 D-21).
+        inside: bool,
     },
     /// Archived.
     Archived,
@@ -70,10 +75,6 @@ pub enum CommentState {
     /// Never given.
     Missing,
 }
-
-/// A resolved quick link: its address, its label and the sub-file it
-/// names.
-type QuickResolved = (String, String, Option<String>);
 
 /// Resolves links against the store, for [`render`].
 pub trait Resolver {
@@ -95,17 +96,11 @@ pub trait Resolver {
     /// renderer asks only when a short form is needed, once per project in
     /// a render (AMD01-REQ-02).
     fn key_list(&self, id: &str) -> Option<Arc<KeyList>>;
-}
-
-/// A heading, for the "On this page" list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Heading {
-    /// 1 to 6.
-    pub level: u8,
-    /// Its text.
-    pub text: String,
-    /// Its `id`.
-    pub id: String,
+    /// The headings of the live document `id`'s main file, or of its
+    /// sub-file `file`, as they are now, for a quick link to one (JD-164
+    /// D-18). The renderer asks for each such link, so the resolver keeps
+    /// what it has read: a page reads a file once.
+    fn headings(&self, id: &str, file: Option<&str>) -> Rc<Headings>;
 }
 
 /// A rendered document.
@@ -157,16 +152,14 @@ pub fn render_with(
         draw_here: matches!(diagrams, plantuml::Diagrams::Cli(_)),
         diagrams: Vec::new(),
         out: Vec::with_capacity(events.len()),
-        headings: Vec::new(),
-        ids: HashMap::new(),
+        headings: headings::headings(&events),
+        headings_shown: 0,
         needs_pele: false,
         needs_highlight: false,
         closings: Vec::new(),
         quotes: Vec::new(),
         links: RefCell::new(Vec::new()),
-        quick_documents: RefCell::new(HashMap::new()),
-        quick_files: RefCell::new(HashMap::new()),
-        key_lists: RefCell::new(HashMap::new()),
+        quick_links: QuickLinks::new(resolver),
         paragraphs: 0,
         items: 0,
     };
@@ -197,9 +190,6 @@ enum Quote {
     Callout { folds: bool },
 }
 
-/// A document's ID and a revision (`None`: the latest).
-type FilesAt = (String, Option<u64>);
-
 struct Renderer<'r, 'a> {
     resolver: &'r dyn Resolver,
     plantuml_url: &'r str,
@@ -207,8 +197,9 @@ struct Renderer<'r, 'a> {
     draw_here: bool,
     diagrams: Vec<plantuml::Diagram>,
     out: Vec<Event<'a>>,
+    /// The body's headings, and how many of them are written.
     headings: Vec<Heading>,
-    ids: HashMap<String, usize>,
+    headings_shown: usize,
     needs_pele: bool,
     needs_highlight: bool,
     /// How to close each open link: `</a>`, `</span>` or nothing.
@@ -216,14 +207,8 @@ struct Renderer<'r, 'a> {
     quotes: Vec<Quote>,
     /// The links to documents resolved so far, for [`Rendered::links`].
     links: RefCell<Vec<TextLink>>,
-    /// The documents quick links named, each looked up once.
-    quick_documents: RefCell<HashMap<String, QuickDocument>>,
-    /// Each document's files at a revision (`None`: the latest), read
-    /// once per render (JD-138 D-12).
-    quick_files: RefCell<HashMap<FilesAt, Rc<LinkFiles>>>,
-    /// Each project's key list, by project key, read once per render and
-    /// only for a short form (AMD01-REQ-02).
-    key_lists: RefCell<HashMap<String, Option<Arc<KeyList>>>>,
+    /// The quick links, each thing they name looked up once per render.
+    quick_links: QuickLinks<'r>,
     /// Open paragraphs and list items: a soft line break shows as one
     /// in a paragraph outside list items, as Obsidian shows it (Q-48).
     paragraphs: usize,
@@ -259,16 +244,11 @@ impl<'a> Renderer<'_, 'a> {
                     _ => self.out.push(Event::End(TagEnd::BlockQuote(None))),
                 },
                 Event::Start(Tag::Heading { level, .. }) => {
-                    let text = heading_text(&events[i..]);
-                    let id = self.unique_id(&text);
-                    self.headings.push(Heading {
-                        level: level as u8,
-                        text,
-                        id: id.clone(),
-                    });
+                    let heading = self.headings.get(self.headings_shown);
+                    self.headings_shown += 1;
                     self.out.push(Event::Start(Tag::Heading {
                         level: demoted(level),
-                        id: Some(id.into()),
+                        id: heading.map(|h| h.id.clone().into()),
                         classes: Vec::new(),
                         attrs: Vec::new(),
                     }));
@@ -361,18 +341,6 @@ impl<'a> Renderer<'_, 'a> {
 
     fn html(&mut self, html: &'static str) {
         self.out.push(Event::Html(CowStr::Borrowed(html)));
-    }
-
-    /// `h-<slug>`, made unique on the page.
-    fn unique_id(&mut self, text: &str) -> String {
-        let base = format!("h-{}", slug(text));
-        let seen = self.ids.entry(base.clone()).or_insert(0);
-        *seen += 1;
-        if *seen == 1 {
-            base
-        } else {
-            format!("{base}-{seen}")
-        }
     }
 
     fn open_link(&mut self, link_type: LinkType, dest: &str, title: &str) {
@@ -631,18 +599,27 @@ impl<'a> Renderer<'_, 'a> {
 
     /// A quick link as HTML (JD-138 D-02, D-12): a link labelled with what
     /// it names, or the text as written, marked unresolved with the reason.
+    /// One to a heading that is not there still opens its document or file,
+    /// marked with that (JD-164 D-18).
     fn quick(&self, link: &QuickLink, written: &str) -> String {
-        match self.resolve_quick(link) {
-            Ok((href, label, file)) => {
+        match self.quick_links.show(link, written) {
+            Ok(found) => {
                 self.links.borrow_mut().push(TextLink {
                     target: link.id.clone(),
                     wiki: false,
-                    file,
+                    file: found.file,
                 });
+                let (class, title) = match found.missing {
+                    Some(reason) => (
+                        "quicklink no-heading",
+                        format!(" title=\"{}\"", escape(&reason)),
+                    ),
+                    None => ("quicklink", String::new()),
+                };
                 format!(
-                    "<a class=\"quicklink\" href=\"{}\">{}</a>",
-                    escape(&href),
-                    escape(&label)
+                    "<a class=\"{class}\" href=\"{}\"{title}>{}</a>",
+                    escape(&found.href),
+                    escape(&found.label)
                 )
             }
             Err(reason) => format!(
@@ -651,130 +628,6 @@ impl<'a> Renderer<'_, 'a> {
                 escape(written)
             ),
         }
-    }
-
-    /// Where a quick link points, its label and the sub-file it names, or
-    /// why it cannot point.
-    fn resolve_quick(&self, link: &QuickLink) -> Result<QuickResolved, String> {
-        let id = &link.id;
-        let (title, latest) = match self.quick_document(id) {
-            QuickDocument::Live { title, revision } => (title, revision),
-            QuickDocument::Archived => return Err(format!("{id} is archived")),
-            QuickDocument::Missing => return Err(format!("No document {id}")),
-        };
-        let page = format!("/admin/documents/{id}");
-        let at_revision = |n: u64| -> Result<QuickResolved, String> {
-            if n == 0 || n > latest {
-                return Err(format!("{id} has no revision {n}"));
-            }
-            Ok((
-                format!("{page}?version={n}"),
-                format!("{id} r{n}: {title}"),
-                None,
-            ))
-        };
-        match &link.target {
-            QuickTarget::Document => Ok((page.clone(), format!("{id}: {title}"), None)),
-            QuickTarget::Revision(n) => at_revision(*n),
-            QuickTarget::Comment(n) => {
-                let what = match self.resolver.comment(id, *n) {
-                    CommentState::Live => "comment",
-                    CommentState::Removed => "removed comment",
-                    CommentState::Missing => return Err(format!("{id} has no comment {n}")),
-                };
-                Ok((
-                    format!("{page}/comments#c{n}"),
-                    format!("{id}-{n}: {what} on {title}"),
-                    None,
-                ))
-            }
-            QuickTarget::File { revision, path } => {
-                if let Some(n) = revision {
-                    at_revision(*n)?;
-                }
-                let files = self.quick_files(id, *revision);
-                if path.eq_ignore_ascii_case(&files.main) {
-                    return match revision {
-                        Some(n) => at_revision(*n),
-                        None => Ok((page.clone(), format!("{id}: {title}"), None)),
-                    };
-                }
-                // The exact path, then a short form, then another case
-                // (D-12).
-                let file = match files.find(path, || self.quick_key_list(id)) {
-                    FileMatch::Found(file) => file,
-                    FileMatch::Ambiguous(named) => {
-                        return Err(format!(
-                            "{path} matches {} files of {id}: {}",
-                            named.len(),
-                            named.join(", ")
-                        ));
-                    }
-                    FileMatch::Missing => {
-                        return Err(match revision {
-                            Some(n) => format!("{id} had no file {path} at revision {n}"),
-                            None if files.archived.iter().any(|a| a.eq_ignore_ascii_case(path)) => {
-                                format!("{path} of {id} is archived")
-                            }
-                            None => format!("{id} has no file {path}"),
-                        });
-                    }
-                };
-                let mut href = format!("{page}?file=");
-                href.extend(form_urlencoded::byte_serialize(file.as_bytes()));
-                let shown = match revision {
-                    Some(n) => {
-                        href.push_str("&version=");
-                        href.push_str(&n.to_string());
-                        format!("{id} r{n}")
-                    }
-                    None => id.clone(),
-                };
-                // The file's first heading as it is now, else its path
-                // (D-13).
-                let label = files
-                    .headings
-                    .get(&file.to_lowercase())
-                    .map_or(file, String::as_str);
-                Ok((href, format!("{shown} › {label}"), Some(file.to_owned())))
-            }
-        }
-    }
-
-    /// The document `id`, looked up once per render.
-    fn quick_document(&self, id: &str) -> QuickDocument {
-        if let Some(known) = self.quick_documents.borrow().get(id) {
-            return known.clone();
-        }
-        let found = self.resolver.quick_document(id);
-        self.quick_documents
-            .borrow_mut()
-            .insert(id.to_owned(), found.clone());
-        found
-    }
-
-    /// The key list of `id`'s project, read once per project in a render.
-    fn quick_key_list(&self, id: &str) -> Option<Arc<KeyList>> {
-        let project = id.split_once('-').map_or(id, |(key, _)| key);
-        if let Some(known) = self.key_lists.borrow().get(project) {
-            return known.clone();
-        }
-        let list = self.resolver.key_list(id);
-        self.key_lists
-            .borrow_mut()
-            .insert(project.to_owned(), list.clone());
-        list
-    }
-
-    /// The files of `id` at `revision`, read once per render.
-    fn quick_files(&self, id: &str, revision: Option<u64>) -> Rc<LinkFiles> {
-        let key = (id.to_owned(), revision);
-        if let Some(known) = self.quick_files.borrow().get(&key) {
-            return Rc::clone(known);
-        }
-        let files = Rc::new(self.resolver.files(id, revision));
-        self.quick_files.borrow_mut().insert(key, Rc::clone(&files));
-        files
     }
 }
 
@@ -896,19 +749,6 @@ fn demoted(level: HeadingLevel) -> HeadingLevel {
     }
 }
 
-/// The text of the heading that starts at `events[0]`.
-fn heading_text(events: &[Item<'_>]) -> String {
-    let mut text = String::new();
-    for event in events {
-        match event {
-            Item::Md(Event::End(TagEnd::Heading(_))) => break,
-            Item::Md(Event::Text(t) | Event::Code(t)) => text.push_str(t),
-            _ => {}
-        }
-    }
-    text.trim().to_owned()
-}
-
 /// The text inside a container from `events[i]` up to the event `is_end`
 /// matches, and the index after it.
 fn collect_text(
@@ -949,25 +789,6 @@ fn safe_href(url: &str) -> Option<bool> {
             matches!(&compact[..colon], "http" | "https" | "mailto").then_some(true)
         }
         _ => Some(false),
-    }
-}
-
-/// A heading's slug: lower case, letters and digits kept, runs of other
-/// characters as one `-`.
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars().flat_map(char::to_lowercase) {
-        if c.is_alphanumeric() {
-            out.push(c);
-        } else if (c.is_whitespace() || c == '-' || c == '_') && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let trimmed = out.trim_matches('-');
-    if trimmed.is_empty() {
-        "section".to_owned()
-    } else {
-        trimmed.to_owned()
     }
 }
 

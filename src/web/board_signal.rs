@@ -1,10 +1,8 @@
-//! The Board's change signal and its stream (JD-47 D-05, D-06).
+//! The Board's stream (JD-47 D-05, D-06).
 //!
-//! One watcher task per server reads the store's change marker every
-//! [`TICK`] while at least one Board stream is open, holding the store lock
-//! only for the read, so it sees every writer, a local `joedocs` command
-//! included. It coalesces changes: the first after a quiet window is
-//! published at once, later ones at most once per `admin.board_refresh_ms`.
+//! The server's watcher ([`ChangeSignal`]) publishes the store's changes
+//! coalesced: the first after a quiet window at once, later ones at most
+//! once per `admin.board_refresh_ms`.
 //! Each `GET /admin/board/stream` turns the published generations into
 //! Server-Sent Events that say only that something changed, and when; the
 //! page fetches the grid again. The stream sends a comment line every
@@ -16,9 +14,9 @@
 //! revision from the index, and sends an event only when that document
 //! moved, so the page fetches itself again only for its own changes.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, StatusCode, header};
@@ -27,90 +25,16 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{Route, Use, WebError, WebRequest, WebState, open_session, session, write_audit};
+use crate::change_signal::{ChangeSignal, Signal, wall_ms};
 
 /// Most streams open at once on one server (D-06): Board and document
 /// streams share them.
 pub(crate) const MAX_BOARD_STREAMS: usize = 32;
 
-/// How often the watcher reads the change marker.
-const TICK: Duration = Duration::from_millis(200);
-
-/// What the watcher publishes: how many changes it has announced, and when
-/// (Unix milliseconds) the latest one was first seen.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Signal {
-    pub(crate) generation: u64,
-    pub(crate) seen_ms: u128,
-}
-
-/// The coalescing rules, apart from time and tasks so they can be tested
-/// with chosen instants.
-#[derive(Debug)]
-pub(crate) struct Coalescer {
-    last: Option<String>,
-    pending: Option<u128>,
-    sent_at: Option<Instant>,
-    window: Duration,
-    generation: u64,
-}
-
-impl Coalescer {
-    /// Starts from `marker`, the state the first viewer's page showed.
-    pub(crate) fn new(marker: Option<String>, window: Duration) -> Self {
-        Self {
-            last: marker,
-            pending: None,
-            sent_at: None,
-            window,
-            generation: 0,
-        }
-    }
-
-    /// Takes the marker read at `now` (`wall_ms` the same moment in Unix
-    /// milliseconds); returns a signal to publish, if one is due.
-    pub(crate) fn observe(
-        &mut self,
-        marker: Option<String>,
-        now: Instant,
-        wall_ms: u128,
-    ) -> Option<Signal> {
-        if marker != self.last {
-            self.last = marker;
-            self.pending.get_or_insert(wall_ms);
-        }
-        let quiet = self
-            .sent_at
-            .is_none_or(|at| now.duration_since(at) >= self.window);
-        let seen = self.pending.filter(|_| quiet)?;
-        self.pending = None;
-        self.sent_at = Some(now);
-        self.generation += 1;
-        Some(Signal {
-            generation: self.generation,
-            seen_ms: seen,
-        })
-    }
-}
-
-/// Reads the store's change marker (a blocking call).
-pub(crate) type MarkerSource = dyn Fn() -> Option<String> + Send + Sync;
-
-/// The watcher's shared state.
-#[derive(Debug, Default)]
-struct Watching {
-    running: bool,
-    /// The marker the watcher last read.
-    known: Option<String>,
-}
-
-/// The server's change signal: the watcher, its subscribers and the count
-/// of open streams.
+/// The change signal as the pages use it: with a count of their open
+/// streams.
 pub(crate) struct BoardSignal {
-    read: Arc<MarkerSource>,
-    window: Duration,
-    shutdown: CancellationToken,
-    tx: watch::Sender<Signal>,
-    state: Mutex<Watching>,
+    changes: Arc<ChangeSignal>,
     open: AtomicUsize,
 }
 
@@ -124,17 +48,9 @@ impl Drop for OpenStream {
 }
 
 impl BoardSignal {
-    pub(crate) fn new(
-        read: Arc<MarkerSource>,
-        window: Duration,
-        shutdown: CancellationToken,
-    ) -> Arc<Self> {
+    pub(crate) fn new(changes: Arc<ChangeSignal>) -> Arc<Self> {
         Arc::new(Self {
-            read,
-            window,
-            shutdown,
-            tx: watch::channel(Signal::default()).0,
-            state: Mutex::new(Watching::default()),
+            changes,
             open: AtomicUsize::new(0),
         })
     }
@@ -149,74 +65,15 @@ impl BoardSignal {
             .map(|_| OpenStream(Arc::clone(self)))
     }
 
-    /// Subscribes a stream whose page showed `marker`, starting the
-    /// watcher if none runs. Returns the receiver and whether the page is
-    /// already behind what the watcher last read.
-    pub(crate) fn subscribe(
-        self: &Arc<Self>,
-        marker: Option<String>,
-    ) -> (watch::Receiver<Signal>, bool) {
-        let rx = self.tx.subscribe();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if state.running {
-            return (rx, state.known != marker);
-        }
-        state.running = true;
-        state.known.clone_from(&marker);
-        tokio::spawn(Arc::clone(self).watch(marker));
-        (rx, false)
+    /// [`ChangeSignal::subscribe`].
+    fn subscribe(&self, marker: Option<String>) -> (watch::Receiver<Signal>, bool) {
+        self.changes.subscribe(marker)
     }
 
-    /// Whether the watcher task runs (it stops when no stream is open).
-    #[cfg(test)]
-    fn running(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .running
+    /// Cancelled when the server shuts down.
+    fn shutdown(&self) -> CancellationToken {
+        self.changes.shutdown().clone()
     }
-
-    async fn watch(self: Arc<Self>, marker: Option<String>) {
-        let mut coalescer = Coalescer::new(marker, self.window);
-        let mut tick = tokio::time::interval(TICK);
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        loop {
-            tokio::select! {
-                _ = tick.tick() => {}
-                () = self.shutdown.cancelled() => break,
-            }
-            if self.tx.receiver_count() == 0 {
-                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                // Checked again under the lock: a stream may have just come.
-                if self.tx.receiver_count() == 0 {
-                    state.running = false;
-                    return;
-                }
-            }
-            let read = Arc::clone(&self.read);
-            let Ok(marker) = tokio::task::spawn_blocking(move || read()).await else {
-                break;
-            };
-            self.state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .known
-                .clone_from(&marker);
-            if let Some(signal) = coalescer.observe(marker, Instant::now(), wall_ms()) {
-                self.tx.send_replace(signal);
-            }
-        }
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .running = false;
-    }
-}
-
-fn wall_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis())
 }
 
 fn event(signal: Signal) -> Bytes {
@@ -362,7 +219,7 @@ async fn feed(
     tx: Outgoing,
 ) {
     let _place = place;
-    let shutdown = state.board_signal.shutdown.clone();
+    let shutdown = state.board_signal.shutdown();
     let keep_alive = state.options.board.keep_alive;
     let session = || session_holds(&state, &request);
     run_feed(rx, behind, tx, &shutdown, keep_alive, session).await;
@@ -420,7 +277,7 @@ async fn document_feed(
     tx: Outgoing,
 ) {
     let _place = place;
-    let shutdown = state.board_signal.shutdown.clone();
+    let shutdown = state.board_signal.shutdown();
     let keep_alive = state.options.board.keep_alive;
     let session = || session_holds(&state, &request);
     let catch_up = (current > shown).then(|| revision_event(current));
@@ -601,77 +458,13 @@ async fn session_holds(state: &Arc<WebState>, request: &WebRequest) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicU64;
-
     use super::*;
 
-    const WINDOW: Duration = Duration::from_millis(1000);
-
-    #[test]
-    fn the_first_change_goes_out_at_once_and_a_burst_waits_for_the_window() {
-        let start = Instant::now();
-        let at = |ms: u64| start + Duration::from_millis(ms);
-        let mut c = Coalescer::new(Some("a".into()), WINDOW);
-        assert_eq!(c.observe(Some("a".into()), at(0), 0), None, "no change");
-        let first = c.observe(Some("b".into()), at(200), 200);
-        assert_eq!(
-            first,
-            Some(Signal {
-                generation: 1,
-                seen_ms: 200
-            })
-        );
-        assert_eq!(
-            c.observe(Some("c".into()), at(400), 400),
-            None,
-            "inside the window"
-        );
-        assert_eq!(
-            c.observe(Some("d".into()), at(600), 600),
-            None,
-            "still inside"
-        );
-        let second = c.observe(Some("d".into()), at(1200), 1200);
-        assert_eq!(
-            second,
-            Some(Signal {
-                generation: 2,
-                seen_ms: 400
-            }),
-            "one signal for the burst, timed from its first change"
-        );
-        assert_eq!(c.observe(Some("d".into()), at(3000), 3000), None, "quiet");
-        assert_eq!(
-            c.observe(Some("e".into()), at(3200), 3200)
-                .map(|s| s.generation),
-            Some(3),
-            "after a quiet window, at once again"
-        );
-    }
-
-    #[tokio::test]
-    async fn the_watcher_polls_only_while_a_stream_listens() {
-        let reads = Arc::new(AtomicU64::new(0));
-        let counted = Arc::clone(&reads);
-        let read: Arc<MarkerSource> = Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Some("m".to_owned())
-        });
-        let signal = BoardSignal::new(read, WINDOW, CancellationToken::new());
-        tokio::time::sleep(TICK * 3).await;
-        assert_eq!(reads.load(Ordering::SeqCst), 0, "no stream, no polling");
-        let (rx, stale) = signal.subscribe(Some("m".to_owned()));
-        assert!(!stale);
-        tokio::time::sleep(TICK * 3).await;
-        assert!(reads.load(Ordering::SeqCst) > 0);
-        let (second, stale) = signal.subscribe(Some("old".to_owned()));
-        assert!(stale, "a page behind the watcher hears at once");
-        drop((rx, second));
-        tokio::time::sleep(TICK * 3).await;
-        assert!(!signal.running());
-        let after = reads.load(Ordering::SeqCst);
-        tokio::time::sleep(TICK * 3).await;
-        assert_eq!(reads.load(Ordering::SeqCst), after, "stopped");
+    /// A signal of a store that never changes.
+    fn signal() -> Arc<BoardSignal> {
+        let window = Duration::from_secs(1);
+        let changes = ChangeSignal::new(Arc::new(|| None), window, CancellationToken::new());
+        BoardSignal::new(changes)
     }
 
     /// Reads what a feed sent, until `needle` shows or `within` passes.
@@ -753,8 +546,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unread_stream_ends_at_shutdown_and_gives_back_its_place() {
-        let read: Arc<MarkerSource> = Arc::new(|| None);
-        let signal = BoardSignal::new(read, WINDOW, CancellationToken::new());
+        let signal = signal();
         let place = signal.try_open().unwrap();
         let (publish, rx) = watch::channel(Signal::default());
         // Room for the retry line only; nobody reads.
@@ -807,8 +599,7 @@ mod tests {
 
     #[test]
     fn places_are_limited_and_given_back() {
-        let read: Arc<MarkerSource> = Arc::new(|| None);
-        let signal = BoardSignal::new(read, WINDOW, CancellationToken::new());
+        let signal = signal();
         let places: Vec<_> = (0..MAX_BOARD_STREAMS)
             .filter_map(|_| signal.try_open())
             .collect();

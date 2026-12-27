@@ -22,8 +22,8 @@ const TTL_MS: u64 = 300_000;
 
 const MARKDOWN: &str = "text/markdown";
 
-/// The server's capabilities: tools always, and the extension with the
-/// resources it rides on when `extension` is on.
+/// The server's capabilities without Events: tools always, and the
+/// extension with the resources it rides on when `extension` is on.
 #[must_use]
 pub fn capabilities(extension: bool) -> ServerCapabilities {
     if extension {

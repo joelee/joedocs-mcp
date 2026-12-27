@@ -775,7 +775,12 @@
     if (!(form instanceof HTMLFormElement) || !form.hasAttribute("data-filter-address") || !form.joedocsFilters) {
       return;
     }
-    const query = filterAddress(form);
+    let query = filterAddress(form);
+    // A request still due when an earlier search is only shown in Words is
+    // for the empty box it was called up in (JD-164 AMD01-D-14).
+    if (recalled?.box.form === form) {
+      query = query.split("&").filter((pair) => !pair.startsWith("q=")).join("&");
+    }
     const path = form.getAttribute("hx-get") || location.pathname;
     ctx.request.action = query ? `${path}?${query}` : path;
     ctx.request.body = new FormData();
@@ -1200,25 +1205,26 @@
   }
 
   // Signing out removes every editor draft kept in this browser (JD-141
-  // D-12): `joedocs-draft:` keys, which `editor.js` writes.
+  // D-12): `joedocs-draft:` keys, which `editor.js` writes; and every list
+  // of earlier searches (JD-164 AMD01-D-10): `joedocs-searches:` keys.
   document.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement) || form.getAttribute("action") !== "/admin/logout") {
       return;
     }
     try {
-      const drafts = [];
+      const kept = [];
       for (let i = 0; i < localStorage.length; i += 1) {
         const key = localStorage.key(i);
-        if (key?.startsWith("joedocs-draft:")) {
-          drafts.push(key);
+        if (key?.startsWith("joedocs-draft:") || key?.startsWith("joedocs-searches:")) {
+          kept.push(key);
         }
       }
-      for (const key of drafts) {
+      for (const key of kept) {
         localStorage.removeItem(key);
       }
     } catch {
-      // Without storage there are no drafts.
+      // Without storage there are none.
     }
   });
 
@@ -2241,6 +2247,243 @@
     }
   });
 
+  // A quick link closes itself in the search boxes, the top bar's and Words
+  // on the Search page (JD-164 AMD01-D-04, D-05). A `(` typed to make `((`,
+  // at the end of the text or before a space, gets `))` after the cursor;
+  // one typed over selected text (AMD02-D-10), pasted, dropped or being
+  // composed does not. Until the cursor leaves the link, typing `)` moves
+  // past the `))` added, so that a link typed whole is not closed twice, and
+  // Backspace straight after the closing takes it away. This listener comes
+  // before the suggestions', which then see the text as it is left.
+  const searchBox = (target) =>
+    target instanceof HTMLInputElement && target.matches("[data-search-box]") ? target : null;
+  // Replaces `from`..`to` of `box` with `text`, the cursor then at `at`;
+  // with `execCommand`, as `editor.js`, so that Ctrl+Z undoes it.
+  const editBox = (box, [from, to], text, at) => {
+    const edited = box.value.slice(0, from) + text + box.value.slice(to);
+    box.setSelectionRange(from, to);
+    try {
+      document.execCommand(text === "" ? "delete" : "insertText", false, text);
+    } catch {
+      // Left to the next lines.
+    }
+    if (box.value !== edited) {
+      box.value = edited;
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    box.setSelectionRange(at, at);
+  };
+  // The link closed last: its box, where its inside starts, how many of the
+  // `)` added the cursor has not passed, and the text after them.
+  let closedLink = null;
+  // Where the first of those `)` is, while they stand; else -1.
+  const addedAt = () => {
+    if (!closedLink) {
+      return -1;
+    }
+    const { box, from, left, rest } = closedLink;
+    const at = box.value.length - rest.length - left;
+    const stands = at >= from && box.value.slice(from - 2, from) === "((" && box.value.slice(at) === ")".repeat(left) + rest;
+    return stands ? at : -1;
+  };
+  const passAdded = () => {
+    closedLink.left -= 1;
+    if (closedLink.left === 0) {
+      closedLink = null;
+    }
+  };
+  // Whether the next `input` replaces selected text, which it no longer
+  // shows itself.
+  let replaces = false;
+  document.addEventListener("beforeinput", (event) => {
+    const box = searchBox(event.target);
+    replaces = box !== null && box.selectionStart !== box.selectionEnd;
+    const at = box && box === closedLink?.box ? addedAt() : -1;
+    if (
+      at >= 0 &&
+      event.cancelable &&
+      event.inputType === "insertText" &&
+      event.data === ")" &&
+      box.selectionStart === at &&
+      box.selectionEnd === at
+    ) {
+      event.preventDefault();
+      box.setSelectionRange(at + 1, at + 1);
+      passAdded();
+    }
+  });
+  document.addEventListener("input", (event) => {
+    const box = searchBox(event.target);
+    const replaced = replaces;
+    replaces = false;
+    if (!box || event.isComposing) {
+      return;
+    }
+    const cursor = box.selectionStart;
+    const [before, after] = [box.value.slice(0, cursor), box.value.slice(box.selectionEnd)];
+    const typed = event.inputType === "insertText" ? event.data : null;
+    if (typed === "(" && !replaced && /(^|[^(])\(\($/.test(before) && /^(\s|$)/.test(after)) {
+      closedLink = null;
+      editBox(box, [cursor, cursor], "))", cursor);
+      closedLink = { box, from: cursor, left: 2, rest: after };
+    } else if (box !== closedLink?.box) {
+      closedLink = null;
+    } else if (typed === ")" && cursor === addedAt()) {
+      // A keyboard whose typing could not be stopped first.
+      editBox(box, [cursor, cursor + 1], "", cursor);
+      passAdded();
+    } else if (
+      event.inputType === "deleteContentBackward" &&
+      cursor === closedLink.from - 1 &&
+      closedLink.left === 2 &&
+      after === `))${closedLink.rest}`
+    ) {
+      closedLink = null;
+      editBox(box, [cursor, cursor + 2], "", cursor);
+    }
+  });
+  const leaveLink = (event) => {
+    const at = addedAt();
+    const box = closedLink?.box;
+    if (event.type === "focusout" || at < 0 || box.selectionStart < closedLink.from || box.selectionEnd > at) {
+      closedLink = null;
+    }
+  };
+  // On the box in some browsers, on the document in others.
+  document.addEventListener("selectionchange", leaveLink, true);
+  document.addEventListener("focusout", leaveLink);
+
+  // Earlier searches on the arrow keys (JD-164 AMD01-D-07 to D-10, D-13,
+  // D-14), in both search boxes. In an empty box Up shows the last search
+  // and again older ones, stopping at the oldest; Down comes back to newer
+  // ones, and after the newest to the empty box, as Escape does at once.
+  // A search shown fires no `input` event, so no suggestion or result is
+  // asked for. The right arrow selects it by firing one; Space, and any
+  // other typing, fires its own; from then on the box holds a text of its
+  // own, whose keys are the suggestions'. Enter sends the search shown as
+  // it stands. Leaving the box ends it, and the text stays. The list is in
+  // localStorage, for one login under one project set (`data-searches`),
+  // newest first; without storage there is none, and the box still
+  // searches.
+  const SEARCHES_KEPT = 50;
+  const SEARCH_MAX_CHARS = 1000; // `MAX_QUERY_CHARS`: the server refuses more.
+  const keptSearches = (box) => {
+    try {
+      const kept = JSON.parse(localStorage.getItem(box.dataset.searches));
+      return Array.isArray(kept) && kept.every((words) => typeof words === "string") ? kept : [];
+    } catch {
+      return [];
+    }
+  };
+  const keepSearch = (box, typed) => {
+    const words = typed.trim();
+    if (words === "" || [...words].length > SEARCH_MAX_CHARS) {
+      return;
+    }
+    // Read again here: another tab may have kept one meanwhile.
+    const kept = [words, ...keptSearches(box).filter((each) => each !== words)];
+    try {
+      localStorage.setItem(box.dataset.searches, JSON.stringify(kept.slice(0, SEARCHES_KEPT)));
+    } catch {
+      // Not kept.
+    }
+  };
+  // The box an earlier search is shown in, the list as it was when that
+  // began, and which one it is.
+  let recalled = null;
+  const showSearch = (at) => {
+    const { box, kept } = recalled;
+    box.value = at < 0 ? "" : kept[at];
+    box.setSelectionRange(box.value.length, box.value.length);
+    announce(at < 0 ? "Search box empty" : `Search ${at + 1} of ${kept.length}`);
+    recalled = at < 0 ? null : { box, kept, at };
+  };
+  document.addEventListener("keydown", (event) => {
+    const box = searchBox(event.target);
+    const held = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+    if (!box || held || event.isComposing || event.defaultPrevented) {
+      return;
+    }
+    if (recalled?.box !== box) {
+      const kept = event.key === "ArrowUp" && box.value === "" ? keptSearches(box) : [];
+      if (kept.length === 0) {
+        return;
+      }
+      recalled = { box, kept, at: -1 };
+    }
+    const { kept, at } = recalled;
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      showSearch(Math.min(at + 1, kept.length - 1));
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      showSearch(at - 1);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      showSearch(-1);
+    } else if (event.key === "ArrowRight") {
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  });
+  document.addEventListener("input", (event) => {
+    if (event.target === recalled?.box) {
+      recalled = null;
+    }
+  });
+  // On leaving the box, or with Enter, a browser may first say that its
+  // text changed, which would ask for the results of a search only shown.
+  document.addEventListener(
+    "change",
+    (event) => {
+      if (event.target === recalled?.box) {
+        event.stopPropagation();
+      }
+    },
+    true,
+  );
+  document.addEventListener("focusout", (event) => {
+    if (event.target === recalled?.box) {
+      recalled = null;
+    }
+  });
+  // A search is kept when it is sent, before htmx or the browser sends it.
+  // A filter's change also sends the Search page's form, with no button:
+  // the words may then be half typed.
+  document.addEventListener(
+    "submit",
+    (event) => {
+      const form = event.target;
+      const box = form instanceof HTMLFormElement ? form.querySelector("[data-search-box]") : null;
+      if (!box) {
+        return;
+      }
+      if (event.submitter || !form.hasAttribute("data-filter-form")) {
+        keepSearch(box, box.value);
+      }
+      recalled = null;
+    },
+    true,
+  );
+  // And when a suggestion, or a result on the Search page, is opened, in
+  // this tab or a new one. The page's address says what its results are
+  // for; the box may hold newer words.
+  const keepOpened = (event) => {
+    const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+    if (!link || event.defaultPrevented || event.button > 1) {
+      return;
+    }
+    const result = link.closest("#results .hit-head") !== null;
+    if (!result && !link.closest("#suggest-list")) {
+      return;
+    }
+    const box = document.getElementById(result ? "s-q" : "global-search");
+    if (box) {
+      keepSearch(box, result ? (new URLSearchParams(location.search).get("q") ?? "") : box.value);
+    }
+  };
+  document.addEventListener("click", keepOpened);
+  document.addEventListener("auxclick", keepOpened);
+
   // The top bar's suggestions (JD-112 REQ-06, D-07): the search box is a
   // combobox over a listbox the server fills (/admin/search/suggest). From
   // two characters, every change asks again at once: the request still
@@ -2348,7 +2591,8 @@
   };
   const askSuggest = (parts) => {
     const query = parts.box.value;
-    if ([...query.trim()].length < SUGGEST_MIN_CHARS) {
+    // Nothing is asked for a quick link with nothing in it yet.
+    if ([...query.trim()].length < SUGGEST_MIN_CHARS || /^\(\(\s*\)\)$/.test(query.trim())) {
       closeSuggest(parts);
       parts.list.replaceChildren();
       return;
@@ -2400,6 +2644,10 @@
   document.addEventListener("keydown", (event) => {
     const parts = suggestParts();
     if (!parts || event.target !== parts.box || event.isComposing || event.defaultPrevented) {
+      return;
+    }
+    // While an earlier search is shown, the keys are its own (above).
+    if (recalled?.box === parts.box) {
       return;
     }
     const open = !parts.list.hidden;

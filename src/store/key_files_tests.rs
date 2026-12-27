@@ -2,8 +2,10 @@
 //! and `<project>/.joedocs.toml`, how they are committed and checked, and
 //! the merged key list the store keeps.
 
+use serde_json::json;
+
 use super::super::*;
-use super::{Fixture, actor, fixture, git_for, new_doc, read};
+use super::{Fixture, actor, fields, fixture, git_for, new_doc, read};
 
 const SERVER_FILE: &str = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
 const PROJECT_FILE: &str =
@@ -219,6 +221,105 @@ fn the_key_list_merges_the_committed_files_and_reloads_after_a_write() {
     std::fs::write(fx.paths.home.join(".joedocs.toml"), "version = 1\n").unwrap();
     let list = fx.store.key_list(None).unwrap();
     assert!(list.rules_for("plans", None).get("team").is_some());
+}
+
+/// Whether `store`'s key list for plans of `joedocs` has the server file's
+/// `team` key.
+fn has_team(store: &Store) -> bool {
+    let list = store.key_list(Some("joedocs")).unwrap();
+    list.rules_for("plans", None).get("team").is_some()
+}
+
+/// How often `store` reads the history to draw the key list, as
+/// `(head, other reads)`.
+fn history_reads(fx: &Fixture) -> (usize, usize) {
+    use std::sync::atomic::Ordering::SeqCst;
+    fx.heads.store(0, SeqCst);
+    fx.reads.store(0, SeqCst);
+    has_team(&fx.store);
+    (fx.heads.load(SeqCst), fx.reads.load(SeqCst))
+}
+
+#[test]
+fn a_key_file_written_by_another_process_is_seen() {
+    // JD-164 REQ-11: a local `joedocs front-matter put` beside the server.
+    let mut fx = fixture();
+    let mut other = Store::open(
+        fx.paths.clone(),
+        Settings::from_config(&Config::default()),
+        Box::new(git_for(&fx.paths)),
+        Arc::clone(&fx.clock) as Arc<dyn Clock>,
+    )
+    .unwrap();
+    assert!(!has_team(&fx.store));
+    other
+        .write_key_file(&actor(), KeyScope::Server, SERVER_FILE, 0, None)
+        .unwrap();
+    assert!(has_team(&fx.store));
+    let list = fx.store.key_list(Some("joedocs")).unwrap();
+    assert!(list.rules_for("notes", None).get("horizon").is_none());
+    other
+        .write_key_file(
+            &actor(),
+            KeyScope::Project("joedocs"),
+            PROJECT_FILE,
+            0,
+            None,
+        )
+        .unwrap();
+    let list = fx.store.key_list(Some("joedocs")).unwrap();
+    assert!(list.rules_for("notes", None).get("horizon").is_some());
+    // And a project's fields, which are in its key file.
+    let marker = crate::db::key_files_head(&fx.store.conn).unwrap();
+    other
+        .set_project_fields(
+            &actor(),
+            "joedocs",
+            &ProjectFieldsChange {
+                agent_profile: FieldChange::Set("Rust"),
+                ..ProjectFieldsChange::default()
+            },
+        )
+        .unwrap();
+    assert_ne!(crate::db::key_files_head(&fx.store.conn).unwrap(), marker);
+    // Any other write leaves the lists alone.
+    history_reads(&fx);
+    let mut note = new_doc("Note");
+    note.doc_type = Some("notes".into());
+    fx.store.create(&actor(), note).unwrap();
+    assert_eq!(history_reads(&fx), (0, 0));
+}
+
+#[test]
+fn a_reindex_records_the_last_key_file_commit() {
+    let mut fx = fixture();
+    let recorded = |fx: &Fixture| crate::db::key_files_head(&fx.store.conn).unwrap();
+    assert_eq!(recorded(&fx).as_deref(), Some(""), "none was written");
+    fx.store.create(&actor(), new_doc("Plan")).unwrap();
+    fx.store.reindex().unwrap();
+    assert_eq!(recorded(&fx).as_deref(), Some(""));
+    write(&mut fx, KeyScope::Server, SERVER_FILE, 0).unwrap();
+    write(&mut fx, KeyScope::Project("joedocs"), PROJECT_FILE, 0).unwrap();
+    let commit = git_for(&fx.paths).head().unwrap();
+    assert_eq!(recorded(&fx), commit);
+    let mut second = new_doc("Second");
+    second.front_matter = fields(json!({"team": "core"}));
+    fx.store.create(&actor(), second).unwrap();
+    assert_eq!(recorded(&fx), commit);
+
+    // A database from before 0.7.7 has no record: the history's head is
+    // read, as then, until its first rebuild.
+    fx.store
+        .conn
+        .execute("DELETE FROM meta WHERE key = 'key_files_head'", [])
+        .unwrap();
+    assert!(has_team(&fx.store));
+    assert_eq!(history_reads(&fx), (1, 0));
+    fx.store.reindex().unwrap();
+    assert_eq!(recorded(&fx), commit);
+    history_reads(&fx);
+    assert_eq!(history_reads(&fx), (0, 0));
+    assert!(has_team(&fx.store));
 }
 
 #[test]

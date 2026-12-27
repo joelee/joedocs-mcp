@@ -7,6 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 mod common;
+#[path = "mcp/events.rs"]
+mod events;
 
 use joedocs::Config;
 use joedocs::auth::CountingRandom;
@@ -161,6 +163,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "archive_document",
             "archive_document_file",
             "change_document_front_matter",
+            "check_for_changes",
             "diff_document",
             "edit_comment",
             "edit_document",
@@ -185,7 +188,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "write_document_files",
         ]
     );
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 28);
     assert!(
         names
             .iter()
@@ -200,6 +203,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
         );
         let read_only = tool.annotations.as_ref().and_then(|a| a.read_only_hint);
         let expected = [
+            "check_for_changes",
             "diff_document",
             "get_document",
             "get_document_history",
@@ -1218,6 +1222,32 @@ async fn search_respects_grants(writer: &Client, reader: &Client) -> TestResult<
     )
     .await?;
     assert_eq!(hidden["code"], "not_found");
+    // What a quick link names (JD-164 D-14): a document of a project the
+    // key cannot read is no document.
+    for (query, target) in [
+        (
+            "((jd-1))",
+            json!({"document_id": "JD-1", "title": "Shared"}),
+        ),
+        (
+            "((SC-1))",
+            json!({"document_id": "SC-1", "missing": "No document SC-1"}),
+        ),
+        (
+            "((SC-99))",
+            json!({"document_id": "SC-99", "missing": "No document SC-99"}),
+        ),
+    ] {
+        let found = ok(
+            writer,
+            "search_documents",
+            json!({"project": "*", "query": query, "include_comments": true}),
+        )
+        .await?;
+        assert_eq!(found["target"], target, "{query}: {found}");
+        assert_eq!(found["total"], 0, "{query}: {found}");
+    }
+    assert_eq!(read.get("target"), None, "{read}");
     let bad = error(
         writer,
         "search_documents",
@@ -2367,15 +2397,87 @@ async fn rename_document_can_rewrite_the_links_to_it() {
         "{notes}"
     );
 
-    let refused = error(
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn rename_document_can_rewrite_the_quick_links_to_a_file() {
+    let server = start().await.unwrap();
+    let client = server.client(&server.writer).await.unwrap();
+    for (title, content) in [
+        ("Plan", "Main ((JD-1/items/old))\n"),
+        (
+            "Notes",
+            "((JD-1/items/old#Scope)) and ((JD-1r2/items/old))\n",
+        ),
+    ] {
+        ok(
+            &client,
+            "new_document",
+            json!({"project": "joedocs", "title": title, "content": content}),
+        )
+        .await
+        .unwrap();
+    }
+    ok(
         &client,
-        "rename_document",
-        json!({"document_id": "JD-2", "file": "a", "new_file": "b", "rewrite_links": true}),
+        "new_document_file",
+        json!({"document_id": "JD-1", "file": "items/old", "content": "Old.\n"}),
     )
     .await
     .unwrap();
-    assert_eq!(refused["code"], "invalid_argument");
-    assert_eq!(refused["field"], "rewrite_links");
+
+    let renamed = ok(
+        &client,
+        "rename_document",
+        json!({"document_id": "JD-1", "file": "items/old", "new_file": "items/new",
+               "rewrite_links": true, "expected_revision": 2}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(renamed["file"], "items/new");
+    assert_eq!(renamed["revision"], 3);
+    assert_eq!(
+        renamed["relinked"],
+        json!([{"document_id": "JD-2", "revision": 2}]),
+        "the renamed document's own links are in its revision"
+    );
+    for (id, body) in [
+        ("JD-1", "Main ((JD-1/items/new))\n"),
+        (
+            "JD-2",
+            "((JD-1/items/new#Scope)) and ((JD-1r2/items/old))\n",
+        ),
+    ] {
+        let read = ok(&client, "get_document", json!({"document_id": id}))
+            .await
+            .unwrap();
+        assert!(read["markdown"].as_str().unwrap().ends_with(body), "{read}");
+    }
+
+    for rewrite in [json!(false), Value::Null] {
+        let plain = ok(
+            &client,
+            "rename_document",
+            json!({"document_id": "JD-1", "file": "items/new", "new_file": "items/new2",
+                   "rewrite_links": rewrite}),
+        )
+        .await
+        .unwrap();
+        assert!(plain.get("relinked").is_none(), "{plain}");
+        ok(
+            &client,
+            "rename_document",
+            json!({"document_id": "JD-1", "file": "items/new2", "new_file": "items/new"}),
+        )
+        .await
+        .unwrap();
+    }
+    let read = ok(&client, "get_document", json!({"document_id": "JD-2"}))
+        .await
+        .unwrap();
+    assert_eq!(read["document"]["revision"], 2, "{read}");
 
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
@@ -2822,7 +2924,7 @@ async fn list_front_matter_keys_shows_the_merged_list_with_layers() {
         let admin = Actor::new("admin", "test");
         let server_file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
         store.write_key_file(&admin, KeyScope::Server, server_file, 0, None)?;
-        let project_file = "version = 1\n[types.plans.keys.sprint]\ndescription = \"The sprint\"\nvalue = \"number\"\n[keys.team]\nrequired = true\n";
+        let project_file = "version = 1\n[types.plans.keys.sprint]\ndescription = \"The sprint\"\nvalue = \"number\"\n[keys.team]\nrequired = true\n[types.plans.files.\"tasks/*\"]\nshort_form = { form = \"TASK-{n}\", file = \"{n}-*\" }\n";
         store.write_key_file(&admin, KeyScope::Project("joedocs"), project_file, 0, None)?;
         Ok(())
     })
@@ -2877,11 +2979,18 @@ async fn list_front_matter_keys_shows_the_merged_list_with_layers() {
         );
     }
     assert_eq!(listed["validated"], json!(["status", "tags", "aliases"]));
-    assert!(
-        listed["patterns"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("builder/*"))
+    // JD-164 REQ-10: the patterns as before, and beside them the short
+    // forms of quick links, the project's own included.
+    assert_eq!(
+        listed["patterns"],
+        json!(["builder/*", "amendments/*", "tasks/*"])
+    );
+    assert_eq!(
+        listed["short_forms"],
+        json!([
+            {"pattern": "amendments/*", "form": "AMD{n}", "file": "{n}-*"},
+            {"pattern": "tasks/*", "form": "TASK-{n}", "file": "{n}-*"},
+        ])
     );
 
     // A sub-file: the first matching pattern, and the file's own keys.
@@ -3755,18 +3864,30 @@ fn fixture_skill(name: &str) -> TestResult<String> {
 
 /// Raw requests under one base protocol, and their replies as they are on
 /// the wire: a client's own types could add a default or drop a field.
-struct Wire<'a> {
-    server: &'a Server,
+struct Wire {
+    addr: std::net::SocketAddr,
+    /// The API key it sends.
+    token: String,
     protocol: &'static str,
     /// The session of an older protocol; `2026-07-28` has none, and each
     /// request says who sends it.
     session: Option<String>,
 }
 
-impl<'a> Wire<'a> {
-    async fn open(server: &'a Server, protocol: &'static str) -> TestResult<Self> {
+impl Wire {
+    /// A client of `server` with its reader's key.
+    async fn open(server: &Server, protocol: &'static str) -> TestResult<Self> {
+        Self::to(server.addr, &server.reader, protocol).await
+    }
+
+    async fn to(
+        addr: std::net::SocketAddr,
+        token: &str,
+        protocol: &'static str,
+    ) -> TestResult<Self> {
         let mut wire = Self {
-            server,
+            addr,
+            token: token.to_owned(),
             protocol,
             session: None,
         };
@@ -3790,8 +3911,8 @@ impl<'a> Wire<'a> {
     async fn post(&self, method: &str, body: &Value) -> TestResult<reqwest::Response> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let mut request = reqwest::Client::new()
-            .post(format!("http://{}/mcp", self.server.addr))
-            .header("Authorization", format!("Bearer {}", self.server.reader))
+            .post(format!("http://{}/mcp", self.addr))
+            .header("Authorization", format!("Bearer {}", self.token))
             .header("Content-Type", "application/json")
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", self.protocol);
@@ -3800,8 +3921,9 @@ impl<'a> Wire<'a> {
         }
         if self.protocol == "2026-07-28" {
             request = request.header("Mcp-Method", method);
-            if let Some(uri) = body["params"]["uri"].as_str() {
-                request = request.header("Mcp-Name", uri);
+            let named = ["uri", "name"].map(|key| body["params"][key].as_str());
+            if let Some(name) = named.into_iter().flatten().next() {
+                request = request.header("Mcp-Name", name);
             }
         }
         Ok(request.body(body.to_string()).send().await?)
@@ -3926,7 +4048,10 @@ async fn the_extension_serves_the_built_in_skills() {
 
     let capabilities = serde_json::to_value(&client.peer_info().unwrap().capabilities).unwrap();
     let discover = fixture("2026-07-28/server-discover.json").unwrap();
-    assert_eq!(capabilities, discover["reply"]["result"]["capabilities"]);
+    let mut expected = discover["reply"]["result"]["capabilities"].clone();
+    // Since 0.7.7 (JD-164); the fixture is from before.
+    expected["extensions"]["io.modelcontextprotocol/events"] = json!({});
+    assert_eq!(capabilities, expected);
 
     let listed = serde_json::to_value(client.list_skills(None).await.unwrap()).unwrap();
     let skills = listed["skills"].as_array().unwrap();
@@ -4019,6 +4144,7 @@ async fn with_the_extension_off_nothing_is_declared_and_the_tools_still_serve() 
     use rmcp::model::{ClientRequest, Extensions, ListSkillsRequest, ListSkillsRequestMethod};
     let mut options = ServerOptions::from_config(&Config::default());
     options.skills.extension = false;
+    options.events.extension = false;
     let server = start_with_options(|_| Ok(()), options).await.unwrap();
     let url = format!("http://{}/mcp", server.addr);
     let client = connect_discover(&url, &server.reader).await.unwrap();
@@ -4087,4 +4213,264 @@ async fn list_comments_names_the_attention_flag_resolved() -> TestResult<()> {
         "{listed}"
     );
     Ok(())
+}
+
+/// A check with the `documents` of `last` sent back as they are.
+async fn check_again(client: &Client, last: &Value) -> TestResult<Value> {
+    let sent = json!({"documents": last["documents"]});
+    ok(client, "check_for_changes", sent).await
+}
+
+/// JD-164 REQ-15: `check_for_changes` says what changed since the
+/// positions sent, by number, name and ID, and never any text.
+#[tokio::test]
+async fn check_for_changes_says_what_changed_and_no_text() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    let viewer = server.client(&server.reader).await.unwrap();
+    new_plan(&writer, "Plan TITLE-TEXT").await.unwrap();
+
+    let start = ok(
+        &viewer,
+        "check_for_changes",
+        json!({"documents": [{"document_id": "JD-1"}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        start,
+        json!({
+            "changes": [],
+            "documents": [{"document_id": "JD-1", "revision": 1, "last_comment": 0}],
+        })
+    );
+    assert_eq!(check_again(&viewer, &start).await.unwrap(), start);
+
+    ok(
+        &writer,
+        "write_document_files",
+        json!({"document_id": "JD-1", "expected_revision": 1, "summary": "SUMMARY-TEXT",
+               "files": [{"file": "builder/log", "content": "LOG-TEXT"}]}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &writer,
+        "change_document_front_matter",
+        json!({"document_id": "JD-1", "expected_revision": 2,
+               "set": {"status": "review", "attention": "FLAG-TEXT"}}),
+    )
+    .await
+    .unwrap();
+    for reply_to in [Value::Null, json!("JD-1-1")] {
+        ok(
+            &writer,
+            "add_comment",
+            json!({"document_id": "JD-1", "content": "COMMENT-TEXT", "reply_to": reply_to}),
+        )
+        .await
+        .unwrap();
+    }
+    ok(
+        &writer,
+        "new_document",
+        json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT",
+               "content": "BODY-TEXT",
+               "front_matter": {"related_plans": ["JD-1"], "reviewer_model": "unknown"}}),
+    )
+    .await
+    .unwrap();
+    let answer = check_again(&viewer, &start).await.unwrap();
+    let client = answer["changes"][0]["revisions"][0]["client"].clone();
+    assert_eq!(
+        answer,
+        json!({
+            "changes": [
+                {
+                    "document_id": "JD-1", "type": "plans",
+                    "revisions": [
+                        {"revision": 2, "action": "write_files", "main_file": false,
+                         "files": ["builder/log"], "author": "laptop", "client": client},
+                        {"revision": 3, "action": "front_matter", "main_file": true,
+                         "files": [], "author": "laptop", "client": client},
+                    ],
+                    "comments": [
+                        {"id": "JD-1-1", "author": "laptop", "client": client},
+                        {"id": "JD-1-2", "author": "laptop", "client": client,
+                         "reply_to": "JD-1-1"},
+                    ],
+                    "status": {"from": "draft", "to": "review"},
+                    "attention": "set",
+                },
+                {
+                    "document_id": "JD-2", "type": "reviews", "review_of": "JD-1", "new": true,
+                    "revisions": [
+                        {"revision": 1, "action": "create", "main_file": true, "files": [],
+                         "author": "laptop", "client": client},
+                    ],
+                    "comments": [],
+                    "status": {"to": "draft"},
+                },
+            ],
+            "documents": [
+                {"document_id": "JD-1", "revision": 3, "last_comment": 2,
+                 "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0}]},
+            ],
+        })
+    );
+    assert!(!answer.to_string().contains("-TEXT"), "{answer}");
+    assert_eq!(
+        check_again(&viewer, &answer).await.unwrap()["changes"],
+        json!([])
+    );
+    writer.cancel().await.unwrap();
+    viewer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-164 AMD02-D-07, D-08: a review sent beside its plan by its ID alone
+/// hides no change in it, in either order, nor a number that is too high.
+#[tokio::test]
+async fn check_for_changes_reports_a_review_also_sent_alone() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    new_plan(&writer, "Plan").await.unwrap();
+    ok(
+        &writer,
+        "new_document",
+        json!({"project": "joedocs", "type": "reviews", "title": "Review", "content": "Body",
+               "front_matter": {"related_plans": ["JD-1"], "reviewer_model": "unknown"}}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &writer,
+        "add_comment",
+        json!({"document_id": "JD-2", "content": "Please look again"}),
+    )
+    .await
+    .unwrap();
+    let plan = |revision: u64| {
+        json!({"document_id": "JD-1", "revision": 1, "last_comment": 0,
+               "reviews": [{"document_id": "JD-2", "revision": revision, "last_comment": 0}]})
+    };
+    let review = json!({"document_id": "JD-2"});
+    for sent in [json!([plan(1), review]), json!([review, plan(1)])] {
+        let answer = ok(&writer, "check_for_changes", json!({"documents": sent}))
+            .await
+            .unwrap();
+        let changes = answer["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1, "{answer}");
+        assert_eq!(changes[0]["document_id"], "JD-2");
+        assert_eq!(changes[0]["review_of"], "JD-1");
+        assert_eq!(changes[0]["comments"][0]["id"], "JD-2-1");
+        let again = check_again(&writer, &answer).await.unwrap();
+        assert_eq!(again["changes"], json!([]));
+    }
+    for sent in [json!([plan(2), review]), json!([review, plan(2)])] {
+        let refused = error(&writer, "check_for_changes", json!({"documents": sent}))
+            .await
+            .unwrap();
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+        assert_eq!(refused["field"], "documents", "{refused}");
+    }
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// A plan in `joedocs`.
+async fn new_plan(client: &Client, title: &str) -> TestResult<Value> {
+    ok(
+        client,
+        "new_document",
+        json!({"project": "joedocs", "type": "plans", "title": title, "content": "BODY-TEXT",
+               "front_matter": {"planner_model": "unknown"}}),
+    )
+    .await
+}
+
+/// JD-164 AC-19: 20 documents at once, some changed, some not, one
+/// archived and one the key may not read, which answers as one that does
+/// not exist; and what the tool refuses.
+#[tokio::test]
+async fn check_for_changes_takes_twenty_documents_and_hides_what_it_must() {
+    let server = start().await.unwrap();
+    let writer = server.client(&server.writer).await.unwrap();
+    for n in 1..=18 {
+        new_plan(&writer, &format!("Plan {n}")).await.unwrap();
+    }
+    let mut sent: Vec<Value> = (1..=18)
+        .map(|n| json!({"document_id": format!("JD-{n}"), "revision": 1, "last_comment": 0}))
+        .collect();
+    // The secret project has SC-1; JD-99 does not exist.
+    for id in ["SC-1", "JD-99"] {
+        sent.push(json!({"document_id": id, "revision": 1, "last_comment": 0}));
+    }
+    for id in ["JD-3", "JD-7"] {
+        ok(
+            &writer,
+            "append_to_document",
+            json!({"document_id": id, "content": "More"}),
+        )
+        .await
+        .unwrap();
+    }
+    ok(
+        &writer,
+        "archive_document",
+        json!({"document_id": "JD-9", "reason": "REASON-TEXT"}),
+    )
+    .await
+    .unwrap();
+    let answer = ok(&writer, "check_for_changes", json!({"documents": sent}))
+        .await
+        .unwrap();
+    let changed: Vec<&Value> = answer["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["document_id"])
+        .collect();
+    assert_eq!(changed, ["JD-3", "JD-7", "JD-9"]);
+    assert_eq!(answer["changes"][2]["archived"], true);
+    let documents = answer["documents"].as_array().unwrap();
+    assert_eq!(documents.len(), 20);
+    assert_eq!(documents[8]["state"], "archived");
+    assert!(documents[0].get("state").is_none());
+    assert_eq!(
+        documents[18..],
+        [
+            json!({"document_id": "SC-1", "state": "unavailable"}),
+            json!({"document_id": "JD-99", "state": "unavailable"}),
+        ]
+    );
+    assert!(!answer.to_string().contains("-TEXT"), "{answer}");
+    // The whole answer goes back as it is, its states included.
+    let again = check_again(&writer, &answer).await.unwrap();
+    assert_eq!(again["changes"], json!([]));
+
+    sent.push(json!({"document_id": "JD-1"}));
+    let reviews = vec![json!({"document_id": "JD-2"}); 21];
+    for (args, field) in [
+        (json!([]), "documents"),
+        (json!(sent), "documents"),
+        (
+            json!([{"document_id": "JD-1", "reviews": reviews}]),
+            "documents",
+        ),
+        (json!([{"document_id": "JD-1", "revision": 2}]), "documents"),
+        (
+            json!([{"document_id": "JD-1", "last_comment": 1}]),
+            "documents",
+        ),
+        (json!([{"document_id": "Plan 1"}]), "document_id"),
+    ] {
+        let refused = error(&writer, "check_for_changes", json!({"documents": args}))
+            .await
+            .unwrap();
+        assert_eq!(refused["code"], "invalid_argument", "{refused}");
+        assert_eq!(refused["field"], field, "{refused}");
+    }
+    writer.cancel().await.unwrap();
+    server.stop().await.unwrap();
 }

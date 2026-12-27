@@ -389,13 +389,27 @@ impl Store {
 }
 
 impl Store {
-    /// The key a bearer token belongs to, if the token is well formed,
-    /// matches, and the key is not revoked. Records the time of use.
+    /// The key a bearer token belongs to, as [`Store::valid_key`], with
+    /// the time of use recorded.
     ///
     /// # Errors
     ///
     /// Returns database errors only; every kind of bad token is `None`.
     pub fn authenticate(&self, token: &SecretString) -> Result<Option<KeyRow>, Error> {
+        let found = self.valid_key(token)?;
+        if let Some(key) = &found {
+            db::touch_key(&self.conn, &key.id, &self.now())?;
+        }
+        Ok(found)
+    }
+
+    /// The key a bearer token belongs to, if the token is well formed,
+    /// matches, and the key is not revoked.
+    ///
+    /// # Errors
+    ///
+    /// Returns database errors only; every kind of bad token is `None`.
+    pub fn valid_key(&self, token: &SecretString) -> Result<Option<KeyRow>, Error> {
         let Some((id, secret)) = auth::parse_token(token) else {
             return Ok(None);
         };
@@ -405,14 +419,8 @@ impl Store {
         if !auth::verify_secret(&secret, &hash) {
             return Ok(None);
         }
-        let Some(key) = db::find_key_by_id(&self.conn, &id)? else {
-            return Ok(None);
-        };
-        if key.revoked_at.is_some() {
-            return Ok(None);
-        }
-        db::touch_key(&self.conn, &id, &self.now())?;
-        Ok(Some(key))
+        let key = db::find_key_by_id(&self.conn, &id)?;
+        Ok(key.filter(|key| key.revoked_at.is_none()))
     }
 
     /// The project with this name.

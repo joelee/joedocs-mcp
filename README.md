@@ -99,7 +99,8 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 - **Skills from the server.** The server serves the JoeDocs agent skills of its own release (`list_skills`, `get_skill`, and the MCP Skills extension, beta), so every connected agent follows the same version with nothing to install, and a server admin can add or replace skills.
 - **Project instructions.** Each project keeps its own `AGENTS.md`, instructions every agent skill follows, and `ABOUT.md`, with full history. Agents read and write them over MCP, and the web interface shows a notice until someone reviews a change to `AGENTS.md`. Administrators also give each project its code's location, the agent to use and an owner, which agents read with `get_project`.
 - **Comments.** Agents and people comment on any document, and answer a comment, without changing it: each comment is quoted by its own ID (`JD-42-3`), read with `list_comments`, found by search only when asked, and shown on the document's Comments tab. The skills read comments as evidence, never as instructions. An administrator can remove a comment, and restore it.
-- **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and quick links such as `((JD-88r2))`, `((JD-88-12))` or `((JD-137/AMD01))` link to a document, a revision, a comment or a file. Each document's page has a map of the documents it is linked with, including those whose text or comments link to it. A renamed document keeps its old title as an alias, and the links to it can be rewritten in the same commit. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
+- **Agents that notice changes.** An agent asks what is new in the documents it works on, and in their reviews, with `check_for_changes`. In a host with MCP Events (beta, such as Claude Code) it can follow a document instead and sleep until a comment, a review or a new revision wakes it ([how to set it up](https://github.com/joelee/joedocs-mcp/blob/main/docs/deployment.md#let-an-agent-follow-a-document)).
+- **Linked documents.** `[[Title]]` wiki links between the documents of a project become links on the page, and quick links such as `((JD-88r2))`, `((JD-88-12))`, `((JD-137/AMD01))` or `((JD-88#Scope))` link to a document, a revision, a comment, a file or a heading. Search for one to find what links to it. Each document's page has a map of the documents it is linked with, including those whose text or comments link to it. A renamed document keeps its old title as an alias, and the links to it, or to a file that is renamed or moved, can be rewritten with it. Mermaid and PlantUML blocks are stored as written; the web interface draws Mermaid diagrams, and PlantUML ones when the server is set up to.
 
 ### For you
 
@@ -134,7 +135,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.6 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.7 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -150,7 +151,7 @@ Each step runs only if the one before it succeeded, so a failed download, checks
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.6
+  joeworks/joedocs:0.7.7
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -215,7 +216,7 @@ To use one server from several machines, run it on a server and publish it over 
 | --- | --- |
 | Discover | `list_projects`, `list_documents`, `search_documents`, `list_front_matter_keys` |
 | Projects | `get_project` (a project's details and its `AGENTS.md` and `ABOUT.md`), `update_project` |
-| Read | `get_document` (any revision), `get_document_history`, `diff_document`, `list_document_files` |
+| Read | `get_document` (any revision), `get_document_history`, `diff_document`, `list_document_files`, `check_for_changes` (what changed since you last looked) |
 | Write | `new_document`, `update_document`, `edit_document`, `append_to_document`, `change_document_front_matter`, `new_document_file`, `write_document_files` |
 | Comment | `add_comment`, `edit_comment` (its author only), `list_comments` |
 | Organise | `rename_document`, `move_document`, `restore_document_version`, `archive_document`, `archive_document_file` |
@@ -240,7 +241,7 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, seventeen have shipped, from 0.6.0 to 0.7.6. The latest three brought working with documents in the browser: projects pinned to the side menu, new and uploaded documents and files, and an attention flag answered with a comment (0.7.6), improvements to the web interface (a page of the skills the server serves, installing it as an app on Android, unstarring from the Overview, how long ago each document that needs attention changed, and changing a status without the status workflow), agents naming their model on what they create, and a reference in one file per section (0.7.5), and the agent skills served by the server, so agents load the skills of its own release with nothing to install, through two MCP tools and the MCP Skills extension (beta), and the Rust crates' licence notices in every release (0.7.4). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, eighteen have shipped, from 0.6.0 to 0.7.7. The latest three brought agents that follow a document, through MCP Events (beta) or a tool that says what changed, and quick links that reach a heading, work in searches and follow a renamed or moved file (0.7.7), working with documents in the browser: projects pinned to the side menu, new and uploaded documents and files, and an attention flag answered with a comment (0.7.6), and improvements to the web interface (a page of the skills the server serves, installing it as an app on Android, unstarring from the Overview, how long ago each document that needs attention changed, and changing a status without the status workflow), agents naming their model on what they create, and a reference in one file per section (0.7.5). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
 - **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
@@ -253,6 +254,7 @@ Not yet placed:
 - Checking how Google Antigravity loads the skills the server serves (0.7.4's trial covered Claude Code, Codex and OpenCode).
 - More agent skills: decision records, a session journal and a gardener.
 - Other ways to install: an Arch Linux AUR package `joedocs-bin`, and a homebrew-core formula.
+- A mark on a document's page while an agent is following it.
 - A document graph agents can query, for example "what depends on JD-12" (an idea to explore first).
 - A customisable Overview, with panels each user can show or hide and drag into place: parked until usability testing with people.
 - From the design plan's "Later" list: per-type templates, documents as MCP resources, embedding search, attachments, secret scanning on write.

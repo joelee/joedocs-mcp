@@ -28,8 +28,8 @@ pub use admin::{
     record_failed_login, record_login, revoke_admin_token, revoke_session, touch_session,
 };
 pub use comments::{
-    CommentRow, document_comments, get_comment, index_comment, insert_comment, last_comment_seq,
-    live_comment_counts, save_comment, set_last_comment_seq, unindex_comment,
+    CommentRow, document_comments, get_comment, index_comment, insert_comment, last_before,
+    last_comment_seq, live_comment_counts, save_comment, set_last_comment_seq, unindex_comment,
 };
 pub use documents::{
     DocumentRow, ListAcrossQuery, ListQuery, RevisionRow, Sort, archived_documents,
@@ -47,9 +47,9 @@ pub use keys::{
     reactivate_key, remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
 pub use links::{
-    FieldLink, IncomingTextLink, file_headings, incoming_fields, incoming_text_links,
-    index_comment_links, index_file_links, index_main_links, main_field, outgoing_fields,
-    unindex_comment_links, unindex_file_links, unindex_main_links,
+    FieldLink, IncomingTextLink, documents_naming, file_headings, files_quick_linking,
+    incoming_fields, incoming_text_links, index_comment_links, index_file_links, index_main_links,
+    main_field, outgoing_fields, unindex_comment_links, unindex_file_links, unindex_main_links,
 };
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
@@ -66,9 +66,9 @@ pub use roles::{
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};
 pub use search::{
-    CommentHitRow, SearchQuery, SearchRow, clear_documents, file_fts_rowid, files_mentioning,
-    fts_rowid, index_document, index_file, main_writer_keys, search_comments, search_documents,
-    unindex_document, unindex_file,
+    CommentHitRow, LinkFilter, SearchQuery, SearchRow, clear_documents, file_fts_rowid,
+    files_mentioning, fts_rowid, index_document, index_file, main_writer_keys, search_comments,
+    search_documents, unindex_document, unindex_file,
 };
 pub use settings::{
     MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,
@@ -405,6 +405,11 @@ pub fn list_audit(
 /// Meta key holding the history commit the index was last updated to.
 const HISTORY_HEAD: &str = "history_head";
 
+/// Meta key holding the history commit that last changed a key file
+/// (`.joedocs.toml`), the server's or a project's; empty when none has
+/// (JD-164 REQ-11).
+const KEY_FILES_HEAD: &str = "key_files_head";
+
 /// Meta key holding the [`INDEX_FORMAT`] the index was last rebuilt with.
 const INDEX_FORMAT_KEY: &str = "index_format";
 
@@ -412,8 +417,9 @@ const INDEX_FORMAT_KEY: &str = "index_format";
 /// A database recording another value is rebuilt by `joedocs reindex`,
 /// which `serve` runs on start. Bump it when the index gains data that
 /// only a rebuild can fill in: 3 (0.7.2) for the links table and the
-/// sub-files' headings (JD-138 D-13).
-pub const INDEX_FORMAT: &str = "3";
+/// sub-files' headings (JD-138 D-13), and 4 (0.7.7) for the quick links to
+/// headings, which were read differently before (JD-164 D-18).
+pub const INDEX_FORMAT: &str = "4";
 
 fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
@@ -490,6 +496,25 @@ pub fn set_history_head(conn: &Connection, commit: &str) -> rusqlite::Result<()>
 pub fn clear_history_head(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM meta WHERE key = ?1", [HISTORY_HEAD])?;
     Ok(())
+}
+
+/// The history commit that last changed a key file, empty when none has.
+/// `None` in a database from before 0.7.7 that no rebuild has filled in.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn key_files_head(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    meta(conn, KEY_FILES_HEAD)
+}
+
+/// Records the history commit that last changed a key file, empty for none.
+///
+/// # Errors
+///
+/// Returns an error when the statement fails.
+pub fn set_key_files_head(conn: &Connection, commit: &str) -> rusqlite::Result<()> {
+    set_meta(conn, KEY_FILES_HEAD, commit)
 }
 
 /// Whether the index was built with this build's [`INDEX_FORMAT`].
@@ -788,7 +813,7 @@ mod tests {
             .unwrap();
         assert_eq!(links, 0);
         // Only a rebuild fills them: the old index format asks for one.
-        assert_eq!(INDEX_FORMAT, "3");
+        assert_eq!(INDEX_FORMAT, "4");
         assert!(!index_format_current(&conn).unwrap());
     }
 

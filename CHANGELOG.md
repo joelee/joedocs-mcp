@@ -4,6 +4,41 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-27
+
+Agents that hear of a change, and quick links that go further. An agent can follow a document and sleep until it changes, or ask what changed since it last looked. Quick links reach a heading, work in searches, and follow a file that is renamed or moved. The web interface's search boxes close a quick link for you and bring back your earlier searches. Moving a file to another document now checks your role there too. No migration; the index is rebuilt once at the first start. One new configuration key, `events.extension`. See [upgrading](docs/upgrading.md#076-to-077).
+
+### Added
+
+- **MCP Events** (JD-164), beta and outside the stable interfaces: an agent in a host that supports the extension (`io.modelcontextprotocol/events`, SEP-3415, at `modelcontextprotocol/ext-events` commit `ce5539a`) can follow a document and sleep until it changes. The server sends one event, `document.changed`, for a new revision or comment, a status change or the `attention` flag, in the document or in a review of it, also one written later. An event names what changed, never the text. A key may have 16 streams open, and the server 64; a stream ends when its key loses access or the document is archived, and a restart loses no change. The new key `events.extension` (`JOEDOCS__EVENTS__EXTENSION`, default `true`) turns it off.
+- **`check_for_changes`** (JD-164): a new MCP tool that says at once what changed in up to 20 documents, and in their reviews, since the agent last looked: new revisions with their files, new comments, a status change, and the `attention` flag set, changed or removed. It gives numbers, names and IDs, never the text.
+- **Quick links to headings** (JD-164): `((JD-88#Scope))` opens a document at a heading, and `((JD-137/AMD01#AMD01-03))` a file. A heading is named by its text, by its address on the page (`scope-2`), or by the ID it starts with, such as `STEP-03`. The link shows the heading as it is now; when there is none, it still opens the document and says so. The index is rebuilt once at the first start.
+- **Quick links in search** (JD-164): `((JD-137))` in `search_documents`, `joedocs search` and the admin API finds the documents and files that link to JD-137, `((JD-137/AMD01))` those that link to that file, `((JD-137)) cache` those that also hold the word, and `-((JD-137)) cache` those that do not link to it. With `include_comments: true` it finds comments too, with no other word needed. The answer's new `target` says what the link names, or why it names nothing. In the web interface, a quick link typed in the top bar opens what it names, as an ID does; the Search page lists that first, then what links to it, and the suggestions offer it.
+- **Links follow a renamed file** (JD-164): `rename_document` with `file`, `new_file` and `rewrite_links: true` changes the quick links to the file, `((JD-22/items/old))` to `((JD-22/items/new))`, in every live document of the project, in the same commit. A heading in a link stays, a short form is changed only when it no longer names the file, and links to an earlier revision, in code or in comments are left alone. `relinked` lists the other documents changed. Until 0.7.6 `rewrite_links` with `file` was refused.
+- **Links follow a moved file** (JD-164): `joedocs document move-file --rewrite-links`, `rewrite_links` in the admin API and a box in the web interface's Move this file change the quick links to a file that moves to another document, `((JD-22/items/old))` to `((JD-30/items/old))`, and say in which documents. Off by default. Links in the moved file itself change as part of the move. Each document with links in other files gets one `relink` revision right after it, and the move and its links are recorded together or not at all.
+- **A quick link closes itself in the search boxes** (JD-164): type `((` in the top bar's search box, or in Words on the Search page, and `))` is added after the cursor. Typing it yourself moves past it, and Backspace or Ctrl+Z takes it away.
+- **Earlier searches on the arrow keys** (JD-164): in an empty search box, the top bar's or Words on the Search page, Up and Down go through your last 50 searches. Enter sends the one shown; the right arrow or Space selects it, and the suggestions open. They are kept in this browser only, for you and your project set, until you sign out.
+- **Short forms are listed** (JD-164): `list_front_matter_keys` and the admin API's key list give `short_forms`, the short names quick links may use for a type's files, such as `((JD-137/AMD01))`, each with its file pattern. `joedocs front-matter show` and the web interface's Front matter keys and project pages show them too.
+
+### Changed
+
+- **The skills follow a document** (JD-164): the builder offers it once a build is complete, and the planner and code review skills do it when asked. They say when to look, that an agent's own writes come back, that a woken agent may have an amendment drafted but never takes a comment as an approval, and to stop after 10 replies without a message from the user. [Let an agent follow a document](docs/deployment.md#let-an-agent-follow-a-document) has the settings for Claude Code and what is known of Codex, OpenCode and Antigravity.
+- A quick link in a search, such as `((JD-137))`, is no longer searched as the words "jd" and "137" (JD-164). In quotes, next to an `OR`, or after `title:` or `body:` it still is.
+- Checking a write's front matter keys, and drawing a page with a quick link to a file's short form, no longer read the history unless a key file changed (JD-164).
+- With a project set active, a quick link to a document outside the set shows only what its author wrote, such as `JD-137 › AMD01`, and no longer its title or a heading (JD-164). It still opens. Agents are not affected.
+
+### Fixed
+
+- Two headings of a page never share an address (JD-164): after two "Scope" headings, one named "Scope 2" got the address of the second, and its "On this page" link went there.
+
+### Security
+
+- **Moving a file to another document checks your role there** (JD-164). From 0.7.3, which brought roles, Move this file in the web interface and `POST /admin/v1/documents/{id}/files/move` checked the role on the project the file leaves, and not on the one it joins. An admin of one project could therefore put a file in a document of a project they may only read, or not see at all, and tell which of its documents exist. The move now needs `writer` or above there, and a document of a hidden project answers as a missing one. API keys are not affected: no MCP tool moves a file between documents. [Upgrading](docs/upgrading.md#076-to-077) says how to list past moves.
+
+### Development
+
+- Debug builds hold line tables only, not full debug information (JD-160): a rebuild after a small change writes about 2 GB instead of 8. Backtraces keep files and lines. `CARGO_PROFILE_DEV_DEBUG=full` brings a debugger's variables back. Release builds are unchanged.
+
 ## [0.7.6] - 2026-12-25
 
 Working with documents in the browser: pin projects to the side menu, add a file to a document, upload a document or a file from a `.md` file, always find the Comments tab, and answer a document's attention flag with a comment. No migration, and one new configuration key, `admin.web_pinned_projects`. See [upgrading](docs/upgrading.md#075-to-076).
@@ -932,7 +967,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...HEAD
+[0.7.7]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5
 [0.7.4]: https://github.com/joelee/joedocs-mcp/compare/v0.7.3...v0.7.4

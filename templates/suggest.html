@@ -18,5 +18,5 @@
     {%- endfor %}
   </div>
 {%- endif %}
-  <a class="suggest-row suggest-search" role="option" id="suggest-search" data-id="search" aria-selected="false" tabindex="-1" href="{{ search }}">Search for ‘{{ query }}’</a>
+  <a class="suggest-row suggest-search" role="option" id="suggest-search" data-id="search" aria-selected="false" tabindex="-1" href="{{ search }}">{% if links_to %}What links to{% else %}Search for{% endif %} ‘{{ query }}’</a>
 </div>

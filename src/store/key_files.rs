@@ -21,7 +21,7 @@ use super::{Actor, Error, ProjectFile, ProjectWrite, Store, begin_write};
 use crate::config::FrontMatterKeys;
 use crate::db;
 use crate::document::front_matter::Fields;
-use crate::document::keys::{self, KeyFile, KeyList, Layer};
+use crate::document::keys::{self, KeyFile, KeyList, Layer, ShortForm};
 use crate::history::{Change, Commit, History};
 
 /// Which key file.
@@ -48,6 +48,9 @@ pub struct KeyListView {
     pub pattern: Option<String>,
     /// The type's sub-file patterns, in the order they are tried.
     pub patterns: Vec<String>,
+    /// The short forms quick links may name the type's files by, each with
+    /// its pattern, in the patterns' order (JD-164 REQ-10).
+    pub short_forms: Vec<(String, ShortForm)>,
     /// The merged keys.
     pub rules: keys::Rules,
     /// Keys the server writes itself.
@@ -78,12 +81,13 @@ struct ServerRevision {
     commit: String,
 }
 
-/// The merged key lists, for the history head they were read at.
+/// The merged key lists, for the key files they were read from.
 #[derive(Debug, Default)]
 pub(super) struct KeyLists {
-    /// Whether `lists` was read at all, and at which head.
+    /// Whether `lists` was read at all, and at which
+    /// [`Store::key_files_marker`].
     loaded: bool,
-    head: Option<String>,
+    marker: Option<String>,
     lists: BTreeMap<Option<String>, Arc<KeyList>>,
 }
 
@@ -256,6 +260,11 @@ impl Store {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
+            short_forms: list
+                .short_forms(doc_type)
+                .into_iter()
+                .map(|(pattern, form)| (pattern.to_owned(), form.clone()))
+                .collect(),
             rules: if comment {
                 keys::Rules::default()
             } else {
@@ -379,6 +388,7 @@ impl Store {
         })?;
         journal.complete();
         db::set_history_head(&tx, &commit_id)?;
+        db::set_key_files_head(&tx, &commit_id)?;
         tx.commit()?;
         Ok(KeyFileWritten {
             revision,
@@ -396,17 +406,19 @@ impl Store {
     /// Returns history and database errors, and [`Error::Invalid`] if the
     /// built-in list itself is broken.
     pub fn key_list(&self, project: Option<&str>) -> Result<Arc<KeyList>, Error> {
-        let head = self.history.head()?;
+        // Read before the files, so a list is never kept as newer than it
+        // is: a key file's commit is made before it is recorded.
+        let marker = self.key_files_marker()?;
         let key = project.map(str::to_owned);
         {
             let mut cache = self
                 .key_lists
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if !cache.loaded || cache.head != head {
+            if !cache.loaded || cache.marker != marker {
                 *cache = KeyLists {
                     loaded: true,
-                    head: head.clone(),
+                    marker: marker.clone(),
                     lists: BTreeMap::new(),
                 };
             }
@@ -419,10 +431,21 @@ impl Store {
             .key_lists
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if cache.loaded && cache.head == head {
+        if cache.loaded && cache.marker == marker {
             cache.lists.insert(key, Arc::clone(&list));
         }
         Ok(list)
+    }
+
+    /// What changes whenever a key file does: the commit that last changed
+    /// one, which the database records (JD-164 REQ-11), so a page starts no
+    /// `git`. A database no rebuild has filled in (from before 0.7.7) has no
+    /// record: then the history's head, which every write changes.
+    fn key_files_marker(&self) -> Result<Option<String>, Error> {
+        match db::key_files_head(&self.conn)? {
+            Some(commit) => Ok(Some(commit)),
+            None => Ok(self.history.head()?),
+        }
     }
 
     /// [`Store::key_list`] of the project of document `id`, live or
@@ -689,6 +712,13 @@ impl Store {
 
 fn built_in() -> Result<KeyFile, Error> {
     KeyFile::parse(keys::BUILT_IN).map_err(|e| Error::invalid("keys", e.0))
+}
+
+/// Whether the vault path `path` is a key file: the server's, or one in a
+/// project's folder.
+pub(super) fn is_key_file(path: &str) -> bool {
+    let name = path.split_once('/').map_or(path, |(_, name)| name);
+    name == keys::FILE_NAME
 }
 
 /// The server key file's commits: no document trailer, a revision trailer,

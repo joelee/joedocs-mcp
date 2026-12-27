@@ -17,7 +17,6 @@ use crate::Error;
 use crate::cli::{AuditArgs, DEFAULT_SEARCH_LIMIT, DiffArgs, HistoryArgs, ListArgs, SearchArgs};
 use crate::mcp::tools::{
     DiffOut, DocumentOut, HistoryOut, ListDocumentsOut, RevisionOut, SearchDocumentsOut,
-    SearchHitOut,
 };
 use crate::store::{self, AuditRequest, ListRequest, SearchRequest, SearchResults, Store};
 
@@ -156,44 +155,19 @@ pub fn search_among(
     spec: &SearchSpec,
     visible: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<Value, Error> {
-    let results = match visible {
-        Some(visible) if matches!(spec.project.as_deref(), None | Some("*")) => {
-            store.search(&SearchRequest {
-                projects: visible.iter().cloned().collect(),
-                doc_type: spec.doc_type.clone(),
-                doc_types: Vec::new(),
-                query: spec.query.clone().unwrap_or_default(),
-                filters: spec.filters.clone(),
-                start: spec.start,
-                limit: spec.limit,
-                document_id: spec.document_id.clone(),
-            })?
-        }
-        _ => search_results(store, spec)?,
-    };
-    to_json(&SearchDocumentsOut {
-        items: results.items.into_iter().map(SearchHitOut::from).collect(),
-        total: results.total,
-        next_start: results.next_start,
-    })
-}
-
-/// [`search`] before it becomes JSON, for the web interface.
-///
-/// # Errors
-///
-/// As [`search`].
-pub fn search_results(store: &Store, spec: &SearchSpec) -> Result<SearchResults, Error> {
-    let projects = match spec.project.as_deref() {
-        None | Some("*") => store.projects()?.into_iter().map(|p| p.name).collect(),
-        Some(name) => {
+    let named = |projects: Vec<store::ProjectRow>| projects.into_iter().map(|p| p.name).collect();
+    let visible: Option<Vec<String>> = visible.map(|names| names.iter().cloned().collect());
+    let projects = match (spec.project.as_deref(), &visible) {
+        (None | Some("*"), Some(visible)) => visible.clone(),
+        (None | Some("*"), None) => named(store.projects()?),
+        (Some(name), _) => {
             store
                 .project(name)?
                 .ok_or_else(|| store::Error::ProjectNotFound(name.to_owned()))?;
             vec![name.to_owned()]
         }
     };
-    Ok(store.search(&SearchRequest {
+    let results = store.search(&SearchRequest {
         projects,
         doc_type: spec.doc_type.clone(),
         doc_types: Vec::new(),
@@ -202,14 +176,18 @@ pub fn search_results(store: &Store, spec: &SearchSpec) -> Result<SearchResults,
         start: spec.start,
         limit: spec.limit,
         document_id: spec.document_id.clone(),
-    })?)
+        visible,
+    })?;
+    to_json(&SearchDocumentsOut::from(results))
 }
 
-/// The web Search's form of [`search_results`] (JD-100 REQ-14): the
+/// The web Search's form of [`search`] (JD-100 REQ-14): the
 /// `projects` named, exactly (none finds nothing); documents of any of
 /// `doc_types` (none: every type); and any of `statuses`, as the front
 /// matter condition `status` (one as a plain value, as `--status` gives
-/// it, several as `in`). `spec.project` and `spec.doc_type` are not read.
+/// it, several as `in`). `visible` is every project the reader sees,
+/// whatever their project set, for the query's quick links. `spec.project`
+/// and `spec.doc_type` are not read.
 ///
 /// # Errors
 ///
@@ -222,6 +200,7 @@ pub fn search_results_in(
     projects: Vec<String>,
     doc_types: Vec<String>,
     statuses: &[String],
+    visible: Vec<String>,
 ) -> Result<SearchResults, Error> {
     let mut filters = spec.filters.clone();
     if !statuses.is_empty() {
@@ -235,6 +214,7 @@ pub fn search_results_in(
         filters.insert("status".to_owned(), value);
     }
     Ok(store.search(&SearchRequest {
+        visible: Some(visible),
         projects,
         doc_type: None,
         doc_types,
@@ -437,11 +417,15 @@ pub fn render_list(reply: &Value, out: &mut dyn Write) -> Result<(), Error> {
 
 /// Writes a `search` reply as a table, each hit followed by its snippet
 /// (indented) when there is one, then the paging line; or `No matches.`
+/// What the query's quick link names, if it has one, goes first.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Output`] when writing fails.
 pub fn render_search(reply: &Value, out: &mut dyn Write) -> Result<(), Error> {
+    if let Some(target) = reply.get("target").filter(|t| t.is_object()) {
+        writeln!(out, "The link names {}", link_target(target))?;
+    }
     let items = items(reply);
     if items.is_empty() {
         writeln!(out, "No matches.")?;
@@ -479,6 +463,31 @@ pub fn render_search(reply: &Value, out: &mut dyn Write) -> Result<(), Error> {
         }
     }
     write_paging(reply, items.len(), out)
+}
+
+/// What a `search` reply's `target` names, for people.
+fn link_target(target: &Value) -> String {
+    if let Some(missing) = target["missing"].as_str() {
+        return format!("nothing: {}", escape(missing));
+    }
+    let id = text(target, "document_id");
+    let part = |key: &str, before: &str| {
+        target[key]
+            .as_str()
+            .map_or_else(String::new, |value| format!("{before}{}", escape(value)))
+    };
+    let named = match target["comment"].as_str() {
+        Some(comment) => format!("comment {} on {id}", escape(comment)),
+        None => id,
+    };
+    let revision = target["revision"]
+        .as_u64()
+        .map_or_else(String::new, |n| format!(" revision {n}"));
+    format!(
+        "{named}{revision}{}{}",
+        part("file", ", file "),
+        part("title", ": ")
+    )
 }
 
 /// Writes a `history` reply as a table, then the paging line.
@@ -751,6 +760,36 @@ mod tests {
         let mut out = Vec::new();
         render_search(&json!({"items": [], "total": 0}), &mut out).unwrap();
         assert_eq!(String::from_utf8(out).unwrap(), "No matches.\n");
+        // What the query's quick link names goes first (JD-164 D-14).
+        for (target, line) in [
+            (
+                json!({"document_id": "P-1", "title": "One\u{1b}"}),
+                "The link names P-1: One\\u{1b}\n",
+            ),
+            (
+                json!({"document_id": "P-1", "title": "One", "file": "a/b", "revision": 3}),
+                "The link names P-1 revision 3, file a/b: One\n",
+            ),
+            (
+                json!({"document_id": "P-1", "title": "One", "comment": "P-1-4"}),
+                "The link names comment P-1-4 on P-1: One\n",
+            ),
+            (
+                json!({"document_id": "P-9", "missing": "No document P-9"}),
+                "The link names nothing: No document P-9\n",
+            ),
+        ] {
+            let mut out = Vec::new();
+            render_search(
+                &json!({"items": [], "total": 0, "target": target}),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(
+                String::from_utf8(out).unwrap(),
+                format!("{line}No matches.\n")
+            );
+        }
     }
 
     #[test]

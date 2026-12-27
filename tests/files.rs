@@ -1548,6 +1548,7 @@ fn search(
     };
     store
         .search(&joedocs::store::SearchRequest {
+            visible: None,
             projects: vec!["joedocs".into()],
             doc_type: None,
             doc_types: Vec::new(),
@@ -1580,6 +1581,7 @@ fn search_finds_sub_files_with_their_own_front_matter() {
     );
     let results = store
         .search(&joedocs::store::SearchRequest {
+            visible: None,
             projects: vec!["joedocs".into()],
             doc_type: None,
             doc_types: Vec::new(),
@@ -2504,6 +2506,7 @@ fn search_hits_carry_the_file_count() {
     let mut store = open(dir.path()).unwrap();
     roadmap_with_files(&mut store).unwrap();
     let request = joedocs::store::SearchRequest {
+        visible: None,
         projects: vec!["joedocs".into()],
         doc_type: None,
         doc_types: Vec::new(),

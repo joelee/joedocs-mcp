@@ -289,6 +289,9 @@ pub struct SearchArgs {
     /// -word, word*, a OR b, title:word, body:word); leave out to search by
     /// front matter only.
     ///
+    /// A quick link finds what links to a document or a file; quote it for
+    /// the shell: `joedocs search '((JD-42)) cache'`.
+    ///
     /// Put options first, and `--` before words that start with `-`:
     /// `joedocs search -p NAME -- cache -redis`.
     #[arg(value_name = "QUERY")]
@@ -604,7 +607,7 @@ pub enum DocumentCommand {
         all: bool,
     },
     /// Move a file of a multi-file document to another multi-file
-    /// document, in one commit that raises both revisions.
+    /// document. Both get a new revision.
     MoveFile {
         /// Document ID the file belongs to, e.g. JD-42.
         document_id: String,
@@ -616,6 +619,11 @@ pub enum DocumentCommand {
         /// Its path in the target document (default: the same path).
         #[arg(long = "as", value_name = "FILE")]
         as_file: Option<String>,
+        /// Also change the quick links to the file, such as
+        /// ((JD-42/backlog/item-1)), in the project's documents, so they
+        /// open it where it is now.
+        #[arg(long)]
+        rewrite_links: bool,
     },
     /// Bring back one file of a multi-file document as it was at an
     /// earlier revision, even if it has since been renamed or archived.

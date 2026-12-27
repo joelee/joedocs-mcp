@@ -16,7 +16,8 @@ use crate::cli::{
 };
 use crate::db::{AdminTokenRow, KeyRow};
 use crate::store::{
-    self, Actor, CheckReport, InitOutcome, KeyChange, KeyFix, Paths, Reindexed, Store,
+    self, Actor, CheckReport, InitOutcome, KeyChange, KeyFix, MoveOptions, Paths, Reindexed,
+    Relinked, Roles, Store,
 };
 
 /// The author recorded for changes made with admin commands.
@@ -912,7 +913,22 @@ pub fn convert_all_after_backup(store: &mut Store) -> Result<ConvertAll, Error> 
     })
 }
 
-/// Runs a `joedocs document` command and writes its report.
+/// The line that says whose links `document move-file --rewrite-links`
+/// changed.
+fn rewritten_links(relinked: &[Relinked]) -> String {
+    if relinked.is_empty() {
+        return "No links to it were found".to_owned();
+    }
+    let documents: Vec<String> = relinked
+        .iter()
+        .map(|r| format!("{} (now revision {})", r.document_id, r.revision))
+        .collect();
+    format!("Rewrote the links to it in {}", documents.join(", "))
+}
+
+/// Runs a `joedocs document` command and writes its report. `person` is
+/// the roles of who sent it over the admin API, for a move to check the
+/// document the file joins; `None` on the server's own command line.
 ///
 /// # Errors
 ///
@@ -920,6 +936,7 @@ pub fn convert_all_after_backup(store: &mut Store) -> Result<ConvertAll, Error> 
 pub fn document(
     store: &mut Store,
     command: &DocumentCommand,
+    person: Option<&Roles>,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
     let actor = Actor::new(ADMIN_AUTHOR, ADMIN_CLIENT);
@@ -938,8 +955,14 @@ pub fn document(
             file,
             to,
             as_file,
+            rewrite_links,
         } => {
-            let moved = store.move_file(&actor, document_id, file, to, as_file.as_deref())?;
+            let options = MoveOptions {
+                rewrite_links: *rewrite_links,
+                mover: person,
+            };
+            let new = as_file.as_deref();
+            let moved = store.move_file_with(&actor, document_id, file, to, new, options)?;
             writeln!(
                 out,
                 "Moved {file} from {} (now revision {}) to {} (now revision {}) as {}: {}",
@@ -950,6 +973,9 @@ pub fn document(
                 moved.file,
                 moved.path
             )?;
+            if *rewrite_links {
+                writeln!(out, "{}", rewritten_links(&moved.relinked))?;
+            }
         }
         DocumentCommand::RestoreFile {
             document_id,
@@ -1454,6 +1480,16 @@ pub fn front_matter_show(
         "Your own keys start with \"{}\"; any other key is refused.",
         crate::document::keys::CUSTOM_PREFIX
     )?;
+    if !view.short_forms.is_empty() {
+        writeln!(out)?;
+        writeln!(out, "Short forms for quick links, such as ((ID/AMD01)):")?;
+        let rows: Vec<Vec<String>> = view
+            .short_forms
+            .into_iter()
+            .map(|(pattern, form)| vec![pattern, form.form, form.file])
+            .collect();
+        write_table(out, &["FILE PATTERN", "SHORT FORM", "FILE NAME"], &rows)?;
+    }
     Ok(())
 }
 

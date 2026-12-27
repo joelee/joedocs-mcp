@@ -13,15 +13,20 @@
 
 mod admin_api;
 mod auth;
+mod change_tools;
 mod comment_tools;
 mod errors;
+mod event_streams;
+mod events_extension;
 mod skills_extension;
 pub(crate) mod tools;
 
 use std::future::Future;
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
@@ -36,6 +41,7 @@ pub use auth::Caller;
 pub use errors::ToolError;
 pub use tools::JoeDocsServer;
 
+use crate::change_signal::ChangeSignal;
 use crate::config::Config;
 use crate::store::{Settings, Store};
 
@@ -77,6 +83,32 @@ pub struct ServerOptions {
     /// The skills served: the built-in ones until `run` loads the override
     /// directory's.
     pub catalogue: crate::skills::Catalogue,
+    /// The MCP Events extension (beta).
+    pub events: EventsOptions,
+}
+
+/// How the MCP Events extension (beta, JD-164) is served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EventsOptions {
+    /// `events.extension`: whether it is served at all.
+    pub extension: bool,
+    /// How long a stream waits after a change for more (D-09).
+    pub settle: Duration,
+    /// The heartbeat a client may choose: the longest unless it asks for
+    /// less.
+    pub heartbeat: RangeInclusive<Duration>,
+}
+
+impl EventsOptions {
+    /// The extension served or not, with the server's own times.
+    #[must_use]
+    pub fn new(extension: bool) -> Self {
+        Self {
+            extension,
+            settle: Duration::from_secs(2),
+            heartbeat: Duration::from_secs(10)..=Duration::from_secs(30),
+        }
+    }
 }
 
 impl ServerOptions {
@@ -116,7 +148,7 @@ impl ServerOptions {
                     active_statuses: config.documents.active_statuses(),
                     refresh_ms: config.admin.board_refresh_ms,
                     preview_ms: config.admin.board_preview_ms,
-                    keep_alive: std::time::Duration::from_secs(15),
+                    keep_alive: Duration::from_secs(15),
                 },
                 text_width: config.admin.web_text_width,
                 current_key_names: config.admin.web_current_key_names,
@@ -137,6 +169,7 @@ impl ServerOptions {
             // empty catalogue is the fallback the type needs.
             catalogue: crate::skills::Catalogue::built_in()
                 .unwrap_or_else(|_| crate::skills::Catalogue::from_entries(Vec::new())),
+            events: EventsOptions::new(config.events.extension),
         }
     }
 }
@@ -195,6 +228,8 @@ pub struct Shared {
     settings: Settings,
     /// Password hashing, kept off the store lock and to two at a time.
     hashing: crate::password::Gate,
+    /// The open streams of the MCP Events extension.
+    streams: Arc<event_streams::Streams>,
 }
 
 impl Shared {
@@ -206,6 +241,7 @@ impl Shared {
             store: Mutex::new(store),
             settings,
             hashing: crate::password::Gate::default(),
+            streams: event_streams::Streams::new(),
         })
     }
 
@@ -220,6 +256,18 @@ impl Shared {
     /// blocking threads.
     pub(crate) fn store(&self) -> &Mutex<Store> {
         &self.store
+    }
+
+    /// The server's change signal over this store. The pages hear of
+    /// changes at most once per `window`; the watcher stops at `shutdown`.
+    fn change_signal(
+        self: &Arc<Self>,
+        window: Duration,
+        shutdown: CancellationToken,
+    ) -> Arc<ChangeSignal> {
+        let shared = Arc::clone(self);
+        let read = move || shared.store.lock().ok()?.change_marker().ok().flatten();
+        ChangeSignal::new(Arc::new(read), window, shutdown)
     }
 
     /// Runs `f` with exclusive access to the store on a blocking thread.
@@ -254,6 +302,12 @@ pub fn router(shared: &Arc<Shared>, options: &ServerOptions, ct: &CancellationTo
     let skills = options.catalogue.clone();
     let instructions = tools::instructions(&skills);
     let extension = options.skills.extension;
+    // One watcher serves the web interface's live pages and the event
+    // streams.
+    let window = options.web.as_ref().map_or(1000, |w| w.board.refresh_ms);
+    let window = Duration::from_millis(u64::from(window));
+    let changes = shared.change_signal(window, ct.child_token());
+    let events = events_extension::Events::new(shared, &changes, &options.events);
     let service = StreamableHttpService::new(
         move || {
             Ok(JoeDocsServer::new(
@@ -261,23 +315,24 @@ pub fn router(shared: &Arc<Shared>, options: &ServerOptions, ct: &CancellationTo
                 skills.clone(),
                 Arc::clone(&instructions),
             )
-            .with_skills_extension(extension))
+            .with_skills_extension(extension)
+            .with_events(events.clone()))
         },
         Arc::new(LocalSessionManager::default()),
         config,
     );
-    let mcp =
-        Router::new()
-            .nest_service("/mcp", service)
-            .layer(axum::middleware::from_fn_with_state(
-                Arc::clone(shared),
-                auth::require_key,
-            ));
+    let mcp = Router::new()
+        .nest_service("/mcp", service)
+        .layer(axum::middleware::from_fn(event_streams::keep_place))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(shared),
+            auth::require_key,
+        ));
     let mut app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .merge(mcp);
     if let Some(web) = &options.web {
-        app = app.merge(crate::web::routes(shared, web, options, ct));
+        app = app.merge(crate::web::routes(shared, web, options, &changes));
     }
     match &options.admin {
         Some(admin) => app.nest("/admin/v1", admin_api::routes(shared, admin, options)),
@@ -311,10 +366,13 @@ pub async fn serve(
     }
     let ct = CancellationToken::new();
     let app = router(&shared, options, &ct);
+    let streams = Arc::clone(&shared.streams);
     axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown.await;
             tracing::info!("shutting down");
+            // First, since the token cuts every reply short.
+            streams.end().await;
             ct.cancel();
         })
         .await

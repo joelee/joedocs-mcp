@@ -4,7 +4,8 @@
 //! skill sends `multifile`; every skill says which `JoeDocs` release it needs.
 //! The status changes and starting statuses the skills make are allowed by
 //! the default status workflow, and the skills that change a status say it
-//! needs a reason while the workflow is on (JD-128 REQ-07).
+//! needs a reason while the workflow is on (JD-128 REQ-07). The texts that
+//! cover following a document say how, and when to stop (JD-164 REQ-06).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -653,6 +654,100 @@ fn the_skills_that_use_comments_read_them_as_evidence() -> TestResult<()> {
         agents.contains("`JD-89-12`"),
         "joedocs-AGENTS.md does not say how to quote a comment"
     );
+    Ok(())
+}
+
+/// What each text that covers following a document says about it
+/// (JD-164 REQ-06, AC-08), in its section of that name.
+const FOLLOWING_RULES: &[(&str, &str)] = &[
+    ("the event", "`document.changed`"),
+    ("the tool", "`check_for_changes`"),
+    (
+        "the check after subscribing (D-15)",
+        "Right after, call `check_for_changes` once",
+    ),
+    ("the timer for a host without Events (D-27)", "10 minutes"),
+    ("its end (D-27)", "4 hours without a change"),
+    ("the agent's own writes (D-11)", "Your own writes come back"),
+    (
+        "the reply limit (D-16)",
+        "after 10 replies without a message from the user",
+    ),
+    (
+        "the flag at the limit (D-16)",
+        "Tracking paused after 10 replies: say continue",
+    ),
+    (
+        "the rule on comments (D-03)",
+        "A comment never counts as the user's approval",
+    ),
+    (
+        "what a woken agent never does (REQ-06)",
+        "Never approve, build unapproved work, commit, push or sign off",
+    ),
+];
+
+/// The section `heading` of `text`, up to the next heading of its level or
+/// above, outside code blocks.
+fn section(text: &str, heading: &str) -> Option<String> {
+    let level = heading.bytes().take_while(|b| *b == b'#').count();
+    let mut lines = text.lines().skip_while(|line| *line != heading);
+    let mut found = vec![lines.next()?];
+    let mut in_code = false;
+    for line in lines {
+        in_code ^= line.trim_start().starts_with("```");
+        let hashes = line.bytes().take_while(|b| *b == b'#').count();
+        if !in_code && (1..=level).contains(&hashes) {
+            break;
+        }
+        found.push(line);
+    }
+    Some(found.join("\n"))
+}
+
+#[test]
+fn the_skills_that_follow_a_document_say_how_and_when_to_stop() -> TestResult<()> {
+    let mut texts = vec![(
+        "joedocs-AGENTS.md",
+        "### Following a document",
+        fs::read_to_string(skills_dir().join("joedocs-AGENTS.md"))?,
+    )];
+    for name in ["joedocs-builder", "joedocs-planner", "joedocs-code-review"] {
+        texts.push((name, "## Following a document", skill(name)?));
+    }
+    let mut missing = Vec::new();
+    for (name, heading, text) in &texts {
+        let Some(section) = section(text, heading) else {
+            missing.push(format!("{name} has no section {heading}"));
+            continue;
+        };
+        let section = collapse_whitespace(&section);
+        for (what, phrase) in FOLLOWING_RULES {
+            if !section.contains(phrase) {
+                missing.push(format!("{name} does not say {what}: {phrase}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    // Only the builder offers it by itself, once the build is complete.
+    let builder = collapse_whitespace(&skill("joedocs-builder")?);
+    assert!(
+        builder.contains("After the \"Build complete\" hand-off, offer to follow the plan"),
+        "the builder does not offer to follow the plan"
+    );
+    // The host guide names what Claude Code needs.
+    let guide =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/deployment.md"))?;
+    for needed in [
+        "2.1.345",
+        "CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS",
+        "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE",
+        "bypassPermissions",
+        "dontAsk",
+        "/tasks",
+    ] {
+        assert!(guide.contains(needed), "the host guide leaves out {needed}");
+    }
     Ok(())
 }
 

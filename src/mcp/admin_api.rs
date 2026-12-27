@@ -1210,6 +1210,19 @@ fn field(body: &Value, name: &str) -> Result<String, ApiError> {
         })
 }
 
+/// The optional field `name`, true or false; false when it is not given.
+fn flag(body: &Value, name: &str) -> Result<bool, ApiError> {
+    match body.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(on)) => Ok(*on),
+        Some(_) => Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_argument",
+            format!("`{name}` must be true or false"),
+        )),
+    }
+}
+
 fn grants(body: &Value) -> Result<Vec<crate::auth::Grant>, ApiError> {
     body.get("grants")
         .and_then(Value::as_array)
@@ -1589,7 +1602,8 @@ fn field_changes(body: &Value) -> Result<[Sent; 3], ApiError> {
 }
 
 /// `GET /admin/v1/front-matter/keys?type=T[&project=P][&file=F]`: as
-/// `joedocs front-matter show` (JD-124).
+/// `joedocs front-matter show` (JD-124), with the type's short forms as
+/// `short_forms` too (JD-164 REQ-10).
 async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Uri) -> Response {
     authorized(state, call, move |store, _, admin| {
         let doc_type = decoded(&uri, "type").ok_or_else(|| {
@@ -1604,15 +1618,30 @@ async fn front_matter_show(state: Arc<ApiState>, call: Call, uri: axum::http::Ur
             require_on(store, admin, project, store::Capability::Read)?;
         }
         let file = decoded(&uri, "file");
-        text(|out| {
-            crate::admin::front_matter_show(
-                store,
-                project.as_deref(),
-                &doc_type,
-                file.as_deref(),
-                out,
+        let mut out = Vec::new();
+        crate::admin::front_matter_show(
+            store,
+            project.as_deref(),
+            &doc_type,
+            file.as_deref(),
+            &mut out,
+        )
+        .map_err(|e| from_crate(&e))?;
+        let short_forms: Vec<Value> = store
+            .key_list(project.as_deref())
+            .map_err(|e| ApiError::from(&e))?
+            .short_forms(&doc_type)
+            .into_iter()
+            .map(
+                |(pattern, form)| json!({"pattern": pattern, "form": form.form, "file": form.file}),
             )
-        })
+            .collect();
+        Ok(axum::Json(json!({
+            "output": String::from_utf8_lossy(&out),
+            "problems": 0,
+            "short_forms": short_forms,
+        }))
+        .into_response())
     })
     .await
 }
@@ -1936,7 +1965,7 @@ async fn comment_command(
 }
 
 /// `POST /admin/v1/documents/{id}/convert`, `.../files/move` with
-/// `{"file", "to", "as"?}` and `.../files/restore` with `{"file", "version"}`.
+/// `{"file", "to", "as"?, "rewrite_links"?}` and `.../files/restore` with `{"file", "version"}`.
 async fn document_command(
     state: Arc<ApiState>,
     call: Call,
@@ -1944,7 +1973,7 @@ async fn document_command(
     body: Bytes,
     which: &'static str,
 ) -> Response {
-    authorized(state, call, move |store, _, _| {
+    authorized(state, call, move |store, _, admin| {
         let body = body_json(&body)?;
         let command = match which {
             "convert" => crate::cli::DocumentCommand::Convert {
@@ -1956,6 +1985,7 @@ async fn document_command(
                 file: field(&body, "file")?,
                 to: field(&body, "to")?,
                 as_file: body.get("as").and_then(Value::as_str).map(str::to_owned),
+                rewrite_links: flag(&body, "rewrite_links")?,
             },
             _ => crate::cli::DocumentCommand::RestoreFile {
                 document_id: id,
@@ -1969,7 +1999,8 @@ async fn document_command(
                 })?,
             },
         };
-        text(|out| crate::admin::document(store, &command, out))
+        let roles = roles_of(store, admin)?;
+        text(|out| crate::admin::document(store, &command, Some(&roles), out))
     })
     .await
 }

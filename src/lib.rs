@@ -17,6 +17,7 @@ pub mod app_id;
 pub mod auth;
 pub mod backup;
 pub mod browse;
+mod change_signal;
 pub mod cli;
 pub mod client;
 pub mod clock;
@@ -276,7 +277,7 @@ pub fn execute(
         }
         Command::Comment { command } => comment(command, loaded, ctx, out)?,
         Command::Document { command } => {
-            admin::document(&mut open_store(loaded, ctx)?, command, out)?;
+            admin::document(&mut open_store(loaded, ctx)?, command, None, out)?;
         }
         Command::Check => check(loaded, ctx, out)?,
         Command::Systemd { command } => systemd_command(command, loaded, ctx, out)?,
@@ -772,8 +773,14 @@ fn remote_document(
             file,
             to,
             as_file,
+            rewrite_links,
         } => {
-            let body = serde_json::json!({"file": file, "to": to, "as": as_file});
+            let body = serde_json::json!({
+                "file": file,
+                "to": to,
+                "as": as_file,
+                "rewrite_links": rewrite_links,
+            });
             remote_text(
                 remote,
                 &Method::POST,

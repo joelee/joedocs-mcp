@@ -4184,6 +4184,7 @@ async fn files_move_between_documents_with_the_messages_of_move_file() -> TestRe
         "/admin/documents/JD-2?file=items%2Ffirst&done=moved&from=JD-3"
     );
     let target = server.get(&location, Some(&cookie)).await?;
+    assert!(!target.body.contains("The links to it"), "not asked for");
     assert!(
         target
             .body
@@ -4243,6 +4244,79 @@ async fn files_move_between_documents_with_the_messages_of_move_file() -> TestRe
         "the main file cannot move: {}",
         main.body
     );
+    server.stop().await
+}
+
+/// [`move_fixture`], with quick links to JD-3's `items/first` in its main
+/// file and in `items/second`, and in JD-1.
+fn linked_move_fixture(store: &mut Store) -> TestResult<()> {
+    move_fixture(store)?;
+    let actor = joedocs::store::Actor::new("laptop-key", "claude-code");
+    let link = "See ((JD-3/items/first)).\n";
+    store.append(&actor, "JD-3", link, None, None)?;
+    store.append(&actor, "JD-1", link, None, None)?;
+    store.append_file(&actor, "JD-3", "items/second", link, None, None)?;
+    Ok(())
+}
+
+/// JD-164 D-19: the form's box, off by default, changes the quick links to
+/// the file, and the notice says in how many documents.
+#[tokio::test]
+async fn a_moved_file_takes_its_links_along_when_the_box_is_ticked() -> TestResult<()> {
+    let server = start_full(|_| {}, linked_move_fixture).await?;
+    let cookie = server.login().await?;
+    let csrf = server.csrf(&cookie).await?;
+    let page = server
+        .get("/admin/documents/JD-3?file=items%2Ffirst", Some(&cookie))
+        .await?;
+    let (_, form) = page
+        .body
+        .split_once("/admin/documents/JD-3/move-file")
+        .ok_or("no form")?;
+    let (form, _) = form.split_once("</form>").ok_or("no end")?;
+    assert!(
+        form.contains(
+            "<label for=\"move-links\" class=\"tick\"><input type=\"checkbox\" id=\"move-links\" name=\"rewrite_links\" value=\"1\" autocomplete=\"off\"> "
+        ),
+        "{form}"
+    );
+    let post = async |file: &str, links: &[(&str, &str)]| -> TestResult<(String, String)> {
+        let fields = [&[("file", file), ("to", "JD-2"), ("as", "")], links].concat();
+        let path = "/admin/documents/JD-3/move-file";
+        let moved = server
+            .post_form(path, &cookie, Some(&csrf), &fields)
+            .await?;
+        assert_eq!(moved.status, 303, "{}", moved.body);
+        let location = moved.header("location").ok_or("no location")?.to_owned();
+        let body = server.get(&location, Some(&cookie)).await?.body;
+        Ok((location, body))
+    };
+    let ticked = [("rewrite_links", "1")];
+    let (location, body) = post("items/first", &ticked).await?;
+    assert_eq!(
+        location,
+        "/admin/documents/JD-2?file=items%2Ffirst&done=moved&from=JD-3&links=2"
+    );
+    assert!(
+        body.contains(
+            "Moved here from JD-3; JD-2 is now at revision 3. The links to it in 2 documents were rewritten."
+        ),
+        "{body}"
+    );
+    for path in ["JD-1", "JD-3", "JD-3?file=items%2Fsecond"] {
+        let page = server
+            .get(&format!("/admin/documents/{path}"), Some(&cookie))
+            .await?;
+        assert!(
+            page.body
+                .contains("href=\"/admin/documents/JD-2?file=items%2Ffirst\">JD-2 › items/first<"),
+            "{path}: {}",
+            page.body
+        );
+    }
+    let (location, body) = post("items/second", &ticked).await?;
+    assert!(location.ends_with("&from=JD-3&links=0"), "{location}");
+    assert!(body.contains("No links to it were found."), "{body}");
     server.stop().await
 }
 
@@ -11659,6 +11733,16 @@ async fn start_with_sets_on(
     sets: &'static [SetSpec],
     active: Option<&'static str>,
 ) -> TestResult<(Server, String)> {
+    start_with_sets_of("alice", documents, sets, active).await
+}
+
+/// [`start_with_sets_on`] for a user called `name`.
+async fn start_with_sets_of(
+    name: &'static str,
+    documents: fn(&mut Store) -> TestResult<()>,
+    sets: &'static [SetSpec],
+    active: Option<&'static str>,
+) -> TestResult<(Server, String)> {
     let initial = Arc::new(std::sync::Mutex::new(String::new()));
     let keep = Arc::clone(&initial);
     let server = start_full(
@@ -11667,7 +11751,7 @@ async fn start_with_sets_on(
             documents(store)?;
             let password = joedocs::password::initial_password(&joedocs::auth::OsRandom)?;
             let hash = joedocs::password::hash(&password, &joedocs::auth::OsRandom)?;
-            let user = store.create_user("alice", &hash, &joedocs::auth::OsRandom)?;
+            let user = store.create_user(name, &hash, &joedocs::auth::OsRandom)?;
             for (name, projects) in sets {
                 let projects: Vec<String> = projects.iter().map(|p| (*p).to_owned()).collect();
                 let id = store.create_project_set(
@@ -14057,6 +14141,75 @@ async fn the_top_bar_search_box_is_a_combobox_over_the_suggestion_list() -> Test
     server.stop().await
 }
 
+/// The search boxes of `body`: each box's ID, and where its page keeps the
+/// earlier searches.
+fn search_boxes(body: &str) -> Vec<(String, String)> {
+    tags(body)
+        .iter()
+        .filter(|t| t.get("data-search-box").is_some())
+        .map(|t| {
+            let text = |name| t.get(name).unwrap_or("").to_owned();
+            (text("id"), text("data-searches"))
+        })
+        .collect()
+}
+
+/// Both search boxes say where the browser keeps their earlier searches:
+/// for this login, a user or an admin token, which may have the same name,
+/// and for the project set the page is shown under (JD-164 AMD01-D-09,
+/// AMD02-D-09).
+#[tokio::test]
+async fn the_search_boxes_name_where_earlier_searches_are_kept() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let boxes = |key: &str| {
+        vec![
+            ("global-search".to_owned(), key.to_owned()),
+            ("s-q".to_owned(), key.to_owned()),
+        ]
+    };
+    // The admin token `laptop`, then a user of that name without a set.
+    let (server, initial) = start_with_sets_of("laptop", fixture, &[], None).await?;
+    let admin = server.login().await?;
+    let page = server.get("/admin/search", Some(&admin)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:token:laptop:all")
+    );
+    let (cookie, _, _) = signed_in_as(&server, "laptop", &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:user:laptop:all")
+    );
+    let page = server.get("/admin/documents", Some(&cookie)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:user:laptop:all")[..1]
+    );
+    server.stop().await?;
+
+    // Under a set: the set's ID, never its name. A token has no sets.
+    let (server, initial) = start_with_sets_of("laptop", fixture, SETS, Some("Work")).await?;
+    let admin = server.login().await?;
+    let page = server.get("/admin/search", Some(&admin)).await?;
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes("joedocs-searches:v1:token:laptop:all")
+    );
+    let (cookie, _, _) = signed_in_as(&server, "laptop", &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let (set, _, _) = set_choices(&page.body)
+        .into_iter()
+        .find(|(_, name, _)| name == "Work")
+        .ok_or("no set")?;
+    assert_ne!(set, "all");
+    assert_eq!(
+        search_boxes(&page.body),
+        boxes(&format!("joedocs-searches:v1:user:laptop:{set}"))
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_username_menu_switches_the_slash_shortcut() -> TestResult<()> {
     let server = start().await?;
@@ -14734,6 +14887,538 @@ async fn an_outside_node_names_nothing_of_the_outside_document() -> TestResult<(
     server.stop().await
 }
 
+/// Quick links to every kind of thing in ZZ-1, of a project outside the
+/// set of the test below.
+const OUTSIDE_LINKS: &str = "((ZZ-1)), ((ZZ-1r1)), ((ZZ-1-1)), ((ZZ-1/hidden/topic)), \
+                             ((ZZ-1/AMD01)), ((ZZ-1r3/AMD01)), ((ZZ-1#STEP-03)), \
+                             ((ZZ-1/AMD01#AMD01-03)), ((ZZ-1/AMD01#Gone)) and ((ZZ-1/AMD02)).\n";
+
+/// JD-1 and its file, a comment on it and the project's `ABOUT.md` with
+/// [`OUTSIDE_LINKS`]; ZZ-1 with titles, headings and files that say
+/// "hush".
+fn outside_links_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, NewFile, ProjectFile, ProjectWrite};
+    let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    store.add_project("zz-out", "ZZ", Some("Outside"))?;
+    for (project, title, content, files) in [
+        (
+            "joedocs",
+            "Hub",
+            OUTSIDE_LINKS,
+            &[("notes/more", OUTSIDE_LINKS)][..],
+        ),
+        (
+            "zz-out",
+            "Hush plan",
+            "# Hush\n\n## STEP-03 - Hush step\n",
+            &[
+                ("hidden/topic", "# Hush topic\n"),
+                ("amendments/01-hush", "# Hush fixes\n\n## AMD01-03 - Hush\n"),
+                ("amendments/02-hush-a", "# Hush a\n"),
+                ("amendments/02-hush-b", "# Hush b\n"),
+            ],
+        ),
+    ] {
+        let id = store
+            .create(
+                &actor,
+                NewDocument {
+                    project: project.into(),
+                    doc_type: Some("plans".into()),
+                    title: title.into(),
+                    content: content.into(),
+                    multifile: true,
+                    front_matter: model_keys("plans", None),
+                    ..NewDocument::default()
+                },
+            )?
+            .id;
+        for (path, content) in files {
+            store.create_file(
+                &actor,
+                &NewFile {
+                    document_id: id.clone(),
+                    file: (*path).into(),
+                    content: (*content).into(),
+                    front_matter: model_keys("plans", Some(path)),
+                    ..NewFile::default()
+                },
+            )?;
+        }
+        store.add_comment(
+            &actor,
+            &NewComment {
+                document_id: &id,
+                content,
+                reply_to: None,
+            },
+        )?;
+    }
+    store.write_project_file(
+        &actor,
+        &ProjectWrite {
+            project: "joedocs",
+            file: ProjectFile::About,
+            content: OUTSIDE_LINKS,
+            expected_revision: 0,
+            summary: None,
+        },
+    )?;
+    Ok(())
+}
+
+/// JD-164 D-21 and AC-15: with a set active, quick links to a document
+/// outside it show and address only what was written, on every page that
+/// renders Markdown, and still open.
+#[tokio::test]
+async fn quick_links_outside_the_set_show_only_what_was_written() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    const PAGES: &[&str] = &[
+        "/admin/documents/JD-1",
+        "/admin/documents/JD-1?version=1",
+        "/admin/documents/JD-1?file=notes/more",
+        "/admin/documents/JD-1/print",
+        "/admin/documents/JD-1/comments",
+        "/admin/projects/joedocs",
+    ];
+    let (server, initial) = start_with_sets_on(outside_links_fixture, SETS, Some("Work")).await?;
+    let (cookie, csrf, _) = signed_in_user(&server, &initial).await?;
+    let links = [
+        ("/admin/documents/ZZ-1", "ZZ-1"),
+        ("/admin/documents/ZZ-1?version=1", "ZZ-1 r1"),
+        ("/admin/documents/ZZ-1/comments#c1", "ZZ-1-1"),
+        (
+            "/admin/documents/ZZ-1?file=hidden%2Ftopic",
+            "ZZ-1 › hidden/topic",
+        ),
+        ("/admin/documents/ZZ-1?open=%2FAMD01", "ZZ-1 › AMD01"),
+        ("/admin/documents/ZZ-1?open=r3%2FAMD01", "ZZ-1 r3 › AMD01"),
+        ("/admin/documents/ZZ-1?open=%23STEP-03", "ZZ-1 › STEP-03"),
+        (
+            "/admin/documents/ZZ-1?open=%2FAMD01%23AMD01-03",
+            "ZZ-1 › AMD01 › AMD01-03",
+        ),
+    ];
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &cookie,
+            Some(&csrf),
+            &[
+                ("project", "joedocs"),
+                ("document", "JD-1"),
+                ("content", OUTSIDE_LINKS),
+            ],
+        )
+        .await?;
+    let mut bodies = vec![("the preview", preview.body)];
+    for path in PAGES {
+        bodies.push((path, server.get(path, Some(&cookie)).await?.body));
+    }
+    for (path, body) in &bodies {
+        assert!(!body.to_lowercase().contains("hush"), "{path}: {body}");
+        for (href, label) in links {
+            let link = format!("<a class=\"quicklink\" href=\"{href}\">{label}</a>");
+            assert!(body.contains(&link), "{path}: {link}: {body}");
+        }
+        for part in [
+            "<a class=\"quicklink no-heading\" href=\"/admin/documents/ZZ-1?open=%2FAMD01%23Gone\" title=\"AMD01 of ZZ-1 has no heading Gone\">ZZ-1 › AMD01 › Gone</a>",
+            "title=\"AMD02 matches 2 files of ZZ-1\">((ZZ-1/AMD02))</span>",
+        ] {
+            assert!(body.contains(part), "{path}: {part}: {body}");
+        }
+    }
+    // They still open, at what they name.
+    for (open, address) in [
+        ("%2FAMD01", "?file=amendments%2F01-hush"),
+        ("r3%2FAMD01", "?file=amendments%2F01-hush&version=3"),
+        ("%23STEP-03", "#h-step-03-hush-step"),
+        (
+            "%2FAMD01%23AMD01-03",
+            "?file=amendments%2F01-hush#h-amd01-03-hush",
+        ),
+        ("%2FAMD01%23Gone", "?file=amendments%2F01-hush"),
+        ("-1", "/comments#c1"),
+    ] {
+        let page = server
+            .get(&format!("/admin/documents/ZZ-1?open={open}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 303, "{open}: {}", page.body);
+        let expected = format!("/admin/documents/ZZ-1{address}");
+        assert_eq!(page.header("location"), Some(expected.as_str()), "{open}");
+    }
+    // One that names nothing (any more) opens the document itself.
+    for open in ["%2FAMD09", "%2F..", "x", ""] {
+        let page = server
+            .get(&format!("/admin/documents/ZZ-1?open={open}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{open}: {}", page.body);
+    }
+    // Without a set, the links name what they open, as before.
+    let admin = server.login().await?;
+    let full = server.get(PAGES[0], Some(&admin)).await?;
+    for part in [
+        "href=\"/admin/documents/ZZ-1\">ZZ-1: Hush plan</a>",
+        "href=\"/admin/documents/ZZ-1?file=amendments%2F01-hush#h-amd01-03-hush\">ZZ-1 › Hush fixes › AMD01-03 - Hush</a>",
+        "title=\"AMD02 matches 2 files of ZZ-1: amendments/02-hush-a, amendments/02-hush-b\"",
+    ] {
+        assert!(full.body.contains(part), "{part}: {}", full.body);
+    }
+    server.stop().await
+}
+
+/// The Search page for `query` and more of its address (`&start=1`),
+/// percent-encoded: the whole page, or its results alone with `live`, as
+/// typing it on the page asks for them.
+async fn search_for(
+    server: &Server,
+    cookie: &str,
+    query: &str,
+    more: &str,
+    live: bool,
+) -> TestResult<Reply> {
+    let mut address = form_urlencoded::Serializer::new(String::new());
+    address.append_pair("q", query);
+    let headers = if live {
+        htmx(cookie)
+    } else {
+        format!("Cookie: {cookie}\r\n")
+    };
+    let path = format!("/admin/search?{}{more}", address.finish());
+    server.send("GET", &path, &headers, "").await
+}
+
+/// The addresses of the results' links to documents, in order.
+fn result_links(body: &str) -> Vec<String> {
+    tags(body)
+        .into_iter()
+        .filter(|t| matches!(t.get("class"), Some("hit-link" | "id-match-link")))
+        .filter_map(|t| t.get("href").map(|h| h.replace("&#38;", "&")))
+        .collect()
+}
+
+/// JD-164 D-14 and AC-11: a quick link typed in the top bar opens what it
+/// names, as an ID does.
+#[tokio::test]
+async fn a_quick_link_typed_in_the_top_bar_opens_what_it_names() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, address) in [
+        ("((ZZ-1))", ""),
+        (" ((zz-1)) ", ""),
+        ("((ZZ-1/Hush plan))", ""),
+        ("((ZZ-1r2))", "?version=2"),
+        ("((ZZ-1-1))", "/comments#c1"),
+        ("((ZZ-1/AMD01))", "?file=amendments%2F01-hush"),
+        ("((zz-1r3/AMD01))", "?file=amendments%2F01-hush&version=3"),
+        ("((ZZ-1#STEP-03))", "#h-step-03-hush-step"),
+        ("((ZZ-1#Nowhere))", ""),
+    ] {
+        let reply = search_for(&server, &cookie, query, "", false).await?;
+        assert_eq!(reply.status, 303, "{query}: {}", reply.body);
+        assert_eq!(
+            reply.header("location"),
+            Some(format!("/admin/documents/ZZ-1{address}").as_str()),
+            "{query}"
+        );
+    }
+    // Anything else is searched: more than the link, one that names
+    // nothing, and an address the Search page itself makes.
+    for (query, more) in [
+        ("((ZZ-1)) hub", ""),
+        ("-((ZZ-1)) hush", ""),
+        ("((ZZ-1", ""),
+        ("((ZZ-9))", ""),
+        ("((ZZ-1r99))", ""),
+        ("((ZZ-1/AMD02))", ""),
+        ("((ZZ-1))", "&start=1"),
+        ("((ZZ-1))", "&project=joedocs"),
+    ] {
+        let reply = search_for(&server, &cookie, query, more, false).await?;
+        assert_eq!(reply.status, 200, "{query}{more}: {}", reply.body);
+    }
+    server.stop().await
+}
+
+/// On the Search page a quick link lists what it names, then every
+/// document and file that links to it (AC-11).
+#[tokio::test]
+async fn the_search_page_lists_a_quick_link_then_what_links_to_it() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    let linking = [
+        "/admin/documents/JD-1",
+        "/admin/documents/JD-1?file=notes%2Fmore",
+    ];
+    for (query, address, named) in [
+        (
+            "((zz-1))",
+            "/admin/documents/ZZ-1",
+            &["<code class=\"nowrap\">ZZ-1</code>"][..],
+        ),
+        (
+            "((ZZ-1r3/AMD01#amd01-03))",
+            "/admin/documents/ZZ-1?file=amendments%2F01-hush&version=3#h-amd01-03",
+            &[
+                "<code class=\"nowrap\">ZZ-1 r3</code>",
+                "amendments/01-hush",
+                "amd01-03",
+            ],
+        ),
+        (
+            "((ZZ-1/AMD01#AMD01-03))",
+            "/admin/documents/ZZ-1?file=amendments%2F01-hush#h-amd01-03-hush",
+            &["amendments/01-hush", "AMD01-03 - Hush"],
+        ),
+        (
+            "((ZZ-1-1))",
+            "/admin/documents/ZZ-1/comments#c1",
+            &["<code class=\"nowrap\">ZZ-1-1</code>"],
+        ),
+        (
+            "((ZZ-1#Nowhere))",
+            "/admin/documents/ZZ-1",
+            &["ZZ-1 has no heading Nowhere"],
+        ),
+    ] {
+        let reply = search_for(&server, &cookie, query, "", true).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        let links = result_links(&reply.body);
+        assert_eq!(links[0], address, "{query}");
+        assert_eq!(links[1..], linking, "{query}: {}", reply.body);
+        for part in named
+            .iter()
+            .chain(&["Hush plan", "What links to it: 1 to 2 of 2"])
+        {
+            assert!(reply.body.contains(part), "{query}: {part}: {}", reply.body);
+        }
+    }
+    // With a word, what links to it and holds the word, and nothing else.
+    let reply = search_for(&server, &cookie, "((ZZ-1)) hub", "", true).await?;
+    assert_eq!(result_links(&reply.body), linking[..1], "{}", reply.body);
+    assert!(reply.body.contains("1 to 1 of 1 match"), "{}", reply.body);
+    // Nothing links to JD-1.
+    let reply = search_for(&server, &cookie, "((JD-1))", "", true).await?;
+    assert_eq!(result_links(&reply.body), ["/admin/documents/JD-1"]);
+    assert!(
+        reply
+            .body
+            .contains("Nothing links to it in what you searched."),
+        "{}",
+        reply.body
+    );
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_quick_link_in_search_says_why_it_names_nothing_and_pages() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, reason, found) in [
+        ("((ZZ-9))", "No document ZZ-9", 0),
+        ("((ZZ-1r99))", "ZZ-1 has no revision 99", 2),
+        ("((ZZ-1/AMD07)) hub", "ZZ-1 has no file AMD07", 0),
+        (
+            "((ZZ-1/AMD02))",
+            "AMD02 matches 2 files of ZZ-1: amendments/02-hush-a, amendments/02-hush-b",
+            2,
+        ),
+    ] {
+        for live in [false, true] {
+            let reply = search_for(&server, &cookie, query, "", live).await?;
+            assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+            assert!(reply.body.contains(reason), "{query}: {}", reply.body);
+            assert_eq!(result_links(&reply.body).len(), found, "{query}");
+        }
+    }
+    // Every page lists; none opens the document. An admin token's session
+    // has no set in its addresses, so the form sends the start.
+    let form = server.get("/admin/search", Some(&cookie)).await?;
+    assert!(
+        form.body
+            .contains("<input type=\"hidden\" name=\"start\" value=\"1\">"),
+        "{}",
+        form.body
+    );
+    let first = search_for(&server, &cookie, "((ZZ-1))", "&start=1&limit=1", false).await?;
+    assert_eq!(first.status, 200, "{}", first.body);
+    let page = |body: &str, text: &str| -> Option<String> {
+        let link = body.split(&format!("\">{text}</a>")).next()?;
+        body.contains(&format!("\">{text}</a>"))
+            .then(|| link.rsplit("href=\"").next())
+            .flatten()
+            .map(|href| href.replace("&#38;", "&").replace("&amp;", "&"))
+    };
+    let next = page(&first.body, "Next").ok_or("no next page")?;
+    let second = server.get(&next, Some(&cookie)).await?;
+    assert_eq!(second.status, 200, "{next}");
+    assert_eq!(
+        result_links(&second.body).last().map(String::as_str),
+        Some("/admin/documents/JD-1?file=notes%2Fmore"),
+        "{next}"
+    );
+    let previous = page(&second.body, "Previous").ok_or("no previous page")?;
+    let again = server.get(&previous, Some(&cookie)).await?;
+    assert_eq!(again.status, 200, "{previous}");
+    // An archived document says where it went, as for its ID.
+    let csrf = server.csrf(&cookie).await?;
+    let archived = server
+        .post_form(
+            "/admin/documents/ZZ-1/archive",
+            &cookie,
+            Some(&csrf),
+            &[("reason", "done"), ("expected_revision", "5")],
+        )
+        .await?;
+    assert!(archived.status < 400, "{}", archived.body);
+    for live in [false, true] {
+        let reply = search_for(&server, &cookie, "((ZZ-1/AMD01))", "", live).await?;
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        assert!(reply.body.contains("ZZ-1 is archived"), "{}", reply.body);
+        assert!(
+            reply.body.contains("href=\"/admin/archive\""),
+            "{}",
+            reply.body
+        );
+    }
+    server.stop().await
+}
+
+/// JD-164 AC-15 on the Search page: with a set active, a quick link to a
+/// document outside it opens from the top bar, and is listed as written;
+/// the suggestions, which hold only the set's projects, leave it out.
+#[tokio::test]
+async fn a_quick_link_outside_the_set_is_listed_as_written() -> TestResult<()> {
+    const SETS: &[SetSpec] = &[("Work", &["joedocs"])];
+    let (server, initial) = start_with_sets_on(outside_links_fixture, SETS, Some("Work")).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let token = page_set(&server.get("/admin/search", Some(&cookie)).await?.body)?;
+    let set = format!("&set={token}");
+    let opened = search_for(&server, &cookie, "((ZZ-1/AMD01))", "", false).await?;
+    assert_eq!(opened.status, 303, "{}", opened.body);
+    for (query, address, label) in [
+        ("((ZZ-1))", "/admin/documents/ZZ-1", "ZZ-1"),
+        (
+            "((zz-1/AMD01#AMD01-03))",
+            "/admin/documents/ZZ-1?open=%2FAMD01%23AMD01-03",
+            "ZZ-1 › AMD01 › AMD01-03",
+        ),
+    ] {
+        for live in [false, true] {
+            let reply = search_for(&server, &cookie, query, &set, live).await?;
+            assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+            assert_eq!(result_links(&reply.body)[0], address, "{query}");
+            assert!(
+                reply.body.contains(&format!(">{label}</a>")),
+                "{}",
+                reply.body
+            );
+            assert!(
+                !reply.body.to_lowercase().contains("hush"),
+                "{}",
+                reply.body
+            );
+        }
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(suggest_rows(&reply.body).0, ["search"], "{}", reply.body);
+        assert!(
+            !reply.body.to_lowercase().contains("hush"),
+            "{}",
+            reply.body
+        );
+    }
+    let reply = search_for(&server, &cookie, "((ZZ-1/AMD02))", &set, true).await?;
+    assert!(reply.body.contains("AMD02 matches 2 files of ZZ-1"));
+    assert!(
+        !reply.body.to_lowercase().contains("hush"),
+        "{}",
+        reply.body
+    );
+    server.stop().await
+}
+
+/// A quick link to a document of a project hidden from the reader is as
+/// one to no document, in search and in the suggestions.
+#[tokio::test]
+async fn a_quick_link_to_a_hidden_document_in_search_names_nothing() -> TestResult<()> {
+    let (server, cookie) = start_hidden().await?;
+    let token = page_set(&server.get("/admin/search", Some(&cookie)).await?.body)?;
+    let set = format!("&set={token}");
+    for link in ["((HW-1))", "((HW-1-1))", "((HW-1r1))", "((HW-1#Zebra))"] {
+        let none = link.replace("HW-1", "HW-77");
+        for (live, more) in [(false, ""), (true, set.as_str())] {
+            let hidden = search_for(&server, &cookie, link, more, live).await?;
+            let missing = search_for(&server, &cookie, &none, more, live).await?;
+            assert_eq!((hidden.status, missing.status), (200, 200), "{link}");
+            assert!(hidden.body.contains("No document HW-1"), "{}", hidden.body);
+            // Only the text that writes the ID is found.
+            assert_eq!(result_links(&hidden.body), ["/admin/documents/JD-5"]);
+            assert_eq!(result_links(&missing.body), [""; 0]);
+            assert!(!hidden.body.contains("Zebra plan"), "{}", hidden.body);
+        }
+        let reply = suggest(&server, Some(&cookie), link).await?;
+        assert_eq!(suggest_rows(&reply.body).0, ["search"], "{}", reply.body);
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn the_suggestions_offer_what_a_quick_link_names_first() -> TestResult<()> {
+    let server = start_full(|_| {}, outside_links_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, address, parts) in [
+        (
+            "((zz-1))",
+            "/admin/documents/ZZ-1",
+            &["<mark>ZZ-1</mark>", "Hush plan"][..],
+        ),
+        (
+            "((ZZ-1/AMD01#AMD01-03))",
+            "/admin/documents/ZZ-1?file=amendments%2F01-hush#h-amd01-03-hush",
+            &["amendments/01-hush", "Hush plan › AMD01-03 - Hush"],
+        ),
+        (
+            "((ZZ-1r2))",
+            "/admin/documents/ZZ-1?version=2",
+            &["<mark>ZZ-1 r2</mark>"],
+        ),
+    ] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        assert_eq!(suggest_rows(&reply.body).0, ["ZZ-1", "search"], "{query}");
+        let first = tags(&reply.body)
+            .into_iter()
+            .find(|t| t.get("role") == Some("option"))
+            .and_then(|t| t.get("href").map(str::to_owned));
+        assert_eq!(first.as_deref(), Some(address), "{query}");
+        for part in parts {
+            assert!(reply.body.contains(part), "{query}: {part}: {}", reply.body);
+        }
+        // The last row lists what links to it, rather than open it.
+        assert!(
+            reply
+                .body
+                .contains(&format!(">What links to ‘{query}’</a>")),
+            "{query}: {}",
+            reply.body
+        );
+        let search = tags(&reply.body)
+            .into_iter()
+            .find(|t| t.get("data-id") == Some("search"))
+            .and_then(|t| t.get("href").map(|h| h.replace("&#38;", "&")))
+            .ok_or("no search row")?;
+        assert_eq!(server.get(&search, Some(&cookie)).await?.status, 200);
+    }
+    // With words, only what links to it.
+    let titles = |body: &str| suggest_rows(body).0;
+    let reply = suggest(&server, Some(&cookie), "((ZZ-1)) hu").await?;
+    assert_eq!(titles(&reply.body), ["JD-1", "search"], "{}", reply.body);
+    let reply = suggest(&server, Some(&cookie), "-((ZZ-1)) hu").await?;
+    assert_eq!(titles(&reply.body), ["ZZ-1", "search"], "{}", reply.body);
+    server.stop().await
+}
+
 #[tokio::test]
 async fn ac12_archived_and_missing_documents_are_left_out() -> TestResult<()> {
     let server = start_full(|_| {}, map_fixture).await?;
@@ -15025,12 +15710,28 @@ async fn the_front_matter_page_writes_the_server_key_file() -> TestResult<()> {
     assert_eq!(page.status, 200, "{}", page.body);
     assert!(page.body.contains("No server key file"), "{}", page.body);
     assert!(page.body.contains("related_plans"), "the built-in list");
+    // JD-164 REQ-10: each type's short forms, beside their patterns.
+    let form = |doc_type: &str, pattern: &str, form: &str, file: &str| {
+        format!(
+            "<tr><td>{doc_type}</td><td><code>{pattern}</code></td>\
+             <td><code>{form}</code></td><td><code>{file}</code></td></tr>"
+        )
+    };
+    for row in [
+        form("plans", "amendments/*", "AMD{n}", "{n}-*"),
+        form("research", "sources/*", "S-{n}", "S-{n}-*"),
+    ] {
+        assert!(page.body.contains(&row), "{row}\n{}", page.body);
+    }
+    assert!(!page.body.contains("TASK-{n}"));
     assert!(
         page.body.contains("name=\"expected_revision\" value=\"0\""),
         "{}",
         page.body
     );
-    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n";
+    let file = "version = 1\n[keys.team]\ndescription = \"The owning team\"\n\
+                [types.notes.files.\"tasks/*\"]\n\
+                short_form = { form = \"TASK-{n}\", file = \"{n}-*\" }\n";
     let written = server
         .post_form(
             "/admin/front-matter",
@@ -15052,6 +15753,13 @@ async fn the_front_matter_page_writes_the_server_key_file() -> TestResult<()> {
         "{}",
         page.body
     );
+    // The server file's own form, there and on a project's page.
+    let row = form("notes", "tasks/*", "TASK-{n}", "{n}-*");
+    assert!(page.body.contains(&row), "{}", page.body);
+    let project = server.get("/admin/projects/joedocs", Some(&cookie)).await?;
+    assert!(project.body.contains(&row), "{}", project.body);
+    let row = form("plans", "amendments/*", "AMD{n}", "{n}-*");
+    assert!(project.body.contains(&row), "{}", project.body);
     let refused = server
         .post_form(
             "/admin/front-matter",
@@ -17821,6 +18529,77 @@ async fn quick_links_render_wherever_markdown_is_rendered() -> TestResult<()> {
     server.stop().await
 }
 
+/// Quick links to headings, in every place that renders Markdown (JD-164
+/// REQ-07): a document's page at any revision, print, a comment and a
+/// project's `ABOUT.md`. The editor's preview is in
+/// `the_preview_renders_text_as_its_page_does`.
+#[tokio::test]
+async fn quick_links_to_headings_render_wherever_markdown_is_rendered() -> TestResult<()> {
+    use joedocs::store::{Actor, NewComment, NewDocument, ProjectFile, ProjectWrite};
+    const TEXT: &str = "See ((JD-1#ROLLOUT)), ((JD-3/items/two#the-second-item)), \
+                        ((JD-1r2#Rollout)) and ((JD-1#Gone)).\n";
+    let server = start_full(
+        |_| {},
+        |store| {
+            quick_link_fixture(store)?;
+            let actor = Actor::new("laptop-key", "claude-code").with_key("key-1");
+            store.create(
+                &actor,
+                NewDocument {
+                    project: "joedocs".into(),
+                    doc_type: Some("notes".into()),
+                    title: "To headings".into(),
+                    content: TEXT.into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )?;
+            store.add_comment(
+                &actor,
+                &NewComment {
+                    document_id: "JD-6",
+                    content: TEXT,
+                    reply_to: None,
+                },
+            )?;
+            store.write_project_file(
+                &actor,
+                &ProjectWrite {
+                    project: "joedocs",
+                    file: ProjectFile::About,
+                    content: TEXT,
+                    expected_revision: 1,
+                    summary: None,
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let cookie = server.login().await?;
+    for path in [
+        "/admin/documents/JD-6",
+        "/admin/documents/JD-6?version=1",
+        "/admin/documents/JD-6/print",
+        "/admin/documents/JD-6/comments",
+        "/admin/projects/joedocs",
+    ] {
+        let page = server.get(path, Some(&cookie)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        for part in [
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-1#h-rollout\">JD-1: Rollout plan › Rollout</a>",
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-3?file=items%2Ftwo#h-the-second-item\">JD-3 › The second item › The second item</a>",
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-1?version=2#h-rollout\">JD-1 r2: Rollout plan › Rollout</a>",
+            "<a class=\"quicklink no-heading\" href=\"/admin/documents/JD-1\" title=\"JD-1 has no heading Gone\">JD-1: Rollout plan › Gone</a>",
+        ] {
+            assert!(page.body.contains(part), "{path}: {part}: {}", page.body);
+        }
+    }
+    let target = server.get("/admin/documents/JD-1", Some(&cookie)).await?;
+    assert!(target.body.contains(" id=\"h-rollout\""), "{}", target.body);
+    server.stop().await
+}
+
 /// A plan with amendments, a research document with the skills' numbered
 /// files, and a notes document whose project key file gives the built-in
 /// `*/*` pattern a short form; then a note linking them by short forms
@@ -17980,7 +18759,7 @@ async fn a_form_over_the_request_limit_is_refused_and_key_file_forms_carry_it() 
 
 /// A text with a wiki link, a quick link, a line break and a callout.
 const PREVIEW_TEXT: &str =
-    "Follows [[Rollout plan]] and ((JD-1)).\nNext line.\n\n> [!note] Heads up\n> Body\n";
+    "Follows [[Rollout plan]] and ((JD-1#rollout)).\nNext line.\n\n> [!note] Heads up\n> Body\n";
 
 #[tokio::test]
 async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
@@ -18017,6 +18796,11 @@ async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
     assert!(html.contains("Next line"), "{html}");
     assert!(html.contains("<br />"), "{html}");
     assert!(html.contains("href=\"/admin/documents/JD-1\""), "{html}");
+    // A link to a heading (JD-164 D-18).
+    assert!(
+        html.contains("href=\"/admin/documents/JD-1#h-rollout\">JD-1: Rollout plan › Rollout</a>"),
+        "{html}"
+    );
     assert!(!html.contains("<html"), "a fragment: {html}");
     assert!(
         tab.body.contains(html),
@@ -21371,6 +22155,140 @@ async fn a_document_stream_ends_once_its_project_is_hidden() -> TestResult<()> {
         stream.seen
     );
     assert!(!stream.seen.contains("event: revision"), "{}", stream.seen);
+    server.stop().await
+}
+
+/// `HW-3` in the hidden project, a multi-file document with the file
+/// `items/first`, for files to join, and `HW-4`, archived with one.
+fn joinable_fixture(store: &mut Store) -> TestResult<()> {
+    use joedocs::store::{Actor, NewDocument, NewFile};
+    let actor = Actor::new("laptop-key", "claude-code");
+    for (id, title) in [("HW-3", "Zebra items"), ("HW-4", "Zebra old items")] {
+        let made = store.create(
+            &actor,
+            NewDocument {
+                project: "hideaway".into(),
+                title: title.into(),
+                content: "Items.\n".into(),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+        assert_eq!(made.id, id);
+        store.create_file(
+            &actor,
+            &NewFile {
+                document_id: made.id,
+                file: "items/first".into(),
+                content: "Taken.\n".into(),
+                ..NewFile::default()
+            },
+        )?;
+    }
+    store.archive(&actor, "HW-4", "obsolete")?;
+    Ok(())
+}
+
+/// The revision `id` is at, read from the database.
+fn revision_in_db(server: &Server, id: &str) -> TestResult<u64> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    Ok(
+        conn.query_row("SELECT revision FROM documents WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })?,
+    )
+}
+
+#[tokio::test]
+async fn a_file_joins_only_a_document_its_mover_may_write_to() -> TestResult<()> {
+    let (server, alice) = start_hidden_with(joinable_fixture).await?;
+    set_alice_role_in_db(&server, "joedocs", Some("admin"))?;
+    let csrf = server.csrf(&alice).await?;
+    let path = "/admin/documents/JD-3/move-file";
+    let fields = [("file", "items/one"), ("to", "HW-3"), ("as", "moved")];
+    let before = revision_in_db(&server, "JD-3")?;
+    for role in ["reader", "comment_only"] {
+        set_alice_role_in_db(&server, "hideaway", Some(role))?;
+        let refused = server.post_form(path, &alice, Some(&csrf), &fields).await?;
+        assert_eq!(refused.status, 403, "{role}: {}", refused.body);
+        assert!(
+            refused
+                .body
+                .contains("This needs the writer role or above on project hideaway."),
+            "{role}: {}",
+            refused.body
+        );
+        let (action, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+        assert_eq!(
+            (action.as_str(), outcome.as_str()),
+            ("admin:document.move_file", "role_required")
+        );
+        assert_eq!(revision_in_db(&server, "JD-3")?, before, "{role}");
+        assert_eq!(revision_in_db(&server, "HW-3")?, 2, "{role}");
+    }
+    // A writer there adds files, so a file may join; its admin role on
+    // the project it leaves is as before.
+    set_alice_role_in_db(&server, "hideaway", Some("writer"))?;
+    let moved = server.post_form(path, &alice, Some(&csrf), &fields).await?;
+    assert_eq!(moved.status, 303, "{}", moved.body);
+    assert_eq!(revision_in_db(&server, "HW-3")?, 3);
+    let back = server
+        .post_form(
+            "/admin/documents/HW-3/move-file",
+            &alice,
+            Some(&csrf),
+            &[("file", "moved"), ("to", "JD-3")],
+        )
+        .await?;
+    assert!(refused_for_role(&back), "{}", back.body);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_move_answers_for_a_hidden_document_as_for_a_missing_one() -> TestResult<()> {
+    let (server, alice) = start_hidden_with(joinable_fixture).await?;
+    set_alice_role_in_db(&server, "joedocs", Some("admin"))?;
+    let csrf = server.csrf(&alice).await?;
+    // A source that could move, and every kind of request that is wrong
+    // for another reason too: whichever is said first, it is the same.
+    for (source, file, new, links) in [
+        ("JD-3", "items/one", "moved", ""),
+        ("JD-3", "items/one", "moved", "1"),
+        ("JD-3", "items/one", "", ""),
+        ("JD-3", "items/one", "items/first", ""),
+        ("JD-3", "items/one", "../out", ""),
+        ("JD-3", "items/none", "moved", ""),
+        ("JD-3", "Backlog", "moved", ""),
+        ("JD-1", "items/one", "moved", ""),
+    ] {
+        let mut replies = Vec::new();
+        // Missing; then live, archived, and each without files.
+        for to in ["HW-99", "HW-3", "HW-4", "HW-1", "HW-2"] {
+            let reply = server
+                .post_form(
+                    &format!("/admin/documents/{source}/move-file"),
+                    &alice,
+                    Some(&csrf),
+                    &[
+                        ("file", file),
+                        ("to", to),
+                        ("as", new),
+                        ("rewrite_links", links),
+                    ],
+                )
+                .await?;
+            let (_, _, outcome) = server.audit()?.pop().ok_or("no audit row")?;
+            replies.push((to, reply.status, outcome, reply.body.replace(to, "ID")));
+        }
+        let (_, status, outcome, body) = replies.remove(0);
+        assert!(matches!(status, 400 | 404), "{source} {file}: {body}");
+        for (to, hidden, said, text) in replies {
+            let case = format!("{source} {file} as '{new}' to {to}");
+            assert_eq!((hidden, &said), (status, &outcome), "{case}: {text}");
+            assert_eq!(text, body, "{case}");
+        }
+    }
+    assert_eq!(revision_in_db(&server, "HW-3")?, 2);
     server.stop().await
 }
 

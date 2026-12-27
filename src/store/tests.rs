@@ -66,6 +66,9 @@ mod attention;
 #[path = "user_email_tests.rs"]
 mod user_email;
 
+#[path = "changes_tests.rs"]
+mod changes;
+
 /// A history that delegates to git but can be told to fail commits, or
 /// its `head`, and counts its reads.
 struct Flaky {
@@ -111,6 +114,20 @@ impl History for Flaky {
             });
         }
         self.git.commit(commit)
+    }
+    /// From the first commit that may not succeed, git gets no message, so
+    /// it refuses that commit after making the ones before it.
+    fn commit_all(&self, commits: &[Commit]) -> Result<Vec<String>, HistoryError> {
+        let mut commits = commits.to_vec();
+        for commit in &mut commits {
+            let left = self
+                .commits_left
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+            if self.fail.load(Ordering::SeqCst) || left.is_err() {
+                commit.message.clear();
+            }
+        }
+        self.git.commit_all(&commits)
     }
     fn show(&self, id: &str, path: &str) -> Result<Vec<u8>, HistoryError> {
         self.reads.fetch_add(1, Ordering::SeqCst);
@@ -1072,6 +1089,63 @@ fn a_failed_history_commit_changes_nothing() {
             .revision,
         2
     );
+}
+
+/// A move that rewrites links is two commits, recorded together or not at
+/// all (JD-164 AMD02-D-03).
+#[test]
+fn a_move_whose_links_cannot_be_recorded_changes_nothing() {
+    let mut fx = fixture();
+    let link = "((JD-1/one))\n";
+    for title in ["Source", "Target", "Third"] {
+        let document = NewDocument {
+            content: link.into(),
+            multifile: true,
+            ..new_doc(title)
+        };
+        fx.store.create(&actor(), document).unwrap();
+    }
+    let file = crate::store::NewFile {
+        document_id: "JD-1".into(),
+        file: "one".into(),
+        content: link.into(),
+        ..crate::store::NewFile::default()
+    };
+    fx.store.create_file(&actor(), &file).unwrap();
+    let state = |fx: &Fixture| {
+        let texts = vault_files(&fx.paths.home)
+            .into_iter()
+            .map(|path| (read(fx, &path), path));
+        let revisions =
+            ["JD-1", "JD-2", "JD-3"].map(|id| fx.store.get(id, None).unwrap().document.revision);
+        let texts: Vec<(String, String)> = texts.collect();
+        (texts, revisions, git_log(fx))
+    };
+    let before = state(&fx);
+    let options = crate::store::MoveOptions {
+        rewrite_links: true,
+        ..crate::store::MoveOptions::default()
+    };
+    let relink = |fx: &mut Fixture| {
+        fx.store
+            .move_file_with(&actor(), "JD-1", "one", "JD-2", None, options)
+    };
+    for made in [0, 1] {
+        fx.commits_left.store(made, Ordering::SeqCst);
+        let error = relink(&mut fx).unwrap_err();
+        assert!(matches!(error, Error::History(_)), "{made}: {error}");
+        fx.commits_left.store(usize::MAX, Ordering::SeqCst);
+        assert_eq!(state(&fx), before, "{made}");
+        assert_eq!(fx.store.check().unwrap().problems(), 0, "{made}");
+    }
+    // The next write works, and then the move.
+    fx.store
+        .append(&actor(), "JD-3", "More.\n", None, None)
+        .unwrap();
+    let moved = relink(&mut fx).unwrap();
+    assert_eq!((moved.source_revision, moved.target_revision), (4, 3));
+    assert_eq!(moved.relinked.len(), 3);
+    assert_eq!(fx.store.check().unwrap().problems(), 0);
 }
 
 #[test]
