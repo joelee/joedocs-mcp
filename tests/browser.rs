@@ -11893,3 +11893,307 @@ async fn firefox_earlier_searches_are_one_persons_until_signing_out() -> TestRes
     )
     .await
 }
+
+// --- JD-168 STEP-03: the Search page's filters -------------------------------
+
+/// The Search page's filters and results as the page shows them.
+const SEARCH_FILTERS: &str = r#"
+const badge = document.querySelector('[data-filter-count]');
+const lit = (name) => [...document.querySelectorAll(`#search-filters input[name="${name}"]:checked`)].map((i) => i.value);
+return {
+  lit: [lit('project'), lit('type'), lit('status')],
+  matter: [document.getElementById('s-filter-1').value, document.getElementById('s-filters').value],
+  chips: [...document.querySelectorAll('[data-filter-chips] .fchip-text')].map((c) => c.textContent),
+  count: badge.hidden ? '' : badge.textContent,
+  address: decodeURIComponent(location.search),
+  hits: [...document.querySelectorAll('#results .hit-head code')].map((c) => c.textContent).sort(),
+  alert: document.querySelector('#results [role="alert"]')?.textContent ?? '',
+};
+"#;
+
+/// Waits until the Search page shows `wanted`, also while it loads.
+async fn search_shows(s: &Session, what: &str, wanted: &Value) -> TestResult<()> {
+    let started = Instant::now();
+    loop {
+        let shown = s.run(SEARCH_FILTERS, &[]).await;
+        if shown.as_ref().is_ok_and(|shown| shown == wanted) {
+            return Ok(());
+        }
+        if started.elapsed() > WAIT {
+            return Err(format!("{what}: the page shows {shown:?}, not {wanted}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Six documents in three projects, each named by its project, type and
+/// status, with `x_area` and, for three, `x_rank`.
+async fn documents_to_filter(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    for (name, key, title) in [("site", "SITE", "Site"), ("tools", "TOOL", "Tools")] {
+        cli(
+            dir,
+            &["project", "add", name, "--key", key, "--title", title],
+        )?;
+        cli(dir, &["key", "grant", "browser", &format!("{name}:write")])?;
+    }
+    for (project, doc_type, status, front_matter) in [
+        (
+            "demo",
+            "notes",
+            "draft",
+            json!({"x_area": "cache", "x_rank": 3}),
+        ),
+        (
+            "demo",
+            "specs",
+            "review",
+            json!({"x_area": "cache", "x_rank": 1}),
+        ),
+        (
+            "demo",
+            "home",
+            "draft",
+            json!({"x_area": "cache", "x_rank": 3}),
+        ),
+        ("demo", "notes", "done", json!({"x_area": "cache"})),
+        ("site", "specs", "draft", json!({"x_area": "search"})),
+        ("tools", "notes", "draft", json!({"x_area": "cache"})),
+    ] {
+        page.server
+            .mcp(
+                "new_document",
+                json!({
+                    "project": project, "type": doc_type, "status": status,
+                    "title": format!("{project} {doc_type} {status}"),
+                    "content": "Text.\n", "front_matter": front_matter,
+                }),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// The filter typed as JSON.
+const JSON_FILTER: &str = r#"{"x_rank": {"gte": 2}}"#;
+
+/// Chooses two projects, two types and two statuses and types both front
+/// matter filters, checking the page after each; returns what it shows and
+/// its chips.
+async fn narrow_the_search(s: &Session, nothing: &Value) -> TestResult<(Value, Vec<&'static str>)> {
+    // Two projects in the picker.
+    s.click(
+        &s.find("[data-filter-group=\"project\"] [data-picker-open]")
+            .await?,
+    )
+    .await?;
+    for name in ["demo", "site"] {
+        s.click(&s.find(&format!("label[for=\"sf-project-{name}\"]")).await?)
+            .await?;
+    }
+    s.press(ESCAPE).await?;
+    let mut shown = nothing.clone();
+    shown["lit"][0] = json!(["demo", "site"]);
+    let mut chips = vec!["Projects:Demo, Site"];
+    shown["chips"] = json!(chips);
+    shown["count"] = json!("1");
+    shown["address"] = json!("?project=demo,site&start=1");
+    shown["hits"] = json!(["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4", "SITE-1"]);
+    search_shows(s, "two projects", &shown).await?;
+
+    // Two types, then two statuses, by their pills.
+    for (at, group, values, chip, address, hits) in [
+        (
+            1,
+            "type",
+            ["specs", "notes"],
+            "Types:specs, notes",
+            "?project=demo,site&type=specs,notes&start=1",
+            json!(["DEMO-1", "DEMO-2", "DEMO-4", "SITE-1"]),
+        ),
+        (
+            2,
+            "status",
+            ["draft", "review"],
+            "Statuses:draft, review",
+            "?project=demo,site&type=specs,notes&status=draft,review&start=1",
+            json!(["DEMO-1", "DEMO-2", "SITE-1"]),
+        ),
+    ] {
+        for value in values {
+            s.click(
+                &s.find(&format!("label[for=\"sf-{group}-{value}\"]"))
+                    .await?,
+            )
+            .await?;
+        }
+        shown["lit"][at] = json!(values);
+        chips.push(chip);
+        shown["chips"] = json!(chips);
+        shown["count"] = json!((at + 1).to_string());
+        shown["address"] = json!(address);
+        shown["hits"] = hits;
+        search_shows(s, &format!("two values of {group}"), &shown).await?;
+    }
+
+    // The front matter filters, as typed.
+    for (at, field, text, chip, more, hits) in [
+        (
+            0,
+            "#s-filter-1",
+            "x_area=cache",
+            "Front matter:x_area=cache",
+            "&filter=x_area=cache",
+            json!(["DEMO-1", "DEMO-2"]),
+        ),
+        (
+            1,
+            "#s-filters",
+            JSON_FILTER,
+            r#"JSON:{"x_rank": {"gte": 2}}"#,
+            r#"&filter=x_area=cache&filters={"x_rank": {"gte": 2}}"#,
+            json!(["DEMO-1"]),
+        ),
+    ] {
+        s.type_into(&s.find(field).await?, text).await?;
+        // Typing leaves the chips to the field's change, on leaving it.
+        s.press(TAB).await?;
+        shown["matter"][at] = json!(text);
+        chips.push(chip);
+        shown["chips"] = json!(chips);
+        shown["count"] = json!((4 + at).to_string());
+        shown["address"] = json!(format!(
+            "?project=demo,site&type=specs,notes&status=draft,review{more}&start=1"
+        ));
+        shown["hits"] = hits;
+        search_shows(s, &format!("{text} in {field}"), &shown).await?;
+    }
+
+    Ok((shown, chips))
+}
+
+/// Each filter of the Search page narrows the results at once, with its
+/// chip, the count and the address in the comma form; a chip's × and Clear
+/// all take them away; Back, Forward and a reload bring filters and
+/// results back (JD-168 REQ-08).
+async fn the_search_filters_narrow_and_come_back(page: &Page) -> TestResult<()> {
+    documents_to_filter(page).await?;
+    let s = &page.session;
+    page.goto("/admin/search").await?;
+    let nothing = json!({
+        "lit": [[], [], []], "matter": ["", ""], "chips": [], "count": "",
+        "address": "", "hits": [], "alert": "",
+    });
+    search_shows(s, "the page as opened", &nothing).await?;
+    let (mut shown, mut chips) = narrow_the_search(s, &nothing).await?;
+
+    // One away by its chip, whose place the next one takes with the focus.
+    s.click(
+        &s.find("[data-filter-chips] button[aria-label=\"Remove the types filter\"]")
+            .await?,
+    )
+    .await?;
+    shown["lit"][1] = json!([]);
+    chips.remove(1);
+    shown["chips"] = json!(chips);
+    shown["count"] = json!("4");
+    shown["address"] = json!(format!(
+        "?project=demo,site&status=draft,review&filter=x_area=cache&filters={JSON_FILTER}&start=1"
+    ));
+    shown["hits"] = json!(["DEMO-1", "DEMO-3"]);
+    search_shows(s, "the types' chip removed", &shown).await?;
+    let focus = s
+        .run(
+            "return document.activeElement.getAttribute('aria-label');",
+            &[],
+        )
+        .await?;
+    ensure(focus == json!("Remove the statuses filter"), || {
+        format!("after a chip went, the focus is on {focus}")
+    })?;
+
+    // All away.
+    s.click(&s.find("[data-filter-clear]").await?).await?;
+    let mut cleared = nothing.clone();
+    cleared["address"] = json!("?start=1");
+    search_shows(s, "Clear all", &cleared).await?;
+
+    // Back, forward, back and a reload.
+    for (what, script, wanted) in [
+        ("Back", "history.back();", &shown),
+        ("Forward", "history.forward();", &cleared),
+        ("Back again", "history.back();", &shown),
+        ("a reload", "location.reload();", &shown),
+    ] {
+        s.run(script, &[]).await?;
+        search_shows(s, what, wanted).await?;
+    }
+
+    back_sets_up_the_documents_filters(page).await
+}
+
+/// Back sets the filters up on the other filter pages too: the chips are
+/// drawn and the picker opens.
+async fn back_sets_up_the_documents_filters(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    page.goto("/admin/documents?type=notes").await?;
+    let chip_is = |text: &str| {
+        format!(
+            "return document.querySelector('[data-filter-chips] .fchip-text')?.textContent === '{text}';"
+        )
+    };
+    s.click(
+        &s.find("label:has(input[name=\"type\"][value=\"specs\"])")
+            .await?,
+    )
+    .await?;
+    s.wait_for(
+        "Documents of two types",
+        &chip_is("Types:specs, notes"),
+        WAIT,
+    )
+    .await?;
+    s.wait_for(
+        "the address of two types",
+        "return location.search.includes('type=specs,notes');",
+        WAIT,
+    )
+    .await?;
+    s.run("history.back();", &[]).await?;
+    s.wait_across_pages("Documents of one type", &chip_is("Types:notes"), WAIT)
+        .await?;
+    s.click(
+        &s.find("[data-filter-group=\"project\"] [data-picker-open]")
+            .await?,
+    )
+    .await?;
+    s.wait_for(
+        "the picker to open",
+        "return document.querySelector('[data-filter-group=\"project\"] [data-picker-pop]').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_search_filters_narrow_and_come_back() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "search-filters",
+        the_search_filters_narrow_and_come_back,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_search_filters_narrow_and_come_back() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "search-filters",
+        the_search_filters_narrow_and_come_back,
+    )
+    .await
+}

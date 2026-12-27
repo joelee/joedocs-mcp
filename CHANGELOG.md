@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - Searching by front matter is faster: a condition no longer reads every document's front matter for each document (JD-168).
 - **HTML comments are hidden** on a document's page, in the editor's Preview, in comments, in print and in the Board's card preview: `<!-- a comment -->`, within a line or over several. Before, they were shown as text. They stay in the document, so agents read them, search finds them, and a diff, a download and the editor show them. One in code, or one that never closes, is still shown. The editor's Markdown help lists them.
 
+### Fixed
+
+- After Back or Forward, the filters of Search, Documents, Archive, Users and a project's Roles work again (JD-168): their chips were missing and their pickers did not open until the page was reloaded.
+
 ## [0.7.7] - 2026-12-27
 
 Agents that hear of a change, and quick links that go further. An agent can follow a document and sleep until it changes, or ask what changed since it last looked. Quick links reach a heading, work in searches, and follow a file that is renamed or moved. The web interface's search boxes close a quick link for you and bring back your earlier searches. Moving a file to another document now checks your role there too. No migration; the index is rebuilt once at the first start. One new configuration key, `events.extension`. See [upgrading](docs/upgrading.md#076-to-077).
