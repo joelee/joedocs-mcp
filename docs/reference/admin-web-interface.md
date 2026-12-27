@@ -79,6 +79,8 @@ The streams need the web session and the page's own origin (`403` otherwise), an
 
 **A quick link closes itself** (0.7.7). Type `((` in the top bar's search box, or in Words on the Search page, and the `))` is added after the cursor, so you only type the ID: Enter searches from where you are. Typing the `))` yourself moves past the one added, and Backspace right after the `((`, or Ctrl+Z, takes it away. It is added at the end of the text or before a space, never before a word, nor when you type over selected text or paste.
 
+**Search tips** (0.7.8). A click in the top bar's empty search box shows a short list of what you can type: exact words, `OR`, a word left out, filters such as `type:plans`, a document's ID, and `((JD-42))` for what links to it. `/` and the down arrow show it too. It closes as soon as there is text, and with Escape or a click elsewhere. Tab goes from the box to its link, "All search syntax", which opens that section of the Search page. The tips ask the server for nothing.
+
 **Earlier searches** (0.7.7). In an empty search box, the top bar's or Words on the Search page, the up arrow shows your last search and again older ones; the down arrow comes back to newer ones, and then to the empty box.
 
 | While an earlier search is shown | It |

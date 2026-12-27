@@ -2393,6 +2393,9 @@
   let recalled = null;
   const showSearch = (at) => {
     const { box, kept } = recalled;
+    if (at >= 0) {
+      closeTips();
+    }
     box.value = at < 0 ? "" : kept[at];
     box.setSelectionRange(box.value.length, box.value.length);
     announce(at < 0 ? "Search box empty" : `Search ${at + 1} of ${kept.length}`);
@@ -2484,6 +2487,64 @@
   document.addEventListener("click", keepOpened);
   document.addEventListener("auxclick", keepOpened);
 
+  // Search tips (JD-168 amendment 01): while the top bar's box is empty, a
+  // click in it, `/` or Down shows them where the suggestions show, already
+  // in the page, so nothing is asked for. Tab only passing by does not. Any
+  // text closes them, an earlier search too, and so does all that closes
+  // the suggestions; deleting the text does not bring them back. Tab goes
+  // to their one link.
+  const searchTips = () => document.getElementById("search-tips");
+  const tipsShown = () => searchTips()?.hidden === false;
+  const closeTips = () => {
+    const tips = searchTips();
+    if (tips) {
+      tips.hidden = true;
+    }
+  };
+  const showTips = () => {
+    const parts = suggestParts();
+    const tips = searchTips();
+    if (!parts || !tips || parts.box.value !== "" || !tips.hidden || suggestNotice(parts)?.hidden === false) {
+      return;
+    }
+    placeNav();
+    tips.hidden = false;
+    tips.scrollTop = 0;
+    announce("Search tips shown. Press Tab for all search syntax.");
+  };
+  document.addEventListener("click", (event) => {
+    if (event.target === suggestParts()?.box) {
+      showTips();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && event.target instanceof Element && event.target.closest("#search-tips")) {
+      event.preventDefault();
+      suggestParts()?.box.focus();
+      closeTips();
+    }
+  });
+  // Their link opens the Search page's section on the syntax: there and
+  // then on that page, which keeps what is chosen on it, or on arriving.
+  const openSyntax = () => {
+    const syntax = document.getElementById("search-syntax");
+    if (syntax instanceof HTMLDetailsElement) {
+      syntax.open = true;
+      syntax.scrollIntoView();
+      syntax.querySelector("summary")?.focus({ preventScroll: true });
+    }
+    return syntax !== null;
+  };
+  if (location.hash === "#search-syntax") {
+    openSyntax();
+  }
+  document.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("[data-search-syntax]") : null;
+    if (link && !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) && openSyntax()) {
+      event.preventDefault();
+    }
+  });
+
   // The top bar's suggestions (JD-112 REQ-06, D-07): the search box is a
   // combobox over a listbox the server fills (/admin/search/suggest). From
   // two characters, every change asks again at once: the request still
@@ -2529,12 +2590,13 @@
       parts.box.removeAttribute("aria-activedescendant");
     }
   };
-  // Closes the list; a request still running is cancelled and its reply
-  // dropped.
+  // Closes the list and the tips; a request still running is cancelled and
+  // its reply dropped.
   const closeSuggest = (parts = suggestParts()) => {
     suggestAbort?.abort();
     suggestAbort = null;
     suggestAsked += 1;
+    closeTips();
     if (parts) {
       parts.list.hidden = true;
       parts.list.removeAttribute("aria-busy");
@@ -2639,6 +2701,7 @@
     const parts = suggestParts();
     if (parts && event.target === parts.box) {
       setSuggestActive(parts, null);
+      closeTips();
       askSuggest(parts);
     }
   });
@@ -2656,7 +2719,11 @@
     const at = options.findIndex((option) => option.getAttribute("aria-selected") === "true");
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
-      if (!open) {
+      if (!open && parts.box.value === "") {
+        if (event.key === "ArrowDown") {
+          showTips();
+        }
+      } else if (!open) {
         askSuggest(parts);
       } else if (options.length > 0) {
         const down = event.key === "ArrowDown";
@@ -2666,16 +2733,20 @@
     } else if (event.key === "Enter" && at >= 0) {
       event.preventDefault();
       options[at].click();
-    } else if (event.key === "Escape" && (open || suggestAbort || suggestNotice(parts)?.hidden === false)) {
+    } else if (event.key === "Escape" && (suggestAbort || suggestShown(parts))) {
       event.preventDefault();
       closeSuggest(parts);
     }
   });
-  // A press in the list keeps focus in the box, so the list stays open
-  // until the chosen link is followed.
+  // A press in the list, or on the tips, keeps focus in the box, so it
+  // stays open until the chosen link is followed.
   document.addEventListener("mousedown", (event) => {
     const parts = suggestParts();
-    if (parts && event.target instanceof Node && parts.list.contains(event.target)) {
+    if (
+      parts &&
+      event.target instanceof Node &&
+      (parts.list.contains(event.target) || searchTips()?.contains(event.target))
+    ) {
       event.preventDefault();
     }
   });
@@ -2692,8 +2763,8 @@
     true,
   );
   // Focus leaving the search form, from the box or the notice's Reload
-  // button, closes the list and the notice.
-  const suggestShown = (parts) => !parts.list.hidden || suggestNotice(parts)?.hidden === false;
+  // button or the tips' link, closes the list, the notice and the tips.
+  const suggestShown = (parts) => !parts.list.hidden || suggestNotice(parts)?.hidden === false || tipsShown();
   document.addEventListener("focusout", (event) => {
     const parts = suggestParts();
     const form = parts?.box.form;
@@ -2712,7 +2783,7 @@
     }
   });
   addEventListener("resize", () => {
-    if (!suggestParts()?.list.hidden) {
+    if (!suggestParts()?.list.hidden || tipsShown()) {
       placeNav();
     }
   });
@@ -2748,6 +2819,9 @@
     const box = document.getElementById("global-search");
     if (box instanceof HTMLInputElement) {
       box.placeholder = slashOn ? "Press / to search" : "Search documents";
+    }
+    for (const tip of document.querySelectorAll("[data-slash-tip]")) {
+      tip.hidden = !slashOn;
     }
   };
   applySlash();
@@ -2787,6 +2861,7 @@
       event.preventDefault();
       box.focus();
       box.select();
+      showTips();
     }
   });
 

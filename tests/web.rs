@@ -6064,6 +6064,12 @@ async fn filters_apply_on_change_and_htmx_gets_only_the_results() -> TestResult<
     server.stop().await
 }
 
+/// `body` from its main part on: the page without its top bar, whose
+/// search tips have a table and codes of their own.
+fn main_part(body: &str) -> &str {
+    body.find("<main").map_or(body, |at| &body[at..])
+}
+
 /// The titles of the Documents rows, in order.
 fn titles(body: &str) -> Vec<String> {
     body.split("<td><a href=\"/admin/documents/")
@@ -6128,8 +6134,7 @@ async fn documents_sort_by_their_column_headers_across_pages() -> TestResult<()>
         ["Second doc", "Rollout plan", "Backlog"]
     );
     assert!(descending.body.contains("aria-sort=\"descending\""));
-    let title_header = descending
-        .body
+    let title_header = main_part(&descending.body)
         .split("<th")
         .skip(1)
         .find(|th| th.contains(">Title<"))
@@ -7230,7 +7235,7 @@ async fn renamed_keys_show_their_current_names_only_with_the_option() -> TestRes
             .get("/admin/documents?q=Keyed", Some(&cookie))
             .await?
             .body;
-        let keyed_id = keyed
+        let keyed_id = main_part(&keyed)
             .split("<code>")
             .nth(1)
             .and_then(|rest| rest.split("</code>").next())
@@ -7350,7 +7355,7 @@ async fn a_sub_file_write_is_credited_to_its_own_writer() -> TestResult<()> {
             .get("/admin/documents?q=Shared", Some(&cookie))
             .await?
             .body;
-        let id = list
+        let id = main_part(&list)
             .split("<code>")
             .nth(1)
             .and_then(|rest| rest.split("</code>").next())
@@ -7394,7 +7399,7 @@ async fn the_header_and_updated_by_agree_on_a_renamed_key() -> TestResult<()> {
         .get("/admin/documents?q=Keyed", Some(&cookie))
         .await?
         .body;
-    let id = keyed
+    let id = main_part(&keyed)
         .split("<code>")
         .nth(1)
         .and_then(|rest| rest.split("</code>").next())
@@ -12961,6 +12966,7 @@ async fn the_overview_under_all_projects_is_as_before() -> TestResult<()> {
 
 /// The Documents rows' IDs (`<code>` in the results' table body).
 fn document_rows(body: &str) -> Vec<String> {
+    let body = main_part(body);
     let Some(at) = body.find("<tbody") else {
         return Vec::new();
     };
@@ -14474,6 +14480,94 @@ async fn the_top_bar_search_box_is_a_combobox_over_the_suggestion_list() -> Test
             .and_then(|rest| rest.split("</form>").next())
             .ok_or("no search form")?;
         assert!(form.contains("id=\"suggest-list\""), "{path}");
+    }
+    server.stop().await
+}
+
+/// The top bar's search tips (JD-168 amendment 01, D-05): in the page from
+/// the start, hidden, in the search form but outside the listbox, which may
+/// hold options only.
+#[tokio::test]
+async fn the_search_tips_wait_hidden_beside_the_suggestions() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    for path in ["/admin/", "/admin/search?q=plan", "/admin/documents"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        let form = page
+            .body
+            .split("class=\"topbar-search\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</form>").next())
+            .ok_or("no search form")?;
+        assert_eq!(page.body.matches("id=\"search-tips\"").count(), 1, "{path}");
+        let (before, after) = form
+            .split_once("id=\"suggest-list\"")
+            .ok_or("no suggestion list")?;
+        assert!(before.contains("id=\"search-tips\""), "{path}");
+        assert!(
+            after.trim_end().ends_with("hidden></div>"),
+            "{path}: {after}"
+        );
+        let all = tags(form);
+        let tips = all
+            .iter()
+            .find(|t| t.get("id") == Some("search-tips"))
+            .ok_or("no tips")?;
+        assert!(tips.get("hidden").is_some(), "{path}: closed until asked");
+        assert_eq!(tips.get("role"), Some("group"), "{path}");
+        assert_eq!(tips.get("aria-labelledby"), Some("search-tips-title"));
+        assert!(
+            all.iter()
+                .any(|t| t.get("href") == Some("/admin/search#search-syntax")),
+            "{path}: the link to all search syntax"
+        );
+    }
+    // Where that link goes.
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let syntax = tags(&page.body)
+        .into_iter()
+        .find(|t| t.get("id") == Some("search-syntax"))
+        .ok_or("no syntax section")?;
+    assert_eq!(syntax.name, "details");
+    server.stop().await
+}
+
+/// Every example in the tips is a search the server takes, so a tip never
+/// leads to an error (JD-168 AMD01-REQ-03).
+#[tokio::test]
+async fn every_example_in_the_search_tips_is_a_search() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let tips = page
+        .body
+        .split("id=\"search-tips\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</table>").next())
+        .ok_or("no tips")?;
+    let examples: Vec<String> = tips
+        .split("<th scope=\"row\"><code>")
+        .skip(1)
+        .filter_map(|rest| rest.split("</code>").next())
+        .map(unescaped)
+        .collect();
+    assert_eq!(
+        examples,
+        [
+            "rate limit",
+            "\"rate limit\"",
+            "redis OR valkey",
+            "cache -redis",
+            "type:plans cache",
+            "cache -status:done",
+            "JD-42",
+            "((JD-42))",
+        ]
+    );
+    for example in examples {
+        let reply = search_for(&server, &cookie, &example, "&start=1", false).await?;
+        assert_eq!(reply.status, 200, "{example}: {}", reply.body);
+        assert!(!reply.body.contains("role=\"alert\""), "{example}");
     }
     server.stop().await
 }

@@ -11378,6 +11378,245 @@ async fn firefox_a_quick_link_is_searched_from_inside_it() -> TestResult<()> {
     .await
 }
 
+// --- JD-168 AMD01-01: search tips in the empty search box ---------------------
+
+/// Whether the tips show, the suggestions show, and the search box says it
+/// has a list open.
+const TIPS: &str = "
+const t = document.getElementById('search-tips');
+return [t.checkVisibility(), document.getElementById('suggest-list').checkVisibility(),
+  document.getElementById('global-search').getAttribute('aria-expanded')];";
+
+/// Fails unless the tips show or not, as `open` says, with the suggestions
+/// closed.
+async fn expect_tips(s: &Session, what: &str, open: bool) -> TestResult<()> {
+    let shown = s.run(TIPS, &[]).await?;
+    ensure(shown == json!([open, false, "false"]), || {
+        format!("{what}: tips, suggestions and aria-expanded are {shown}")
+    })
+}
+
+/// A click in the empty search box, `/` and Down open the tips, asking the
+/// server for nothing; Tab does not, nor does a box with text. The first
+/// character closes them, and so do Escape, an earlier search, a click
+/// outside and leaving the form (JD-168 AMD01-D-02, D-03).
+async fn the_empty_search_box_shows_tips(page: &Page) -> TestResult<()> {
+    page.server.new_document("Cache plan", "Text.\n").await?;
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    let find = async || s.find("#global-search").await;
+    expect_tips(s, "the page as opened", false).await?;
+    let requests = "return performance.getEntriesByType('resource').length;";
+    let before = s.run(requests, &[]).await?;
+    s.click(&find().await?).await?;
+    expect_tips(s, "a click in the empty box", true).await?;
+    let said = "return document.getElementById('live-region').textContent;";
+    let spoken = s.run(said, &[]).await?;
+    ensure(
+        spoken == json!("Search tips shown. Press Tab for all search syntax."),
+        || format!("announced {spoken}"),
+    )?;
+    s.run(HOLD_SUGGESTIONS, &[]).await?;
+    type_keys(s, "c").await?;
+    expect_tips(s, "the first character", false).await?;
+    s.press(BACKSPACE).await?;
+    expect_tips(s, "the text deleted again", false).await?;
+    let after = s.run(requests, &[]).await?;
+    ensure(before == after, || {
+        format!("{before} requests before the tips, {after} after")
+    })?;
+    s.press(ARROW_DOWN).await?;
+    expect_tips(s, "Down in the empty box", true).await?;
+    s.press(ESCAPE).await?;
+    expect_tips(s, "Escape", false).await?;
+    expect_box(s, "Escape", "|").await?;
+    s.click(&find().await?).await?;
+    expect_tips(s, "another click", true).await?;
+    // A press on the tips keeps them, and the focus in the box.
+    s.click(&s.find("#search-tips-title").await?).await?;
+    expect_tips(s, "a click on the tips", true).await?;
+    expect_box(s, "a click on the tips", "|").await?;
+    s.click(&s.find("h1").await?).await?;
+    expect_tips(s, "a click outside", false).await?;
+    s.press("/").await?;
+    expect_tips(s, "the / shortcut", true).await?;
+    expect_box(s, "the / shortcut", "|").await?;
+
+    // Two letters bring the suggestions, and only those.
+    s.run("window.joedocsRelease();", &[]).await?;
+    type_keys(s, "ca").await?;
+    s.wait_for(
+        "the suggestions in place of the tips",
+        "return document.getElementById('suggest-list').checkVisibility() && !document.getElementById('search-tips').checkVisibility();",
+        WAIT,
+    )
+    .await?;
+    // A box with text never opens them.
+    s.press(ESCAPE).await?;
+    s.click(&find().await?).await?;
+    expect_tips(s, "a click in a box with text", false).await?;
+    tips_and_earlier_searches(page).await?;
+    the_tips_link_to_the_syntax(page).await
+}
+
+/// Up and Down go through the earlier searches as before: one shown closes
+/// the tips, and with none kept the tips stay.
+async fn tips_and_earlier_searches(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    s.press(ARROW_UP).await?;
+    expect_tips(s, "Up with no earlier search", true).await?;
+    search_from_the_top_bar(page, "cache").await?;
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    expect_tips(s, "a click", true).await?;
+    s.press(ARROW_UP).await?;
+    expect_box(s, "Up", "cache|").await?;
+    expect_tips(s, "an earlier search", false).await?;
+    s.press(ARROW_DOWN).await?;
+    expect_box(s, "Down again", "|").await?;
+    expect_tips(s, "back in the empty box", false).await?;
+    s.press(ARROW_DOWN).await?;
+    expect_tips(s, "Down in the empty box", true).await
+}
+
+/// Tab into the box opens nothing. From the box with the tips open, Tab
+/// goes to their link, where Escape closes them and Enter opens the Search
+/// page at its syntax section; on that page it opens the section in place.
+async fn the_tips_link_to_the_syntax(page: &Page) -> TestResult<()> {
+    const ON: &str = "return document.activeElement.id || document.activeElement.textContent;";
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    s.run("document.querySelector('.brand').focus();", &[])
+        .await?;
+    s.press(TAB).await?;
+    let on = s.run(ON, &[]).await?;
+    ensure(on == json!("global-search"), || format!("Tab went to {on}"))?;
+    expect_tips(s, "Tab into the box", false).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(TAB).await?;
+    let on = s.run(ON, &[]).await?;
+    ensure(on == json!("All search syntax"), || {
+        format!("Tab from the box went to {on}")
+    })?;
+    expect_tips(s, "the link with focus", true).await?;
+    s.press(ESCAPE).await?;
+    expect_tips(s, "Escape on the link", false).await?;
+    expect_box(s, "Escape on the link", "|").await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(TAB).await?;
+    s.press(TAB).await?;
+    expect_tips(s, "Tab past the link", false).await?;
+
+    s.click(&s.find("#global-search").await?).await?;
+    s.press(TAB).await?;
+    s.press(ENTER).await?;
+    let open = "const d = document.getElementById('search-syntax'); if (location.pathname !== '/admin/search' || !d?.open) return false; const at = d.getBoundingClientRect(); return at.top >= document.querySelector('.topbar').getBoundingClientRect().bottom && at.top < innerHeight;";
+    s.wait_across_pages("the syntax section, open", open, WAIT)
+        .await?;
+
+    // On the Search page itself, nothing chosen there is lost.
+    page.goto("/admin/search?type=notes").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    s.click(&s.find("#search-tips a").await?).await?;
+    s.wait_for("the section opened in place", open, WAIT)
+        .await?;
+    expect_tips(s, "the link followed", false).await?;
+    let kept = s.run("return location.search;", &[]).await?;
+    ensure(kept == json!("?type=notes"), || {
+        format!("the filters became {kept}")
+    })
+}
+
+/// The line on `/` is there only while the shortcut is on, and in a narrow
+/// window the tips fill the width under the top bar, with no sideways
+/// scroll.
+async fn the_tips_fit_and_name_the_shortcut(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    let slash = "return document.querySelector('[data-slash-tip]').checkVisibility();";
+    for (stored, wanted) in [("off", false), ("on", true)] {
+        s.run(
+            "localStorage.setItem('joedocs-slash-search', arguments[0]);",
+            &[json!(stored)],
+        )
+        .await?;
+        page.goto("/admin/").await?;
+        s.click(&s.find("#global-search").await?).await?;
+        let shown = s.run(slash, &[]).await?;
+        ensure(shown == json!(wanted), || {
+            format!("the line on / with the shortcut {stored}: {shown}")
+        })?;
+    }
+    for height in [900, 480] {
+        s.window_size(390, height).await?;
+        fits_narrow(page, "/admin/").await?;
+        s.click(&s.find("#global-search").await?).await?;
+        expect_tips(s, "a narrow window", true).await?;
+        let place = s
+            .run(
+                "const t = document.getElementById('search-tips'); const at = t.getBoundingClientRect();
+                 const bar = document.querySelector('.topbar').getBoundingClientRect();
+                 const e = document.documentElement;
+                 return { left: at.left, wide: Math.round(at.width) === e.clientWidth, under: Math.abs(at.top - bar.bottom) <= 1,
+                   inside: at.bottom <= innerHeight + 1, sideways: t.scrollWidth > t.clientWidth || e.scrollWidth > e.clientWidth };",
+                &[],
+            )
+            .await?;
+        ensure(
+            place
+                == json!({ "left": 0, "wide": true, "under": true, "inside": true, "sideways": false }),
+            || format!("the tips in a window {height} px high: {place}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_empty_search_box_shows_tips() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "search-tips",
+        the_empty_search_box_shows_tips,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_empty_search_box_shows_tips() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "search-tips",
+        the_empty_search_box_shows_tips,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_tips_fit_and_name_the_shortcut() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "search-tips-fit",
+        the_tips_fit_and_name_the_shortcut,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_tips_fit_and_name_the_shortcut() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "search-tips-fit",
+        the_tips_fit_and_name_the_shortcut,
+    )
+    .await
+}
+
 // --- JD-164 AMD01-03: earlier searches on the arrow keys ----------------------
 
 /// The up arrow key.

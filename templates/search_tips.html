@@ -1,0 +1,22 @@
+{# Search tips in the empty top bar search box (JD-168 amendment 01): shown
+   by app.js, which puts them away as soon as there is text. Outside the
+   listbox, which holds options only, and before it, since the reload notice
+   is the element right after the list. A test runs every example. #}
+<div class="suggest-tips" id="search-tips" role="group" aria-labelledby="search-tips-title" hidden>
+  <p class="suggest-label" id="search-tips-title">Search tips</p>
+  <table>
+    <thead class="visually-hidden"><tr><th scope="col">Type</th><th scope="col">To find</th></tr></thead>
+    <tbody>
+      <tr><th scope="row"><code>rate limit</code></th><td>documents with both words</td></tr>
+      <tr><th scope="row"><code>"rate limit"</code></th><td>these words, in this order</td></tr>
+      <tr><th scope="row"><code>redis OR valkey</code></th><td>either word</td></tr>
+      <tr><th scope="row"><code>cache -redis</code></th><td>“cache”, without “redis”</td></tr>
+      <tr><th scope="row"><code>type:plans cache</code></th><td>“cache” in plans only; also <code>status:</code>, <code>project:</code> and <code>tag:</code></td></tr>
+      <tr><th scope="row"><code>cache -status:done</code></th><td>“cache”, leaving out what is done</td></tr>
+      <tr><th scope="row"><code>JD-42</code></th><td>that document</td></tr>
+      <tr><th scope="row"><code>((JD-42))</code></th><td>what links to that document</td></tr>
+    </tbody>
+  </table>
+  <p>The up arrow brings back your earlier searches.<span data-slash-tip> Press <kbd>/</kbd> on any page to come here.</span></p>
+  <p><a href="/admin/search#search-syntax" data-search-syntax>All search syntax</a></p>
+</div>

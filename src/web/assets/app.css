@@ -161,8 +161,9 @@ main:focus { outline: none; }
    sticky top bar, so it shows wherever the page is scrolled. Colours are
    pairs already in PAIRS: text and muted text on the surface and on
    accent-soft (the active row), the accent for the full search, text on
-   mark for every match. */
-.suggest-list {
+   mark for every match. The search tips of the empty box (JD-168) show in
+   the same place, in the same dress. */
+.suggest-list, .suggest-tips {
   position: absolute; top: calc(100% + 4px); left: 0; z-index: 6;
   width: max(100%, min(32rem, calc(100vw - 2rem)));
   max-height: min(34rem, calc(100vh - var(--topbar-h) - 1rem));
@@ -172,7 +173,11 @@ main:focus { outline: none; }
   background: var(--surface); color: var(--text);
   box-shadow: 0 10px 30px -10px light-dark(rgb(0 0 0 / 0.3), rgb(0 0 0 / 0.8));
 }
-.suggest-list[hidden] { display: none; }
+.suggest-list[hidden], .suggest-tips[hidden] { display: none; }
+.suggest-tips { padding: var(--space-1) var(--space-2) var(--space-2); font-size: var(--text-sm); }
+.suggest-tips th, .suggest-tips td { padding: var(--space-1) var(--space-2); border: 0; }
+.suggest-tips th { font-weight: inherit; white-space: nowrap; }
+.suggest-tips p:not(.suggest-label) { margin: var(--space-2) var(--space-2) 0; }
 /* The reload notice in the list's place (JD-112 AMD01-D-05): where the
    list shows, outside it, since a listbox holds options only. */
 .suggest-notice {
@@ -342,7 +347,7 @@ main { grid-area: main; padding: var(--space-6); min-width: 0; max-width: 78rem;
   .topbar-search { order: 3; flex-basis: 100%; max-width: none; }
   /* Narrow (JD-112 D-10): fixed right under the top bar, as the menu is,
      the window's width, at most the rest of its height. */
-  .suggest-list {
+  .suggest-list, .suggest-tips {
     position: fixed; top: var(--nav-top, var(--topbar-h)); left: 0; right: 0; width: auto;
     max-height: calc(100vh - var(--nav-top, var(--topbar-h)));
     max-height: calc(100dvh - var(--nav-top, var(--topbar-h)));
@@ -662,7 +667,7 @@ pre.report-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .search-form .search-json { flex: 2 1 18rem; }
 .search-form .search-words input, .search-form .search-json input { width: 100%; }
 .search-json input { font-family: var(--mono); font-size: var(--text-sm); }
-.search-help { margin-bottom: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: var(--space-2) var(--space-3); }
+.search-help { scroll-margin-top: calc(var(--nav-top, var(--topbar-h)) + var(--space-3)); margin-bottom: var(--space-4); border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: var(--space-2) var(--space-3); }
 .search-help summary { cursor: pointer; font-weight: 600; }
 .search-help table { margin: var(--space-2) 0; }
 .hits { list-style: none; padding: 0; margin: var(--space-3) 0 0; display: grid; gap: var(--space-3); }
