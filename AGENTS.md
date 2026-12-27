@@ -21,6 +21,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 | Secret scan of staged changes | `just secrets-staged` |
 | RustSec advisories, and npm's for the vendored browser files (its own CI check; blocks production releases) | `just advisories` |
 | The Rust crates' licence notices, `dist/licenses/rust-crates.html` (needs `cargo-about`; the release workflow runs it) | `just licence-notices` |
+| Check a published release before the maintainer signs its checksums; changes nothing (needs `gh` and network) | `just sign-release vX.Y.Z --dry-run` |
 | Pre-commit checks (what the git hook runs) | `just pre-commit` |
 | Check the MSRV builds (library profile) | `just msrv` |
 | Start the local Docker Compose stack (data in `.local/data`) | `just docker-up` |
@@ -37,6 +38,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 - Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, `jq` (the tests of `scripts/runner-gate.sh` run it), and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
 - Optional, for `just test-browser`: `chromedriver`, `geckodriver`, Chrome or Chromium, and Firefox.
 - Optional, for `just licence-notices` (a release-time tool the release workflow runs): `cargo-about`, and `python3`.
+- Optional, for the cases of `just release-test` that sign a release (they are skipped without it): OpenSSH 10.6 or later.
 - Optional per project: `cargo-hack` (if the crate has Cargo features, to check the feature powerset), `cargo-semver-checks` (for published libraries), `insta` (snapshot tests for CLI output).
 
 ### MSRV policy
