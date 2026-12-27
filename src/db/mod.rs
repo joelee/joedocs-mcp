@@ -76,7 +76,8 @@ pub use settings::{
     set_active_project_set, set_themes, update_project_set, web_ui_config,
 };
 pub use suggest::{
-    Entry, documents_by_number, text_matches, title_matches, title_word_held, title_words,
+    Entry, Narrow, documents_by_number, newest, text_matches, title_matches, title_word_held,
+    title_words,
 };
 pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,

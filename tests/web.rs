@@ -14217,6 +14217,65 @@ async fn suggestions_hold_only_the_sets_projects_and_live_documents() -> TestRes
     server.stop().await
 }
 
+/// Filters typed in the top bar (JD-168 D-17): the suggestions keep to
+/// them, alone they list the newest documents, and an unfinished one is
+/// never "no match".
+#[tokio::test]
+async fn suggestions_keep_to_the_filters_in_the_text() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, label, want) in [
+        ("type:plans alpha", "Titles", &["AL-1"][..]),
+        (
+            "type:notes walrus ",
+            "In the text",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+        ("type:plans", "Newest", &["AL-1", "BE-1", "GA-1"]),
+        (
+            "-project:gamma status:approved",
+            "Newest",
+            &["AL-2", "BE-2"],
+        ),
+    ] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        let (mut rows, labels) = suggest_rows(&reply.body);
+        assert_eq!(labels, [label], "{query}");
+        assert_eq!(rows.pop().as_deref(), Some("search"), "{query}");
+        rows.sort();
+        assert_eq!(rows, want, "{query}");
+        // The Search page finds the same.
+        let address = form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", query)
+            .finish();
+        let page = server
+            .get(&format!("/admin/search?{address}"), Some(&cookie))
+            .await?;
+        assert_eq!(sorted_hits(&page.body), want, "{query}");
+    }
+    let none = suggest(&server, Some(&cookie), "type:ideas").await?;
+    assert!(none.body.contains("No documents match ‘type:ideas’"));
+
+    for query in ["type:", "type:pla", "-ty", "project:nope alpha"] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        assert_eq!(
+            suggest_rows(&reply.body),
+            (vec!["search".to_owned()], Vec::new()),
+            "{query}"
+        );
+        assert!(
+            !reply.body.contains("No documents match"),
+            "{query}: {}",
+            reply.body
+        );
+        let search = format!("Search for ‘{query}’");
+        assert!(reply.body.contains(&search), "{query}: {}", reply.body);
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn suggestions_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
     let (server, initial) = start_leak(&[IN_NAME]).await?;

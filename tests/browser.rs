@@ -7203,6 +7203,15 @@ async fn reopen_stale(page: &Page, path: &str, from: u64, now: u64) -> TestResul
             WAIT,
         )
         .await?;
+    // The live warning comes with the page's stream, and moves what is under
+    // it: before it shows, a click may miss.
+    page.session
+        .wait_for(
+            "the live warning above the stale draft",
+            "return !document.querySelector('form[data-edit-stream]') || document.querySelector('[data-edit-changed]')?.hidden === false;",
+            WAIT,
+        )
+        .await?;
     Ok(())
 }
 
@@ -12300,6 +12309,77 @@ async fn firefox_a_filter_typed_in_words_is_a_hint_until_whole() -> TestResult<(
         Browser::Firefox,
         "filter-in-words",
         a_filter_typed_in_words_is_a_hint_until_whole,
+    )
+    .await
+}
+
+// --- JD-168 STEP-05: filters in the top bar's suggestions --------------------
+
+/// A filter typed in the top bar lists the newest documents, then keeps the
+/// suggestions to it, and Down and Enter open the one found; while its
+/// value is unfinished the list and the live region never say that nothing
+/// matches (JD-168 D-17).
+async fn a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it(page: &Page) -> TestResult<()> {
+    documents_to_filter(page).await?;
+    let s = &page.session;
+    let shows = |query: &str, label: &str, rows: &str| {
+        format!(
+            "const l = document.getElementById('suggest-list');
+             const last = l?.querySelector('[data-id=search]');
+             return !!l && !l.hidden && last?.textContent.endsWith('‘{query}’')
+               && [...l.querySelectorAll('.suggest-label')].map((g) => g.textContent).join() === '{label}'
+               && [...l.querySelectorAll('[role=option]')].map((r) => r.dataset.id).join() === '{rows}';"
+        )
+    };
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    type_keys(s, "type:spe").await?;
+    let unfinished = shows("type:spe", "", "search");
+    s.wait_for("only the last row", &unfinished, WAIT).await?;
+    let said = s
+        .run(
+            "return [document.getElementById('suggest-list').textContent.trim(), document.getElementById('live-region').textContent];",
+            &[],
+        )
+        .await?;
+    ensure(said == json!(["Search for ‘type:spe’", ""]), || {
+        format!("an unfinished filter shows and says {said}")
+    })?;
+    type_keys(s, "cs").await?;
+    let newest = shows("type:specs", "Newest", "SITE-1,DEMO-2,search");
+    s.wait_for("the newest specs", &newest, WAIT).await?;
+    type_keys(s, " demo").await?;
+    let titled = shows("type:specs demo", "Titles", "DEMO-2,search");
+    s.wait_for("the specs of that title", &titled, WAIT).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Down and Enter to open the document",
+        "return location.pathname === '/admin/documents/DEMO-2' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "filter-in-top-bar",
+        a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "filter-in-top-bar",
+        a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it,
     )
     .await
 }

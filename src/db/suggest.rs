@@ -11,7 +11,8 @@ use rusqlite::{Connection, params_from_iter};
 
 use super::DocumentRow;
 use super::documents::{ROW_COLUMNS, SELECT_COLUMNS, from_row};
-use super::search::LinkFilter;
+use super::search::{ColumnFilter, LinkFilter};
+use crate::search::filter::Condition;
 
 /// Words of context around each match in a suggestion's snippet: one line.
 const SNIPPET_TOKENS: u32 = 12;
@@ -20,25 +21,51 @@ const SNIPPET_TOKENS: u32 = 12;
 /// the main file).
 pub type Entry = (DocumentRow, Option<String>);
 
+/// What every suggestion must hold, whatever words it matches.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Narrow<'a> {
+    /// The projects, by row ID; none finds nothing.
+    pub project_ids: &'a [i64],
+    /// Entries matching this in `doc_fts` are left out: the full search's
+    /// exclusions (JD-112 AMD01-02).
+    pub excluded: Option<&'a str>,
+    /// What the entry must link to, or not (JD-164 D-14).
+    pub links: &'a [LinkFilter],
+    /// What the entry's front matter must hold (JD-168 D-17).
+    pub conditions: &'a [Condition],
+    /// What the document's own columns must be, or not (JD-168 D-17).
+    pub columns: &'a [ColumnFilter],
+}
+
+impl Narrow<'_> {
+    /// The conditions, all of which must hold, on document `d` in project
+    /// `p` and its sub-file `df`, whose row in `doc_fts` is `rowid`; their
+    /// parameters are added to `params`.
+    fn to_sql(self, rowid: &str, params: &mut Vec<SqlValue>) -> String {
+        let ids = vec!["?"; self.project_ids.len()].join(", ");
+        let mut all = vec![format!("d.project_id IN ({ids})")];
+        params.extend(self.project_ids.iter().map(|id| SqlValue::Integer(*id)));
+        if let Some(excluded) = self.excluded {
+            all.push(format!(
+                "{rowid} NOT IN (SELECT rowid FROM doc_fts WHERE doc_fts MATCH ?)"
+            ));
+            params.push(SqlValue::Text(excluded.to_owned()));
+        }
+        all.extend(self.links.iter().map(|link| link.on_files(params)));
+        all.extend(self.conditions.iter().map(|c| c.to_sql(params)));
+        all.extend(self.columns.iter().map(|c| c.to_sql(params)));
+        all.join(" AND ")
+    }
+}
+
 /// The `FROM` clause over `table` (`doc_titles` or `doc_fts`, whose rowids
 /// are the same) that finds each entry's document and sub-file, and the
-/// `WHERE` conditions limiting it to live entries in `projects` project
-/// IDs, and leaving out entries that match `excluded` in `doc_fts` (the
-/// full search's exclusions, JD-112 AMD01-02), with the parameters they
-/// need after the `MATCH` expression.
-fn entries(
-    table: &str,
-    project_ids: &[i64],
-    excluded: Option<&str>,
-    links: &[LinkFilter],
-) -> (String, Vec<SqlValue>) {
-    let ids = vec!["?"; project_ids.len()].join(", ");
-    let not = if excluded.is_some() {
-        format!(" AND {table}.rowid NOT IN (SELECT rowid FROM doc_fts WHERE doc_fts MATCH ?)")
-    } else {
-        String::new()
-    };
-    let mut sql = format!(
+/// `WHERE` conditions limiting it to live entries that `narrow` lets
+/// through, with the parameters they need after the `MATCH` expression.
+fn entries(table: &str, narrow: Narrow<'_>) -> (String, Vec<SqlValue>) {
+    let mut params = Vec::new();
+    let conditions = narrow.to_sql(&format!("{table}.rowid"), &mut params);
+    let sql = format!(
         "FROM {table} \
          LEFT JOIN document_files df ON {table}.rowid < 0 AND df.id = -{table}.rowid \
          CROSS JOIN documents d ON d.id = CASE WHEN {table}.rowid < 0 THEN df.document_id \
@@ -46,19 +73,8 @@ fn entries(
                    WHERE m.project_id = ({table}.rowid >> 32) AND m.seq = ({table}.rowid & 4294967295)) END \
          JOIN projects p ON p.id = d.project_id \
          WHERE {table} MATCH ? AND d.archived_at IS NULL AND df.archived_at IS NULL \
-         AND d.project_id IN ({ids}){not}"
+         AND {conditions}"
     );
-    let mut params: Vec<SqlValue> = project_ids
-        .iter()
-        .map(|id| SqlValue::Integer(*id))
-        .collect();
-    if let Some(excluded) = excluded {
-        params.push(SqlValue::Text(excluded.to_owned()));
-    }
-    for link in links {
-        sql.push_str(" AND ");
-        sql.push_str(&link.on_files(&mut params));
-    }
     (sql, params)
 }
 
@@ -101,8 +117,8 @@ pub fn documents_by_number(
 }
 
 /// Up to `max` documents, other than those in `skip`, whose title, aliases
-/// or sub-file path match `expr` in `doc_titles` and that no entry matching
-/// `excluded` hides, best first: each document's best entry.
+/// or sub-file path match `expr` in `doc_titles` and that `narrow` lets
+/// through, best first: each document's best entry.
 ///
 /// Rows are read in rank order until `max` documents are found, so many
 /// matching files of one document never crowd out the others (JD-112
@@ -115,17 +131,15 @@ pub fn documents_by_number(
 pub fn title_matches<S: BuildHasher>(
     conn: &Connection,
     expr: &str,
-    project_ids: &[i64],
-    excluded: Option<&str>,
-    links: &[LinkFilter],
+    narrow: Narrow<'_>,
     skip: &HashSet<String, S>,
     max: usize,
 ) -> rusqlite::Result<Vec<Entry>> {
     let mut found = Vec::new();
-    if project_ids.is_empty() || max == 0 {
+    if narrow.project_ids.is_empty() || max == 0 {
         return Ok(found);
     }
-    let (from, ids) = entries("doc_titles", project_ids, excluded, links);
+    let (from, ids) = entries("doc_titles", narrow);
     let mut values = vec![SqlValue::Text(expr.to_owned())];
     values.extend(ids);
     let mut stmt = conn.prepare(&format!(
@@ -149,9 +163,9 @@ pub fn title_matches<S: BuildHasher>(
 }
 
 /// Up to `max` documents, other than those in `skip`, whose text matches
-/// `expr` in `doc_fts` and that no entry matching `excluded` hides, best
-/// first: each document's best entry, with the
-/// part of its body that matches (between `«` and `»`).
+/// `expr` in `doc_fts` and that `narrow` lets through, best first: each
+/// document's best entry, with the part of its body that matches (between
+/// `«` and `»`).
 ///
 /// The query is ordered by FTS5's own `rank` (bm25), which FTS5 sorts
 /// itself, and rows are read only until `max` documents are found, so the
@@ -165,17 +179,15 @@ pub fn title_matches<S: BuildHasher>(
 pub fn text_matches<S: BuildHasher>(
     conn: &Connection,
     expr: &str,
-    project_ids: &[i64],
-    excluded: Option<&str>,
-    links: &[LinkFilter],
+    narrow: Narrow<'_>,
     skip: &HashSet<String, S>,
     max: usize,
 ) -> rusqlite::Result<Vec<(Entry, Option<String>)>> {
     let mut found = Vec::new();
-    if project_ids.is_empty() || max == 0 {
+    if narrow.project_ids.is_empty() || max == 0 {
         return Ok(found);
     }
-    let (from, ids) = entries("doc_fts", project_ids, excluded, links);
+    let (from, ids) = entries("doc_fts", narrow);
     let mut values = vec![SqlValue::Text(expr.to_owned())];
     values.extend(ids);
     let mut stmt = conn.prepare(&format!(
@@ -197,6 +209,39 @@ pub fn text_matches<S: BuildHasher>(
     Ok(found)
 }
 
+/// The `max` documents changed last that have an entry `narrow` lets
+/// through (JD-168 D-17), the latest first, each with its main file when
+/// that is such an entry, else with the newest sub-file that is.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn newest(conn: &Connection, narrow: Narrow<'_>, max: usize) -> rusqlite::Result<Vec<Entry>> {
+    if narrow.project_ids.is_empty() || max == 0 {
+        return Ok(Vec::new());
+    }
+    let mut params = Vec::new();
+    // An entry's row in the index, as `search_documents` has it.
+    let rowid = "coalesce(-df.id, (d.project_id << 32) | d.seq)";
+    let conditions = narrow.to_sql(rowid, &mut params);
+    params.push(limit(max));
+    // With one `max()`, SQLite takes `df.path` from the row that has it.
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {SELECT_COLUMNS}, df.path, max((df.id IS NULL) || coalesce(df.updated_at, '')) \
+         FROM (SELECT id AS document_id, NULL AS file_id FROM documents \
+               UNION ALL SELECT document_id, id FROM document_files WHERE archived_at IS NULL) e \
+         JOIN documents d ON d.id = e.document_id \
+         LEFT JOIN document_files df ON df.id = e.file_id \
+         JOIN projects p ON p.id = d.project_id \
+         WHERE d.archived_at IS NULL AND {conditions} \
+         GROUP BY d.id ORDER BY d.updated_at DESC, d.project_id DESC, d.seq DESC LIMIT ?"
+    ))?;
+    stmt.query_map(params_from_iter(&params), |row| {
+        Ok((from_row(row)?, row.get(ROW_COLUMNS)?))
+    })?
+    .collect()
+}
+
 /// Every word of the title index, with the number of entries holding it,
 /// in every project: close matches are chosen from it, and each is kept
 /// only when [`title_word_held`] finds it in the projects searched.
@@ -210,10 +255,10 @@ pub fn title_words(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
         .collect()
 }
 
-/// Whether a live entry of `project_ids` holds `word` in its title,
-/// aliases or sub-file path (a word starting with it when `prefix`), so a
-/// close word used only outside the projects searched is never offered in
-/// place of one inside them (JD-116). At most one row is read.
+/// Whether a live entry that `narrow` lets through holds `word` in its
+/// title, aliases or sub-file path (a word starting with it when `prefix`),
+/// so a close word used only outside what is searched is never offered in
+/// place of one inside it (JD-116). At most one row is read.
 ///
 /// # Errors
 ///
@@ -222,12 +267,12 @@ pub fn title_word_held(
     conn: &Connection,
     word: &str,
     prefix: bool,
-    project_ids: &[i64],
+    narrow: Narrow<'_>,
 ) -> rusqlite::Result<bool> {
-    if project_ids.is_empty() {
+    if narrow.project_ids.is_empty() {
         return Ok(false);
     }
-    let (from, ids) = entries("doc_titles", project_ids, None, &[]);
+    let (from, ids) = entries("doc_titles", narrow);
     let star = if prefix { "*" } else { "" };
     let mut values = vec![SqlValue::Text(format!(
         "\"{}\"{star}",

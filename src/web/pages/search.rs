@@ -382,7 +382,8 @@ struct SuggestRow {
 }
 
 /// The suggestion list (JD-112 REQ-06): a listbox of the title rows, the
-/// text rows, and the full search.
+/// text rows or, for filters alone, the newest documents, and the full
+/// search.
 #[derive(Template)]
 #[template(path = "suggest.html")]
 struct SuggestList<'a> {
@@ -390,6 +391,10 @@ struct SuggestList<'a> {
     query: &'a str,
     titles: Vec<SuggestRow>,
     texts: Vec<SuggestRow>,
+    newest: Vec<SuggestRow>,
+    /// A filter is still being typed: the list does not say that nothing
+    /// matches (JD-168 D-17).
+    unfinished: bool,
     /// The Search page for the query, the list's last option.
     search: String,
     /// Whether the query is one quick link: that page then lists what
@@ -449,6 +454,7 @@ pub(crate) fn suggest(
     };
     let mut titles: Vec<SuggestRow> = found.titles.into_iter().map(&mut row).collect();
     let texts = found.texts.into_iter().map(&mut row).collect();
+    let newest = found.newest.into_iter().map(&mut row).collect();
     let link = whole_link(query);
     let mut search = form_urlencoded::Serializer::new(String::new());
     search.append_pair("q", query);
@@ -471,6 +477,8 @@ pub(crate) fn suggest(
             query: query.trim(),
             titles,
             texts,
+            newest,
+            unfinished: found.unfinished,
             search,
             links_to,
         },

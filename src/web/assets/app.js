@@ -2587,7 +2587,8 @@
     parts.box.removeAttribute("aria-activedescendant");
     const found = parts.list.querySelectorAll('[role="option"]:not([data-id="search"])').length;
     const none = parts.list.querySelector(".suggest-none");
-    announce(found === 0 ? none?.textContent || "No documents match" : found === 1 ? "1 suggestion" : `${found} suggestions`);
+    // Without rows or that line, a filter is still being typed (JD-168).
+    announce(found === 0 ? none?.textContent || "" : found === 1 ? "1 suggestion" : `${found} suggestions`);
   };
   const askSuggest = (parts) => {
     const query = parts.box.value;

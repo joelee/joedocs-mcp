@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - **Filters in the search text** (JD-168): `type:plans cache` finds "cache" in plans only. `type:`, `status:`, `project:` and `tag:` narrow a search in `search_documents`, `joedocs search`, the admin API and the web interface; `type:plans,issues` or the prefix twice means either, and `-status:done` leaves out. They only narrow what `type`, `project` and `filters` allow. An unknown value is refused with the allowed ones: `no type "plan"; did you mean plans?` See [Filters in the text](docs/reference/search.md#filters-in-the-text).
 - **The Search page explains filters in the text** (JD-168): a line above the results says what they asked for ("From your text: type plans or issues, not status done"), a prefix with no value yet lists its values, and a value still being typed gets a hint, not an error. When the text and the page's own filters leave nothing to find, it says which two exclude each other.
+- **The top bar's suggestions keep to filters in the text** (JD-168): `type:plans upload` suggests plans only, and `type:plans` alone lists the five plans changed last, under "Newest". While a filter is unfinished, the list no longer says that no documents match.
 
 ### Changed
 
