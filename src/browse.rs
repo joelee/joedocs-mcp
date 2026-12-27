@@ -139,8 +139,8 @@ impl SearchSpec {
 
 /// A filter such as `-status:done` written without `--` before the query,
 /// and the option it was read as (JD-168 D-15): `-s tatus:done` finds
-/// nothing without saying why. No type, status or project has a colon in
-/// its name.
+/// nothing without saying why. In any letter case, as in the search text. No
+/// type, status or project has a colon in its name.
 fn misread_filter(args: &SearchArgs) -> Option<(&'static str, String)> {
     [
         ("-s", "tatus:", &args.status),
@@ -153,7 +153,8 @@ fn misread_filter(args: &SearchArgs) -> Option<(&'static str, String)> {
     .find_map(|(option, rest, value)| {
         let value = value.as_deref()?;
         value
-            .starts_with(rest)
+            .get(..rest.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(rest))
             .then(|| (option, format!("{option}{value}")))
     })
 }

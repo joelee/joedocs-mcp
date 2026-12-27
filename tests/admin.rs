@@ -879,6 +879,12 @@ fn a_filter_read_as_an_option_is_refused() {
         ("-tag:x", "-t"),
         ("-tags:x", "-t"),
         ("-project:q", "-p"),
+        // In any letter case, as in the search text.
+        ("-sTATUS:done", "-s"),
+        ("-tYPE:plans", "-t"),
+        ("-tAG:x", "-t"),
+        ("-tAgS:x", "-t"),
+        ("-pROJECT:q", "-p"),
     ] {
         for args in [vec!["zebra", filter], vec![filter], vec!["-n", "5", filter]] {
             cmd(root.path())
@@ -892,6 +898,10 @@ fn a_filter_read_as_an_option_is_refused() {
                      the query: joedocs search -- {filter}\n"
                 ));
         }
+    }
+    // A real value is still the option's.
+    for args in [["-s", "done"], ["-t", "plans"], ["-p", "q"]] {
+        cmd(root.path()).arg("search").args(args).assert().success();
     }
     // An unknown value is still what it was.
     cmd(root.path())
