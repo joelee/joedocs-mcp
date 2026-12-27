@@ -12,7 +12,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - **The Search page explains filters in the text** (JD-168): a line above the results says what they asked for ("From your text: type plans or issues, not status done"), a prefix with no value yet lists its values, and a value still being typed gets a hint, not an error. When the text and the page's own filters leave nothing to find, it says which two exclude each other.
 - **The top bar's suggestions keep to filters in the text** (JD-168): `type:plans upload` suggests plans only, and `type:plans` alone lists the five plans changed last, under "Newest". While a filter is unfinished, the list no longer says that no documents match.
 - **Search tips** (JD-168): a click in the top bar's empty search box, `/` or the down arrow shows what you can type, from `"rate limit"` to `type:plans cache` and `((JD-42))`, with a link to all search syntax. The tips go as soon as you type.
-- **Releases are signed** (JD-168): after each release the maintainer signs its `SHA256SUMS` with a post-quantum hybrid SSH key (ML-DSA-44 and Ed25519) and adds `SHA256SUMS.sig`. Checking it is optional and needs OpenSSH 10.6 or later; the new [release signing guide](docs/release-signing.md) shows how, and how a maintainer or a fork sets up a key. For maintainers, `just sign-release vX.Y.Z` checks the release and signs it.
+- **Releases are signed** (JD-168): after each production release (pre-releases are not signed) the maintainer signs its `SHA256SUMS` with a post-quantum hybrid SSH key (ML-DSA-44 and Ed25519) and adds `SHA256SUMS.sig`. Checking it is optional and needs OpenSSH 10.6 or later; the new [release signing guide](docs/release-signing.md) shows how, how to confirm the key once outside GitHub, what to do when it changes, is lost or is stolen, and how a maintainer or a fork sets one up. For maintainers, `just sign-release vX.Y.Z` checks the release and signs it.
 
 ### Changed
 
@@ -23,6 +23,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **The documented check of a downloaded archive checks that archive** (JD-168): the commands in the README and the deployment guide could pass on an older archive in the same folder, or on an older release's archive under the new name, and then install the one that was never checked. They now work in a new folder, check the archive's own line in `SHA256SUMS`, and require GitHub's attestation for this version's tag. They need `gh` 2.68 or later.
 - After Back or Forward, the filters of Search, Documents, Archive, Users and a project's Roles work again (JD-168): their chips were missing and their pickers did not open until the page was reloaded.
 
 ## [0.7.7] - 2026-12-27

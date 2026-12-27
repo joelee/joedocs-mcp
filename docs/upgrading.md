@@ -113,7 +113,8 @@ Changes made after the backup are lost, so go back soon or not at all.
 - **On the command line, put `--` before a search that starts with a minus:** `joedocs search -- -status:done`. Without it the command is refused and says so; before, it read `-s` as an option and found nothing.
 - **HTML comments are hidden on the page.** `<!-- a comment -->` in a document or a comment was shown as text. It is still in the file, and agents, search, diffs, downloads and the editor still show it, so it is not a place for a secret. To show one on the page, put it in code. A comment may run over several paragraphs, as in a browser, so look at a document that has a `<!--` and, further on, a `-->` that were never meant as a pair. The index is not rebuilt for this: a link inside such a comment in a document written before the upgrade still counts on the link map until the document next changes, or until `joedocs reindex`.
 - **Agents read the new text of `search_documents` when they reload:** start a new session in each agent.
-- **Releases are signed** from this one on, a little after they are out. Nothing changes in how you install: [checking the signature](release-signing.md#2-checking-a-release) is optional and needs OpenSSH 10.6 or later.
+- **Releases are signed** from this one on, a little after they are out. [Checking the signature](release-signing.md#2-checking-a-release) is optional and needs OpenSSH 10.6 or later.
+- **If you install the prebuilt archive with a copy of our commands,** take the [new ones](deployment.md#1-install) (they need `gh` 2.68 or later). The old ones could check an older archive in the same folder in place of the new one.
 
 ### 0.7.6 to 0.7.7
 

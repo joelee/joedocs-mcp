@@ -1,6 +1,6 @@
 # Release signing
 
-From 0.7.8, the maintainer signs the checksums of every JoeDocs release with an SSH key made for that alone. This guide says what the key is for, how to check a release with it, and how a new maintainer, or a fork, sets up a key and signs.
+From 0.7.8, the maintainer signs the checksums of every production release of JoeDocs (`X.Y.Z`) with an SSH key made for that alone. Pre-releases, such as `0.8.0-dev`, are not signed. This guide says what the key is for, how to check a release with it, and how a new maintainer, or a fork, sets up a key and signs.
 
 - [What the key is for](#1-what-the-key-is-for)
 - [Checking a release](#2-checking-a-release), if you install JoeDocs
@@ -28,54 +28,79 @@ The key is a hybrid of two kinds of signature, ML-DSA-44 and Ed25519. ML-DSA is 
 
 ## 2. Checking a release
 
-You need OpenSSH 10.6 or later. Look at yours first, because an older one cannot read this kind of key, and its answer looks like that for a bad signature:
+You need [`gh`](https://cli.github.com) 2.68 or later, and OpenSSH 10.6 or later. Look at yours first, because an older OpenSSH cannot read this kind of key, and its answer looks like that for a bad signature:
 
 ```bash
-ssh -V      # OpenSSH_10.6p2 or a higher number
+ssh -V
 ```
 
-With an older one, use the checksum and the attestation, as in the [install guide](deployment.md#1-install). They work as before.
+`OpenSSH_10.6p2` or a higher number is right. With an older one, use the checksum and the attestation, as in the [install guide](deployment.md#1-install). They work as before.
 
-1. Get the checksums, their signature, and the list of keys whose signature counts:
+### Once: get the key, and confirm it
 
-   ```bash
-   V=0.7.8
-   gh release download "v$V" -R joelee/joedocs-mcp -p SHA256SUMS -p SHA256SUMS.sig --clobber
-   curl -fsSLO https://raw.githubusercontent.com/joelee/joedocs-mcp/main/docs/release-signers
-   ```
-
-   Without `gh`, download both files from the [release page](https://github.com/joelee/joedocs-mcp/releases). If there is no `SHA256SUMS.sig`, that release is not signed: those before 0.7.8 may have none, and a new one gets its signature some time after it is published.
-
-2. Check the signature:
+1. Get the list of keys whose signature counts, and see its fingerprint:
 
    ```bash
-   ssh-keygen -Y verify -f release-signers -I joedocs -n joedocs-release -s SHA256SUMS.sig < SHA256SUMS
+   mkdir -p ~/.config/joedocs &&
+     curl -fsSL -o ~/.config/joedocs/release-signers https://raw.githubusercontent.com/joelee/joedocs-mcp/main/docs/release-signers &&
+     grep -v '^#' ~/.config/joedocs/release-signers | cut -d ' ' -f 3- | ssh-keygen -lf -
    ```
 
-   **Good**, and `echo $?` prints `0`:
+2. Compare the fingerprint, the whole text from `SHA256:` on, with the one in JoeDocs' README on crates.io, for the first release that was signed: [crates.io/crates/joedocs/0.7.8](https://crates.io/crates/joedocs/0.7.8). This step matters: the key list is in the same GitHub repository as the releases, so whoever could change one could change the other.
 
-   ```text
-   Good "joedocs-release" signature for joedocs with MLDSA44-ED25519 key SHA256:99qihgbr...
-   ```
+   - **What this proves:** crates.io never replaces a published version, so nobody can put other text under 0.7.8 later, not even the maintainer. The key you hold is the one that was named when 0.7.8 came out.
+   - **What it does not prove:** the same GitHub repository publishes to crates.io. If somebody else had control of it on that day, both would be wrong in the same way.
 
-   **Bad**, and `echo $?` prints `255`:
+3. **Keep that file,** and do not get it again. From now on the key you check with no longer depends on GitHub. Do this part a second time only when the key changes ([Keeping the key](#4-keeping-the-key)).
 
-   | Answer | What it means |
-   | --- | --- |
-   | `Signature verification failed: incorrect signature`, `Could not verify signature.` | `SHA256SUMS` is not the list that was signed. |
-   | `Could not verify signature.` alone | Another key signed it, one that is not in `release-signers`. |
-   | `Couldn't verify signature: namespace does not match` | It is a signature made for something else. |
-   | `Could not verify signature.`, `unknown or unsupported key type` | Your OpenSSH is older than 10.6. This says nothing about the release. |
+### For each release
 
-3. Compare the fingerprint, the whole text from `SHA256:` on (shortened above), with a copy you kept from before. The [README](https://github.com/joelee/joedocs-mcp#install) gives it in full. This step matters: the key list is in the same GitHub repository as the release, so whoever could change one could change the other. The first time, note the fingerprint down, or keep your `release-signers` file and leave out the `curl` line from then on. When the fingerprint changes, the changelog says so and why.
+Set `V` to the version and `T` to your system: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` or `aarch64-apple-darwin`.
 
-4. Check the archive you downloaded against the list you now trust:
+```bash
+V=0.7.8 T=x86_64-unknown-linux-musl
+A="joedocs-$V-$T.tar.gz"
+D=$(mktemp -d) && cd "$D" &&
+  gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS -p SHA256SUMS.sig &&
+  ssh-keygen -Y verify -f ~/.config/joedocs/release-signers -I joedocs -n joedocs-release -s SHA256SUMS.sig < SHA256SUMS &&
+  grep " $A\$" SHA256SUMS | shasum -a 256 -c - &&
+  gh attestation verify "$A" -R joelee/joedocs-mcp --source-ref "refs/tags/v$V" &&
+  tar xzf "$A" joedocs &&
+  mkdir -p ~/.local/bin && install -m 0755 joedocs ~/.local/bin/
+```
 
-   ```bash
-   shasum -a 256 -c --ignore-missing SHA256SUMS      # joedocs-0.7.8-....tar.gz: OK
-   ```
+Each line runs only if the one before it succeeded, so nothing is installed before every check has passed:
 
-If a signature is bad, do not install the archive. Download the files once more, and if it stays bad, [open an issue](https://github.com/joelee/joedocs-mcp/issues) with the command's whole answer.
+1. It works in a new, empty folder, so no file of an earlier download can take part.
+2. The signature is good, for a key in the file you kept.
+3. The signed list has a line for this very archive, and the archive has that checksum. If the list does not name it, `shasum` finds nothing to check, and that is a failure.
+4. GitHub attests that this repository's workflow built this archive for this version's tag. An older release's archive under a new name fails here.
+
+It is **good** when the signature line says so, and the archive's name is followed by `OK`:
+
+```text
+Good "joedocs-release" signature for joedocs with MLDSA44-ED25519 key SHA256:99qihgbr...
+joedocs-0.7.8-x86_64-unknown-linux-musl.tar.gz: OK
+```
+
+When it stops, the last lines say why:
+
+| Answer | What it means |
+| --- | --- |
+| `Couldn't read signature file: No such file or directory` | This release is not signed. Those before 0.7.8 may not be, pre-releases never are, and a new one gets its signature some time after it is published. |
+| `Signature verification failed: incorrect signature`, `Could not verify signature.` | `SHA256SUMS` is not the list that was signed. |
+| `Could not verify signature.` alone | Another key signed it, one that is not in your `release-signers`. The key may have changed: see [Keeping the key](#4-keeping-the-key). |
+| `Couldn't verify signature: namespace does not match` | It is a signature made for something else. |
+| `Could not verify signature.`, `unknown or unsupported key type` | Your OpenSSH is older than 10.6. This says nothing about the release. |
+| `no properly formatted SHA checksum lines found` | The signed list does not name this archive. |
+| `joedocs-...: FAILED` | The archive is not the one the list names. |
+| `unknown flag: --source-ref` | Your `gh` is older than 2.68. This says nothing about the release. |
+
+If a signature, a checksum or an attestation is bad, do not install the archive. Run the block once more, and if it stays bad, [open an issue](https://github.com/joelee/joedocs-mcp/issues) with its whole answer.
+
+Without `gh`, download the three files into a new folder from the [release page](https://github.com/joelee/joedocs-mcp/releases), set `V`, `T` and `A` there, and run the `ssh-keygen` and `grep` lines, each without the `&&` at its end. Go on only when both are good.
+
+**What this check cannot know.** It asks your kept file, not the maintainer. If the key was stolen, your file still trusts the thief until you take the key's line out, and a check without the network cannot tell you. So look at the top of the [README on GitHub](https://github.com/joelee/joedocs-mcp#readme) before you install a release: a stolen key is announced there first.
 
 ## 3. Setting up a key and signing
 
@@ -106,12 +131,13 @@ This is for a maintainer of JoeDocs, or of a fork that publishes its own release
 3. **Try it,** without any release:
 
    ```bash
-   echo "a try" > /tmp/try.txt
-   ssh-keygen -Y sign -f ~/.ssh/joedocs-release -n joedocs-release /tmp/try.txt
-   ssh-keygen -Y verify -f docs/release-signers -I joedocs -n joedocs-release -s /tmp/try.txt.sig < /tmp/try.txt
+   D=$(mktemp -d) && echo "a try" > "$D/try.txt" &&
+     ssh-keygen -Y sign -f ~/.ssh/joedocs-release -n joedocs-release "$D/try.txt" &&
+     ssh-keygen -Y verify -f docs/release-signers -I joedocs -n joedocs-release -s "$D/try.txt.sig" < "$D/try.txt" &&
+     rm -r "$D"
    ```
 
-   The last line answers `Good "joedocs-release" signature for joedocs ...`.
+   It works in a folder that only you can read, and each line runs only if the one before it succeeded. The answer must be `Good "joedocs-release" signature for joedocs ...`. Without it the key is not ready.
 
 4. **Sign a release,** once it is out and has its three archives:
 
@@ -137,9 +163,49 @@ This is for a maintainer of JoeDocs, or of a fork that publishes its own release
 
 - **Back it up.** Copy `~/.ssh/joedocs-release` to a place that is not your computer, such as an encrypted drive, and keep the passphrase apart from it, for example in a password manager.
 - **A second maintainer** makes a key of their own, as above, and adds a line of their own, with the same name `joedocs`. Never share a private key. A release needs one signature, from any key in the file.
-- **To replace a key,** make the new one and add its line, and keep the old line, so that earlier releases can still be checked. Name the new fingerprint in the README and the changelog of a release that you still sign with the old key: the archives hold the README, so whoever trusts the old key can trust the new one through it. Sign with the new key from the next release on.
-- **If you lost it,** or its passphrase, nothing is at risk and the earlier signatures stay good. Replace it as above. The release that names the new fingerprint is then the first the new key signs, so say in its changelog that the old key is lost.
-- **If somebody else may have it,** act at once, because they can sign what they like:
-  1. Take its line out of `docs/release-signers` on `main`, and put a new key's line in.
-  2. Put a note at the top of the README and in the changelog: from which day the old fingerprint must not be trusted, and the new one.
-  3. Sign the earlier releases again: `just sign-release vX.Y.Z --replace`. It first checks every archive against GitHub's attestation, which does not depend on this key, so it does not sign one that was exchanged.
+
+The key can change in three ways. They look alike from outside, but what a user can rely on is different each time.
+
+### A planned change
+
+You still have the old key, and nobody else does: a new computer, or a better kind of key.
+
+**The maintainer** makes the new key and adds its line, and keeps the old line, so that earlier releases can still be checked. Name the new fingerprint in the README and the changelog of a release that you still sign with the **old** key, and sign with the new one from the next release on.
+
+**A user** checks that release as always, with the file they kept. The archive holds the README, so whoever trusts the old key can trust the new fingerprint in it. Then do [Once: get the key](#once-get-the-key-and-confirm-it) again, and compare with that README.
+
+### A lost key
+
+The key or its passphrase is gone, and nobody else has it. Nothing is at risk, and the earlier signatures stay good. But no signature can vouch for the new key.
+
+**The maintainer** makes a new key and adds its line, and keeps the old line. Say in the README and the changelog that the old key is lost, from which day, and the new fingerprint. The next release is the first that the new key signs.
+
+**A user** gets the new list as in [Once: get the key](#once-get-the-key-and-confirm-it), and confirms the new fingerprint in two places:
+
+1. in the README on crates.io of the first release that names it;
+2. through the signature on that release's version tag. It is made with another key, the maintainer's git key, which GitHub does not have either. It must be the same one as on an earlier tag you trust:
+
+   ```bash
+   git clone https://github.com/joelee/joedocs-mcp && cd joedocs-mcp
+   curl -fsSL https://github.com/joelee.gpg | gpg --import
+   git verify-tag v0.7.8      # an earlier release you trust
+   git verify-tag vX.Y.Z      # the first one with the new key
+   ```
+
+   Both must say `Good signature`, and name the same key after `using EDDSA key`. A warning that the key is not certified is expected: you compare the two keys, you do not certify them.
+
+### A stolen key
+
+Somebody else may have it, and can sign what they like.
+
+**The maintainer** acts at once:
+
+1. Take its line out of `docs/release-signers` on `main`, and put a new key's line in.
+2. Put a note at the top of the README and in the changelog: from which day the old fingerprint must not be trusted, the new one, and whether the git key may be gone too (it may, if the whole computer is).
+3. Sign the earlier releases again: `just sign-release vX.Y.Z --replace`. It first checks every archive against GitHub's attestation, which does not depend on this key, so it does not sign one that was exchanged.
+
+**A user** takes the old key out of the file they kept, or else goes on trusting the thief:
+
+1. Delete `~/.config/joedocs/release-signers`.
+2. Get the new list and confirm it as after [a lost key](#a-lost-key). If the note says that the git key may be gone too, the tag proves nothing: rely on crates.io, and wait if it does not agree.
+3. Check again any release that you installed since the day the note names.

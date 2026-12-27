@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Checks scripts/release.sh (`just release`) and scripts/sign-release.sh
-# (`just sign-release`) against a fake `gh` (`just release-test`).
+# (`just sign-release`) against a fake `gh` (`just release-test`), and the
+# commands that README.md, docs/deployment.md and docs/release-signing.md tell
+# people to install a release and try a key with, taken from there as written.
 #
 # Each case copies the two scripts into a new git repository in a
 # temporary directory, with a bare `origin` beside it, throwaway SSH
@@ -72,15 +74,31 @@ case "$1 $2" in
         shift 3
         dir=.
         patterns=()
+        clobber=false
         while [ $# -gt 0 ]; do
             case "$1" in
                 -D) dir=$2 ;;
                 -p) patterns+=("$2") ;;
+                --clobber)
+                    clobber=true
+                    shift
+                    continue
+                    ;;
             esac
             shift 2
         done
-        for pattern in "${patterns[@]}"; do cp "$FAKE/release"/$pattern "$dir/"; done
-        exit 0
+        # As the real gh: fine as long as one pattern has a file, and never
+        # over a file that is there already.
+        found=1
+        for pattern in "${patterns[@]}"; do
+            for file in "$FAKE/release"/$pattern; do
+                [ -f "$file" ] || continue
+                [ ! -e "$dir/$(basename "$file")" ] || { $clobber || exit 1; }
+                cp "$file" "$dir/"
+                found=0
+            done
+        done
+        exit $found
         ;;
     "release upload")
         name=$(basename "$4")
@@ -156,9 +174,14 @@ if [ -f "$FAKE/$key.$count.exit" ]; then exit "$(cat "$FAKE/$key.$count.exit")";
 if [ -f "$FAKE/$key.exit" ]; then exit "$(cat "$FAKE/$key.exit")"; fi
 exit 0
 EOF
+# crates.io's index, and the file $FAKE/release-signers for docs/release-signers
+# on main (`-o FILE` before its address).
 cat >"$bin/curl" <<EOF
 #!/usr/bin/env bash
-echo '{"name":"joedocs","vers":"$previous","deps":[],"yanked":false}'
+case "\$*" in
+    *"-o "*"/main/docs/release-signers") while [ "\$1" != -o ]; do shift; done; cp "\$FAKE/release-signers" "\$2" ;;
+    *) echo '{"name":"joedocs","vers":"$previous","deps":[],"yanked":false}' ;;
+esac
 EOF
 # The advisory checks: the fake cargo and npm record their calls and pass,
 # unless the case has a file cargo.exit or npm.exit.
@@ -995,6 +1018,164 @@ keys_documented() {
     [ "$found" = 1 ]
 }
 check_hybrid "the keys in docs/release-signers are hybrid, with their fingerprints in the README" keys_documented
+
+# 42. The documented commands. Each block is run as it is written, in a home
+# folder of its own, against a release of the version it names.
+docs_root=$source_scripts/..
+
+# Writes to $case_dir/$3.sh the one Bash block of the document $1 that has a
+# line with $2 (a fixed string), without the indentation of the list it is in.
+block() {
+    awk -v wanted="$2" '
+        !inside && /^ *```bash$/ { inside = 1; indent = index($0, "`") - 1; text = ""; hit = 0; next }
+        inside && /^ *```$/ { if (hit) { found++; printf "%s", text } inside = 0; next }
+        inside { text = text substr($0, indent + 1) "\n"; if (index($0, wanted)) hit = 1 }
+        END { exit found != 1 }
+    ' "$docs_root/$1" >"$case_dir/$3.sh" || {
+        echo "release-test: FAIL $1 does not have one Bash block with: $2" >&2
+        exit 1
+    }
+}
+# Runs the block $1 as a person does, in the folder $case_dir/here.
+run_block() {
+    set +e
+    (cd "$case_dir/here" && HOME=$case_dir/home PATH=$bin:$PATH TMPDIR=$case_dir/tmp \
+        bash "$case_dir/$1.sh") >"$case_dir/out" 2>&1
+    status=$?
+    set -e
+}
+# The archive $1 in the folder $2, whose joedocs is the text $3.
+archive() {
+    mkdir -p "$case_dir/stage"
+    echo "$3" >"$case_dir/stage/joedocs"
+    tar -czf "$2/$1" -C "$case_dir/stage" joedocs
+}
+# A new case: the release that the install block of the document $2 names, with
+# its archive, attested, its SHA256SUMS and, for the guide, its signature, and
+# the key list in the home folder as the guide's first block leaves it.
+new_install_case() {
+    local doc_version target
+    case_dir=$work/cases/install-$1
+    repo_dir=$docs_root
+    FAKE=$case_dir/fake
+    mkdir -p "$FAKE/release" "$FAKE/attested" "$case_dir/home" "$case_dir/here" "$case_dir/tmp"
+    block "$2" "install -m 0755 joedocs" install
+    doc_version=$(grep -oE '^V=[0-9.]+' "$case_dir/install.sh" | cut -d= -f2)
+    target=$(grep -oE 'T=[a-z0-9_-]+' "$case_dir/install.sh" | cut -d= -f2)
+    install_tag=v$doc_version
+    new=joedocs-$doc_version-$target.tar.gz
+    old=joedocs-0.0.1-$target.tar.gz
+    archive "$new" "$FAKE/release" "the new joedocs"
+    attest_install "$new" "refs/tags/$install_tag"
+    list_release
+    guide=false
+    if [ "$2" = docs/release-signing.md ]; then
+        guide=true
+        echo "joedocs namespaces=\"joedocs-release\" $(cat "$work/release-key.pub")" >"$FAKE/release-signers"
+        block "$2" "/main/docs/release-signers" once
+        run_block once
+        cp "$case_dir/out" "$case_dir/once.out"
+        sign_list release-key
+    fi
+}
+attest_install() {
+    printf '[{"name": "%s", "digest": {"sha256": "%s"}}]\n' "$1" "$(shasum -a 256 <"$FAKE/release/$1" | cut -d' ' -f1)" >"$FAKE/attested/$1.json"
+    echo "$other $2 release.yml" >"$FAKE/attested/$1.from"
+}
+list_release() { (cd "$FAKE/release" && shasum -a 256 joedocs-*.tar.gz >SHA256SUMS); }
+# Signs the release's list with the throwaway key $1, for the guide only.
+sign_list() {
+    if $guide; then
+        rm -f "$FAKE/release/SHA256SUMS.sig"
+        ssh-keygen -q -Y sign -f "$work/$1" -n joedocs-release "$FAKE/release/SHA256SUMS" 2>/dev/null
+    fi
+}
+installed() { [ -e "$case_dir/home/.local/bin/joedocs" ]; }
+# An older, genuine archive in the folder the person is in, as a download of
+# before left it, and in the release.
+older_archive() {
+    archive "$old" "$FAKE/release" "the old joedocs"
+    attest_install "$old" refs/tags/v0.0.1
+    cp "$FAKE/release/$old" "$case_dir/here/"
+}
+
+for doc in README.md docs/deployment.md docs/release-signing.md; do
+    name=${doc//\//-}
+    checked=check
+    kinds="old-list unlisted changed-bytes not-attested older-release-renamed"
+    if [ "$doc" = docs/release-signing.md ]; then
+        checked=check_hybrid
+        kinds="$kinds no-signature other-signer changed-list"
+        $hybrid || { kinds=""; $checked "the commands in $doc"; continue; }
+    fi
+    new_install_case "$name-clean" "$doc"
+    older_archive
+    run_block install
+    $checked "$doc installs the release" \
+        '[ $status = 0 ] && [ "$(cat "$case_dir/home/.local/bin/joedocs")" = "the new joedocs" ]'
+    for kind in $kinds; do
+        new_install_case "$name-$kind" "$doc"
+        case $kind in
+            # Other bytes under the new name, and the genuine list, signed, of
+            # an older release, whose archive is there too.
+            old-list)
+                older_archive
+                (cd "$FAKE/release" && shasum -a 256 "$old" >SHA256SUMS)
+                archive "$new" "$FAKE/release" "exchanged"
+                attest_install "$new" "refs/tags/$install_tag"
+                sign_list release-key
+                ;;
+            unlisted)
+                archive "joedocs-0.0.2-x.tar.gz" "$FAKE/release" "another"
+                grep -v "$new" "$FAKE/release/SHA256SUMS" >"$case_dir/list" || true
+                (cd "$FAKE/release" && shasum -a 256 joedocs-0.0.2-x.tar.gz) >>"$case_dir/list"
+                mv "$case_dir/list" "$FAKE/release/SHA256SUMS"
+                sign_list release-key
+                ;;
+            changed-bytes) archive "$new" "$FAKE/release" "exchanged" ;;
+            not-attested) echo 1 >"$FAKE/attest-$new.exit" ;;
+            # An older release's archive under the new name, with its genuine
+            # attestation.
+            older-release-renamed) attest_install "$new" refs/tags/v0.0.1 ;;
+            no-signature) rm "$FAKE/release/SHA256SUMS.sig" ;;
+            other-signer) sign_list other-key ;;
+            changed-list)
+                archive "$new" "$FAKE/release" "exchanged"
+                attest_install "$new" "refs/tags/$install_tag"
+                list_release
+                ;;
+        esac
+        run_block install
+        $checked "$doc installs nothing: $kind" '[ $status != 0 ] && ! installed'
+    done
+    if $guide; then
+        $checked "$doc shows the fingerprint of the key it keeps" \
+            'grep -qF "$(ssh-keygen -lf "$work/release-key.pub" | cut -d" " -f2)" "$case_dir/once.out" && cmp "$FAKE/release-signers" "$case_dir/home/.config/joedocs/release-signers"'
+    fi
+done
+
+# The guide's trial of a new key: good for the key in docs/release-signers
+# alone, and it stops at the first failure.
+for kind in right-key other-key no-key; do
+    case_dir=$work/cases/trial-$kind
+    mkdir -p "$case_dir/home/.ssh" "$case_dir/here/docs" "$case_dir/tmp"
+    echo "joedocs namespaces=\"joedocs-release\" $(cat "$work/release-key.pub")" >"$case_dir/here/docs/release-signers"
+    if $hybrid; then
+        case $kind in
+            right-key) cp "$work/release-key" "$case_dir/home/.ssh/joedocs-release" ;;
+            other-key) cp "$work/other-key" "$case_dir/home/.ssh/joedocs-release" ;;
+        esac
+    fi
+    block docs/release-signing.md "a try" trial
+    run_block trial
+    if [ $kind = right-key ]; then
+        check_hybrid "the guide's trial of a key passes for the right one, and leaves nothing behind" \
+            '[ $status = 0 ] && grep -q "Good \"joedocs-release\" signature" "$case_dir/out" && [ -z "$(ls "$case_dir/tmp")" ]'
+    else
+        check_hybrid "the guide's trial of a key fails: $kind" \
+            '[ $status != 0 ] && ! grep -q "Good" "$case_dir/out"'
+    fi
+done
 
 new_sign_case arguments
 for args in "" "9.9.9" "v9.9.9-dev" "$tag --force" "$tag --key"; do

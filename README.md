@@ -132,27 +132,28 @@ brew trust joelee/oss && brew tap joelee/oss
 brew install joelee/oss/joedocs
 ```
 
-**Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
+**Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs). Set `T` to `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` or `aarch64-apple-darwin`; it needs [`gh`](https://cli.github.com) 2.68 or later:
 
 ```bash
-V=0.7.8 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.8 T=x86_64-unknown-linux-musl
 A="joedocs-$V-$T.tar.gz"
-gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
-  shasum -a 256 -c --ignore-missing SHA256SUMS &&
-  gh attestation verify "$A" -R joelee/joedocs-mcp &&
+D=$(mktemp -d) && cd "$D" &&
+  gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS &&
+  grep " $A\$" SHA256SUMS | shasum -a 256 -c - &&
+  gh attestation verify "$A" -R joelee/joedocs-mcp --source-ref "refs/tags/v$V" &&
   tar xzf "$A" joedocs &&
   mkdir -p ~/.local/bin && install -m 0755 joedocs ~/.local/bin/
 ```
 
-Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed. `gh attestation verify` checks that the archive was built by this repository's release workflow. `~/.local/bin` must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it.
+Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed. It works in a new, empty folder and checks this archive's own line in `SHA256SUMS`. `gh attestation verify` checks that the archive was built by this repository's release workflow, for this version. `~/.local/bin` must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page into a new folder, set `V`, `T` and `A` there and run the `grep` line without the `&&` at its end; if it reports anything but the archive's name and `OK`, do not install it. Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it.
 
-From 0.7.8 the maintainer also signs `SHA256SUMS`, a little after each release, with a post-quantum hybrid SSH key. The signature shows that the holder of this key signed these checksums:
+From 0.7.8 the maintainer also signs `SHA256SUMS` of each production release, a little after it is out, with a post-quantum hybrid SSH key (pre-releases are not signed). The signature shows that the holder of this key signed these checksums:
 
 ```text
 SHA256:99qihgbrBOMYc/pj9sUrMR4e/EyEZSWa+k/YgSWFAss
 ```
 
-The public key is in the same GitHub repository as the release, so compare its fingerprint with a copy you kept from before. [Release signing](https://github.com/joelee/joedocs-mcp/blob/main/docs/release-signing.md) shows the check, which needs OpenSSH 10.6 or later. Without it, the steps above work as before.
+The public key is in the same GitHub repository as the release, so confirm its fingerprint once with the README on [crates.io](https://crates.io/crates/joedocs/0.7.8), and keep the key. [Release signing](https://github.com/joelee/joedocs-mcp/blob/main/docs/release-signing.md) shows the check, which needs OpenSSH 10.6 or later. Without it, the steps above work as before.
 
 **Docker** (from 0.5.6; `linux/amd64` and `linux/arm64`, on Docker Hub and GHCR):
 
