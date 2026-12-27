@@ -164,8 +164,8 @@ pub(super) fn plan(
 }
 
 /// The refusal for a link in the file `holder` whose name has a comment
-/// inside: a new name would delete the comment, and the old one left there
-/// would no longer lead anywhere (JD-168 AMD02-D-04).
+/// inside: a new name would delete the comment, and the old one would be
+/// left behind (JD-168 AMD02-D-04).
 fn comment_inside(holder: &str) -> Error {
     Error::invalid(
         "rewrite_links",
