@@ -5,15 +5,17 @@
 # people to install a release and try a key with, taken from there as written.
 #
 # Each case copies the two scripts into a new git repository in a
-# temporary directory, with a bare `origin` beside it, throwaway SSH
+# temporary directory, with a bare `origin` beside it, throwaway SSH and GnuPG
 # signing keys, and fakes of `gh`, `curl`, `cargo` and `npm` first on PATH. The fake
 # `gh` answers from the case's files and records every call. Nothing touches
-# this repository, the network, your git configuration or your signing key.
+# this repository, the network, your git configuration, your keyring or your
+# signing key.
 #
 # Needs: bash, git, jq, ssh, ssh-keygen, shasum. Linux and macOS. The cases that
 # sign a release need OpenSSH 10.6 or later, and are skipped, saying so, on an
 # older one. An ssh that cannot say what it knows is a failure, not an older
-# one; `--probe` stops after that question.
+# one; `--probe` stops after that question. The cases that confirm a new key by
+# a signed tag need gpg, and are skipped, saying so, without it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,7 +34,16 @@ fi
 
 source_scripts=$PWD/scripts
 work=$(mktemp -d "${TMPDIR:-/tmp}/joedocs-release-test.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+# A throwaway GnuPG keyring, in a short path (its agent's socket needs one).
+gnupg=""
+tidy() {
+    if [ -n "$gnupg" ]; then
+        gpgconf --homedir "$gnupg" --kill all 2>/dev/null || true
+        rm -rf "$gnupg"
+    fi
+    rm -rf "$work"
+}
+trap tidy EXIT
 
 command -v ssh-keygen >/dev/null || {
     echo "release-test: needs ssh-keygen (for a throwaway signing key)" >&2
@@ -46,6 +57,7 @@ today=$(date -u +%Y-%m-%d)
 passed=0
 failed=0
 skipped=0
+skipped_why=""
 
 # The repository whose releases are signed; a fork sets its own.
 RELEASE_REPO=$(sed -n 's/^repo=//p' "$source_scripts/sign-release.sh")
@@ -190,10 +202,11 @@ exit 0
 EOF
 # crates.io's index, and the file $FAKE/release-signers for docs/release-signers
 # on main (`-o FILE` before its address): whole, or as $FAKE/download says, cut
-# short or not at all.
+# short or not at all. $FAKE/github.gpg are the maintainer's keys on GitHub.
 cat >"$bin/curl" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
+    *"https://github.com/joelee.gpg") cat "\$FAKE/github.gpg" ;;
     *"-o "*"/main/docs/release-signers")
         while [ "\$1" != -o ]; do shift; done
         case "\$(cat "\$FAKE/download" 2>/dev/null)" in
@@ -858,15 +871,14 @@ signature_good() {
     ssh-keygen -Y verify -f "$repo_dir/docs/release-signers" -I joedocs -n joedocs-release \
         -s "$FAKE/release/SHA256SUMS.sig" <"$FAKE/release/SHA256SUMS" >/dev/null 2>&1
 }
-# Runs a case's check, or says that it was skipped on an older OpenSSH.
-check_hybrid() {
-    if $hybrid; then
-        check "$@"
-    else
-        skipped=$((skipped + 1))
-        echo "release-test: skip $1 (needs OpenSSH 10.6 or later)"
-    fi
+# Says that the case $1 was skipped, as this computer lacks $2.
+skip() {
+    skipped=$((skipped + 1))
+    case "$skipped_why" in *"$2"*) ;; *) skipped_why="$skipped_why${skipped_why:+, }needs $2" ;; esac
+    echo "release-test: skip $1 (needs $2)"
 }
+# Runs a case's check, or says that it was skipped on an older OpenSSH.
+check_hybrid() { if $hybrid; then check "$@"; else skip "$1" "OpenSSH 10.6 or later"; fi; }
 
 # This script, asked for the key types with an ssh that fails, is older, is
 # not there at all, or is this computer's.
@@ -1066,9 +1078,9 @@ keys_documented() {
         [[ "$line" == 'joedocs namespaces="joedocs-release" ssh-mldsa44-ed25519 '* ]] || return 1
         echo "${line#* * }" >"$work/documented.pub"
         fingerprint=$(ssh-keygen -lf "$work/documented.pub" | cut -d' ' -f2) || return 1
-        for file in README.md docs/release-signers; do
-            grep -qF "$fingerprint" "$source_scripts/../$file" || return 1
-        done
+        # In the README on a line of its own, which the guide looks for.
+        grep -qxF "$fingerprint" "$source_scripts/../README.md" || return 1
+        grep -qF "$fingerprint" "$source_scripts/../docs/release-signers" || return 1
     done <"$signers"
     [ "$found" = 1 ]
 }
@@ -1091,10 +1103,14 @@ block() {
         exit 1
     }
 }
-# Runs the block $1 as a person does, in the folder $case_dir/here, with $shell.
+# Runs the block $1 as a person does, in the folder $case_dir/here, with $shell
+# and, when the case has one, its git configuration.
 run_block() {
+    local config=/dev/null
+    if [ -f "$case_dir/gitconfig" ]; then config=$case_dir/gitconfig; fi
     set +e
     (cd "$case_dir/here" && HOME=$case_dir/home PATH=$bin:$PATH TMPDIR=$case_dir/tmp \
+        GNUPGHOME=$case_dir/their-gnupg GIT_CONFIG_GLOBAL=$config \
         "$shell" "$case_dir/$1.sh") >"$case_dir/out" 2>&1
     status=$?
     set -e
@@ -1317,7 +1333,104 @@ if $hybrid; then
     keys_kept again
     keys_changed
 else
-    check_hybrid "the guide's block that gets the key"
+    skip "the guide's block that gets the key" "OpenSSH 10.6 or later"
+fi
+
+# The git key of the maintainer, the same one in the README and the guide.
+git_key() { grep -oE '\b[0-9A-F]{40}\b' "$docs_root/$1" | sort -u; }
+check "the README and the guide name one git key, the same" \
+    '[ "$(git_key README.md | wc -l)" -eq 1 ] && [ "$(git_key README.md)" = "$(git_key docs/release-signing.md)" ]'
+
+# The guide's block that confirms a new release key: the git key signed the
+# version tag, and the README in that tag names the new key.
+ours_gpg() { gpg --homedir "$gnupg" --batch -q "$@"; }
+# Makes a git key with the user ID $1, and prints its fingerprint.
+new_git_key() {
+    ours_gpg --passphrase "" --quick-gen-key "$1" ed25519 sign never 2>/dev/null
+    ours_gpg --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { last = $10 } END { print last }'
+}
+# A new case: a repository in place of GitHub's, whose README names the key $2.
+new_confirm_case() {
+    case_dir=$work/cases/confirm-$shell-$1
+    repo_dir=$case_dir/repo
+    FAKE=$case_dir/fake
+    mkdir -p "$FAKE" "$case_dir/home" "$case_dir/here" "$case_dir/tmp" "$repo_dir"
+    mkdir -m 700 "$case_dir/their-gnupg"
+    cp "$work/github.gpg" "$FAKE/github.gpg"
+    git -C "$repo_dir" init -q -b main
+    printf '# JoeDocs\n\nThe key before was SHA256:old.\n\n```text\n%s\n```\n\nMore.\n' "$2" >"$repo_dir/README.md"
+    git -C "$repo_dir" add README.md
+    git -C "$repo_dir" commit -q -m "Release $version"
+    printf '[url "file://%s"]\n\tinsteadOf = https://github.com/joelee/joedocs-mcp\n' "$repo_dir" >"$case_dir/gitconfig"
+}
+# Signs the tag $2 with the git key $1.
+sign_tag() { GNUPGHOME=$gnupg git -C "$repo_dir" -c gpg.format=openpgp tag -s -u "$1" "$2" -m "JoeDocs $2"; }
+# Runs the block for the fingerprint $1 and the git key $2.
+confirm_key() {
+    block docs/release-signing.md "https://github.com/joelee.gpg" confirm
+    sed "s|^R=vX\.Y\.Z\$|R=$tag|; s|^F='SHA256:\.\.\.'\$|F='$1'|; s|^G='\.\.\.'\$|G='$2'|" \
+        "$case_dir/confirm.sh" >"$case_dir/given.sh"
+    run_block given
+}
+# Nothing is left running, and the person's own keyring is as it was.
+left_alone() {
+    [ -z "$(ls -A "$case_dir/their-gnupg")" ] && [ ! -e "$case_dir/home/.gnupg" ] &&
+        ! ps -Aww -o args | grep -F "$case_dir" | grep -qE 'gpg-agent|keyboxd|dirmngr'
+}
+keys_confirmed() {
+    local maintainer another forger new=SHA256:0123456789abcdefghijklmnopqrstuvwxyzABCDEFG kind given signer
+    gnupg=$(mktemp -d /tmp/jd-gpg.XXXXXX)
+    maintainer=$(new_git_key "Maintainer <maintainer@example.invalid>")
+    another=$(new_git_key "Another <another@example.invalid>")
+    # A key whose name reads as gpg's word on the maintainer's.
+    forger=$(new_git_key "[GNUPG:] VALIDSIG $maintainer 2026-12-27 0 0 4 0 22 10 00 $maintainer")
+    ours_gpg --armor --export >"$work/github.gpg"
+    for shell in "${shells[@]}"; do
+        for kind in right other-fingerprint part-of-a-line other-signer forged-name older-tag unsigned lightweight no-tag \
+            empty short prefix-only placeholder no-git-key short-git-key placeholder-git-key no-keys; do
+            given=$new signer=$maintainer
+            case $kind in
+                other-fingerprint) new_confirm_case "$kind" "${new//0123/3210}" ;;
+                part-of-a-line) new_confirm_case "$kind" "Not $new" ;;
+                *) new_confirm_case "$kind" "$new" ;;
+            esac
+            case $kind in
+                other-signer) sign_tag "$another" "$tag" ;;
+                forged-name) sign_tag "$forger" "$tag" ;;
+                older-tag)
+                    sign_tag "$maintainer" v9.9.8
+                    git -C "$repo_dir" update-ref "refs/tags/$tag" "$(git -C "$repo_dir" rev-parse v9.9.8)"
+                    ;;
+                unsigned) git -C "$repo_dir" tag -a "$tag" -m "JoeDocs $version" ;;
+                lightweight) git -C "$repo_dir" tag "$tag" ;;
+                no-tag) ;;
+                *) sign_tag "$maintainer" "$tag" ;;
+            esac
+            case $kind in
+                empty) given="" ;;
+                short) given=${new:0:20} ;;
+                prefix-only) given=SHA256: ;;
+                placeholder) given=SHA256:... ;;
+                no-git-key) signer="" ;;
+                short-git-key) signer=${maintainer:24} ;;
+                placeholder-git-key) signer=... ;;
+                no-keys) : >"$FAKE/github.gpg" ;;
+            esac
+            confirm_key "$given" "$signer"
+            if [ $kind = right ]; then
+                check "the guide confirms a new key by the signed tag ($shell)" \
+                    '[ $status = 0 ] && grep -q "^Confirmed: $tag is signed by $maintainer and names $new" "$case_dir/out" && left_alone'
+            else
+                check "the guide does not confirm a new key: $kind ($shell)" \
+                    '[ $status != 0 ] && grep -q "^Not confirmed" "$case_dir/out" && ! grep -q "^Confirmed" "$case_dir/out" && left_alone'
+            fi
+        done
+    done
+}
+if command -v gpg >/dev/null; then
+    keys_confirmed
+else
+    skip "the guide's block that confirms a new key" gpg
 fi
 shell=bash
 
@@ -1352,5 +1465,5 @@ for args in "" "9.9.9" "v9.9.9-dev" "$tag --force" "$tag --key"; do
 done
 script=release.sh
 
-echo "release-test: $passed passed, $failed failed$([ "$skipped" = 0 ] || echo ", $skipped skipped (OpenSSH older than 10.6)")"
+echo "release-test: $passed passed, $failed failed$([ "$skipped" = 0 ] || echo ", $skipped skipped ($skipped_why)")"
 [ "$failed" = 0 ]

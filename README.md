@@ -153,7 +153,7 @@ From 0.7.8 the maintainer also signs `SHA256SUMS` of each production release, a 
 SHA256:99qihgbrBOMYc/pj9sUrMR4e/EyEZSWa+k/YgSWFAss
 ```
 
-The public key is in the same GitHub repository as the release, so confirm its fingerprint once with the README on [crates.io](https://crates.io/crates/joedocs/0.7.8), and keep the key. [Release signing](https://github.com/joelee/joedocs-mcp/blob/main/docs/release-signing.md) shows the check, which needs OpenSSH 10.6 or later. Without it, the steps above work as before.
+The public key is in the same GitHub repository as the release, so confirm its fingerprint once with the README on [crates.io](https://crates.io/crates/joedocs/0.7.8), and keep the key. [Release signing](https://github.com/joelee/joedocs-mcp/blob/main/docs/release-signing.md) shows the check, which needs OpenSSH 10.6 or later. Without it, the steps above work as before. The version tags are signed with another key, the maintainer's git key, a GnuPG key with the fingerprint `C58B94E4D26979A091FE8BE8FDF4357589E3BF3A`: if the release key is ever lost, its signature on a tag confirms the new one.
 
 **Docker** (from 0.5.6; `linux/amd64` and `linux/arm64`, on Docker Hub and GHCR):
 

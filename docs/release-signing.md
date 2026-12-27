@@ -21,7 +21,7 @@ What it is not:
 
 - **You do not need a key, or this check, to install or run JoeDocs.** If you use JoeDocs, you never make a key: you only check with the public one.
 - It is not a sign-in: not for the JoeDocs server, its API keys, GitHub or SSH.
-- It is not the git key that signs the version tags. A maintainer has both.
+- It is not the git key that signs the version tags. A maintainer has both. For JoeDocs that is the GnuPG key `C58B94E4D26979A091FE8BE8FDF4357589E3BF3A`, and it helps you once: to confirm a new release key when the old one is [lost](#a-lost-key).
 - It covers the archives on the GitHub release page. It does not cover the container images (they have [attestations of their own](docker.md)), crates.io or Homebrew.
 
 The key is a hybrid of two kinds of signature, ML-DSA-44 and Ed25519. ML-DSA is made to withstand a quantum computer, and Ed25519 has been relied on for years: to forge a signature, somebody has to break both.
@@ -139,7 +139,7 @@ This is for a maintainer of JoeDocs, or of a fork that publishes its own release
    ssh-keygen -lf ~/.ssh/joedocs-release.pub
    ```
 
-   Write the fingerprint in the comments of that file and in the README's Install section, and say in `CHANGELOG.md` that the key is new. `joedocs` is the name a signature is checked for, and `joedocs-release` keeps the key to this one use: a signature it made for anything else is refused. Commit it by pull request, as any change.
+   Write the fingerprint in the comments of that file and in the README's Install section, there on a line of its own, and say in `CHANGELOG.md` that the key is new. `joedocs` is the name a signature is checked for, and `joedocs-release` keeps the key to this one use: a signature it made for anything else is refused. Commit it by pull request, as any change.
 
    In a fork, take out the lines of JoeDocs' maintainers, and set `repo` at the top of `scripts/sign-release.sh` to your repository.
 
@@ -163,7 +163,7 @@ This is for a maintainer of JoeDocs, or of a fork that publishes its own release
 
    Before it signs, it checks that:
 
-   - the tag has a good signature and is the tag of this version, not an earlier one under its name. It shows who signed the tag: **read that line**, since any key that git trusts on your computer passes;
+   - the tag has a good signature and is the tag of this version, not an earlier one under its name. It shows who signed the tag: **read those lines**, since any key that git trusts on your computer passes. For JoeDocs they must name the key `C58B94E4D26979A091FE8BE8FDF4357589E3BF3A`;
    - `SHA256SUMS` lists the release's three archives and nothing else, byte for byte, and each checksum matches;
    - GitHub attests each archive, under its own name and with its own SHA-256, as built by this repository's release workflow for this tag, from its commit. For the Apple silicon archive that may be the workflow that adds it later.
 
@@ -193,21 +193,38 @@ You still have the old key, and nobody else does: a new computer, or a better ki
 
 The key or its passphrase is gone, and nobody else has it. Nothing is at risk, and the earlier signatures stay good. But no signature can vouch for the new key.
 
-**The maintainer** makes a new key and adds its line, and keeps the old line. Say in the README and the changelog that the old key is lost, from which day, and the new fingerprint. The next release is the first that the new key signs.
+**The maintainer** makes a new key and adds its line, and keeps the old line. In the README's Install section, put the new fingerprint in place of the old one, on a line of its own. Say there and in the changelog that the old key is lost, and from which day. The next release is the first that the new key signs, and its tag is signed with the git key as always.
 
 **A user** confirms the new fingerprint in two places, and only then runs [Once: get the key](#once-get-the-key-and-confirm-it) with it:
 
-1. in the README on crates.io of the first release that names it;
-2. through the signature on that release's version tag. It is made with another key, the maintainer's git key, which GitHub does not have either. It must be the same one as on an earlier tag you trust:
+1. **On crates.io.** Open the README of the first release that names the new key, and copy the line that starts with `SHA256:`.
+2. **In that release's version tag.** The tag is signed with another key, the maintainer's git key, which GitHub does not have either. You need `git` and `gpg`. Put in the first three lines:
+
+   - `R`: that release's tag;
+   - `F`: the fingerprint you copied;
+   - `G`: the fingerprint of the git key, 40 letters and digits. Copy it from the README on [crates.io/crates/joedocs/0.7.8](https://crates.io/crates/joedocs/0.7.8), which nobody can change any more, and not from GitHub or this guide.
 
    ```bash
-   git clone https://github.com/joelee/joedocs-mcp && cd joedocs-mcp
-   curl -fsSL https://github.com/joelee.gpg | gpg --import
-   git verify-tag v0.7.8      # an earlier release you trust
-   git verify-tag vX.Y.Z      # the first one with the new key
+   R=vX.Y.Z
+   F='SHA256:...'
+   G='...'
+   (D=$(mktemp -d) && cd "$D" && export GNUPGHOME="$D" &&
+     curl -fsSL https://github.com/joelee.gpg | gpg -q --no-autostart --import &&
+     git init -q . && git fetch -q --depth 1 https://github.com/joelee/joedocs-mcp "refs/tags/${R}:refs/tags/$R" &&
+     test "$(git verify-tag --format='%(tag)' "$R" 2>/dev/null)" = "$R" &&
+     git verify-tag --raw "$R" 2>&1 | grep -q "^\[GNUPG:\] VALIDSIG .* $G\$" &&
+     git show "${R}:README.md" | grep -qxF "SHA256:${F#SHA256:}") &&
+     echo "Confirmed: $R is signed by $G and names $F" || { echo "Not confirmed: do not use $F"; false; }
    ```
 
-   Both must say `Good signature`, and name the same key after `using EDDSA key`. A warning that the key is not certified is expected: you compare the two keys, you do not certify them.
+   | Answer | What it means |
+   | --- | --- |
+   | `Confirmed` | The git key signed the tag of this very version, and the README in that tag names this fingerprint. |
+   | `Not confirmed` | One of the two is not so, or something did not arrive; a line above it may say what. Do not use the fingerprint. If it stays so, [open an issue](https://github.com/joelee/joedocs-mcp/issues). |
+
+   The line `gpg: no gpg-agent running in this session` is expected. The block works with a keyring of its own in a temporary folder, and changes nothing in yours.
+
+Two tags with a good signature would not be enough: they show that the same person signed both, not which release key that person means. So the block looks for the fingerprint inside the signed tag.
 
 ### A stolen key
 
@@ -216,11 +233,11 @@ Somebody else may have it, and can sign what they like.
 **The maintainer** acts at once:
 
 1. Take its line out of `docs/release-signers` on `main`, and put a new key's line in.
-2. Put a note at the top of the README and in the changelog: from which day the old fingerprint must not be trusted, the new one, and whether the git key may be gone too (it may, if the whole computer is).
+2. Put a note at the top of the README and in the changelog: from which day the old fingerprint must not be trusted, the new one, and whether the git key may be gone too (it may, if the whole computer is). In the Install section, put the new fingerprint in place of the old one.
 3. Sign the earlier releases again: `just sign-release vX.Y.Z --replace`. It first checks every archive against GitHub's attestation, which does not depend on this key, so it does not sign one that was exchanged.
 
 **A user** takes the old key out of the file they kept, or else goes on trusting the thief:
 
 1. Delete `~/.config/joedocs/release-signers`, or the old key stays in it.
-2. Confirm the new fingerprint and get the key, as after [a lost key](#a-lost-key). If the note says that the git key may be gone too, the tag proves nothing: rely on crates.io, and wait if it does not agree.
+2. Confirm the new fingerprint with the version tag and get the key, as after [a lost key](#a-lost-key). If the note says that the git key may be gone too, the tag proves nothing: rely on crates.io, and wait if it does not agree.
 3. Check again any release that you installed since the day the note names.

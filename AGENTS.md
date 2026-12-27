@@ -38,7 +38,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 - Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, `jq` (the tests of `scripts/runner-gate.sh` run it, and so does `just release-test`), and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
 - Optional, for `just test-browser`: `chromedriver`, `geckodriver`, Chrome or Chromium, and Firefox.
 - Optional, for `just licence-notices` (a release-time tool the release workflow runs): `cargo-about`, and `python3`.
-- Optional, for the cases of `just release-test` that sign a release (they are skipped without it): OpenSSH 10.6 or later.
+- Optional, for the cases of `just release-test` that sign a release: OpenSSH 10.6 or later; for those that confirm a new release key by a signed tag: `gpg`. Without them these cases are skipped, and the last line says so.
 - Optional per project: `cargo-hack` (if the crate has Cargo features, to check the feature powerset), `cargo-semver-checks` (for published libraries), `insta` (snapshot tests for CLI output).
 
 ### MSRV policy
