@@ -10,11 +10,25 @@
 # `gh` answers from the case's files and records every call. Nothing touches
 # this repository, the network, your git configuration or your signing key.
 #
-# Needs: bash, git, jq, ssh-keygen, shasum. Linux and macOS. The cases that sign a
-# release need OpenSSH 10.6 or later, and are skipped, saying so, on an older
-# one.
+# Needs: bash, git, jq, ssh, ssh-keygen, shasum. Linux and macOS. The cases that
+# sign a release need OpenSSH 10.6 or later, and are skipped, saying so, on an
+# older one. An ssh that cannot say what it knows is a failure, not an older
+# one; `--probe` stops after that question.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Whether this OpenSSH has the hybrid key type (10.6 or later). Only then are
+# the cases that sign run, and a key that cannot be made fails the test.
+key_types=$(ssh -Q key) || {
+    echo "release-test: FAIL ssh cannot say which key types it knows (ssh -Q key)" >&2
+    exit 1
+}
+hybrid=false
+if grep -qx ssh-mldsa44-ed25519 <<<"$key_types"; then hybrid=true; fi
+if [ "${1:-}" = --probe ]; then
+    echo "release-test: hybrid keys: $hybrid"
+    exit 0
+fi
 
 source_scripts=$PWD/scripts
 work=$(mktemp -d "${TMPDIR:-/tmp}/joedocs-release-test.XXXXXX")
@@ -193,7 +207,13 @@ if [ -f "\$FAKE/$tool.exit" ]; then exit "\$(cat "\$FAKE/$tool.exit")"; fi
 exit 0
 EOF
 done
-chmod +x "$bin/gh" "$bin/curl" "$bin/cargo" "$bin/npm"
+# The real shasum, with its calls recorded.
+cat >"$bin/shasum" <<EOF
+#!/usr/bin/env bash
+echo "shasum \$*" >>"\$FAKE/calls.log"
+exec "$(command -v shasum)" "\$@"
+EOF
+chmod +x "$bin/gh" "$bin/curl" "$bin/cargo" "$bin/npm" "$bin/shasum"
 
 # Git sees only the case's own configuration.
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -776,11 +796,7 @@ check "the closing list names just sign-release" \
 
 # 41. just sign-release: signing a release's SHA256SUMS.
 script=sign-release.sh
-# Whether this OpenSSH has the hybrid key type (10.6 or later). Only then are
-# the cases that sign run, and a key that cannot be made fails the test.
-hybrid=false
-if ssh -Q key | grep -qx ssh-mldsa44-ed25519; then
-    hybrid=true
+if $hybrid; then
     for key in release-key other-key; do
         ssh-keygen -q -t mldsa44-ed25519 -N "" -C "$key" -f "$work/$key" || {
             echo "release-test: FAIL ssh-keygen cannot make a key of a type that ssh knows" >&2
@@ -841,6 +857,29 @@ check_hybrid() {
     fi
 }
 
+# This script, asked for the key types with an ssh that fails, is older, is
+# not there at all, or is this computer's.
+case_dir=$work/cases/probe
+mkdir -p "$case_dir/tools"
+for tool in bash dirname grep; do ln -s "$(command -v $tool)" "$case_dir/tools/$tool"; done
+probe() {
+    set +e
+    PATH=$1 "$BASH" "$source_scripts/release-test.sh" --probe >"$case_dir/out" 2>&1
+    status=$?
+    set -e
+}
+probe "$case_dir/tools"
+check "without ssh these tests fail" '[ $status = 1 ] && grep -q "FAIL ssh cannot say" "$case_dir/out"'
+printf '#!%s\necho "ssh: broken" >&2\nexit 1\n' "$BASH" >"$case_dir/tools/ssh"
+chmod +x "$case_dir/tools/ssh"
+probe "$case_dir/tools"
+check "with an ssh that fails they do too" '[ $status = 1 ] && grep -q "FAIL ssh cannot say" "$case_dir/out"'
+printf '#!%s\necho ssh-ed25519\n' "$BASH" >"$case_dir/tools/ssh"
+probe "$case_dir/tools"
+check "with an older ssh they go on, and skip what it cannot do" '[ $status = 0 ] && grep -q "hybrid keys: false" "$case_dir/out"'
+probe "$PATH"
+check "with this one they know the answer too" '[ $status = 0 ] && grep -q "hybrid keys: $hybrid" "$case_dir/out"'
+
 new_sign_case good
 run_release "$tag" --key "$work/release-key"
 check_hybrid "sign-release signs the checksums and uploads the signature" \
@@ -871,9 +910,10 @@ run_release "$tag" --key "$work/release-key"
 check "an archive that SHA256SUMS does not list stops it" \
     '[ $status = 1 ] && grep -q "FAILED at the checksums: SHA256SUMS does not list $arm" "$case_dir/out" && unchanged'
 
-# A list that is not the release's own, though every line of it is right.
+# A list that is not the release's own, though every line of it is right. No
+# file is opened because the list names it.
 other=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-for kind in comment repeated-line other-file other-order no-last-newline; do
+for kind in comment repeated-line other-file elsewhere other-order no-last-newline; do
     new_sign_case "list-$kind"
     list=$FAKE/release/SHA256SUMS
     case $kind in
@@ -883,16 +923,20 @@ for kind in comment repeated-line other-file other-order no-last-newline; do
             echo "echo hello" >"$FAKE/release/install.sh"
             (cd "$FAKE/release" && shasum -a 256 install.sh) >>"$list"
             ;;
+        elsewhere)
+            echo "not of the release" >"$case_dir/elsewhere"
+            shasum -a 256 "$case_dir/elsewhere" >>"$list"
+            ;;
         other-order) sort -r "$case_dir/before/SHA256SUMS" >"$list" ;;
         no-last-newline) printf %s "$(cat "$case_dir/before/SHA256SUMS")" >"$list" ;;
     esac
     from_here
     run_release "$tag" --key "$work/release-key"
     check "a list with another thing in it is not signed: $kind" \
-        '[ $status = 1 ] && grep -q "FAILED at the checksums" "$case_dir/out" && unchanged'
+        '[ $status = 1 ] && grep -q "FAILED at the checksums" "$case_dir/out" && [ "$(calls "^shasum.* -c")" = 0 ] && unchanged'
     run_release "$tag" --dry-run
     check "and a dry run says so: $kind" \
-        '[ $status = 1 ] && grep -q "FAILED at the checksums" "$case_dir/out" && unchanged'
+        '[ $status = 1 ] && grep -q "FAILED at the checksums" "$case_dir/out" && [ "$(calls "^shasum.* -c")" = 0 ] && unchanged'
 done
 
 # An archive whose attestation is not for it: another archive's bytes under

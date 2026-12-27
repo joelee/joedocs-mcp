@@ -8,8 +8,9 @@
 #   1. checks the tag's signature and the name inside the tag, shows who signed
 #      it, and checks that the release has its three archives and SHA256SUMS;
 #   2. downloads them, checks that SHA256SUMS is the list of these three and
-#      nothing else, byte for byte, and that GitHub attests each archive, by
-#      name and SHA-256, for the tag, its commit and the workflow that makes it;
+#      nothing else, byte for byte, without opening any file because the list
+#      names it, and that GitHub attests each archive, by name and SHA-256, for
+#      the tag, its commit and the workflow that makes it;
 #   3. signs SHA256SUMS (ssh-keygen asks for the key's passphrase), and checks
 #      the signature against docs/release-signers;
 #   4. uploads SHA256SUMS.sig, downloads both files again and checks them.
@@ -139,12 +140,11 @@ for name in "${archives[@]}"; do
     grep -qE "^[0-9a-f]{64} [ *]${name//./\\.}\$" "$work/release/SHA256SUMS" ||
         fail "the checksums" "SHA256SUMS does not list $name"
 done
-(cd "$work/release" && shasum -a 256 -c SHA256SUMS) ||
-    fail "the checksums" "the release's files do not match its SHA256SUMS"
 # The signature covers the whole file, so it is the list made here, or none.
+# The release's own is only compared: `shasum -c` would open whatever it names.
 (cd "$work/release" && shasum -a 256 "${archives[@]}") >"$work/SHA256SUMS"
 diff "$work/SHA256SUMS" "$work/release/SHA256SUMS" >&2 ||
-    fail "the checksums" "SHA256SUMS is not the list of the ${#archives[@]} archives and nothing else, in the workflows' order"
+    fail "the checksums" "SHA256SUMS is not the list of the ${#archives[@]} archives, with their checksums and nothing else, in the workflows' order (above: < the archives as downloaded, > the release's list)"
 pass "SHA256SUMS lists the ${#archives[@]} archives and nothing else, and every checksum matches"
 # Whether GitHub attests that the workflow $2 built the archive $1 for this tag:
 # its name and its SHA-256 on one subject. gh finds an attestation by the bytes
