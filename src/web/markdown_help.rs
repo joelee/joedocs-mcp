@@ -159,7 +159,7 @@ pub(crate) const EXAMPLES: &[Example] = &[
     Example {
         what: "HTML comments",
         typed: "Shown <!-- not shown -->",
-        gives: "The same, as HTML writes it. This one may run over several lines.",
+        gives: "The same, as HTML writes it. This one may run over several paragraphs.",
         shows: &["Shown"],
         hides: "not shown",
     },

@@ -19286,6 +19286,82 @@ async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
     server.stop().await
 }
 
+/// A comment that runs on over several paragraphs from the middle of a
+/// sentence is hidden wherever a text is shown, as a browser hides it, and
+/// stays in the text (JD-168 AMD01-REQ-06).
+#[tokio::test]
+async fn a_comment_over_several_paragraphs_is_hidden_on_every_page() -> TestResult<()> {
+    const TEXT: &str = "Mid-sentence <!-- secret plan\n\nsecret ((JD-1))\n\nsecret --> comments\n";
+    const SHOWN: &str = "<p>Mid-sentence  comments</p>";
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |_| {},
+        |store| {
+            use joedocs::store::{Actor, NewDocument};
+            comments_fixture(store)?;
+            store.create(
+                &Actor::new("laptop-key", "claude-code").with_key("key-1"),
+                NewDocument {
+                    project: "joedocs".into(),
+                    doc_type: Some("notes".into()),
+                    title: "Commented".into(),
+                    content: TEXT.into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let list = server
+        .get("/admin/documents?q=Commented", Some(&alice))
+        .await?;
+    let id = document_rows(&list.body)
+        .into_iter()
+        .next()
+        .ok_or("no document")?;
+    let comments = format!("/admin/documents/{id}/comments");
+    let added = server
+        .post_form(&comments, &alice, Some(&csrf), &[("content", TEXT)])
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", TEXT)],
+        )
+        .await?;
+    assert_eq!(preview.body.trim(), SHOWN);
+    for path in [
+        format!("/admin/documents/{id}"),
+        comments,
+        format!("/admin/documents/{id}/print"),
+    ] {
+        let page = server.get(&path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(page.body.contains(SHOWN), "{path}: {}", page.body);
+        assert!(!page.body.contains("secret"), "{path}: {}", page.body);
+    }
+    // The card's pop-up, in a session without a project set.
+    let cookie = server.login().await?;
+    let card = server
+        .get(&format!("/admin/board/preview/{id}"), Some(&cookie))
+        .await?;
+    assert!(card.body.contains(SHOWN), "{}", card.body);
+    assert!(!card.body.contains("secret"), "{}", card.body);
+    // The words are still found, and the source still has them.
+    let found = server.get("/admin/search?q=secret", Some(&alice)).await?;
+    assert!(
+        found.body.contains(&format!("/admin/documents/{id}")),
+        "{}",
+        found.body
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
     let (server, alice_initial, _) = start_with_two_users_configured(

@@ -515,7 +515,7 @@ fn only_whole_html_comments_outside_code_are_hidden() {
     // One that never closes stays, so the rest of the file is not lost.
     for body in [
         "One.\n\n<!-- kept\n\nTwo.",
-        "One <!-- kept\n\nTwo --> three.",
+        "One <!-- kept\n\nTwo.",
         "\\<!-- kept -->",
     ] {
         let out = html(body);
@@ -531,6 +531,113 @@ fn only_whole_html_comments_outside_code_are_hidden() {
     let out = html("<!-- hidden --> kept");
     assert!(out.contains("<pre class=\"raw-html\"> kept"), "{out}");
     assert!(!out.contains("hidden"), "{out}");
+}
+
+/// A comment that runs on past its own paragraph, list item, quote or
+/// heading is hidden as Chrome and Firefox hide it, and what stands around
+/// it closes up (JD-168 AMD01-D-06).
+#[test]
+fn html_comments_over_several_blocks_are_hidden() {
+    for (body, shown) in [
+        // The maintainer's example.
+        (
+            "Mid-sentence <!-- xxxxxx\n\nxxxx\n\nxxxxx --> comments",
+            "<p>Mid-sentence  comments</p>\n",
+        ),
+        ("One <!-- x\n\ny --> two.", "<p>One  two.</p>\n"),
+        ("é <!-- é\n\né --> é", "<p>é  é</p>\n"),
+        (
+            "One\r\n<!-- x\r\n\r\ny -->\r\n\r\nTwo",
+            "<p>One</p>\n<p>Two</p>\n",
+        ),
+        // The first `-->` ends it, even in what would be code.
+        ("a <!-- x <!-- y\n\nz --> b --> c", "<p>a  b --&gt; c</p>\n"),
+        ("a <!-- `x\n\n--> b` c", "<p>a  b` c</p>\n"),
+        // Whole blocks go with it.
+        (
+            "- One <!-- x\n- y\n\nz --> two\n- three",
+            "<ul>\n<li>One  two</li>\n<li>three</li>\n</ul>\n",
+        ),
+        (
+            "> One <!-- x\n\ny --> two",
+            "<blockquote>\n<p>One  two</p>\n</blockquote>\n",
+        ),
+        (
+            "> <!-- x\n\ny --> two",
+            "<blockquote>\n<p>two</p>\n</blockquote>\n",
+        ),
+        (
+            "One <!-- x\n\n# hidden\n\n```\nhidden\n--> two\n\nthree",
+            "<p>One  two</p>\n<p>three</p>\n",
+        ),
+        // Several in one text, and beside one within a line.
+        (
+            "a <!-- x --> b\n\nc <!-- y\n\nz --> d <!-- y\n\nz --> e",
+            "<p>a  b</p>\n<p>c  d  e</p>\n",
+        ),
+        // An escaped backslash escapes nothing.
+        ("One \\\\<!-- x\n\ny --> two", "<p>One \\ two</p>\n"),
+        // `%%` comments keep their own text, a `<!--` in it too.
+        (
+            "One %%a <!-- b%% two\n\nthree --> four",
+            "<p>One  two</p>\n<p>three --&gt; four</p>\n",
+        ),
+        ("One %%a <!-- x\n\ny --> b%% two", "<p>One  two</p>\n"),
+    ] {
+        assert_eq!(html(body), shown, "{body}");
+    }
+    // A heading, and raw HTML, which itself still shows as text.
+    let rendered = render("# One <!-- x\n\n# hidden --> two", &Fixed, "");
+    let headings: Vec<&str> = rendered.headings.iter().map(|h| h.text.as_str()).collect();
+    assert_eq!(headings, ["One  two"]);
+    let out = html("<p>\nMid <!-- x\n\ny --> two\n</p>");
+    assert!(out.contains("Mid  two"), "{out}");
+    assert!(!out.contains("--"), "{out}");
+}
+
+/// What starts no comment, or none that ends, is shown as written, and code
+/// after a hidden comment is still code (JD-168 AMD01-D-06).
+#[test]
+fn what_is_no_comment_over_several_blocks_is_shown() {
+    for body in [
+        "One `<!-- kept`\n\nTwo --> three.",
+        "One\n\n```\n<!-- kept\n```\n\nTwo --> three.",
+        "One\n\n    <!-- kept\n\nTwo --> three.",
+        "One \\<!-- kept\n\nTwo --> three.",
+        "One &lt;!-- kept\n\nTwo --> three.",
+        // `--!>` ends none in Markdown.
+        "One <!-- kept --!>\n\nTwo.",
+    ] {
+        let out = html(body);
+        assert!(out.contains("&lt;!-- kept"), "{body}: {out}");
+        assert!(out.contains("Two"), "{body}: {out}");
+    }
+    // A fence opened in the comment swallows nothing after it, and one
+    // after it still keeps its own comment.
+    let out = html(
+        "One <!-- x\n\n```\nhidden\n--> two\n\n```\n<!-- kept\n\nkept -->\n```\n\nthree <!-- x\n\nhidden --> four",
+    );
+    assert!(!out.contains("hidden"), "{out}");
+    assert!(out.contains("<p>One  two</p>"), "{out}");
+    assert!(
+        out.contains("&lt;!-- kept\n\nkept --&gt;\n</code>"),
+        "{out}"
+    );
+    assert!(out.contains("<p>three  four</p>"), "{out}");
+}
+
+/// Each such comment has the text read once more, so there is an end to it:
+/// what is beyond is shown, and nothing is lost (JD-168 AMD01-D-06).
+#[test]
+fn a_text_of_nothing_but_long_comments_is_read_within_a_limit() {
+    let many = "a <!-- x\n\ny --> b\n\n";
+    let body = many.repeat(1024 * 1024 / many.len());
+    let out = html(&body);
+    assert!(out.starts_with("<p>a  b</p>\n<p>a  b</p>\n"), "the first");
+    assert!(out.ends_with("<p>y --&gt; b</p>\n"), "the last");
+    // A short text has room for far more than anybody writes.
+    let out = html(&many.repeat(300));
+    assert_eq!(out, "<p>a  b</p>\n".repeat(300));
 }
 
 #[test]
@@ -553,6 +660,7 @@ fn the_page_and_the_index_read_the_same_links() {
         "# Title %%draft%% JD-2\n\n`JD-1` [JD-2](https://x.test)",
         "a <!-- ((JD-1)) JD-1 --> JD-2",
         "<!--\nJD-1\n\n((JD-1))\n-->\n\nJD-2",
+        "a <!-- ((JD-1))\n\n[[Alpha]] JD-1 --> JD-2",
     ] {
         let rendered = render(body, &Fixed, "");
         let page: Vec<&str> = rendered.links.iter().map(|l| l.target.as_str()).collect();

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use pulldown_cmark::{Event, Tag, TagEnd};
 
 use super::front_matter;
-use super::links::{MAX_HEADING_CHARS, visible_events};
+use super::links::{MAX_HEADING_CHARS, ShownText};
 
 /// A heading.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,7 +119,7 @@ impl Headings {
     #[must_use]
     pub fn of(markdown: &str) -> Self {
         let body = front_matter::split(markdown).map_or(markdown, |(_, body)| body);
-        let list = headings(&visible_events(body));
+        let list = headings(&ShownText::of(body).events());
         let mut names = HashMap::new();
         let mut leading = HashMap::new();
         // One with no text shows nothing to name.

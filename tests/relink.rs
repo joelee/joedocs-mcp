@@ -584,6 +584,41 @@ fn quick_links_to_a_renamed_file_are_rewritten_in_one_commit() {
     assert_eq!(legacy_problems(&store.check().unwrap()), 0);
 }
 
+/// Links in an HTML comment are none: they stay as written, and the links
+/// around it, on every side of a comment over several paragraphs, are
+/// rewritten in their own place (JD-168 AMD01-REQ-06).
+#[test]
+fn links_in_html_comments_stay_as_written() {
+    let text = |file: &str, page: &str| {
+        format!(
+            "é ((JD-1/items/{file})) <!-- é ((JD-1/items/old))\n\n[[Backlog]] --> \
+             ((JD-1/items/{file}#x)), [[{page}]]\n\n<!--\n((JD-1/items/old)) [[Backlog]]\n-->\n\n\
+             - ((JD-1/items/{file})) <!-- [[Backlog]]\n- x --> [[{page}|name]]\n"
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let doc = backlog(&mut store, "notes", "Main.\n", &[("items/old", "Text.\n")]).unwrap();
+    assert_eq!(doc, "JD-1");
+    let notes = create(&mut store, "joedocs", "Notes", &text("old", "Backlog")).unwrap();
+    let revision = store.get(&doc, None).unwrap().document.revision;
+    store
+        .rename_file_with(
+            &actor(),
+            &doc,
+            "items/old",
+            "items/new",
+            Some(revision),
+            relinking(),
+        )
+        .unwrap();
+    assert_eq!(body(&store, &notes).unwrap(), text("new", "Backlog"));
+    store
+        .rename_with(&actor(), &doc, "Later", Some(revision + 1), relinking())
+        .unwrap();
+    assert_eq!(body(&store, &notes).unwrap(), text("new", "Later"));
+}
+
 #[test]
 fn without_the_option_no_quick_link_is_rewritten() {
     let dir = TempDir::new().unwrap();

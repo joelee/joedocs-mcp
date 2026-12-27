@@ -1051,6 +1051,8 @@ mod tests {
         let body =
             "<!-- hidden -->\n# Title\n\n<!--\nhidden\n\nhidden\n-->\nOne <!-- hidden -->two.";
         assert_eq!(opening_text(body).0, ["Title", "One two."]);
+        let body = "# Title\n\nOne <!-- hidden\n\n```\nhidden\n\n--> two.\n\nThree.";
+        assert_eq!(opening_text(body).0, ["Title", "One  two.", "Three."]);
         let (text, cut) = opening_text(&"a".repeat(PREVIEW_CHARS + 5));
         assert_eq!(text[0].chars().count(), PREVIEW_CHARS);
         assert!(cut);
