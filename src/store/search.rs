@@ -142,7 +142,7 @@ impl Store {
         // What the text asks for holds beside the arguments: both narrow.
         let in_text = parsed
             .as_ref()
-            .map(|query| self.query_filters(query, visible))
+            .map(|query| self.query_filters(query, visible, visible))
             .transpose()?
             .unwrap_or_default();
         conditions.extend(in_text.conditions());

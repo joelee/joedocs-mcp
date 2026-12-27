@@ -13326,6 +13326,284 @@ async fn search_has_the_filter_parts_and_chips() -> TestResult<()> {
     server.stop().await
 }
 
+// --- JD-168 STEP-04: filters in the text on the Search page ----------------------
+
+/// The Search page's results region for the query string `query`, as the
+/// browser asks for it while someone types.
+async fn typed_search(server: &Server, cookie: &str, query: &str) -> TestResult<Reply> {
+    server
+        .send("GET", &format!("/admin/search?{query}"), &htmx(cookie), "")
+        .await
+}
+
+#[tokio::test]
+async fn search_says_what_the_text_narrowed() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, line, want) in [
+        (
+            "q=type:plans+walrus",
+            "type plans",
+            &["AL-1", "BE-1", "GA-1"][..],
+        ),
+        (
+            "q=status:approved+type:plans,Notes",
+            "type plans or notes, status approved",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+        (
+            "q=-status:draft+type:plans+type:notes+-project:gamma",
+            "type plans or notes, not status draft, not project gamma",
+            &["AL-2", "BE-2"],
+        ),
+        ("q=TAGS:Web", "tag Web", &[]),
+        // Beside the page's own filters, both hold.
+        ("q=type:notes+walrus&project=alpha", "type notes", &["AL-2"]),
+        (
+            "q=type:notes&type=notes,plans",
+            "type notes",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+    ] {
+        let page = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert_eq!(sorted_hits(&page.body), want, "{query}");
+        let line = format!("<p class=\"hint from-text\">From your text: {line}</p>");
+        assert!(page.body.contains(&line), "{query}: {}", page.body);
+        // The page's own controls do not move.
+        let types = tags(&page.body)
+            .iter()
+            .filter(|t| t.get("name") == Some("type") && t.get("checked").is_some())
+            .count();
+        assert_eq!(types, usize::from(query.contains("&type=")) * 2, "{query}");
+    }
+    // The words themselves narrow nothing.
+    for query in [
+        "q=walrus",
+        "q=%22type:plans%22",
+        "q=type:+plans",
+        "type=plans",
+    ] {
+        let page = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert!(!page.body.contains("From your text"), "{query}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_says_which_filters_leave_nothing() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, reason) in [
+        (
+            "q=type:plans&type=ideas",
+            "Your text asks for plans and the Types filter for ideas.",
+        ),
+        (
+            "q=type:plans,notes+walrus&type=ideas,issues",
+            "Your text asks for plans or notes and the Types filter for ideas or issues.",
+        ),
+        (
+            "q=status:done&status=draft",
+            "Your text asks for done and the Statuses filter for draft.",
+        ),
+        (
+            "q=project:beta&project=alpha",
+            "Your text asks for beta and the Projects filter for alpha.",
+        ),
+        (
+            "q=type:plans+-type:plans",
+            "Your text asks for plans and leaves plans out.",
+        ),
+        (
+            "q=tag:web,mcp+-tag:MCP,web",
+            "Your text asks for web or mcp and leaves MCP and web out.",
+        ),
+        (
+            "q=-type:plans,notes&type=plans",
+            "Your text leaves plans out and the Types filter asks for plans.",
+        ),
+    ] {
+        for reply in [
+            server
+                .get(&format!("/admin/search?{query}"), Some(&cookie))
+                .await?,
+            typed_search(&server, &cookie, query).await?,
+        ] {
+            assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+            assert_eq!(page_hits(&reply.body), Vec::<String>::new(), "{query}");
+            let shown = format!("<p class=\"empty\">{reason}</p>");
+            assert!(reply.body.contains(&shown), "{query}: {}", reply.body);
+            assert!(!reply.body.contains("Nothing matches"), "{query}");
+        }
+    }
+    // Filters that agree, with words nothing has.
+    for query in ["q=type:plans+wombat&type=plans", "q=tag:nobody"] {
+        let page = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert!(page.body.contains("Nothing matches"), "{query}");
+    }
+    server.stop().await
+}
+
+/// Typed, an unfinished or unknown value is a hint, which is no refusal;
+/// opened, its address is refused (JD-168 D-16).
+#[tokio::test]
+async fn search_hints_while_a_filter_is_typed_and_refuses_its_address() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    let hint_of = |body: &str| -> Option<String> {
+        let (_, rest) = body.split_once("<p class=\"empty\" data-announcement>")?;
+        rest.split_once("</p>").map(|(hint, _)| hint.to_owned())
+    };
+    let mut hints = 0;
+    for text in [
+        "type:plans walrus",
+        "-status:done walrus",
+        "-tags:web",
+        "walrus -project:alpha,beta",
+        "type:plans OR type:notes",
+        "status:in-progress",
+        "tag:v0.7",
+    ] {
+        for (end, _) in text.char_indices().skip(1).chain([(text.len(), ' ')]) {
+            let typed = &text[..end];
+            let query = form_urlencoded::Serializer::new(String::new())
+                .append_pair("q", typed)
+                .finish();
+            let before = server.audit()?.len();
+            let reply = typed_search(&server, &cookie, &query).await?;
+            assert_eq!(reply.status, 200, "{typed}: {}", reply.body);
+            if hint_of(&reply.body).is_some() {
+                hints += 1;
+                assert_eq!(server.audit()?.len(), before, "{typed}: audited");
+            } else {
+                assert_eq!(only_row_since(&server, before)?.1, "ok", "{typed}");
+            }
+            assert!(
+                !reply.body.contains("role=\"alert\"") && !reply.body.contains("error"),
+                "{typed}: {}",
+                reply.body
+            );
+        }
+    }
+    assert!(hints > 20, "{hints} hints");
+
+    for (query, message) in [
+        (
+            "q=type:pla",
+            "o type &#34;pla&#34;; did you mean plans? Types: home, plans, ",
+        ),
+        (
+            "q=project:nope",
+            "o project &#34;nope&#34;. Projects: alpha, beta, gamma. To search for the words, put \
+             &#34;project:nope&#34; in quotes",
+        ),
+        ("q=tag:v0.7", "o tag can be &#34;v0.7&#34;: tags "),
+        ("q=walrus+OR+type:plans", "OR cannot join type:plans with"),
+    ] {
+        // Each message without its first letter, which the hint writes large.
+        let before = server.audit()?.len();
+        let typed = typed_search(&server, &cookie, query).await?;
+        let hint = hint_of(&typed.body).unwrap_or_default();
+        assert!(hint.contains(message), "{query}: {}", typed.body);
+        assert!(!hint.contains("invalid query"), "{query}: {hint}");
+        assert!(hint.starts_with(char::is_uppercase), "{query}: {hint}");
+        assert_eq!(server.audit()?.len(), before, "{query}");
+
+        let opened = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(opened.status, 400, "{query}: {}", opened.body);
+        assert!(opened.body.contains(message), "{query}: {}", opened.body);
+        assert!(opened.body.contains("role=\"alert\""), "{query}");
+        assert_eq!(only_row_since(&server, before)?.1, "invalid_argument");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_lists_the_values_of_a_prefix_with_none_yet() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, values) in [
+        ("q=type:", Some("Types: home, plans, ideas, ")),
+        ("q=walrus+-Status:", Some("Statuses: draft, review, ")),
+        ("q=-status:", Some("Statuses: draft, review, ")),
+        ("q=project:", Some("Projects: alpha, beta, gamma<")),
+        ("q=project:,", Some("Projects: alpha, beta, gamma<")),
+        // Any tag may be one; and these are words.
+        ("q=tag:", None),
+        ("q=type:+walrus", None),
+        ("q=%22type:", None),
+        ("q=type:plans", None),
+    ] {
+        let typed = typed_search(&server, &cookie, query).await?;
+        assert_eq!(typed.status, 200, "{query}: {}", typed.body);
+        match values {
+            Some(values) => assert!(
+                typed
+                    .body
+                    .contains(&format!("<p class=\"hint filter-values\">{values}")),
+                "{query}: {}",
+                typed.body
+            ),
+            None => assert!(!typed.body.contains("filter-values"), "{query}"),
+        }
+    }
+    server.stop().await
+}
+
+/// A project outside the set is named only when it was typed whole, and
+/// then said to be outside; it is never offered.
+#[tokio::test]
+async fn search_filters_in_the_text_keep_to_the_project_set() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    for query in [
+        "q=project:",
+        "q=project:zz-",
+        "q=project:zz-outsid",
+        "q=-project:nope",
+    ] {
+        let typed = typed_search(&server, &cookie, &format!("{query}&set={token}")).await?;
+        assert_eq!(typed.status, 200, "{query}: {}", typed.body);
+        assert!(typed.body.contains("Projects: aa-inside"), "{query}");
+        for word in [OUT_KEY, OUT_PROJECT_TITLE, OUT_TITLE] {
+            assert!(!typed.body.contains(word), "{query}: {}", typed.body);
+        }
+        assert!(!typed.body.contains("mean zz"), "{query}: {}", typed.body);
+    }
+    for (query, hits) in [
+        (format!("project:{OUT_NAME}"), 0),
+        (format!("one+project:{OUT_NAME}"), 0),
+        (format!("one+project:{OUT_NAME},{IN_NAME}"), 3),
+        (format!("one+-project:{OUT_NAME}"), 3),
+    ] {
+        let page = server
+            .get(&format!("/admin/search?q={query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert_eq!(page_hits(&page.body).len(), hits, "{query}");
+        assert_eq!(
+            page.body
+                .contains("<p class=\"empty\">zz-outside is not in your project set.</p>"),
+            hits == 0,
+            "{query}: {}",
+            page.body
+        );
+    }
+    server.stop().await
+}
+
 // --- JD-100 STEP-11: Search under a set ------------------------------------------
 
 #[tokio::test]
@@ -21013,6 +21291,19 @@ async fn a_hidden_project_is_left_out_of_every_list_and_search() -> TestResult<(
             named.body
         );
         assert!(!named.body.contains("archived"), "{path}: {}", named.body);
+    }
+    // Naming it in a filter of the text is naming no project (JD-168 D-13).
+    for name in ["hideaway", "nowhere"] {
+        let path = format!("/admin/search?q=project:{name}");
+        let page = server.get(&path, Some(&alice)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        let refused = format!("no project &#34;{name}&#34;. Projects: ");
+        assert!(page.body.contains(&refused), "{path}: {}", page.body);
+        assert_eq!(
+            page.body.matches("hideaway").count(),
+            page.body.matches(name).count() * usize::from(name == "hideaway"),
+            "{path}: it is never offered"
+        );
     }
     // Naming it in an address is naming no project.
     for path in [

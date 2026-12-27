@@ -21,13 +21,23 @@
   {% if let Some(missing) = row.missing %}<p class="hit-meta">{{ missing }}.</p>{% endif %}
 </div>
 {% endif %}
+{% if let Some(line) = from_text %}
+<p class="hint from-text">From your text: {{ line }}</p>
+{% endif %}
+{% if let Some(values) = values %}
+<p class="hint filter-values">{{ values }}</p>
+{% endif %}
 {% if id_match.is_some() && hits.is_empty() %}
 {% else if let Some(message) = error %}
 <p class="notice error" role="alert">{{ message }}</p>
+{% else if let Some(message) = hint %}
+<p class="empty" data-announcement>{{ message }}</p>
 {% else if !searched %}
 <p class="empty">Type words to find, or pick a project, type, status or front matter filter.</p>
 {% else if hits.is_empty() && empty_set %}
 <p class="empty">This set has no projects. <a href="/admin/account">Edit it on the Account page.</a></p>
+{% else if let Some(why) = reason %}
+<p class="empty">{{ why }}</p>
 {% else if hits.is_empty() && links_to %}
 <p class="empty">Nothing links to it in what you searched.</p>
 {% else if hits.is_empty() %}

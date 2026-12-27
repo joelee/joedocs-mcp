@@ -9,6 +9,9 @@
 //! document is listed first instead. A query that is one quick link, such as
 //! `((JD-137/AMD01))`, opens what it names from the top bar in the same way;
 //! on the page it is listed first, then what links to it (JD-164 D-14).
+//! Filters in the text, such as `type:plans`, narrow the search beside the
+//! page's own, which do not move; the page says what they did. While one is
+//! typed, a value that does not exist is a hint, not a refusal (JD-168 D-16).
 
 use askama::Template;
 use axum::http::StatusCode;
@@ -17,10 +20,11 @@ use axum::response::Response;
 use super::super::assets::{self, Urls};
 use super::super::markdown::{QuickDocument, Resolver as _};
 use super::super::quick_links::{QuickLinks, id_at};
-use super::super::{Session, WebError, WebRequest, redirect, render};
+use super::super::{NothingAsked, Session, WebError, WebRequest, redirect, render};
 use super::document::{StoreResolver, href};
 use super::documents::number;
 use super::filters::{self, Group};
+use super::text_filters::{self, Controls};
 use super::view::{self, SessionView, SetCheck};
 use super::{Chrome, Section};
 use crate::browse::{self, SearchSpec};
@@ -28,7 +32,7 @@ use crate::cli::{DEFAULT_SEARCH_LIMIT, SearchArgs};
 use crate::document::DocumentId;
 use crate::document::links::{QuickLink, typed_quick_link_at};
 use crate::search::Query;
-use crate::store::{DocumentInfo, Error, SearchHit, Settings, Store, Suggestion};
+use crate::store::{DocumentInfo, Error, SearchHit, Settings, Store, Suggestion, TextFilters};
 
 /// One hit as the page shows it.
 pub(crate) struct Hit {
@@ -87,6 +91,16 @@ struct Results {
     /// The active project set has no projects: nothing is found, and the
     /// results say why.
     empty_set: bool,
+    /// What the filters in the text ask for, above the results.
+    from_text: Option<String>,
+    /// The values a filter at the end of the text may have, above the
+    /// results, while it has none.
+    values: Option<String>,
+    /// In place of the results, while a filter in the text is typed: why it
+    /// cannot be searched yet.
+    hint: Option<String>,
+    /// Why the filters leave nothing to find.
+    reason: Option<String>,
     error: Option<String>,
     hits: Vec<Hit>,
     total: u64,
@@ -282,27 +296,28 @@ pub(crate) fn page(
     {
         return Ok(redirect(&address));
     }
-    let limit = number(request, "limit", DEFAULT_SEARCH_LIMIT);
-    let found = number(request, "start", 1).and_then(|start| match &limit {
-        Ok(limit) => run(
-            store,
-            &asked,
-            &project_names,
-            visible.clone(),
-            start,
-            *limit,
-        ),
-        Err(refused) => Err(WebError::new(
-            refused.status,
-            refused.code,
-            refused.message.clone(),
-        )),
+    let text = store.text_filters(asked.query, &visible, &project_names);
+    let hint = text.as_ref().err().and_then(|e| hint(asked.query, e));
+    let found = text.map_err(|e| WebError::from_store(&e)).and_then(|text| {
+        let start = number(request, "start", 1)?;
+        let limit = number(request, "limit", DEFAULT_SEARCH_LIMIT)?;
+        run(store, &asked, &text, &project_names, visible, start, limit)
     });
     let (status, mut results, refused) = match (found, &named) {
         (Ok(results), _) => (StatusCode::OK, results, None),
         // The document is the answer; words the index cannot take do not
         // spoil it.
         (Err(_), Named::Live(_)) => (StatusCode::OK, Results::idle(), None),
+        // Typed, not yet a refusal; its address opened is one.
+        (Err(_), _) if fragment && hint.is_some() => (
+            StatusCode::OK,
+            Results {
+                searched: true,
+                hint,
+                ..Results::idle()
+            },
+            None,
+        ),
         (Err(refused), _) => (
             refused.status,
             refusal(refused.message.clone()),
@@ -320,6 +335,12 @@ pub(crate) fn page(
         Named::Nothing => name_link(store, &session.view, asked.query, link, &mut results),
     }
     results.empty_set = empty_set;
+    results.values = store.values_to_type(asked.query, &project_names);
+    if results.hint.is_some() {
+        let mut typed = render(status, &results);
+        typed.extensions_mut().insert(NothingAsked);
+        return Ok(typed);
+    }
     if fragment {
         return answer(refused, render(status, &results));
     }
@@ -577,11 +598,27 @@ fn check_address(
     ))
 }
 
+/// What to show while `query`, refused with `error`, is typed: the refusal
+/// when it is for a filter, `None` for any other.
+fn hint(query: &str, error: &Error) -> Option<String> {
+    let Error::Invalid { message, .. } = error else {
+        return None;
+    };
+    // A query that can be read was refused for a filter's value.
+    if Query::parse(query).is_err() && !Query::is_unfinished(query) {
+        return None;
+    }
+    let mut letters = message.chars();
+    let first = letters.next()?;
+    Some(first.to_uppercase().chain(letters).collect())
+}
+
 /// Runs the search over the projects named, or every one of `names`, or
-/// says why it cannot.
+/// says why it cannot. `text` is what the filters in the text ask for.
 fn run(
     store: &Store,
     asked: &Asked<'_>,
+    text: &TextFilters,
     names: &[String],
     visible: Vec<String>,
     start: u64,
@@ -590,6 +627,12 @@ fn run(
     if asked.is_empty() {
         return Ok(Results::idle());
     }
+    let controls = Controls {
+        projects: &asked.projects,
+        types: &asked.types,
+        statuses: &asked.statuses,
+    };
+    let reason = text_filters::reason(text, &controls, names);
     let in_view = if asked.projects.is_empty() {
         names.to_vec()
     } else {
@@ -625,6 +668,8 @@ fn run(
         shown_to: start + shown - u64::from(shown > 0),
         previous: (start > 1).then(|| asked.url(start.saturating_sub(limit).max(1), limit)),
         next: results.next_start.map(|next| asked.url(next, limit)),
+        from_text: text_filters::line(text),
+        reason: reason.filter(|_| shown == 0),
         hits: results.items.into_iter().map(hit).collect(),
         ..Results::idle()
     })
@@ -641,6 +686,10 @@ impl Results {
             no_link: None,
             searched: false,
             empty_set: false,
+            from_text: None,
+            values: None,
+            hint: None,
+            reason: None,
             error: None,
             hits: Vec::new(),
             total: 0,

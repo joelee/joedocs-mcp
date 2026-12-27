@@ -195,6 +195,17 @@ impl Token {
             _ => None,
         }
     }
+
+    /// A word on its own, without the commas after it: neither in quotes,
+    /// nor limited to a column, nor ending in `*`.
+    fn bare_word(&self) -> Option<&str> {
+        match self {
+            Self::Term { term, .. } if !term.quoted && !term.prefix && term.column.is_none() => {
+                Some(term.text.trim_end_matches(','))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A query's words for one full-text index, as FTS5 expressions.
@@ -305,6 +316,48 @@ impl Query {
             ));
         }
         Ok(Some(query))
+    }
+
+    /// The filter `input` ends in while it has no value yet, such as `type:`
+    /// in `cache -type:` (JD-168 D-16). Until it has one it is a word.
+    #[must_use]
+    pub fn open_filter(input: &str) -> Option<FilterKey> {
+        let tokens = tokenize(input);
+        let word = tokens.last()?.bare_word()?;
+        FilterKey::PREFIXES
+            .into_iter()
+            .find_map(|(key, prefix)| word.eq_ignore_ascii_case(prefix).then_some(key))
+    }
+
+    /// Whether [`Query::parse`] refuses `input` for a filter that more typing
+    /// may make whole (JD-168 D-16): one beside an `OR`, or the beginning of
+    /// one that leaves out, such as `-sta`, with nothing to find.
+    #[must_use]
+    pub fn is_unfinished(input: &str) -> bool {
+        if input.chars().count() > MAX_QUERY_CHARS {
+            return false;
+        }
+        let tokens = tokenize(input);
+        if mixed_filter(&tokens).is_some() {
+            return true;
+        }
+        let excludes = |token: &Token| {
+            matches!(
+                token,
+                Token::Term { excluded: true, .. } | Token::Link { excluded: true, .. }
+            )
+        };
+        tokens.iter().all(excludes)
+            && tokens
+                .last()
+                .and_then(Token::bare_word)
+                .is_some_and(|word| {
+                    FilterKey::PREFIXES.iter().any(|(_, prefix)| {
+                        prefix
+                            .get(..word.len())
+                            .is_some_and(|start| start.eq_ignore_ascii_case(word))
+                    })
+                })
     }
 
     /// The quick links to find: a result links to every one (JD-164 D-14).
@@ -1288,5 +1341,51 @@ mod tests {
         assert_eq!(query.words().leave_out.as_deref(), Some(r#""b""#));
         assert_eq!(query.wanted_words(), Vec::<String>::new());
         assert!(!query.wants_text());
+    }
+
+    #[test]
+    fn a_prefix_at_the_end_waits_for_its_value() {
+        for (input, key) in [
+            ("type:", Some(FilterKey::Type)),
+            ("cache -Status: ", Some(FilterKey::Status)),
+            ("project:,", Some(FilterKey::Project)),
+            ("type:plans tags:", Some(FilterKey::Tag)),
+            ("type:plans,", None),
+            ("type: plans", None),
+            ("\"type:", None),
+            ("title:type:", None),
+            ("types:", None),
+            ("type", None),
+            ("", None),
+        ] {
+            assert_eq!(Query::open_filter(input), key, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_filter_being_typed_is_not_yet_wrong() {
+        for (input, unfinished) in [
+            ("-s", true),
+            ("-Stat", true),
+            ("-type:", true),
+            ("-redis -ta", true),
+            ("type:plans OR", false),
+            ("type:plans OR ty", true),
+            ("cache OR type:plans", true),
+            // Refused for the words, whatever is typed next.
+            ("-redis", false),
+            ("-\"ty", false),
+            ("-ty -redis", false),
+            ("-statuses", false),
+            // Not refused.
+            ("cache -ty", false),
+            ("type:plans -s", false),
+            ("ty", false),
+            ("", false),
+        ] {
+            assert_eq!(Query::is_unfinished(input), unfinished, "{input}");
+        }
+        let long = format!("{}cache OR type:plans", "x".repeat(MAX_QUERY_CHARS));
+        assert!(!Query::is_unfinished(&long));
     }
 }

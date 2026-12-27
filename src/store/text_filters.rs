@@ -86,31 +86,49 @@ impl TextFilters {
 }
 
 impl Store {
-    /// What the filters in `text`, a search's query, ask for, for a caller
-    /// who sees the projects `visible` (`None`: every one). Nothing is
-    /// searched.
+    /// What the filters in `text`, a search's query, ask for, for a reader
+    /// who sees the projects `visible` and is offered those of them in
+    /// `offered`, their project set (JD-100). Nothing is searched.
     ///
     /// # Errors
     ///
     /// Returns [`Error::Invalid`] for a query that cannot be read and for a
     /// value that does not exist, saying which do, and database errors. A
-    /// project the caller may not see is like one that does not exist.
+    /// project the reader may not see is like one that does not exist; one
+    /// they see but are not offered is only not listed.
     pub fn text_filters(
         &self,
         text: &str,
-        visible: Option<&[String]>,
+        visible: &[String],
+        offered: &[String],
     ) -> Result<TextFilters, Error> {
         match Query::parse(text).map_err(|e| Error::invalid("query", e.0))? {
-            Some(query) => self.query_filters(&query, visible),
+            Some(query) => self.query_filters(&query, Some(visible), Some(offered)),
             None => Ok(TextFilters::default()),
         }
     }
 
-    /// [`Store::text_filters`] of a parsed query.
+    /// The values the filter `text` ends in may have, when it has none yet
+    /// (`Types: home, plans` for `cache type:`), for a reader who is offered
+    /// the projects `offered`. `None` for a tag, which may be any.
+    #[must_use]
+    pub fn values_to_type(&self, text: &str, offered: &[String]) -> Option<String> {
+        let key = Query::open_filter(text)?;
+        let known = match key {
+            FilterKey::Type => &self.settings.types,
+            FilterKey::Status => &self.settings.statuses,
+            FilterKey::Project => offered,
+            FilterKey::Tag => return None,
+        };
+        (!known.is_empty()).then(|| allowed(key, known))
+    }
+
+    /// [`Store::text_filters`] of a parsed query; `None` for every project.
     pub(super) fn query_filters(
         &self,
         query: &Query,
         visible: Option<&[String]>,
+        offered: Option<&[String]>,
     ) -> Result<TextFilters, Error> {
         let mut filters = TextFilters::default();
         for filter in query.filters() {
@@ -121,7 +139,13 @@ impl Store {
                         .iter()
                         .find(|k| k.eq_ignore_ascii_case(value))
                         .cloned()
-                        .ok_or_else(|| unknown(filter, value, known))?,
+                        .ok_or_else(|| {
+                            let mut listed = known.clone();
+                            if filter.key == FilterKey::Project {
+                                listed.retain(|k| offered.is_none_or(|o| o.contains(k)));
+                            }
+                            unknown(filter, value, &listed)
+                        })?,
                     None => tag(filter, value)?,
                 };
                 let values = filters.values(filter.key);
@@ -172,7 +196,19 @@ fn tag(filter: &TextFilter, value: &str) -> Result<String, Error> {
     Ok(value.to_owned())
 }
 
-/// Why `value`, which is none of `known`, is refused (JD-168 D-13).
+/// The values a filter of `key` may have: `Types: home, plans`.
+fn allowed(key: FilterKey, known: &[String]) -> String {
+    let plural = match key {
+        FilterKey::Type => "Types",
+        FilterKey::Status => "Statuses",
+        FilterKey::Project => "Projects",
+        FilterKey::Tag => "Tags",
+    };
+    format!("{plural}: {}", listed(known))
+}
+
+/// Why `value` is refused, with the values `known` to use instead (JD-168
+/// D-13).
 fn unknown(filter: &TextFilter, value: &str, known: &[String]) -> Error {
     let name = filter.key.name();
     let mut message = format!("no {name} \"{value}\"");
@@ -182,13 +218,7 @@ fn unknown(filter: &TextFilter, value: &str, known: &[String]) -> Error {
         message.push('.');
     }
     if !known.is_empty() {
-        let plural = match filter.key {
-            FilterKey::Type => "Types",
-            FilterKey::Status => "Statuses",
-            FilterKey::Project => "Projects",
-            FilterKey::Tag => "Tags",
-        };
-        message = format!("{message} {plural}: {}.", listed(known));
+        message = format!("{message} {}.", allowed(filter.key, known));
     }
     Error::invalid("query", format!("{message} {}", in_quotes(filter)))
 }

@@ -49,7 +49,7 @@ From 0.7.8 four prefixes narrow a search from its text, in `search_documents`, `
 
 On the command line, put `--` before a query with a filter that starts with `-`: `joedocs search -- cache -status:done`.
 
-For an agent, `type`, `project` and `filters` say the same with less to go wrong, and work on every front matter key.
+For an agent, `type`, `project` and `filters` say the same with less to go wrong, and work on every front matter key. In the web interface, the Search page says what the text narrowed, and hints while a filter is typed (Filters typed in Words, in [Admin web interface](admin-web-interface.md)).
 
 ### Quick links
 

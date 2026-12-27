@@ -12197,3 +12197,109 @@ async fn firefox_the_search_filters_narrow_and_come_back() -> TestResult<()> {
     )
     .await
 }
+
+// --- JD-168 STEP-04: filters typed in Words ----------------------------------
+
+/// A filter typed in Words is a hint until its value is whole, never an
+/// alert; then the page says what the text narrowed, beside its own
+/// filters, and why the two together find nothing. The address of an
+/// unknown value is refused (JD-168 D-16).
+async fn a_filter_typed_in_words_is_a_hint_until_whole(page: &Page) -> TestResult<()> {
+    documents_to_filter(page).await?;
+    let s = &page.session;
+    page.goto("/admin/search").await?;
+    s.run(
+        "window.joedocsAlerts = [];
+         new MutationObserver(() => {
+           const alert = document.querySelector('#results [role=\"alert\"]');
+           if (alert) { window.joedocsAlerts.push(alert.textContent); }
+         }).observe(document.getElementById('results'), { childList: true, subtree: true });",
+        &[],
+    )
+    .await?;
+    let shows = |hits: &str, first: &str| {
+        format!(
+            "return [...document.querySelectorAll('#results .hit-head code')].map((c) => c.textContent).sort().join() === '{hits}'
+               && document.querySelector('#results > p')?.textContent === '{first}';"
+        )
+    };
+    s.click(&s.find("#s-q").await?).await?;
+    type_keys(s, "type:").await?;
+    s.wait_for(
+        "the types to choose from",
+        "return document.querySelector('#results .filter-values')?.textContent.startsWith('Types: home, plans, ');",
+        WAIT,
+    )
+    .await?;
+    type_keys(s, "spe").await?;
+    let hint = "No type \"spe\"; did you mean specs? Types: home, plans, ideas, issues, reviews, \
+                research, specs, notes, briefs. To search for the words, put \"type:spe\" in quotes";
+    s.wait_for("the hint", &shows("", hint), WAIT).await?;
+    let said = format!("return document.getElementById('live-region').textContent === '{hint}';");
+    s.wait_for("the hint to be announced", &said, WAIT).await?;
+    type_keys(s, "cs text").await?;
+    let line = "From your text: type specs";
+    s.wait_for("the specs", &shows("DEMO-2,SITE-1", line), WAIT)
+        .await?;
+
+    // With a pill, what both allow; the controls show only their own.
+    s.click(&s.find("label[for=\"sf-status-draft\"]").await?)
+        .await?;
+    s.wait_for("the draft specs", &shows("SITE-1", line), WAIT)
+        .await?;
+    s.click(&s.find("label[for=\"sf-type-home\"]").await?)
+        .await?;
+    s.wait_for(
+        "the reason nothing is found",
+        "return document.querySelector('#results .empty')?.textContent === 'Your text asks for specs and the Types filter for home.';",
+        WAIT,
+    )
+    .await?;
+    let chips = s
+        .run(
+            "return [...document.querySelectorAll('[data-filter-chips] .fchip-text')].map((c) => c.textContent);",
+            &[],
+        )
+        .await?;
+    ensure(chips == json!(["Types:home", "Statuses:draft"]), || {
+        format!("the chips are {chips}")
+    })?;
+    let alerts = s.run("return window.joedocsAlerts;", &[]).await?;
+    ensure(alerts == json!([]), || format!("alerts: {alerts}"))?;
+
+    page.goto("/admin/search?q=type:spe").await?;
+    let refused = s
+        .run(
+            "return document.querySelector('#results [role=\"alert\"]')?.textContent ?? '';",
+            &[],
+        )
+        .await?;
+    ensure(
+        refused
+            .as_str()
+            .is_some_and(|text| text.contains("no type \"spe\"; did you mean specs?")),
+        || format!("the address of an unknown type shows {refused}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_filter_typed_in_words_is_a_hint_until_whole() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "filter-in-words",
+        a_filter_typed_in_words_is_a_hint_until_whole,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_filter_typed_in_words_is_a_hint_until_whole() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "filter-in-words",
+        a_filter_typed_in_words_is_a_hint_until_whole,
+    )
+    .await
+}
