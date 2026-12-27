@@ -31,18 +31,17 @@ fn fields(value: &Value) -> Fields {
 }
 
 fn open(root: &Path, clock: Arc<FixedClock>) -> Result<Store, Error> {
+    open_with(root, clock, &Config::default())
+}
+
+fn open_with(root: &Path, clock: Arc<FixedClock>, config: &Config) -> Result<Store, Error> {
     let paths = Paths {
         home: root.join("vault"),
         state_dir: root.join("state"),
     };
     let git = GitCli::new(paths.git_dir(), &paths.home);
     Store::init(&paths, &git)?;
-    Store::open(
-        paths,
-        Settings::from_config(&Config::default()),
-        Box::new(git),
-        clock,
-    )
+    Store::open(paths, Settings::from_config(config), Box::new(git), clock)
 }
 
 /// `joedocs` (JD-1 to JD-4, JD-4 archived) and `infra` (IN-1), created a
@@ -984,4 +983,334 @@ fn a_quick_link_narrows_with_filters_documents_types_and_pages() {
         }
     }
     assert_eq!(paged, whole);
+}
+
+// --- Filters in the text (JD-168 REQ-01 to REQ-04) ---------------------------
+
+/// [`commented_vault`] with files of their own status and tags: JD-1 has
+/// `amendments/01-limits` (draft, tagged `cache`) and `plain` (no status, no
+/// tags).
+fn filtered_vault() -> TestResult<Vault> {
+    let mut vault = commented_vault()?;
+    let actor = Actor::new("laptop", "test");
+    for (file, content, extra) in [
+        (
+            "amendments/01-limits",
+            "Redis limits.",
+            json!({"status": "draft", "tags": ["cache"]}),
+        ),
+        ("plain", "Redis, plainly.", json!({})),
+    ] {
+        vault.store.create_file(
+            &actor,
+            &NewFile {
+                document_id: "JD-1".into(),
+                file: file.into(),
+                content: content.into(),
+                front_matter: fields(&extra),
+                ..NewFile::default()
+            },
+        )?;
+    }
+    Ok(vault)
+}
+
+/// The hits of `query` over both projects, sorted, as [`named`] gives them.
+fn filtered(vault: &Vault, query: &str) -> TestResult<Vec<String>> {
+    let mut hits = named(&vault.store.search(&request(BOTH, query, &Value::Null))?);
+    hits.sort();
+    Ok(hits)
+}
+
+/// Why `query` is refused, for a caller who sees `visible`.
+fn refused(vault: &Vault, query: &str, visible: Option<&[&str]>) -> TestResult<String> {
+    let asked = SearchRequest {
+        visible: visible.map(|v| v.iter().map(|p| (*p).to_owned()).collect()),
+        ..request(&["joedocs"], query, &Value::Null)
+    };
+    match vault.store.search(&asked) {
+        Err(Error::Invalid {
+            field: "query",
+            message,
+        }) => Ok(message),
+        other => Err(format!("{query}: expected an invalid query, got {other:?}").into()),
+    }
+}
+
+#[test]
+fn each_filter_narrows_a_search_from_its_text() {
+    let vault = filtered_vault().unwrap();
+    let jd1 = ["JD-1", "JD-1/amendments/01-limits", "JD-1/plain"];
+    for (query, hits) in [
+        ("type:reviews", &["JD-3"][..]),
+        ("TYPE:Reviews", &["JD-3"]),
+        ("type:reviews,ideas", &["JD-2", "JD-3"]),
+        ("type:reviews type:ideas", &["JD-2", "JD-3"]),
+        ("type:reviews OR type:ideas", &["JD-2", "JD-3"]),
+        ("type:reviews, redis", &["JD-3"]),
+        ("-type:plans,ideas", &["JD-3"]),
+        ("project:infra", &["IN-1"]),
+        ("-project:joedocs", &["IN-1"]),
+        ("project:infra project:joedocs type:reviews", &["JD-3"]),
+        // A file's own status and tags, never its document's.
+        ("status:approved", &["IN-1", "JD-1"]),
+        ("status:draft", &["JD-1/amendments/01-limits", "JD-2"]),
+        ("-status:draft,approved", &["JD-1/plain", "JD-3"]),
+        ("tag:cache", &["IN-1", "JD-1/amendments/01-limits"]),
+        ("tags:Security", &["JD-1", "JD-3"]),
+        ("tag:api tag:search", &["JD-1", "JD-2"]),
+        ("-tag:security,cache", &["JD-1/plain", "JD-2"]),
+        // An unknown tag finds nothing.
+        ("tag:nothing", &[]),
+        // Different filters must all hold.
+        ("type:plans status:approved tag:api", &["JD-1"]),
+        (
+            "type:plans -status:approved",
+            &["JD-1/amendments/01-limits", "JD-1/plain"],
+        ),
+        ("type:plans -type:plans", &[]),
+        // With words, and words left out.
+        ("redis type:plans", &["IN-1", jd1[0], jd1[1], jd1[2]]),
+        ("type:plans redis project:joedocs", &jd1),
+        ("type:plans -valkey", &jd1),
+        ("type:plans \"rate limit\"", &["JD-1"]),
+    ] {
+        assert_eq!(filtered(&vault, query).unwrap(), hits, "{query}");
+    }
+}
+
+#[test]
+fn filters_alone_list_the_newest_first() {
+    let vault = filtered_vault().unwrap();
+    for (query, filters) in [
+        ("-status:done", json!({"status": {"ne": "done"}})),
+        ("status:draft", json!({"status": "draft"})),
+        ("tag:cache,api", json!({"tags": {"in": ["cache", "api"]}})),
+    ] {
+        let text = vault.store.search(&request(BOTH, query, &Value::Null));
+        let argument = vault.store.search(&request(BOTH, "", &filters));
+        let text = text.unwrap();
+        assert_eq!(text, argument.unwrap(), "{query}");
+        assert!(text.total > 1, "{query}");
+        assert!(text.items.iter().all(|hit| hit.score.is_none()), "{query}");
+    }
+    // Only words to leave out beside a filter are enough, as beside a link.
+    assert_eq!(
+        filtered(&vault, "type:plans -limits -plainly").unwrap(),
+        ["IN-1"]
+    );
+    // With no filter they are still refused.
+    assert!(
+        refused(&vault, "-redis", None)
+            .unwrap()
+            .contains("at least one word")
+    );
+}
+
+#[test]
+fn text_filters_only_narrow_what_the_arguments_allow() {
+    let vault = filtered_vault().unwrap();
+    let find = |asked: &SearchRequest| named(&vault.store.search(asked).unwrap());
+    let typed = |query: &str, doc_type: &str| SearchRequest {
+        doc_type: Some(doc_type.into()),
+        ..request(BOTH, query, &Value::Null)
+    };
+    // Nothing in common finds nothing: never every type or project.
+    assert_eq!(find(&typed("type:plans", "ideas")), NONE);
+    assert_eq!(find(&typed("type:plans redis", "ideas")), NONE);
+    assert_eq!(find(&typed("-type:ideas", "ideas")), NONE);
+    assert_eq!(
+        find(&request(&["joedocs"], "project:infra", &Value::Null)),
+        NONE
+    );
+    assert_eq!(find(&typed("type:reviews,ideas", "ideas")), ["JD-2"]);
+    assert_eq!(
+        find(&request(
+            BOTH,
+            "status:approved,draft",
+            &json!({"tags": "cache", "status": "approved"})
+        )),
+        ["IN-1"]
+    );
+    let only = SearchRequest {
+        document_id: Some("JD-1".into()),
+        ..request(BOTH, "status:draft,approved", &Value::Null)
+    };
+    assert_eq!(find(&only), ["JD-1", "JD-1/amendments/01-limits"]);
+    // Page by page, each hit once.
+    let mut page = SearchRequest {
+        limit: 2,
+        ..request(BOTH, "type:plans redis", &Value::Null)
+    };
+    let mut paged = Vec::new();
+    loop {
+        let results = vault.store.search(&page).unwrap();
+        assert_eq!(results.total, 4);
+        paged.extend(named(&results));
+        match results.next_start {
+            Some(next) => page.start = next,
+            None => break,
+        }
+    }
+    paged.sort();
+    assert_eq!(
+        paged,
+        ["IN-1", "JD-1", "JD-1/amendments/01-limits", "JD-1/plain"]
+    );
+}
+
+#[test]
+fn a_filter_and_a_quick_link_both_hold() {
+    let vault = linked_vault().unwrap();
+    let find = |query: &str, comments: bool| {
+        let (mut hits, target) = linked(&vault, query, comments).unwrap();
+        assert!(target.is_some(), "{query}");
+        hits.sort();
+        hits
+    };
+    assert_eq!(find("((JD-1)) project:infra", false), ["IN-1"]);
+    assert_eq!(find("type:plans ((JD-1))", false), NONE);
+    assert_eq!(
+        find("-((JD-1)) type:plans", false),
+        [
+            "JD-1",
+            "JD-1/amendments/01-limits",
+            "JD-1/amendments/02-cache",
+            "SE-1",
+            "SE-1/amendments/01-hidden"
+        ]
+    );
+    // JD-6-1 is a comment that links to JD-1, on a note.
+    assert!(find("((JD-1)) type:notes", true).contains(&"JD-6-1".to_owned()));
+    assert_eq!(find("((JD-1)) type:plans", true), NONE);
+    // With only links to leave out there is nothing to find in comments.
+    assert_eq!(
+        find("-((JD-1)) type:plans", true),
+        find("-((JD-1)) type:plans", false)
+    );
+}
+
+#[test]
+fn comments_follow_the_filters_through_their_document() {
+    let vault = filtered_vault().unwrap();
+    let found = |query: &str| {
+        let asked = request(BOTH, query, &Value::Null);
+        let mut hits = named(&vault.store.search_with_comments(&asked, true).unwrap());
+        hits.sort();
+        hits
+    };
+    // JD-1-1 and IN-1-1 say "Redis"; JD-1's main file is approved.
+    assert_eq!(
+        found("redis status:approved"),
+        ["IN-1", "IN-1-1", "JD-1", "JD-1-1"]
+    );
+    assert_eq!(found("redis status:draft"), ["JD-1/amendments/01-limits"]);
+    assert_eq!(found("redis project:infra"), ["IN-1", "IN-1-1"]);
+    assert_eq!(found("redis type:reviews"), ["JD-3"]);
+    // Filters alone search no comments.
+    assert_eq!(found("project:infra"), ["IN-1"]);
+    assert_eq!(found("project:infra -valkey"), NONE);
+}
+
+#[test]
+fn a_type_left_out_keeps_documents_of_a_type_no_longer_configured() {
+    let vault = vault().unwrap();
+    let Vault { _dir: dir, store } = vault;
+    drop(store);
+    let mut config = Config::default();
+    config.documents.types.retain(|t| t != "reviews");
+    let clock = Arc::new(FixedClock::at(1_794_000_000));
+    let store = open_with(dir.path(), clock, &config).unwrap();
+    let vault = Vault { _dir: dir, store };
+    assert_eq!(
+        filtered(&vault, "-type:plans,ideas").unwrap(),
+        ["JD-3"],
+        "a review"
+    );
+    assert!(
+        refused(&vault, "type:reviews", None)
+            .unwrap()
+            .starts_with("no type \"reviews\"")
+    );
+}
+
+#[test]
+fn an_unknown_value_says_what_is_allowed() {
+    let vault = filtered_vault().unwrap();
+    for (query, message) in [
+        (
+            "type:plan cache",
+            "no type \"plan\"; did you mean plans? Types: home, plans, ideas, issues, reviews, \
+             research, specs, notes, briefs. To search for the words, put \"type:plan\" in quotes",
+        ),
+        (
+            "-status:reviw",
+            "no status \"reviw\"; did you mean review? Statuses: draft, review, approved, \
+             in-progress, done, parked, superseded, rejected. To search for the words, put \
+             \"status:reviw\" in quotes",
+        ),
+        (
+            "Type:plans,re",
+            "no type \"re\". Types: home, plans, ideas, issues, reviews, research, specs, notes, \
+             briefs. To search for the words, put \"Type:plans,re\" in quotes",
+        ),
+        (
+            "project:in",
+            "no project \"in\"; did you mean infra? Projects: infra, joedocs. To search for the \
+             words, put \"project:in\" in quotes",
+        ),
+        (
+            "tag:v0.7",
+            "no tag can be \"v0.7\": tags must be letters, digits, '_', '-' or '/', and not only \
+             digits. To search for the words, put \"tag:v0.7\" in quotes",
+        ),
+        (
+            "cache OR type:plans",
+            "OR cannot join type:plans with something else. Leave out the OR, or put type:plans in \
+             quotes to search for the words",
+        ),
+    ] {
+        assert_eq!(refused(&vault, query, None).unwrap(), message, "{query}");
+    }
+    // In quotes they are the words.
+    assert_eq!(filtered(&vault, "\"type:plan\"").unwrap(), NONE);
+}
+
+#[test]
+fn a_hidden_project_is_as_unknown_as_a_missing_one() {
+    let vault = filtered_vault().unwrap();
+    let seen = Some(&["joedocs"][..]);
+    for (hidden, missing) in [
+        ("project:infra", "project:infrx"),
+        ("-project:infra", "-project:infrx"),
+        ("project:inf redis", "project:inx redis"),
+    ] {
+        let (hidden, missing) = (
+            refused(&vault, hidden, seen).unwrap(),
+            refused(&vault, missing, seen).unwrap(),
+        );
+        let same = |text: &str| text.replace("infra", "?").replace("infrx", "?");
+        assert_eq!(
+            same(&hidden).replace("inf", "?"),
+            same(&missing).replace("inx", "?")
+        );
+        assert!(hidden.contains("Projects: joedocs."), "{hidden}");
+    }
+}
+
+#[test]
+fn a_long_list_of_values_is_cut_short() {
+    let mut vault = vault().unwrap();
+    for n in 0..30_u8 {
+        let key = format!("P{}{}", char::from(b'A' + n / 6), char::from(b'A' + n % 6));
+        vault
+            .store
+            .add_project(&format!("project-{n:02}"), &key, None)
+            .unwrap();
+    }
+    let message = refused(&vault, "project:nowhere", None).unwrap();
+    assert!(
+        message.contains(", project-17, and 12 more. To search"),
+        "{message}"
+    );
 }

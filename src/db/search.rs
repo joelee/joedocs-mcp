@@ -204,12 +204,53 @@ pub struct SearchQuery<'a> {
     /// Front matter conditions, all of which must hold for the file that
     /// matched.
     pub conditions: &'a [Condition],
+    /// What the document's own columns must be, or not (JD-168): all of
+    /// them must hold, as well as the fields above.
+    pub columns: &'a [ColumnFilter],
     /// Only this document's files (its main file included), if set.
     pub document_id: Option<&'a str>,
     /// Rows to skip.
     pub offset: u64,
     /// Most rows to return.
     pub limit: u64,
+}
+
+/// A column of the document that a search can be narrowed by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentColumn {
+    /// Its type.
+    Type,
+    /// Its project's name.
+    Project,
+}
+
+/// The values one column of the document may have, or may not. Unlike
+/// [`SearchQuery::doc_types`], an empty list finds nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ColumnFilter {
+    /// The column.
+    pub column: DocumentColumn,
+    /// The values, exactly.
+    pub values: Vec<String>,
+    /// Whether documents with these values are left out, rather than the
+    /// only ones found.
+    pub excluded: bool,
+}
+
+impl ColumnFilter {
+    /// The condition on document `d` in project `p`, with its value added
+    /// to `params`.
+    pub(super) fn to_sql(&self, params: &mut Vec<SqlValue>) -> String {
+        let column = match self.column {
+            DocumentColumn::Type => "d.type",
+            DocumentColumn::Project => "p.name",
+        };
+        params.push(SqlValue::Text(
+            serde_json::Value::from(self.values.clone()).to_string(),
+        ));
+        let not = if self.excluded { "NOT " } else { "" };
+        format!("{column} {not}IN (SELECT value FROM json_each(?))")
+    }
 }
 
 /// The entries that link to what one quick link of a search names.
@@ -307,6 +348,9 @@ pub fn search_documents(
     }
     for condition in query.conditions {
         filters.push(condition.to_sql(&mut params));
+    }
+    for column in query.columns {
+        filters.push(column.to_sql(&mut params));
     }
     for link in query.links {
         filters.push(link.on_files(&mut params));
@@ -420,6 +464,9 @@ pub fn search_comments(
     }
     for condition in query.conditions {
         filters.push(condition.to_sql(&mut params));
+    }
+    for column in query.columns {
+        filters.push(column.to_sql(&mut params));
     }
     for link in query.links {
         filters.push(link.to_sql("d.id || '-' || c.number", &mut params));
@@ -603,6 +650,7 @@ mod tests {
             without: None,
             links: &[],
             conditions: &planned,
+            columns: &[],
             document_id: None,
             offset: 0,
             limit: 10,

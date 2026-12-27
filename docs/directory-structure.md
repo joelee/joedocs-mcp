@@ -195,6 +195,7 @@
 │       ├── linked.rs       Store::document_links: a document's links as edges, and the graph of the documents they name (JD-122)
 │       ├── search.rs       Store::search
 │       ├── search_links.rs Quick links in a search: what one names, and the files and comments that link to it (JD-164)
+│       ├── text_filters.rs Filters in a search's text (type:, status:, project:, tag:): their values checked, and the conditions they give (JD-168)
 │       ├── suggest.rs      Store::suggest: the top bar's suggestion steps and their limits (JD-112)
 │       ├── reindex.rs      Rebuilding the index from the history
 │       ├── relink.rs       Rewriting the wiki links to a renamed document, and the quick links to a renamed or moved file (rewrite_links)

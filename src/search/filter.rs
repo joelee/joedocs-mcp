@@ -189,12 +189,31 @@ fn operator(key: &str, op: &str, operand: &Value) -> Result<Test, Invalid> {
 }
 
 impl Condition {
+    /// Some value of `key` equals one of `values`, as `in`.
+    pub(crate) fn any_of(key: &str, values: &[String]) -> Self {
+        let values = values.iter().cloned().map(Scalar::Text).collect();
+        Self {
+            key: key.to_owned(),
+            test: Test::In(values),
+        }
+    }
+
+    /// No value of `key` equals `value`, as `ne`: also when it has none.
+    pub(crate) fn not(key: &str, value: &str) -> Self {
+        Self {
+            key: key.to_owned(),
+            test: Test::NotEqual(Scalar::Text(value.to_owned())),
+        }
+    }
+
     /// A SQL condition on the search entry: document `d` and, for a
     /// sub-file, `document_files` row `df` (NULL for a main file). Pushes
     /// its parameters.
     pub fn to_sql(&self, params: &mut Vec<SqlValue>) -> String {
         params.push(SqlValue::Text(self.key.clone()));
-        let rows = "SELECT 1 FROM doc_fields f WHERE f.document_id = d.id AND f.file_id IS df.id AND f.key = ?";
+        // Named, since the planner prefers the index on `file_id`, which is
+        // NULL for every main file: each document then read the whole table.
+        let rows = "SELECT 1 FROM doc_fields f INDEXED BY doc_fields_document WHERE f.document_id = d.id AND f.file_id IS df.id AND f.key = ?";
         match &self.test {
             Test::Exists(true) => format!("EXISTS ({rows})"),
             Test::Exists(false) => format!("NOT EXISTS ({rows})"),
@@ -258,7 +277,7 @@ mod tests {
         sql(filters).unwrap_err().0
     }
 
-    const ROWS: &str = "SELECT 1 FROM doc_fields f WHERE f.document_id = d.id AND f.file_id IS df.id AND f.key = ?";
+    const ROWS: &str = "SELECT 1 FROM doc_fields f INDEXED BY doc_fields_document WHERE f.document_id = d.id AND f.file_id IS df.id AND f.key = ?";
 
     #[test]
     fn plain_values_mean_equality() {

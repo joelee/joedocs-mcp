@@ -22,7 +22,8 @@ pub struct SearchRequest {
     /// named matches; none named (and `doc_type` unset) is every type
     /// (JD-100 D-13, the web Search's several types).
     pub doc_types: Vec<String>,
-    /// Text to find, in the query grammar of [`crate::search::query`]. Empty
+    /// Text to find, in the query grammar of [`crate::search::query`], and
+    /// filters, which narrow what the other fields allow (JD-168). Empty
     /// for a pure front matter search.
     pub query: String,
     /// Front matter conditions, as described in [`crate::search::filter`].
@@ -35,7 +36,8 @@ pub struct SearchRequest {
     pub document_id: Option<String>,
     /// The projects the caller may see, when some are hidden from them: a
     /// quick link in `query` to a document of another names nothing, as if
-    /// there were no such document (JD-164 D-14). `None` when they see
+    /// there were no such document (JD-164 D-14), and `project:` with
+    /// another's name is refused as an unknown one (JD-168 D-13). `None` when they see
     /// every project.
     pub visible: Option<Vec<String>>,
 }
@@ -115,7 +117,7 @@ impl Store {
     ) -> Result<SearchResults, Error> {
         let doc_types = self.searched_types(request)?;
         let parsed = Query::parse(&request.query).map_err(|e| Error::invalid("query", e.0))?;
-        let conditions =
+        let mut conditions =
             filter::parse(&request.filters).map_err(|e| Error::invalid("filters", e.0))?;
         let project_ids = self.project_ids(&request.projects)?;
         let document_id = request
@@ -137,6 +139,14 @@ impl Store {
             ),
             None => (Words::default(), None, LinkFilters::default(), None),
         };
+        // What the text asks for holds beside the arguments: both narrow.
+        let in_text = parsed
+            .as_ref()
+            .map(|query| self.query_filters(query, visible))
+            .transpose()?
+            .unwrap_or_default();
+        conditions.extend(in_text.conditions());
+        let columns = in_text.columns();
         let offset = request.start - 1;
         let mut query = SearchQuery {
             project_ids: &project_ids,
@@ -145,6 +155,7 @@ impl Store {
             without: words.leave_out.as_deref(),
             links: &links.files,
             conditions: &conditions,
+            columns: &columns,
             document_id: document_id.as_deref(),
             offset,
             limit: request.limit,

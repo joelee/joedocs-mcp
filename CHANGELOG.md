@@ -4,8 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Filters in the search text** (JD-168): `type:plans cache` finds "cache" in plans only. `type:`, `status:`, `project:` and `tag:` narrow a search in `search_documents`, `joedocs search`, the admin API and the web interface; `type:plans,issues` or the prefix twice means either, and `-status:done` leaves out. They only narrow what `type`, `project` and `filters` allow. An unknown value is refused with the allowed ones: `no type "plan"; did you mean plans?` See [Filters in the text](docs/reference/search.md#filters-in-the-text).
+
 ### Changed
 
+- **`type:`, `status:`, `project:`, `tag:` and `tags:` right before a value are no longer searched as words** (JD-168), but narrow the search. In quotes, `"type:plans"`, or after `title:` or `body:` they still are words.
+- Searching by front matter is faster: a condition no longer reads every document's front matter for each document (JD-168).
 - **HTML comments are hidden** on a document's page, in the editor's Preview, in comments, in print and in the Board's card preview: `<!-- a comment -->`, within a line or over several. Before, they were shown as text. They stay in the document, so agents read them, search finds them, and a diff, a download and the editor show them. One in code, or one that never closes, is still shown. The editor's Markdown help lists them.
 
 ## [0.7.7] - 2026-12-27
