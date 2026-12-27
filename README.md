@@ -92,7 +92,7 @@ You approve each idea and plan and sign off each build, and the Board shows you 
 
 - **Stable IDs.** Every document gets a short ID such as `JD-42`. It survives renames and moves, and is cheap for agents to quote.
 - **Safe concurrent editing.** Updates carry the revision they were based on, so an agent on one machine never silently overwrites an agent on another. Small changes use exact search-and-replace edits instead of resending the whole document.
-- **Search.** Full-text search with phrases, exclusions, prefixes and `OR`, ranked with titles first, plus filters on any front matter key (`{"tags": {"contains": "security"}, "status": "approved"}`), in one project or across all of them.
+- **Search.** Full-text search with phrases, exclusions, prefixes and `OR`, ranked with titles first, plus filters on any front matter key (`{"tags": {"contains": "security"}, "status": "approved"}`), in one project or across all of them. The text can narrow a search itself: `type:plans -status:done cache`.
 - **Multi-file documents.** Every document is a folder of files under one ID, such as a roadmap and its backlog items, each with its own front matter, searched and filtered on its own, and changed by different agents without conflicts between files.
 - **Official front matter keys.** A key list says which keys each document type may carry, what they mean and which values they allow, so every agent writes the same names. Agents read it with `list_front_matter_keys`; a write with an unknown key or an old name is refused, naming the key to use. An agent that creates a plan, an idea, a review or a research document must say which model it is, such as `claude opus 5.5/high`, or `unknown`, so each is credited. Administrators extend the list per server or project with a TOML key file, rename a key across a project in one commit, and fix the keys a list refuses with `joedocs front-matter check --fix`. Keys starting with `x_` are always yours.
 - **A status workflow** (optional). The statuses each type may start in and change to, set in the configuration, bind agents and people alike: every change gives a reason, kept in the history, and the server stamps who changed a status and when. Signed-in users change a status from the document's page.
@@ -135,7 +135,7 @@ brew install joelee/oss/joedocs
 **Linux or macOS** (a prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases), from 0.4.3: static for Linux x86_64 and aarch64, and for Apple silicon Macs):
 
 ```bash
-V=0.7.7 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
+V=0.7.8 T=x86_64-unknown-linux-musl   # or aarch64-unknown-linux-musl, aarch64-apple-darwin
 A="joedocs-$V-$T.tar.gz"
 gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber &&
   shasum -a 256 -c --ignore-missing SHA256SUMS &&
@@ -159,7 +159,7 @@ The public key is in the same GitHub repository as the release, so compare its f
 ```bash
 docker run -d --name joedocs -p 127.0.0.1:8750:8750 \
   -v joedocs-vault:/data/vault -v joedocs-state:/data/state \
-  joeworks/joedocs:0.7.7
+  joeworks/joedocs:0.7.8
 docker logs joedocs      # the web interface's address, the user admin and a one-time password
 ```
 
@@ -249,9 +249,8 @@ Then open `http://127.0.0.1:8750/admin/` and sign in as `alice` with the one-tim
 
 ## Roadmap
 
-Of the releases planned on the way to 1.0, eighteen have shipped, from 0.6.0 to 0.7.7. The latest three brought agents that follow a document, through MCP Events (beta) or a tool that says what changed, and quick links that reach a heading, work in searches and follow a renamed or moved file (0.7.7), working with documents in the browser: projects pinned to the side menu, new and uploaded documents and files, and an attention flag answered with a comment (0.7.6), and improvements to the web interface (a page of the skills the server serves, installing it as an app on Android, unstarring from the Overview, how long ago each document that needs attention changed, and changing a status without the status workflow), agents naming their model on what they create, and a reference in one file per section (0.7.5). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
+Of the releases planned on the way to 1.0, nineteen have shipped, from 0.6.0 to 0.7.8. The latest three brought searches narrowed from their own text, such as `type:plans cache`, HTML comments hidden on the page, and signed releases (0.7.8), agents that follow a document, through MCP Events (beta) or a tool that says what changed, and quick links that reach a heading, work in searches and follow a renamed or moved file (0.7.7), and working with documents in the browser: projects pinned to the side menu, new and uploaded documents and files, and an attention flag answered with a comment (0.7.6). The [changelog](https://github.com/joelee/joedocs-mcp/blob/main/CHANGELOG.md) has every release. Planned next:
 
-- **0.7.x:** filters such as `type:plans` in the search text.
 - **0.8.0, sign in with Google and GitHub:** for users an admin created, with the server reachable from the internet behind protections reviewed first.
 - **0.8.x, many users:** pushing the history to a private remote after each commit, and removing admin tokens in favour of users.
 - **0.9.x, large volumes:** measuring and improving the pages, search, the audit log, `reindex` and start-up with 5,000 or more documents.

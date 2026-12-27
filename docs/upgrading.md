@@ -106,6 +106,15 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.7 to 0.7.8
+
+- **No migration, no index rebuild and no configuration change.** The database stays at version 18, so 0.7.7 can be installed again over the same store.
+- **Four prefixes in a search are filters now,** in `search_documents`, `joedocs search`, the admin API and the web interface: `type:plans`, `status:done`, `project:my-app` and `tag:security` (or `tags:`), written with no space before the value, narrow the search. 0.7.7 searched for their words. An unknown type, status or project is refused, and the message names the values there are. To search for the words, put them in quotes: `"type:plans"`. Look through scripts and agent instructions of your own that search for such text ([Filters in the text](reference/search.md#filters-in-the-text)).
+- **On the command line, put `--` before a search that starts with a minus:** `joedocs search -- -status:done`. Without it the command is refused and says so; before, it read `-s` as an option and found nothing.
+- **HTML comments are hidden on the page.** `<!-- a comment -->` in a document or a comment was shown as text. It is still in the file, and agents, search, diffs, downloads and the editor still show it, so it is not a place for a secret. To show one on the page, put it in code.
+- **Agents read the new text of `search_documents` when they reload:** start a new session in each agent.
+- **Releases are signed** from this one on, a little after they are out. Nothing changes in how you install: [checking the signature](release-signing.md#2-checking-a-release) is optional and needs OpenSSH 10.6 or later.
+
 ### 0.7.6 to 0.7.7
 
 - **No migration.** The database stays at version 18, so 0.7.6 can be installed again over the same store.

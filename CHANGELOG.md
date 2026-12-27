@@ -4,13 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-27
+
 ### Added
 
 - **Filters in the search text** (JD-168): `type:plans cache` finds "cache" in plans only. `type:`, `status:`, `project:` and `tag:` narrow a search in `search_documents`, `joedocs search`, the admin API and the web interface; `type:plans,issues` or the prefix twice means either, and `-status:done` leaves out. They only narrow what `type`, `project` and `filters` allow. An unknown value is refused with the allowed ones: `no type "plan"; did you mean plans?` See [Filters in the text](docs/reference/search.md#filters-in-the-text).
 - **The Search page explains filters in the text** (JD-168): a line above the results says what they asked for ("From your text: type plans or issues, not status done"), a prefix with no value yet lists its values, and a value still being typed gets a hint, not an error. When the text and the page's own filters leave nothing to find, it says which two exclude each other.
 - **The top bar's suggestions keep to filters in the text** (JD-168): `type:plans upload` suggests plans only, and `type:plans` alone lists the five plans changed last, under "Newest". While a filter is unfinished, the list no longer says that no documents match.
-
-- **Releases are signed** (JD-168): after each release the maintainer signs its `SHA256SUMS` with a post-quantum hybrid SSH key (ML-DSA-44 and Ed25519) and adds `SHA256SUMS.sig`. Checking it is optional and needs OpenSSH 10.6 or later; the new [release signing guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/release-signing.md) shows how, and how a maintainer or a fork sets up a key. For maintainers, `just sign-release vX.Y.Z` checks the release and signs it.
+- **Releases are signed** (JD-168): after each release the maintainer signs its `SHA256SUMS` with a post-quantum hybrid SSH key (ML-DSA-44 and Ed25519) and adds `SHA256SUMS.sig`. Checking it is optional and needs OpenSSH 10.6 or later; the new [release signing guide](docs/release-signing.md) shows how, and how a maintainer or a fork sets up a key. For maintainers, `just sign-release vX.Y.Z` checks the release and signs it.
 
 ### Changed
 
@@ -986,7 +987,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.8...HEAD
+[0.7.8]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5
