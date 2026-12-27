@@ -11,6 +11,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Changed
 
 - **`type:`, `status:`, `project:`, `tag:` and `tags:` right before a value are no longer searched as words** (JD-168), but narrow the search. In quotes, `"type:plans"`, or after `title:` or `body:` they still are words.
+- `joedocs search -status:done`, with no `--` before the query, is refused with what to type (JD-168). It was read as the option `-s` with the value `tatus:done`, and found nothing; `-type:`, `-tag:` and `-project:` likewise.
 - Searching by front matter is faster: a condition no longer reads every document's front matter for each document (JD-168).
 - **HTML comments are hidden** on a document's page, in the editor's Preview, in comments, in print and in the Board's card preview: `<!-- a comment -->`, within a line or over several. Before, they were shown as text. They stay in the document, so agents read them, search finds them, and a diff, a download and the editor show them. One in code, or one that never closes, is still shown. The editor's Markdown help lists them.
 

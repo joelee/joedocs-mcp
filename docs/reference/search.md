@@ -47,6 +47,8 @@ From 0.7.8 four prefixes narrow a search from its text, in `search_documents`, `
 - `OR` joins filters with the same prefix only. `cache OR type:plans` is refused, with what to write instead.
 - Each value counts towards the 64 terms of a query.
 
+On the command line, put `--` before a query with a filter that starts with `-`: `joedocs search -- cache -status:done`.
+
 For an agent, `type`, `project` and `filters` say the same with less to go wrong, and work on every front matter key.
 
 ### Quick links
