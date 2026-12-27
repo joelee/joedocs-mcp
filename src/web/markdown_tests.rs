@@ -449,6 +449,91 @@ fn highlights_tags_and_comments() {
 }
 
 #[test]
+fn html_comments_are_hidden() {
+    // On lines of its own, one line or many, blank lines among them.
+    for body in [
+        "One.\n\n<!-- hidden -->\n\nTwo.",
+        "One.\n<!-- hidden -->\nTwo.",
+        "One.\n\n<!--\nhidden **bold**\n\n# hidden\n\n- hidden\n-->\n\nTwo.",
+        "One.\n\n  <!-- hidden --> <!-- hidden -->  \n\nTwo.",
+        "One.\n\n<!-- hidden -- -> hidden -->\nTwo.",
+    ] {
+        assert_eq!(html(body), "<p>One.</p>\n<p>Two.</p>\n", "{body}");
+    }
+    // Within a line, across lines, and next to formatting.
+    for (body, shown) in [
+        ("One <!-- hidden -->two.", "<p>One two.</p>\n"),
+        ("One <!-- hidden\nhidden -->two.", "<p>One two.</p>\n"),
+        (
+            "**One<!-- hidden -->** two.",
+            "<p><strong>One</strong> two.</p>\n",
+        ),
+        ("One <!--> two <!---> three.", "<p>One  two  three.</p>\n"),
+        ("One <!-- %% -->two %% three.", "<p>One two %% three.</p>\n"),
+        ("One %%a <!-- b --> c%%two.", "<p>One two.</p>\n"),
+    ] {
+        assert_eq!(html(body), shown, "{body}");
+    }
+    // In a list, a quote, a callout, a table and a heading.
+    for body in [
+        "- One <!-- hidden -->\n- <!-- hidden -->\n- Two",
+        "> <!-- hidden\n> hidden -->\n> One",
+        "> [!note] One <!-- hidden -->\n> <!-- hidden -->\n> Two",
+        "| One <!-- hidden --> | b |\n|---|---|\n| <!-- hidden --> | c |",
+        "# One <!-- hidden -->",
+    ] {
+        let out = html(body);
+        assert!(out.contains("One"), "{body}: {out}");
+        assert!(!out.contains("hidden"), "{body}: {out}");
+        assert!(!out.contains("raw-html"), "{body}: {out}");
+        assert!(!out.contains("--"), "{body}: {out}");
+    }
+}
+
+#[test]
+fn only_whole_html_comments_outside_code_are_hidden() {
+    // Code keeps them.
+    for body in [
+        "`<!-- kept -->`",
+        "```html\n<!-- kept -->\n```",
+        "```\n<!-- kept -->\n```",
+        "~~~\n<!-- kept -->\n~~~",
+        "- One\n\n  ```html\n  <!-- kept -->\n  ```",
+        "> ```html\n> <!-- kept -->\n> ```",
+        "> [!note] One\n> ```html\n> <!-- kept -->\n> ```",
+        "<!-- a -->\n```html\n<!-- kept -->\n```\n<!-- b -->",
+        "    <!-- kept -->",
+    ] {
+        let out = html(body);
+        assert!(out.contains("&lt;!-- kept --&gt;"), "{body}: {out}");
+    }
+    // Over several lines too, blank ones among them.
+    let out = html("```html\n<!--\nkept one\n\nkept two\n-->\n```\n\nThree.");
+    for line in ["&lt;!--", "kept one", "kept two", "--&gt;"] {
+        assert!(out.contains(line), "{line}: {out}");
+    }
+    // One that never closes stays, so the rest of the file is not lost.
+    for body in [
+        "One.\n\n<!-- kept\n\nTwo.",
+        "One <!-- kept\n\nTwo --> three.",
+        "\\<!-- kept -->",
+    ] {
+        let out = html(body);
+        assert!(out.contains("&lt;!-- kept"), "{body}: {out}");
+    }
+    // Other raw HTML still shows as text, without the comments in it.
+    let out = html("<div>\n<!-- hidden -->\n<b>kept</b>\n</div>\n\nOne <b>two</b>.");
+    assert!(out.contains("<pre class=\"raw-html\">&lt;div&gt;"), "{out}");
+    assert!(out.contains("&lt;b&gt;kept&lt;/b&gt;"), "{out}");
+    assert!(out.contains("One &lt;b&gt;two&lt;/b&gt;."), "{out}");
+    assert!(!out.contains("hidden"), "{out}");
+    // So does text after a comment on its last line.
+    let out = html("<!-- hidden --> kept");
+    assert!(out.contains("<pre class=\"raw-html\"> kept"), "{out}");
+    assert!(!out.contains("hidden"), "{out}");
+}
+
+#[test]
 fn the_page_and_the_index_read_the_same_links() {
     // JD-138 AMD01-REQ-03 (JD-140 MED-03): one comment filter, one tag
     // rule and one highlight split for the page and the links table.
@@ -466,6 +551,8 @@ fn the_page_and_the_index_read_the_same_links() {
         "an %%open JD-2",
         "x ==JD-2== and #tag JD-1",
         "# Title %%draft%% JD-2\n\n`JD-1` [JD-2](https://x.test)",
+        "a <!-- ((JD-1)) JD-1 --> JD-2",
+        "<!--\nJD-1\n\n((JD-1))\n-->\n\nJD-2",
     ] {
         let rendered = render(body, &Fixed, "");
         let page: Vec<&str> = rendered.links.iter().map(|l| l.target.as_str()).collect();
@@ -750,6 +837,9 @@ fn hostile_fixtures_render_inert() {
         "==<script>x</script>==",
         "#<script>",
         "Text with <!-- comment --> and <? pi ?>",
+        "<!-- a --><script>alert(1)</script>",
+        "<div>\n<scr<!-- a -->ipt>alert(1)</scr<!-- a -->ipt>\n</div>",
+        "One <!-- a --><script>alert(1)</script> <scr<!-- a -->ipt>",
         "[ref]: javascript:alert(1)\n\n[click][ref]",
         "<a href=\"javascript:alert(1)\">x</a>",
         "[x](<javascript:alert(1)>)",

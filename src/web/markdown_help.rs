@@ -157,6 +157,13 @@ pub(crate) const EXAMPLES: &[Example] = &[
         hides: "not shown",
     },
     Example {
+        what: "HTML comments",
+        typed: "Shown <!-- not shown -->",
+        gives: "The same, as HTML writes it. This one may run over several lines.",
+        shows: &["Shown"],
+        hides: "not shown",
+    },
+    Example {
         what: "Mermaid diagrams",
         typed: "```mermaid\nflowchart LR\n  A --> B\n```",
         gives: "A diagram drawn from Mermaid text.",

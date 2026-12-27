@@ -3,6 +3,7 @@
 //! code span or a fenced block never is: wiki links, bare document IDs
 //! (`JD-12`) and quick links (`((JD-12))`, JD-138 D-02 and D-12).
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
@@ -248,7 +249,7 @@ pub fn markdown_options() -> Options {
 
 /// The events of `body` as the renderer reads them (JD-138 D-03,
 /// AMD01-REQ-03): parsed with its options, each run of text merged, and
-/// `%%comments%%` dropped. The links table and the file headings read the
+/// `%%comments%%` and HTML comments dropped. The links table and the file headings read the
 /// same events, so the index sees what the page shows.
 #[must_use]
 pub fn visible_events(body: &str) -> Vec<Event<'_>> {
@@ -303,8 +304,10 @@ pub fn tag_at(text: &str) -> Option<&str> {
 }
 
 /// Removes `%%comments%%` that open and close within one paragraph (or
-/// heading, list item or table cell), outside code. A comment that does not
-/// close there, or would cut formatting in half, stays as written.
+/// heading, list item or table cell), and HTML comments (`<!-- ... -->`),
+/// which may also run over several lines and blank ones, both outside code.
+/// A comment that does not close, or a `%%` one that would cut formatting in
+/// half, stays as written.
 #[must_use]
 pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
     kept_events(events)
@@ -312,14 +315,17 @@ pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
         .map(|kept| match kept {
             Kept::Whole(i) => events[i].clone(),
             Kept::Parts(i, parts) => {
-                let Event::Text(text) = &events[i] else {
+                let (Event::Text(text) | Event::Html(text)) = &events[i] else {
                     return events[i].clone();
                 };
                 let mut left = String::new();
                 for part in parts {
                     left.push_str(&text[part]);
                 }
-                Event::Text(left.into())
+                match &events[i] {
+                    Event::Html(_) => Event::Html(left.into()),
+                    _ => Event::Text(left.into()),
+                }
             }
         })
         .collect()
@@ -329,7 +335,7 @@ pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
 enum Kept {
     /// The event as it is.
     Whole(usize),
-    /// These parts of a run of text.
+    /// These parts of a run of text or a line of raw HTML.
     Parts(usize, Vec<Range<usize>>),
 }
 
@@ -346,12 +352,89 @@ fn kept_events(events: &[Event<'_>]) -> Vec<Kept> {
                 i = keep_outside_comments(events, i, text, &mut out);
                 continue;
             }
+            Event::Start(Tag::HtmlBlock) => {
+                i = keep_outside_html_comments(events, i, &mut out);
+                continue;
+            }
+            // The parser gives a comment within a line as one event, and
+            // only one that closes.
+            Event::InlineHtml(html) if html.starts_with("<!--") => {
+                i += 1;
+                continue;
+            }
             _ => {}
         }
         out.push(Kept::Whole(i));
         i += 1;
     }
     out
+}
+
+/// Adds what is left of the raw HTML block that opens at `events[start]`
+/// without its comments (nothing, when it held no more than those), and
+/// returns the index to go on from.
+fn keep_outside_html_comments(events: &[Event<'_>], start: usize, out: &mut Vec<Kept>) -> usize {
+    let lines = events[start + 1..]
+        .iter()
+        .take_while(|event| !matches!(event, Event::End(TagEnd::HtmlBlock)));
+    // A comment runs over lines, each an event of its own; an indented
+    // line's spaces can come as text.
+    let mut html = String::new();
+    let mut places = Vec::new();
+    for line in lines {
+        let from = html.len();
+        if let Event::Html(raw) | Event::Text(raw) = line {
+            html.push_str(raw);
+        }
+        places.push(from..html.len());
+    }
+    let end = start + 1 + places.len();
+    let left = outside(html.len(), &html_comments(&html));
+    if left.iter().all(|part| html[part.clone()].trim().is_empty()) {
+        return end + 1;
+    }
+    out.push(Kept::Whole(start));
+    for (i, place) in (start + 1..end).zip(places) {
+        let first = left.partition_point(|part| part.end <= place.start);
+        let parts = left[first..]
+            .iter()
+            .take_while(|part| part.start < place.end)
+            .map(|part| part.start.max(place.start)..part.end.min(place.end))
+            .map(|part| part.start - place.start..part.end - place.start)
+            .collect();
+        out.push(Kept::Parts(i, parts));
+    }
+    end
+}
+
+/// Where the comments are in `html`, in order. One that does not close is
+/// not one.
+fn html_comments(html: &str) -> Vec<Range<usize>> {
+    let mut comments = Vec::new();
+    let mut at = 0;
+    while let Some(open) = html[at..].find("<!--").map(|n| at + n) {
+        // `<!-->` and `<!--->` are whole comments, so the end may share the
+        // opening's dashes.
+        let after = open + "<!".len();
+        let Some(close) = html[after..].find("-->") else {
+            break;
+        };
+        at = after + close + "-->".len();
+        comments.push(open..at);
+    }
+    comments
+}
+
+/// The parts of `0..len` outside `cut`, which is in order.
+fn outside(len: usize, cut: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut parts = Vec::with_capacity(cut.len() + 1);
+    let mut at = 0;
+    for range in cut {
+        parts.push(at..range.start);
+        at = range.end;
+    }
+    parts.push(at..len);
+    parts
 }
 
 /// Adds what is left of `text`, the text at `events[i]`, without its
@@ -414,6 +497,30 @@ fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, Range<us
         }
     }
     None
+}
+
+/// `body` as written, without the HTML comments [`visible_events`] drops.
+#[must_use]
+pub fn without_html_comments(body: &str) -> Cow<'_, str> {
+    if !body.contains("<!--") {
+        return Cow::Borrowed(body);
+    }
+    let mut comments = Vec::new();
+    for (event, source) in Parser::new_ext(body, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::HtmlBlock) => comments.extend(
+                html_comments(&body[source.clone()])
+                    .into_iter()
+                    .map(|c| source.start + c.start..source.start + c.end),
+            ),
+            Event::InlineHtml(html) if html.starts_with("<!--") => comments.push(source),
+            _ => {}
+        }
+    }
+    outside(body.len(), &comments)
+        .into_iter()
+        .map(|part| &body[part])
+        .collect()
 }
 
 /// Where each wiki link and embed in `body` names its page: the byte range
@@ -1213,6 +1320,8 @@ mod tests {
             "#JD-2",
             "x #JD-2",
             "x ==#JD-2==",
+            "a <!-- JD-2 ((JD-2)) --> b",
+            "<!--\nJD-2\n\n[[JD-2]]\n-->",
         ] {
             assert_eq!(found(body), [], "{body}");
         }
@@ -1234,6 +1343,25 @@ mod tests {
             first_heading("# %%all hidden%%\n\n# Next\n"),
             Some("Next".to_owned())
         );
+        assert_eq!(
+            first_heading("# <!-- hidden -->\n\n<!--\n# Hidden\n-->\n\n# Next<!-- x -->\n"),
+            Some("Next".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_body_reads_without_its_html_comments() {
+        for (body, left) in [
+            ("No comment.", "No comment."),
+            ("a <!-- x -->b", "a b"),
+            ("a\n\n<!-- x\n\ny -->\n\nb", "a\n\n\n\nb"),
+            ("> <!-- x\n> y -->\n> b", "> \n> b"),
+            ("é <!-- é -->`<!-- kept -->`", "é `<!-- kept -->`"),
+            ("```\n<!-- kept -->\n```", "```\n<!-- kept -->\n```"),
+            ("a\n\n<!-- kept\n\nb", "a\n\n<!-- kept\n\nb"),
+        ] {
+            assert_eq!(without_html_comments(body), left, "{body}");
+        }
     }
 
     #[test]

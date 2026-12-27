@@ -4,7 +4,8 @@
 //! tables, footnotes, strikethrough, task lists and wiki links. The events
 //! are then filtered before `pulldown-cmark` writes them out:
 //!
-//! - raw HTML, block or inline, becomes text, so it is escaped and shown;
+//! - raw HTML, block or inline, becomes text, so it is escaped and shown,
+//!   except its comments (`<!-- ... -->`), which are dropped;
 //! - links keep only `http`, `https`, `mailto`, relative and `#` targets,
 //!   and external ones get `rel="noopener noreferrer"`; images are never
 //!   loaded, only linked;
