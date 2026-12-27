@@ -35,7 +35,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 - The toolchain is pinned in `rust-toolchain.toml` (channel, plus `rustfmt`, `clippy`, `llvm-tools`). Do not change it unless the task is a toolchain bump.
 - Edition: Rust 2024. Resolver 3 is implied by the edition; do not set an older resolver.
 - `Cargo.lock` is committed. All CI commands use `--locked`.
-- Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, `jq` (the tests of `scripts/runner-gate.sh` run it), and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
+- Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, `jq` (the tests of `scripts/runner-gate.sh` run it, and so does `just release-test`), and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
 - Optional, for `just test-browser`: `chromedriver`, `geckodriver`, Chrome or Chromium, and Firefox.
 - Optional, for `just licence-notices` (a release-time tool the release workflow runs): `cargo-about`, and `python3`.
 - Optional, for the cases of `just release-test` that sign a release (they are skipped without it): OpenSSH 10.6 or later.

@@ -179,7 +179,7 @@ release version *args:
 sign-release version *args:
     scripts/sign-release.sh {{version}} {{args}}
 
-# Check scripts/release.sh and scripts/sign-release.sh against a fake gh, in temporary repositories with throwaway signing keys
+# Check scripts/release.sh, scripts/sign-release.sh and the documents' install commands against a fake gh, in temporary repositories with throwaway signing keys
 release-test:
     scripts/release-test.sh
 
