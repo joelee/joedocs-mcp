@@ -189,11 +189,19 @@ if [ -f "$FAKE/$key.exit" ]; then exit "$(cat "$FAKE/$key.exit")"; fi
 exit 0
 EOF
 # crates.io's index, and the file $FAKE/release-signers for docs/release-signers
-# on main (`-o FILE` before its address).
+# on main (`-o FILE` before its address): whole, or as $FAKE/download says, cut
+# short or not at all.
 cat >"$bin/curl" <<EOF
 #!/usr/bin/env bash
 case "\$*" in
-    *"-o "*"/main/docs/release-signers") while [ "\$1" != -o ]; do shift; done; cp "\$FAKE/release-signers" "\$2" ;;
+    *"-o "*"/main/docs/release-signers")
+        while [ "\$1" != -o ]; do shift; done
+        case "\$(cat "\$FAKE/download" 2>/dev/null)" in
+            none) exit 22 ;;
+            cut-short) sed '\$d' "\$FAKE/release-signers" >"\$2"; exit 18 ;;
+            *) cp "\$FAKE/release-signers" "\$2" ;;
+        esac
+        ;;
     *) echo '{"name":"joedocs","vers":"$previous","deps":[],"yanked":false}' ;;
 esac
 EOF
@@ -797,11 +805,14 @@ check "the closing list names just sign-release" \
 # 41. just sign-release: signing a release's SHA256SUMS.
 script=sign-release.sh
 if $hybrid; then
-    for key in release-key other-key; do
+    for key in release-key other-key spaces-key any-name-key comment-key; do
         ssh-keygen -q -t mldsa44-ed25519 -N "" -C "$key" -f "$work/$key" || {
             echo "release-test: FAIL ssh-keygen cannot make a key of a type that ssh knows" >&2
             exit 1
         }
+    done
+    for key in no-options-key classic-key; do
+        ssh-keygen -q -t ed25519 -N "" -C "$key" -f "$work/$key"
     done
 else
     # Enough for the cases that stop before a key is used.
@@ -1080,11 +1091,11 @@ block() {
         exit 1
     }
 }
-# Runs the block $1 as a person does, in the folder $case_dir/here.
+# Runs the block $1 as a person does, in the folder $case_dir/here, with $shell.
 run_block() {
     set +e
     (cd "$case_dir/here" && HOME=$case_dir/home PATH=$bin:$PATH TMPDIR=$case_dir/tmp \
-        bash "$case_dir/$1.sh") >"$case_dir/out" 2>&1
+        "$shell" "$case_dir/$1.sh") >"$case_dir/out" 2>&1
     status=$?
     set -e
 }
@@ -1094,12 +1105,60 @@ archive() {
     echo "$3" >"$case_dir/stage/joedocs"
     tar -czf "$2/$1" -C "$case_dir/stage" joedocs
 }
+# The throwaway key $1: its type and text, and its fingerprint.
+public() { cut -d' ' -f1,2 "$work/$1.pub"; }
+fingerprint() { ssh-keygen -lf "$work/$1.pub" | cut -d' ' -f2; }
+# Every way another signer can stand in a key list, by the name of its key.
+others="no-options-key spaces-key any-name-key other-key classic-key comment-key"
+# The key list on GitHub: the keys $@ as docs/release-signers writes them,
+# among the $others and an entry that is no key.
+list_signers() {
+    local key
+    {
+        echo "# The list. ssh-mldsa44-ed25519 is the type."
+        echo "joedocs $(public no-options-key)"
+        echo "joedocs  namespaces=\"joedocs-release\"  $(public spaces-key)"
+        for key in "$@"; do echo "joedocs namespaces=\"joedocs-release\" $(public "$key") $key"; done
+        echo "* namespaces=\"joedocs-release\" $(public any-name-key)"
+        echo "joedocs namespaces=\"joedocs-release\" $(public other-key) other-key"
+        echo "joedocs namespaces=\"joedocs-release\" $(public classic-key)"
+        echo "# joedocs $(public comment-key)"
+        echo "joedocs namespaces=\"joedocs-release\" ssh-mldsa44-ed25519 AAAAbroken"
+    } >"$FAKE/release-signers"
+}
+# Runs the guide's block that gets the key, with $1 as the fingerprint that
+# the person took from crates.io.
+keep_key() {
+    block docs/release-signing.md "/main/docs/release-signers" once
+    sed "s|^F='SHA256:\.\.\.'\$|F='$1'|" "$case_dir/once.sh" >"$case_dir/given.sh"
+    run_block given
+    kept=$case_dir/home/.config/joedocs/release-signers
+}
+# Whether the kept file is just the keys $@, each for JoeDocs' releases alone.
+keeps_only() {
+    local key
+    for key in "$@"; do echo "joedocs namespaces=\"joedocs-release\" $(public "$key")"; done | diff - "$kept"
+}
+# Whether a list that the key $1 signed is good by the kept file.
+trusts() {
+    echo "a list" >"$case_dir/try" && rm -f "$case_dir/try.sig"
+    ssh-keygen -q -Y sign -f "$work/$1" -n joedocs-release "$case_dir/try" 2>/dev/null
+    ssh-keygen -Y verify -f "$kept" -I joedocs -n joedocs-release -s "$case_dir/try.sig" <"$case_dir/try" >/dev/null 2>&1
+}
+trusts_none_of() { local key; for key in "$@"; do ! trusts "$key" || return 1; done; }
+# A new case of the guide's first block.
+new_key_case() {
+    case_dir=$work/cases/key-$shell-$1
+    repo_dir=$docs_root
+    FAKE=$case_dir/fake
+    mkdir -p "$FAKE" "$case_dir/home" "$case_dir/here" "$case_dir/tmp"
+}
 # A new case: the release that the install block of the document $2 names, with
 # its archive, attested, its SHA256SUMS and, for the guide, its signature, and
-# the key list in the home folder as the guide's first block leaves it.
+# the key in the home folder as the guide's first block leaves it.
 new_install_case() {
     local doc_version target
-    case_dir=$work/cases/install-$1
+    case_dir=$work/cases/install-$shell-$1
     repo_dir=$docs_root
     FAKE=$case_dir/fake
     mkdir -p "$FAKE/release" "$FAKE/attested" "$case_dir/home" "$case_dir/here" "$case_dir/tmp"
@@ -1115,10 +1174,8 @@ new_install_case() {
     guide=false
     if [ "$2" = docs/release-signing.md ]; then
         guide=true
-        echo "joedocs namespaces=\"joedocs-release\" $(cat "$work/release-key.pub")" >"$FAKE/release-signers"
-        block "$2" "/main/docs/release-signers" once
-        run_block once
-        cp "$case_dir/out" "$case_dir/once.out"
+        list_signers release-key
+        keep_key "$(fingerprint release-key)"
         sign_list release-key
     fi
 }
@@ -1143,60 +1200,126 @@ older_archive() {
     cp "$FAKE/release/$old" "$case_dir/here/"
 }
 
-for doc in README.md docs/deployment.md docs/release-signing.md; do
-    name=${doc//\//-}
-    checked=check
-    kinds="old-list unlisted changed-bytes not-attested older-release-renamed"
-    if [ "$doc" = docs/release-signing.md ]; then
-        checked=check_hybrid
-        kinds="$kinds no-signature other-signer changed-list"
-        $hybrid || { kinds=""; $checked "the commands in $doc"; continue; }
-    fi
-    new_install_case "$name-clean" "$doc"
-    older_archive
-    run_block install
-    $checked "$doc installs the release" \
-        '[ $status = 0 ] && [ "$(cat "$case_dir/home/.local/bin/joedocs")" = "the new joedocs" ]'
-    for kind in $kinds; do
-        new_install_case "$name-$kind" "$doc"
-        case $kind in
-            # Other bytes under the new name, and the genuine list, signed, of
-            # an older release, whose archive is there too.
-            old-list)
-                older_archive
-                (cd "$FAKE/release" && shasum -a 256 "$old" >SHA256SUMS)
-                archive "$new" "$FAKE/release" "exchanged"
-                attest_install "$new" "refs/tags/$install_tag"
-                sign_list release-key
-                ;;
-            unlisted)
-                archive "joedocs-0.0.2-x.tar.gz" "$FAKE/release" "another"
-                grep -v "$new" "$FAKE/release/SHA256SUMS" >"$case_dir/list" || true
-                (cd "$FAKE/release" && shasum -a 256 joedocs-0.0.2-x.tar.gz) >>"$case_dir/list"
-                mv "$case_dir/list" "$FAKE/release/SHA256SUMS"
-                sign_list release-key
-                ;;
-            changed-bytes) archive "$new" "$FAKE/release" "exchanged" ;;
-            not-attested) echo 1 >"$FAKE/attest-$new.exit" ;;
-            # An older release's archive under the new name, with its genuine
-            # attestation.
-            older-release-renamed) attest_install "$new" refs/tags/v0.0.1 ;;
-            no-signature) rm "$FAKE/release/SHA256SUMS.sig" ;;
-            other-signer) sign_list other-key ;;
-            changed-list)
-                archive "$new" "$FAKE/release" "exchanged"
-                attest_install "$new" "refs/tags/$install_tag"
-                list_release
-                ;;
-        esac
+# The blocks are run in bash and, where it is installed, in zsh, the shell of a
+# Mac.
+shells=(bash)
+if command -v zsh >/dev/null; then shells+=(zsh); fi
+for shell in "${shells[@]}"; do
+    for doc in README.md docs/deployment.md docs/release-signing.md; do
+        name=${doc//\//-}
+        checked=check
+        kinds="old-list unlisted changed-bytes not-attested older-release-renamed"
+        if [ "$doc" = docs/release-signing.md ]; then
+            checked=check_hybrid
+            kinds="$kinds no-signature changed-list $others"
+            $hybrid || { kinds=""; $checked "the commands in $doc"; continue; }
+        fi
+        new_install_case "$name-clean" "$doc"
+        older_archive
         run_block install
-        $checked "$doc installs nothing: $kind" '[ $status != 0 ] && ! installed'
-    done
-    if $guide; then
-        $checked "$doc shows the fingerprint of the key it keeps" \
-            'grep -qF "$(ssh-keygen -lf "$work/release-key.pub" | cut -d" " -f2)" "$case_dir/once.out" && cmp "$FAKE/release-signers" "$case_dir/home/.config/joedocs/release-signers"'
-    fi
+        $checked "$doc installs the release ($shell)" \
+            '[ $status = 0 ] && [ "$(cat "$case_dir/home/.local/bin/joedocs")" = "the new joedocs" ]'
+        for kind in $kinds; do
+            new_install_case "$name-$kind" "$doc"
+            case $kind in
+                # Other bytes under the new name, and the genuine list, signed, of
+                # an older release, whose archive is there too.
+                old-list)
+                    older_archive
+                    (cd "$FAKE/release" && shasum -a 256 "$old" >SHA256SUMS)
+                    archive "$new" "$FAKE/release" "exchanged"
+                    attest_install "$new" "refs/tags/$install_tag"
+                    sign_list release-key
+                    ;;
+                unlisted)
+                    archive "joedocs-0.0.2-x.tar.gz" "$FAKE/release" "another"
+                    grep -v "$new" "$FAKE/release/SHA256SUMS" >"$case_dir/list" || true
+                    (cd "$FAKE/release" && shasum -a 256 joedocs-0.0.2-x.tar.gz) >>"$case_dir/list"
+                    mv "$case_dir/list" "$FAKE/release/SHA256SUMS"
+                    sign_list release-key
+                    ;;
+                changed-bytes) archive "$new" "$FAKE/release" "exchanged" ;;
+                not-attested) echo 1 >"$FAKE/attest-$new.exit" ;;
+                # An older release's archive under the new name, with its genuine
+                # attestation.
+                older-release-renamed) attest_install "$new" refs/tags/v0.0.1 ;;
+                no-signature) rm "$FAKE/release/SHA256SUMS.sig" ;;
+                *-key) sign_list "$kind" ;;
+                changed-list)
+                    archive "$new" "$FAKE/release" "exchanged"
+                    attest_install "$new" "refs/tags/$install_tag"
+                    list_release
+                    ;;
+            esac
+            run_block install
+            $checked "$doc installs nothing: $kind ($shell)" '[ $status != 0 ] && ! installed'
+        done
 done
+done
+
+# The guide's block that gets the key: it keeps the key whose fingerprint the
+# person gave, and nothing else of the list. $before is what they kept before.
+keys_kept() {
+    local before=$1 kind
+    for shell in "${shells[@]}"; do
+        new_key_case "$before-right"
+        list_signers release-key
+        if [ "$before" = again ]; then keep_key "$(fingerprint release-key)"; fi
+        keep_key "$(fingerprint release-key)"
+        check "the guide keeps the confirmed key alone, $before ($shell)" \
+            '[ $status = 0 ] && grep -qF "Kept $(fingerprint release-key)" "$case_dir/out" && keeps_only release-key && trusts release-key && trusts_none_of $others'
+        for kind in wrong empty short prefix-only placeholder no-download cut-short; do
+            new_key_case "$before-$kind"
+            list_signers other-key
+            if [ "$before" = again ]; then
+                keep_key "$(fingerprint other-key)"
+                cp "$kept" "$case_dir/kept-before"
+            fi
+            list_signers release-key
+            given=$(fingerprint release-key)
+            case $kind in
+                wrong) given=$(fingerprint release-key | tr A-Za-z N-ZA-Mn-za-m) ;;
+                empty) given="" ;;
+                short) given=${given:0:20} ;;
+                prefix-only) given=SHA256: ;;
+                placeholder) given=SHA256:... ;;
+                no-download) echo none >"$FAKE/download" ;;
+                cut-short) echo cut-short >"$FAKE/download" ;;
+            esac
+            keep_key "$given"
+            check "the guide keeps nothing new, $before: $kind ($shell)" \
+                '[ $status != 0 ] && grep -q "Nothing was kept" "$case_dir/out" && if [ $before = again ]; then cmp "$kept" "$case_dir/kept-before"; else [ ! -e "$kept" ]; fi'
+        done
+    done
+}
+keys_changed() {
+    for shell in "${shells[@]}"; do
+        new_key_case planned
+        list_signers release-key
+        keep_key "$(fingerprint release-key)"
+        list_signers release-key spaces-key
+        keep_key "$(fingerprint spaces-key)"
+        check "after a planned change, the confirmed new key is kept beside the old ($shell)" \
+            '[ $status = 0 ] && keeps_only release-key spaces-key && trusts release-key && trusts spaces-key && trusts_none_of no-options-key any-name-key other-key classic-key comment-key'
+        # The thief's key may be in the list again.
+        new_key_case stolen
+        list_signers release-key
+        keep_key "$(fingerprint release-key)"
+        rm "$kept"
+        list_signers spaces-key release-key
+        keep_key "$(fingerprint spaces-key)"
+        check "after a theft, the old key is trusted no more ($shell)" \
+            '[ $status = 0 ] && keeps_only spaces-key && trusts spaces-key && ! trusts release-key'
+    done
+}
+if $hybrid; then
+    keys_kept first
+    keys_kept again
+    keys_changed
+else
+    check_hybrid "the guide's block that gets the key"
+fi
+shell=bash
 
 # The guide's trial of a new key: good for the key in docs/release-signers
 # alone, and it stops at the first failure.

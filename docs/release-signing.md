@@ -38,20 +38,35 @@ ssh -V
 
 ### Once: get the key, and confirm it
 
-1. Get the list of keys whose signature counts, and see its fingerprint:
+1. Open JoeDocs' README on crates.io, for the first release that was signed: [crates.io/crates/joedocs/0.7.8](https://crates.io/crates/joedocs/0.7.8). Under Install it names the fingerprint of the release key, a line that starts with `SHA256:`. Copy the whole line.
+2. Put it in place of `SHA256:...` in the first line here, and run this:
 
    ```bash
-   mkdir -p ~/.config/joedocs &&
-     curl -fsSL -o ~/.config/joedocs/release-signers https://raw.githubusercontent.com/joelee/joedocs-mcp/main/docs/release-signers &&
-     grep -v '^#' ~/.config/joedocs/release-signers | cut -d ' ' -f 3- | ssh-keygen -lf -
+   F='SHA256:...'
+   K=~/.config/joedocs/release-signers
+   D=$(mktemp -d) && mkdir -p ~/.config/joedocs &&
+     curl -fsSL -o "$D/signers" https://raw.githubusercontent.com/joelee/joedocs-mcp/main/docs/release-signers &&
+     grep -oE 'ssh-mldsa44-ed25519 [A-Za-z0-9+/=]+' "$D/signers" | while read -r key; do
+       test "$(echo "$key" | ssh-keygen -lf - 2>/dev/null | cut -d ' ' -f 2)" = "SHA256:${F#SHA256:}" &&
+         echo "joedocs namespaces=\"joedocs-release\" $key" > "$D/kept"
+     done
+   test -s "$D/kept" && { grep -vxFf "$D/kept" "$K" 2>/dev/null; cat "$D/kept"; } > "$K.new" && mv "$K.new" "$K" &&
+     echo "Kept $F" || { echo "Nothing was kept: no key in the list has the fingerprint $F"; false; }
    ```
 
-2. Compare the fingerprint, the whole text from `SHA256:` on, with the one in JoeDocs' README on crates.io, for the first release that was signed: [crates.io/crates/joedocs/0.7.8](https://crates.io/crates/joedocs/0.7.8). This step matters: the key list is in the same GitHub repository as the releases, so whoever could change one could change the other.
+   | Answer | What it means |
+   | --- | --- |
+   | `Kept SHA256:...` | `~/.config/joedocs/release-signers` holds the key with this fingerprint, and lets it sign JoeDocs' releases and nothing else. |
+   | `Nothing was kept` | No key in the list has this fingerprint, or the list did not arrive whole. If you had a file already, it is as it was. |
 
-   - **What this proves:** crates.io never replaces a published version, so nobody can put other text under 0.7.8 later, not even the maintainer. The key you hold is the one that was named when 0.7.8 came out.
-   - **What it does not prove:** the same GitHub repository publishes to crates.io. If somebody else had control of it on that day, both would be wrong in the same way.
+   Only the key you confirmed is taken from the list. Another key in it, or another way of writing one, never gets into your file.
 
-3. **Keep that file,** and do not get it again. From now on the key you check with no longer depends on GitHub. Do this part a second time only when the key changes ([Keeping the key](#4-keeping-the-key)).
+**Why from crates.io?** The list of keys is in the same GitHub repository as the releases, so whoever could change one could change the other, and this guide too.
+
+- **What it proves:** crates.io never replaces a published version, so nobody can put other text under 0.7.8 later, not even the maintainer. The key you hold is the one that was named when 0.7.8 came out.
+- **What it does not prove:** the same GitHub repository publishes to crates.io. If somebody else had control of it on that day, both would be wrong in the same way.
+
+**Keep that file.** From now on the key you check with no longer depends on GitHub. Do this part a second time only when the key changes, or when a second one is added ([Keeping the key](#4-keeping-the-key)): it then adds the key you confirm to the file.
 
 ### For each release
 
@@ -162,7 +177,7 @@ This is for a maintainer of JoeDocs, or of a fork that publishes its own release
 ## 4. Keeping the key
 
 - **Back it up.** Copy `~/.ssh/joedocs-release` to a place that is not your computer, such as an encrypted drive, and keep the passphrase apart from it, for example in a password manager.
-- **A second maintainer** makes a key of their own, as above, and adds a line of their own, with the same name `joedocs`. Never share a private key. A release needs one signature, from any key in the file.
+- **A second maintainer** makes a key of their own, as above, and adds a line of their own, with the same name `joedocs`, and its fingerprint to the README. Never share a private key. A release needs one signature, from any key in the file. A user confirms and adds the second key as [after a planned change](#a-planned-change).
 
 The key can change in three ways. They look alike from outside, but what a user can rely on is different each time.
 
@@ -172,7 +187,7 @@ You still have the old key, and nobody else does: a new computer, or a better ki
 
 **The maintainer** makes the new key and adds its line, and keeps the old line, so that earlier releases can still be checked. Name the new fingerprint in the README and the changelog of a release that you still sign with the **old** key, and sign with the new one from the next release on.
 
-**A user** checks that release as always, with the file they kept. The archive holds the README, so whoever trusts the old key can trust the new fingerprint in it. Then do [Once: get the key](#once-get-the-key-and-confirm-it) again, and compare with that README.
+**A user** checks that release as always, with the file they kept. The archive holds the README, so whoever trusts the old key can trust the new fingerprint in it: `tar xzOf "$A" README.md | grep SHA256:` shows it. Then run [Once: get the key](#once-get-the-key-and-confirm-it) again with that fingerprint. It adds the new key and keeps the old one.
 
 ### A lost key
 
@@ -180,7 +195,7 @@ The key or its passphrase is gone, and nobody else has it. Nothing is at risk, a
 
 **The maintainer** makes a new key and adds its line, and keeps the old line. Say in the README and the changelog that the old key is lost, from which day, and the new fingerprint. The next release is the first that the new key signs.
 
-**A user** gets the new list as in [Once: get the key](#once-get-the-key-and-confirm-it), and confirms the new fingerprint in two places:
+**A user** confirms the new fingerprint in two places, and only then runs [Once: get the key](#once-get-the-key-and-confirm-it) with it:
 
 1. in the README on crates.io of the first release that names it;
 2. through the signature on that release's version tag. It is made with another key, the maintainer's git key, which GitHub does not have either. It must be the same one as on an earlier tag you trust:
@@ -206,6 +221,6 @@ Somebody else may have it, and can sign what they like.
 
 **A user** takes the old key out of the file they kept, or else goes on trusting the thief:
 
-1. Delete `~/.config/joedocs/release-signers`.
-2. Get the new list and confirm it as after [a lost key](#a-lost-key). If the note says that the git key may be gone too, the tag proves nothing: rely on crates.io, and wait if it does not agree.
+1. Delete `~/.config/joedocs/release-signers`, or the old key stays in it.
+2. Confirm the new fingerprint and get the key, as after [a lost key](#a-lost-key). If the note says that the git key may be gone too, the tag proves nothing: rely on crates.io, and wait if it does not agree.
 3. Check again any release that you installed since the day the note names.
