@@ -238,7 +238,7 @@ impl Store {
     /// with `rewrite_links`, [`Error::Integrity`] when a file of a document
     /// with such a link was changed by hand, and [`Error::Invalid`] on
     /// `rewrite_links` when a rewritten file would be too large or a link
-    /// cannot name the new path.
+    /// cannot name the new path or has a comment inside the old one.
     pub fn move_file_with(
         &mut self,
         actor: &Actor,
@@ -649,7 +649,8 @@ impl Moving {
         } = self;
         let to = (target.id.as_str(), new.as_str());
         let renamed = RenamedFile::moved(source, live, &file.path, to, short_forms);
-        let body = renamed.rewrite(&target.id, &draft.body)?;
+        let holder = format!("{}/{}", source.id, file.path);
+        let body = renamed.rewrite(&holder, &draft.body)?;
         let own = body.is_some();
         if let Some(body) = body {
             draft.body = body;

@@ -547,7 +547,8 @@ impl Store {
     ///
     /// As [`Store::rename_file`]; with `rewrite_links`, also
     /// [`Error::Invalid`] on `rewrite_links` when a rewritten file would be
-    /// too large or no quick link can write the new path, and
+    /// too large, no quick link can write the new path or one has a comment
+    /// inside the old path, and
     /// [`Error::Integrity`] naming a linking document with a file changed
     /// outside the server. Nothing changes on any error.
     pub fn rename_file_with(
@@ -633,7 +634,8 @@ impl Store {
         let (own, others) = match &from {
             Some(old) if request.relink => {
                 let renamed = RenamedFile::new(&row, &live, (old, &file.path), short_forms);
-                if let Some(body) = renamed.rewrite(&row.id, &draft.body)? {
+                let holder = format!("{}/{old}", row.id);
+                if let Some(body) = renamed.rewrite(&holder, &draft.body)? {
                     draft.body = body;
                 }
                 let mut plans = relink::plan_file(&tx, home, row.project_id, &renamed)?;

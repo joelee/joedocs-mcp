@@ -2530,10 +2530,33 @@ async fn rename_document_can_rewrite_the_quick_links_to_a_file() {
         .await
         .unwrap();
     }
+    // A link with a comment inside its name cannot follow (JD-168 AMD02-D-04).
+    ok(
+        &client,
+        "new_document_file",
+        json!({"document_id": "JD-2", "file": "split", "content": "((JD-1/items/n%%x%%ew))\n"}),
+    )
+    .await
+    .unwrap();
+    let refused = error(
+        &client,
+        "rename_document",
+        json!({"document_id": "JD-1", "file": "items/new", "new_file": "items/newer",
+               "rewrite_links": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert_eq!(refused["field"], "rewrite_links", "{refused}");
+    let message = refused["message"].as_str().unwrap();
+    assert!(
+        message.contains("a link in JD-2/split has a comment inside"),
+        "{message}"
+    );
     let read = ok(&client, "get_document", json!({"document_id": "JD-2"}))
         .await
         .unwrap();
-    assert_eq!(read["document"]["revision"], 2, "{read}");
+    assert_eq!(read["document"]["revision"], 3, "only its new file: {read}");
 
     client.cancel().await.unwrap();
     server.stop().await.unwrap();

@@ -652,17 +652,28 @@ pub fn without_html_comments(body: &str) -> Cow<'_, str> {
         .collect()
 }
 
-/// Where each wiki link and embed in `body` names its page: the byte range
-/// of `Page` in `[[Page]]`, `[[Page|label]]`, `[[Page#heading]]`,
-/// `[[Page#heading|label]]` and `![[Page]]`, without the spaces around it.
-/// A link to a heading of the same page (`[[#heading]]`) has an empty
-/// range. In order. One in an HTML comment is not a link.
+/// A wiki link or embed, and where a body names its page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WikiPage {
+    /// The byte range of `Page` in `[[Page]]`, `[[Page|label]]`,
+    /// `[[Page#heading]]`, `[[Page#heading|label]]` and `![[Page]]`, without
+    /// the spaces around it; `None` when a comment stands inside it.
+    pub at: Option<Range<usize>>,
+    /// The page's name, as the page shows it; empty for a link to a heading
+    /// of the same page (`[[#heading]]`).
+    pub page: String,
+}
+
+/// The wiki links and embeds in `body`, in order. One in an HTML comment is
+/// not a link; one in a `%%comment%%` is given while it has a place, so that
+/// it follows its page as the links the page shows do.
 #[must_use]
-pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
+pub fn wiki_pages(body: &str) -> Vec<WikiPage> {
     let shown = ShownText::of(body);
     let text = &*shown.text;
+    let (events, sources) = placed_events(text);
     let mut pages = Vec::new();
-    for (event, range) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
+    for (i, event) in events.iter().enumerate() {
         let Event::Start(
             Tag::Link {
                 link_type: LinkType::WikiLink { .. },
@@ -674,6 +685,9 @@ pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
             },
         ) = event
         else {
+            continue;
+        };
+        let Some(range) = sources[i].first().map(|piece| &piece.source) else {
             continue;
         };
         let Some(raw) = text.get(range.clone()) else {
@@ -691,17 +705,32 @@ pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
         };
         let page = &inner[..inner.find(['#', '|']).unwrap_or(inner.len())];
         let start = range.start + open + (page.len() - page.trim_start().len());
-        pages.extend(shown.source(&(start..start + page.trim().len())));
+        let page = page.trim();
+        let found = WikiPage {
+            at: shown.source(&(start..start + page.len())),
+            page: page.to_owned(),
+        };
+        pages.push((i, found));
     }
-    pages
+    if pages.iter().any(|(_, link)| link.at.is_none()) {
+        let mut seen = vec![false; events.len()];
+        for kept in kept_events(&events) {
+            if let Kept::Whole(i) = kept {
+                seen[i] = true;
+            }
+        }
+        pages.retain(|(i, link)| link.at.is_some() || seen[*i]);
+    }
+    pages.into_iter().map(|(_, link)| link).collect()
 }
 
 /// A quick link to a sub-file at its document's latest revision, and where
 /// a body writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLink {
-    /// The byte range of `JD-1/items/x` in `((JD-1/items/x#Heading))`.
-    pub at: Range<usize>,
+    /// The byte range of `JD-1/items/x` in `((JD-1/items/x#Heading))`;
+    /// `None` when a comment stands inside it.
+    pub at: Option<Range<usize>>,
     /// The document's ID.
     pub id: String,
     /// The file's path or short form, without `.md`.
@@ -748,9 +777,8 @@ pub fn file_links(body: &str) -> Vec<FileLink> {
             let written = &run.text[range.start + 2..range.end - 2];
             let start = range.start + 2;
             let end = start + written.find('#').unwrap_or(written.len());
-            if let Some(at) = run.source(start..end).and_then(|at| shown.source(&at)) {
-                links.push(FileLink { at, id, path });
-            }
+            let at = run.source(start..end).and_then(|at| shown.source(&at));
+            links.push(FileLink { at, id, path });
         });
     }
     links
@@ -758,7 +786,8 @@ pub fn file_links(body: &str) -> Vec<FileLink> {
 
 /// The events of `body` with each run of text merged, as
 /// [`ShownText::events`] reads them before it drops comments, and for each
-/// where the body writes its text or raw HTML (nothing for another event).
+/// where the body writes its text or raw HTML, or all of the link or embed it
+/// starts (nothing for another event).
 fn placed_events(body: &str) -> (Vec<Event<'_>>, Vec<Vec<Piece>>) {
     let mut events: Vec<Event<'_>> = Vec::new();
     let mut sources: Vec<Vec<Piece>> = Vec::new();
@@ -783,6 +812,11 @@ fn placed_events(body: &str) -> (Vec<Event<'_>>, Vec<Vec<Piece>>) {
             Event::Html(html) => vec![Piece {
                 at: 0..html.len(),
                 verbatim: body.get(source.clone()) == Some(&**html),
+                source,
+            }],
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => vec![Piece {
+                at: 0..0,
+                verbatim: false,
                 source,
             }],
             _ => Vec::new(),
@@ -811,6 +845,9 @@ struct Piece {
 struct Run {
     text: String,
     pieces: Vec<Piece>,
+    /// Where in `text` each part starts, in order: a comment was taken out
+    /// before it.
+    cuts: Vec<usize>,
 }
 
 impl Run {
@@ -819,8 +856,10 @@ impl Run {
         let mut run = Self {
             text: String::new(),
             pieces: Vec::new(),
+            cuts: Vec::new(),
         };
         for part in parts {
+            run.cuts.push(run.text.len());
             let first = pieces.partition_point(|p| p.at.end <= part.start);
             for piece in pieces[first..].iter().take_while(|p| p.at.start < part.end) {
                 let from = piece.at.start.max(part.start);
@@ -844,8 +883,13 @@ impl Run {
     }
 
     /// Where the body writes `range` of the run's text, which is not empty;
-    /// `None` when an end of it is inside an entity.
+    /// `None` when a comment stands inside it, or an end of it is inside an
+    /// entity.
     fn source(&self, range: Range<usize>) -> Option<Range<usize>> {
+        let next = self.cuts.partition_point(|cut| *cut <= range.start);
+        if self.cuts.get(next).is_some_and(|cut| *cut < range.end) {
+            return None;
+        }
         // The pieces are in order and touch, so the first that ends after
         // a position holds it.
         let holding = |at: usize| {
@@ -1105,8 +1149,14 @@ pub fn replace_ranges(text: &str, ranges: &[Range<usize>], with: &str) -> String
 mod tests {
     use super::*;
 
+    /// What `body` writes for each wiki link's page.
     fn pages(body: &str) -> Vec<&str> {
-        wiki_pages(body).into_iter().map(|r| &body[r]).collect()
+        let written = |link: WikiPage| {
+            let written = &body[link.at?];
+            assert_eq!(written, link.page);
+            Some(written)
+        };
+        wiki_pages(body).into_iter().filter_map(written).collect()
     }
 
     #[test]
@@ -1124,8 +1174,9 @@ mod tests {
         let body = "`[[Old]]` and\n\n```\n[[Old]]\n```\n\n    [[Old]]\n\n[[Old]]\n";
         let found = wiki_pages(body);
         assert_eq!(found.len(), 1);
-        assert_eq!(&body[found[0].clone()], "Old");
-        assert!(body[..found[0].start].ends_with("\n\n[["));
+        let at = found[0].at.clone().unwrap();
+        assert_eq!(&body[at.clone()], "Old");
+        assert!(body[..at.start].ends_with("\n\n[["));
     }
 
     #[test]
@@ -1191,23 +1242,58 @@ mod tests {
         for (body, written) in FILE_LINKS {
             let found: Vec<&str> = file_links(body)
                 .into_iter()
-                .map(|link| &body[link.at])
+                .map(|link| &body[link.at.unwrap()])
                 .collect();
             assert_eq!(found, *written, "{body}");
         }
     }
 
     #[test]
-    fn a_link_with_a_comment_in_it_is_left_as_written() {
-        // On the page the first reads `((JD-1/ab))`; a new name would take
-        // the comment with it.
-        let body = "((JD-1/a<!-- x\n\ny -->b)) ((JD-1/c))\n";
-        let found: Vec<&str> = file_links(body)
-            .into_iter()
-            .map(|link| &body[link.at])
-            .collect();
-        assert_eq!(found, ["JD-1/c"]);
-        assert_eq!(body_links(body).len(), 2);
+    fn a_link_with_a_comment_in_it_is_found_without_a_place() {
+        // On the page each reads `((JD-1/ab))`; a new name would take the
+        // comment with it.
+        for link in [
+            "((JD-1/a<!-- x\n\ny -->b))",
+            "((JD-1/a%%x%%b))",
+            "((JD-1%%x%%/ab#c))",
+            "((JD-1/%%x%%a%%%%b))",
+        ] {
+            let body = format!("{link} ((JD-1/c))\n");
+            let found: Vec<(String, Option<&str>)> = file_links(&body)
+                .into_iter()
+                .map(|link| (link.path, link.at.map(|at| &body[at])))
+                .collect();
+            let expected = [("ab".into(), None), ("c".into(), Some("JD-1/c"))];
+            assert_eq!(found, expected, "{body}");
+            assert_eq!(body_links(&body).len(), 2, "{body}");
+        }
+        // A comment beside the name leaves it its place.
+        for link in ["((JD-1/ab%%x%%))", "((%%x%%JD-1/ab#a%%x%%b))"] {
+            let found = file_links(link);
+            assert_eq!(&link[found[0].at.clone().unwrap()], "JD-1/ab", "{link}");
+        }
+    }
+
+    #[test]
+    fn a_wiki_link_with_a_comment_in_its_page_is_found_without_a_place() {
+        for (body, page) in [
+            ("[[A<!-- x -->b]]\n", "Ab"),
+            ("![[A <!-- x\n\ny -->b#c]]\n", "A b"),
+        ] {
+            let split = WikiPage {
+                at: None,
+                page: page.into(),
+            };
+            assert_eq!(wiki_pages(body), [split], "{body}");
+            assert_eq!(body_links(body)[0].target, page, "{body}");
+        }
+        // One the page hides is none; without a comment in it, it is read,
+        // as before.
+        let hidden = "%%[[A]] [[A<!-- x\n\ny -->b]]%% [[A]]\n";
+        assert_eq!(wiki_pages(hidden).len(), 2);
+        assert_eq!(pages(hidden), ["A", "A"]);
+        let beside = "[[<!-- x -->A<!-- x -->#b<!-- x -->c]] [[A|b<!-- x -->c]]\n";
+        assert_eq!(pages(beside), ["A", "A"]);
     }
 
     #[test]
@@ -1559,7 +1645,7 @@ mod tests {
     #[test]
     fn ranges_are_replaced_in_place() {
         let body = "[[Old|x]] and [[Old#h]] but not Old";
-        let ranges = wiki_pages(body);
+        let ranges: Vec<_> = wiki_pages(body).into_iter().filter_map(|l| l.at).collect();
         assert_eq!(
             replace_ranges(body, &ranges, "New name"),
             "[[New name|x]] and [[New name#h]] but not Old"

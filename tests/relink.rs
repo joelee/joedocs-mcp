@@ -619,6 +619,217 @@ fn links_in_html_comments_stay_as_written() {
     assert_eq!(body(&store, &notes).unwrap(), text("new", "Later"));
 }
 
+/// Links to `JD-1/items/old`, and to `Backlog`, whose name a comment stands
+/// in: the page shows links (JD-168 AMD02-D-04).
+const SPLIT_FILE_LINKS: &[&str] = &[
+    "((JD-1/items/o<!-- x\n\nx -->ld))",
+    "((JD-1/items/o%%x%%ld))",
+    "((JD-1%%x%%/items/old#In scope))",
+];
+const SPLIT_TITLE_LINKS: &[&str] = &[
+    "[[Back<!-- x -->log]]",
+    "![[back<!-- x\n\ny -->log]]",
+    "[[Back<!-- x\ny -->log#In scope]]",
+];
+
+/// `Backlog` (JD-1, with `items/old` and `items/other`), `Done` (JD-2) and
+/// `Notes` (JD-3, with `links`), each text an ordinary link to the file and
+/// the title, but for `text` in the file `at` (`JD-1/items/old`, or an ID
+/// for its main file).
+fn with_link_at(root: &Path, at: &str, text: &str) -> Result<Store, Error> {
+    let mut store = open(root)?;
+    let texts = |place: &str| {
+        let plain = "((JD-1/items/old)) and [[Backlog]]";
+        format!("{}.\n", if place == at { text } else { plain })
+    };
+    backlog(
+        &mut store,
+        "notes",
+        &texts("JD-1"),
+        &[
+            ("items/old", &texts("JD-1/items/old")),
+            ("items/other", &texts("JD-1/items/other")),
+        ],
+    )?;
+    create_typed(&mut store, "joedocs", "notes", "Done", "Done.\n", true)?;
+    let main = texts("JD-3");
+    create_typed(&mut store, "joedocs", "notes", "Notes", &main, true)?;
+    add_file(&mut store, "JD-3", "links", &texts("JD-3/links"))?;
+    Ok(store)
+}
+
+/// `change` refused for the link in the file `at`, with nothing written.
+fn refused_for_a_comment(
+    root: &Path,
+    store: &mut Store,
+    at: &str,
+    change: impl FnOnce(&mut Store) -> Result<(), Error>,
+) -> TestResult<()> {
+    let ids = ["JD-1", "JD-2", "JD-3"];
+    let before = state(root, store, &ids)?;
+    let Err(err) = change(store) else {
+        return Err(format!("not refused: {at}").into());
+    };
+    let named = matches!(
+        err,
+        Error::Invalid {
+            field: "rewrite_links",
+            ..
+        }
+    );
+    let text = err.to_string();
+    if !named || !text.contains(&format!("a link in {at} has a comment inside")) {
+        return Err(format!("{at}: {text}").into());
+    }
+    if state(root, store, &ids)? != before {
+        return Err(format!("something was written: {at}").into());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_link_with_a_comment_inside_its_name_stops_a_rename_and_a_move() {
+    for link in SPLIT_FILE_LINKS {
+        for text in [(*link).to_owned(), format!("((JD-1/items/old)) and {link}")] {
+            for at in [
+                "JD-3",
+                "JD-3/links",
+                "JD-1",
+                "JD-1/items/other",
+                "JD-1/items/old",
+            ] {
+                let dir = TempDir::new().unwrap();
+                let mut store = with_link_at(dir.path(), at, &text).unwrap();
+                refused_for_a_comment(dir.path(), &mut store, at, |store| {
+                    store
+                        .rename_file_with(
+                            &actor(),
+                            "JD-1",
+                            "items/old",
+                            "items/new",
+                            None,
+                            relinking(),
+                        )
+                        .map(drop)
+                })
+                .unwrap();
+                refused_for_a_comment(dir.path(), &mut store, at, |store| {
+                    store
+                        .move_file_with(&actor(), "JD-1", "items/old", "JD-2", None, moving())
+                        .map(drop)
+                })
+                .unwrap();
+                // Without the option no link is followed, so none stops it.
+                store
+                    .rename_file(&actor(), "JD-1", "items/old", "items/new", None)
+                    .unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wiki_link_with_a_comment_inside_its_name_stops_a_rename() {
+    for link in SPLIT_TITLE_LINKS {
+        // Alone, the search index does not find the title's words together.
+        for text in [(*link).to_owned(), format!("[[Backlog]] and {link}")] {
+            for at in ["JD-3", "JD-3/links"] {
+                let dir = TempDir::new().unwrap();
+                let mut store = with_link_at(dir.path(), at, &text).unwrap();
+                refused_for_a_comment(dir.path(), &mut store, at, |store| {
+                    store
+                        .rename_with(&actor(), "JD-1", "Later", None, relinking())
+                        .map(drop)
+                })
+                .unwrap();
+                store
+                    .rename_with(&actor(), "JD-1", "Later", None, RenameOptions::default())
+                    .unwrap();
+            }
+        }
+    }
+}
+
+/// A comment beside the name, in a link to something else or in the renamed
+/// document's own text stops nothing, and every comment stays.
+#[test]
+fn a_comment_elsewhere_in_a_link_stops_nothing() {
+    let text = |file: &str, page: &str| {
+        format!(
+            "((JD-1/items/{file}#a%%x%%b)) ((JD-1/items/{file}%%x%%)) ((%%x%%JD-1/items/{file}))\n\n\
+             ((JD-1/items/{file}#a<!-- x\n\ny -->b)) ((JD-1/items/o%%x%%ther))\n\n\
+             ((JD-1/items/o<!-- x -->ld)), text on the page, as one line has it\n\n\
+             ((JD-1/items/ot<!-- x\n\ny -->her)) ((JD-1r2/items/o%%x%%ld))\n\n\
+             [[{page}#a<!-- x -->b]] [[{page}|a<!-- x -->b]] [[{page}<!-- x -->]] [[<!-- x -->{page}]]\n\n\
+             ![[{page}<!-- x\n\ny -->#a]] [[Do<!-- x -->ne]] [[Back%%x%%log]]\n\n\
+             %%[[Back<!-- x -->log]] ((JD-1/items/o<!-- x\n\ny -->ld))%%"
+        )
+    };
+    let dir = TempDir::new().unwrap();
+    let mut store = with_link_at(dir.path(), "JD-3", &text("old", "Backlog")).unwrap();
+    store
+        .update_file(
+            &actor(),
+            "JD-1",
+            "items/other",
+            "[[Back<!-- x -->log]]\n",
+            &Fields::new(),
+            None,
+            None,
+        )
+        .unwrap();
+    let renamed = store
+        .rename_file_with(
+            &actor(),
+            "JD-1",
+            "items/old",
+            "items/new",
+            None,
+            relinking(),
+        )
+        .unwrap();
+    assert_eq!(renamed.relinked.len(), 1);
+    assert_eq!(
+        body(&store, "JD-3").unwrap(),
+        format!("{}.\n", text("new", "Backlog"))
+    );
+    store
+        .rename_with(&actor(), "JD-1", "Later", None, relinking())
+        .unwrap();
+    assert_eq!(
+        body(&store, "JD-3").unwrap(),
+        format!("{}.\n", text("new", "Later"))
+    );
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+}
+
+/// A short form that still names the file after the rename is left as it
+/// is, so a comment in it stops nothing.
+#[test]
+fn a_comment_in_a_short_form_that_stays_stops_nothing() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    let links = "((JD-1/AMD%%x%%01)) and ((JD-1/amendments/01-old))\n";
+    let doc = backlog(
+        &mut store,
+        "plans",
+        links,
+        &[("amendments/01-old", "Text.\n")],
+    )
+    .unwrap();
+    store
+        .rename_file_with(
+            &actor(),
+            &doc,
+            "amendments/01-old",
+            "amendments/01-new",
+            None,
+            relinking(),
+        )
+        .unwrap();
+    assert_eq!(body(&store, &doc).unwrap(), links.replace("-old", "-new"));
+}
+
 #[test]
 fn without_the_option_no_quick_link_is_rewritten() {
     let dir = TempDir::new().unwrap();

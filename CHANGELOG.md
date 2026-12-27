@@ -24,6 +24,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - **The documented check of a downloaded archive checks that archive** (JD-168): the commands in the README and the deployment guide could pass on an older archive in the same folder, or on an older release's archive under the new name, and then install the one that was never checked. They now work in a new folder, check the archive's own line in `SHA256SUMS`, and require GitHub's attestation for this version's tag. They need `gh` 2.68 or later.
+- **No link is left behind, and no comment deleted, by a rename** (JD-168): with `rewrite_links`, a link whose name has a comment inside, such as `[[Back<!-- x -->log]]`, stayed as it was with no word of it, and a `%%comment%%` inside a quick link's name was deleted. The rename or move is now refused whole. The message names the document with the link: take the comment out of the link, or rename without `rewrite_links`.
 - After Back or Forward, the filters of Search, Documents, Archive, Users and a project's Roles work again (JD-168): their chips were missing and their pickers did not open until the page was reloaded.
 
 ## [0.7.7] - 2026-12-27
