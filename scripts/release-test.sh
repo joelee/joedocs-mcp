@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# Checks scripts/release.sh (`just release`) against a fake `gh`
-# (`just release-test`).
+# Checks scripts/release.sh (`just release`) and scripts/sign-release.sh
+# (`just sign-release`) against a fake `gh` (`just release-test`).
 #
-# Each case copies the release script into a new git repository in a
-# temporary directory, with a bare `origin` beside it, a throwaway SSH
-# signing key, and fakes of `gh`, `curl`, `cargo` and `npm` first on PATH. The fake
+# Each case copies the two scripts into a new git repository in a
+# temporary directory, with a bare `origin` beside it, throwaway SSH
+# signing keys, and fakes of `gh`, `curl`, `cargo` and `npm` first on PATH. The fake
 # `gh` answers from the case's files and records every call. Nothing touches
 # this repository, the network, your git configuration or your signing key.
 #
-# Needs: bash, git, ssh-keygen. Linux and macOS.
+# Needs: bash, git, ssh-keygen, shasum. Linux and macOS. The cases that sign a
+# release need OpenSSH 10.6 or later, and are skipped, saying so, on an older
+# one.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-source_script=$PWD/scripts/release.sh
+source_scripts=$PWD/scripts
 work=$(mktemp -d "${TMPDIR:-/tmp}/joedocs-release-test.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
@@ -27,6 +29,7 @@ tag=v$version
 today=$(date -u +%Y-%m-%d)
 passed=0
 failed=0
+skipped=0
 
 # The fakes, shared by every case. The fake gh reads $FAKE (the case's
 # directory): for each kind of call it keeps a counter, answers with the file
@@ -56,7 +59,37 @@ case "$1 $2" in
     "run view") if [[ $all == *--json* ]]; then key="state-$3"; else key=show; fi ;;
     "run rerun") key="rerun-$3" ;;
     "run cancel") key="cancel-$3" ;;
-    "release view") key=assets ;;
+    "release view")
+        if [ -d "$FAKE/release" ]; then ls "$FAKE/release"; exit 0; fi
+        key=assets
+        ;;
+    # The files of a release, for scripts/sign-release.sh: $FAKE/release.
+    "release download")
+        shift 3
+        dir=.
+        patterns=()
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -D) dir=$2 ;;
+                -p) patterns+=("$2") ;;
+            esac
+            shift 2
+        done
+        for pattern in "${patterns[@]}"; do cp "$FAKE/release"/$pattern "$dir/"; done
+        exit 0
+        ;;
+    "release upload")
+        name=$(basename "$4")
+        if [ -f "$FAKE/release/$name" ] && [[ $all != *--clobber* ]]; then
+            echo "asset under the same name already exists: [$name]" >&2
+            exit 1
+        fi
+        cp "$4" "$FAKE/release/$name"
+        # A case can spoil what GitHub then holds.
+        if [ -x "$FAKE/uploaded.hook" ]; then "$FAKE/uploaded.hook"; fi
+        exit 0
+        ;;
+    "attestation verify") key="attest-$(basename "$3")" ;;
     "pr list") key=tap ;;
     *)
         if [[ $1 == api && $all == *"-X POST"* ]]; then
@@ -130,7 +163,7 @@ new_case() {
     git -C "$repo_dir" config gpg.ssh.allowedSignersFile "$work/allowed-signers"
     git -C "$repo_dir" config user.name "Release Test"
     git -C "$repo_dir" config user.email release-test@example.invalid
-    cp "$source_script" "$repo_dir/scripts/release.sh"
+    cp "$source_scripts/release.sh" "$source_scripts/sign-release.sh" "$repo_dir/scripts/"
     printf '[package]\nname = "joedocs"\nversion = "%s"\n' "$version" >"$repo_dir/Cargo.toml"
     printf '# Changelog\n\n## [%s] - %s\n\n- Test.\n' "$version" "$today" >"$repo_dir/CHANGELOG.md"
     printf 'docker-first-run-test release="%s":\n    true\n' "$previous" >"$repo_dir/justfile"
@@ -149,7 +182,7 @@ new_case() {
 # Writes the fake answer $2 for the key $1.
 answer() { printf '%s\n' "$2" >"$FAKE/$1"; }
 
-# Runs the release script in the case's repository, answering on stdin the
+# Runs the release script (or $script) in the case's repository, answering on stdin the
 # lines of $answers (by default the version, the one answer a release needs;
 # `none` for no answer at all); $@ are its arguments,
 # $ci_limit (when set) its CI wait limit and $stall_limit (when set) its
@@ -167,7 +200,7 @@ run_release() {
         exec env PATH="$bin:$PATH" JOEDOCS_RELEASE_TEST=1 JOEDOCS_RELEASE_PAUSE=0 \
             ${ci_limit:+JOEDOCS_RELEASE_CI_LIMIT=$ci_limit} \
             ${stall_limit:+JOEDOCS_RELEASE_STALL_LIMIT=$stall_limit} \
-            bash scripts/release.sh "$@" <"$case_dir/in") >"$case_dir/out" 2>&1 &
+            bash "scripts/$script" "$@" <"$case_dir/in") >"$case_dir/out" 2>&1 &
     pid=$!
     (
         for ((tick = 0; tick < 600; tick++)); do
@@ -184,6 +217,7 @@ run_release() {
     wait "$watchdog" 2>/dev/null
     set -e
 }
+script=release.sh
 ci_limit=""
 stall_limit=""
 answers=""
@@ -678,5 +712,171 @@ answers=""
 check "a dry run asks nothing and says where the real run would" \
     '[ $status = 0 ] && [ "$(asked)" = 0 ] && grep -q "the real run asks here" "$case_dir/out" && [ "$(grep -n "the real run asks here" "$case_dir/out" | cut -d: -f1)" -lt "$(grep -n "CI succeeded" "$case_dir/out" | cut -d: -f1)" ]'
 
-echo "release-test: $passed passed, $failed failed"
+# 40. The closing list names the signing of the checksums, after the macOS
+# archive when that is still to come.
+new_case closing-list
+answer ci "100|completed|success|1|$ci_url"
+run_release "$tag"
+check "the closing list names just sign-release" \
+    '[ $status = 0 ] && grep -q "just sign-release $tag" "$case_dir/out"'
+
+# 41. just sign-release: signing a release's SHA256SUMS.
+script=sign-release.sh
+# Whether this OpenSSH has the hybrid key type (10.6 or later).
+hybrid=true
+ssh-keygen -q -t mldsa44-ed25519 -N "" -C release-test -f "$work/release-key" 2>/dev/null || hybrid=false
+$hybrid && ssh-keygen -q -t mldsa44-ed25519 -N "" -C other -f "$work/other-key"
+if ! $hybrid; then
+    # Enough for the cases that stop before a key is used.
+    echo "ssh-mldsa44-ed25519 AAAA release-test" >"$work/release-key.pub"
+fi
+linux=joedocs-$version-x86_64-unknown-linux-musl.tar.gz
+arm=joedocs-$version-aarch64-unknown-linux-musl.tar.gz
+mac=joedocs-$version-aarch64-apple-darwin.tar.gz
+
+# A new case: a released v9.9.9, its tag signed and pushed, its three
+# archives and SHA256SUMS on GitHub, and the release key in
+# docs/release-signers.
+new_sign_case() {
+    new_case "sign-$1"
+    mkdir -p "$repo_dir/docs" "$FAKE/release"
+    echo "joedocs namespaces=\"joedocs-release\" $(cat "$work/release-key.pub")" >"$repo_dir/docs/release-signers"
+    git -C "$repo_dir" tag -s "$tag" -m "JoeDocs $version"
+    git -C "$repo_dir" push -q origin "$tag"
+    for archive in "$linux" "$arm" "$mac"; do echo "the bytes of $archive" >"$FAKE/release/$archive"; done
+    (cd "$FAKE/release" && shasum -a 256 joedocs-*.tar.gz >SHA256SUMS)
+    cp -R "$FAKE/release" "$case_dir/before"
+}
+# Whether the release still holds what it did, byte for byte, and nothing
+# was sent to it.
+unchanged() { diff -r "$case_dir/before" "$FAKE/release" && ! grep -qs "release upload" "$FAKE/calls.log"; }
+# Whether the release's signature is good for its SHA256SUMS, checked as the
+# guide tells a user to.
+signature_good() {
+    ssh-keygen -Y verify -f "$repo_dir/docs/release-signers" -I joedocs -n joedocs-release \
+        -s "$FAKE/release/SHA256SUMS.sig" <"$FAKE/release/SHA256SUMS" >/dev/null 2>&1
+}
+# Runs a case's check, or says that it was skipped on an older OpenSSH.
+check_hybrid() {
+    if $hybrid; then
+        check "$@"
+    else
+        skipped=$((skipped + 1))
+        echo "release-test: skip $1 (needs OpenSSH 10.6 or later)"
+    fi
+}
+
+new_sign_case good
+run_release "$tag" --key "$work/release-key"
+check_hybrid "sign-release signs the checksums and uploads the signature" \
+    '[ $status = 0 ] && signature_good && [ "$(calls "release upload")" = 1 ] && diff "$case_dir/before/SHA256SUMS" "$FAKE/release/SHA256SUMS"'
+check_hybrid "every archive's attestation is checked, against the tag's commit" \
+    '[ "$(calls "attestation verify .*--source-digest $(git -C "$repo_dir" rev-parse "$tag^{commit}")")" = 3 ]'
+if $hybrid; then echo "changed" >>"$FAKE/release/SHA256SUMS"; fi
+check_hybrid "the signature is refused for changed checksums" '! signature_good'
+
+new_sign_case dry-run
+run_release "$tag" --dry-run --key "$work/no-such-key"
+check "a dry run makes every check of the release, and changes nothing" \
+    '[ $status = 0 ] && unchanged && [ "$(calls "attestation verify")" = 3 ] && grep -q "would run: ssh-keygen -Y sign" "$case_dir/out" && grep -q "would run: gh release upload" "$case_dir/out"'
+
+new_sign_case bad-checksum
+echo "other bytes" >"$FAKE/release/$arm"
+rm -r "$case_dir/before" && cp -R "$FAKE/release" "$case_dir/before"
+run_release "$tag" --key "$work/release-key"
+check "an archive that does not match its checksum stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the checksums" "$case_dir/out" && unchanged'
+
+new_sign_case unlisted-archive
+grep -v "$arm" "$case_dir/before/SHA256SUMS" >"$FAKE/release/SHA256SUMS"
+rm -r "$case_dir/before" && cp -R "$FAKE/release" "$case_dir/before"
+run_release "$tag" --key "$work/release-key"
+check "an archive that SHA256SUMS does not list stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the checksums: SHA256SUMS does not list $arm" "$case_dir/out" && unchanged'
+
+new_sign_case bad-attestation
+answer "attest-$linux.exit" 1
+run_release "$tag" --key "$work/release-key"
+check "a failed attestation stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the attestation of $linux" "$case_dir/out" && unchanged'
+
+new_sign_case no-macos-archive
+rm "$FAKE/release/$mac" "$case_dir/before/$mac"
+run_release "$tag" --key "$work/release-key"
+check "a missing macOS archive stops it, and says to sign once it is there" \
+    '[ $status = 1 ] && grep -q "FAILED at the release.*$mac.*sign once it is there" "$case_dir/out" && unchanged'
+
+new_sign_case unsigned-tag
+git -C "$repo_dir" tag -f -a "$tag" -m "JoeDocs $version" >/dev/null
+git -C "$repo_dir" push -q -f origin "$tag"
+run_release "$tag" --key "$work/release-key"
+check "a tag without a good signature stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the tag" "$case_dir/out" && unchanged'
+
+new_sign_case moved-tag
+git -C "$repo_dir" commit -q --allow-empty -m later
+git -C "$repo_dir" tag -f -s "$tag" -m "JoeDocs $version" >/dev/null
+run_release "$tag" --key "$work/release-key"
+check "a tag that is not the one on origin stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the tag" "$case_dir/out" && unchanged'
+
+new_sign_case signed-already
+echo "an earlier signature" >"$FAKE/release/SHA256SUMS.sig"
+cp "$FAKE/release/SHA256SUMS.sig" "$case_dir/before/"
+run_release "$tag" --key "$work/release-key"
+check "a signature that is there already is kept" \
+    '[ $status = 1 ] && grep -q "FAILED at the release.*--replace" "$case_dir/out" && unchanged'
+run_release "$tag" --replace --key "$work/release-key"
+check_hybrid "--replace replaces a signature that is there" '[ $status = 0 ] && signature_good'
+
+new_sign_case other-key
+run_release "$tag" --key "$work/other-key"
+check_hybrid "a key that is not in docs/release-signers stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the key.*docs/release-signers" "$case_dir/out" && unchanged'
+
+new_sign_case other-key-type
+echo "joedocs namespaces=\"joedocs-release\" $(cat "$work/signing-key.pub")" >>"$repo_dir/docs/release-signers"
+run_release "$tag" --key "$work/signing-key"
+check "a key of another type stops it, even one in docs/release-signers" \
+    '[ $status = 1 ] && grep -q "FAILED at the key.*ssh-ed25519" "$case_dir/out" && unchanged'
+
+new_sign_case no-key
+run_release "$tag" --key "$work/no-such-key"
+check "a key that is not there stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the key" "$case_dir/out" && unchanged'
+
+new_sign_case changed-after-upload
+printf '#!/usr/bin/env bash\necho changed >>"$FAKE/release/SHA256SUMS"\n' >"$FAKE/uploaded.hook"
+chmod +x "$FAKE/uploaded.hook"
+run_release "$tag" --key "$work/release-key"
+check_hybrid "what GitHub holds after the upload is checked again" \
+    '[ $status = 1 ] && grep -q "FAILED at the check after the upload" "$case_dir/out"'
+
+# The repository's own keys: the hybrid type, for this use only, and each
+# one's fingerprint in the README and the file's comments.
+keys_documented() {
+    local signers=$source_scripts/../docs/release-signers line fingerprint found=0
+    while read -r line; do
+        case "$line" in "#"* | "") continue ;; esac
+        found=1
+        [[ "$line" == 'joedocs namespaces="joedocs-release" ssh-mldsa44-ed25519 '* ]] || return 1
+        echo "${line#* * }" >"$work/documented.pub"
+        fingerprint=$(ssh-keygen -lf "$work/documented.pub" | cut -d' ' -f2) || return 1
+        for file in README.md docs/release-signers; do
+            grep -qF "$fingerprint" "$source_scripts/../$file" || return 1
+        done
+    done <"$signers"
+    [ "$found" = 1 ]
+}
+check_hybrid "the keys in docs/release-signers are hybrid, with their fingerprints in the README" keys_documented
+
+new_sign_case arguments
+for args in "" "9.9.9" "v9.9.9-dev" "$tag --force" "$tag --key"; do
+    # shellcheck disable=SC2086 # split into arguments
+    run_release $args
+    check "sign-release refuses the arguments \"$args\"" '[ $status = 2 ] && unchanged && [ ! -f "$FAKE/calls.log" ]'
+done
+script=release.sh
+
+echo "release-test: $passed passed, $failed failed$([ "$skipped" = 0 ] || echo ", $skipped skipped (OpenSSH older than 10.6)")"
 [ "$failed" = 0 ]

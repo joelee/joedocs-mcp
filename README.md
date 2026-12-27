@@ -146,6 +146,14 @@ gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber 
 
 Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed. `gh attestation verify` checks that the archive was built by this repository's release workflow. `~/.local/bin` must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it.
 
+From 0.7.8 the maintainer also signs `SHA256SUMS`, a little after each release, with a post-quantum hybrid SSH key. The signature shows that the holder of this key signed these checksums:
+
+```text
+SHA256:99qihgbrBOMYc/pj9sUrMR4e/EyEZSWa+k/YgSWFAss
+```
+
+The public key is in the same GitHub repository as the release, so compare its fingerprint with a copy you kept from before. [Release signing](https://github.com/joelee/joedocs-mcp/blob/main/docs/release-signing.md) shows the check, which needs OpenSSH 10.6 or later. Without it, the steps above work as before.
+
 **Docker** (from 0.5.6; `linux/amd64` and `linux/arm64`, on Docker Hub and GHCR):
 
 ```bash
@@ -269,6 +277,7 @@ The detailed backlog is kept in JoeDocs itself, as a multi-file document; what h
 - [Reference](https://github.com/joelee/joedocs-mcp/blob/main/docs/reference/index.md): commands, MCP tools, search syntax, front matter, errors
 - [Configuration](https://github.com/joelee/joedocs-mcp/blob/main/docs/configuration.md): every key, its default and its environment override
 - [Themes](https://github.com/joelee/joedocs-mcp/blob/main/docs/theme.md): the web interface's bundled themes, choosing them, and adding your own
+- [Release signing](https://github.com/joelee/joedocs-mcp/blob/main/docs/release-signing.md): checking a release's signature, and setting up a signing key
 - [Skills](https://github.com/joelee/joedocs-mcp/blob/main/docs/skills/README.md): agent skills built on JoeDocs
 - [Architecture](https://github.com/joelee/joedocs-mcp/blob/main/docs/architecture.md) and [design plan](https://github.com/joelee/joedocs-mcp/blob/main/docs/plan.md)
 - [Developer guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/developer-guide.md) and [directory structure](https://github.com/joelee/joedocs-mcp/blob/main/docs/directory-structure.md)

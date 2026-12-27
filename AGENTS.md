@@ -166,6 +166,7 @@ The CI platform is GitHub Actions (`.github/workflows/ci.yml`, with action updat
 - An agent may push the release branch and open its pull request once the user has reviewed and approved the work, without being asked again.
 - Merging the pull request to `main`, and creating and pushing the signed version tag (`git tag -s`, checked with `git tag -v`), are the user's only. An agent never merges or tags.
 - Once the user has pushed the tag, an agent may approve the release run's deployments in the `release` environment (the publish, then the container images), after checking that the tag's signature is good and that the run's checks, CI and advisory check passed. Never while a RustSec advisory is active (see Security).
+- Signing a release's checksums (`just sign-release vX.Y.Z`, after the release) is the user's only, and so are the release signing key and `docs/release-signers`. An agent may run it with `--dry-run`; it never reads the private key, uses it or asks for its passphrase.
 
 ## Documentation
 
@@ -178,6 +179,7 @@ Follow `docs/AGENTS.md` for documentation rules. The maintained set is:
 - `docs/docker.md` (the Docker installation guide)
 - `docs/upgrading.md`
 - `docs/theme.md` (the themes guide)
+- `docs/release-signing.md` (the release signing key: checking a release, setting up a key), with the public keys in `docs/release-signers`
 - `docs/reference/` (one file per section, with `index.md`; `docs/reference.md` only points to it)
 - `docs/skills/` (agent skills that use JoeDocs)
 - `docs/architecture.md`

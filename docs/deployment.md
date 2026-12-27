@@ -41,6 +41,8 @@ gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS --clobber 
 
 Each step runs only if the one before it succeeded, so a failed download, checksum or attestation stops before anything is installed; `~/.local/bin` is created if it is missing and must be on your `PATH`. Without `gh`, download the archive and `SHA256SUMS` from the release page and run the `shasum` line; if it reports anything but `OK`, do not install the archive. Install it wherever your service expects it: `joedocs systemd install` pins the binary's path in the unit, so put it on `PATH` first (here `~/.local/bin`) and run `systemd install` from there. The macOS binary is not notarised: if you downloaded it in a browser, run `xattr -d com.apple.quarantine joedocs` once (files fetched with `gh` or `curl` are not quarantined). Besides `joedocs`, the archive holds `LICENSE`, `README.md` and `licenses/`, the licence notices of the third-party files built into it, and from 0.7.4 `licenses/rust-crates.html`, the licences of the Rust crates compiled into it.
 
+From 0.7.8 the maintainer also signs `SHA256SUMS`, a little after the release is out: the release then has a `SHA256SUMS.sig`. [Release signing](release-signing.md#2-checking-a-release) shows how to check it, with OpenSSH 10.6 or later. The steps above do not need it.
+
 ## 2. Configure
 
 Put the configuration in `~/.config/joedocs/config.toml`, which JoeDocs finds on its own (`joedocs config paths` shows the search order):

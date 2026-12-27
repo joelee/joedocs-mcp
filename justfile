@@ -175,7 +175,11 @@ docker-first-run-test release="0.7.6":
 release version *args:
     scripts/release.sh {{version}} {{args}}
 
-# Check scripts/release.sh against a fake gh, in temporary repositories with a throwaway signing key
+# Sign a published release's SHA256SUMS with the release signing key, and upload the signature (args: --dry-run, --replace, --key PATH; see docs/release-signing.md)
+sign-release version *args:
+    scripts/sign-release.sh {{version}} {{args}}
+
+# Check scripts/release.sh and scripts/sign-release.sh against a fake gh, in temporary repositories with throwaway signing keys
 release-test:
     scripts/release-test.sh
 

@@ -39,6 +39,7 @@
 ├── scripts/runner-gate.sh     just ci result and the Release gate: a run's named jobs passed, or got no runner where that is allowed (a warning)
 ├── scripts/release-archive.sh  The release workflows: builds, checks and packages one target's archive
 ├── scripts/release.sh         just release vX.Y.Z: checks, asks for the version typed back once, waits for CI, signs and pushes the tag, watches the Release run and approves it on that answer (--dry-run changes nothing)
+├── scripts/sign-release.sh  just sign-release vX.Y.Z: checks a published release, signs its SHA256SUMS and uploads the signature (--dry-run changes nothing)
 ├── .claude-plugin/marketplace.json  Claude Code plugin marketplace catalog (/plugin marketplace add)
 ├── plugins/joedocs/        The Claude Code plugin: .claude-plugin/plugin.json and .mcp.json only (the server serves the skills; just plugin-skills checks)
 ├── examples/scratch_seed.rs   The scratch server's sample data, written over MCP (not published)
@@ -55,6 +56,8 @@
 │   ├── deployment.md       Running a server: systemd, brew services, Tailscale, operations
 │   ├── docker.md           Docker installation: the published image, volumes, configuration, backups
 │   ├── upgrading.md        Upgrading a server, going back, notes for each version
+│   ├── release-signing.md  The key that signs a release's checksums: checking a release, setting up a key, keeping it
+│   ├── release-signers     The public keys whose signature counts, for ssh-keygen -Y verify
 │   ├── reference.md        Points to docs/reference/, under the old headings
 │   ├── reference/          The reference, one file per section
 │   │   ├── index.md        What each file covers

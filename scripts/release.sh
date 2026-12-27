@@ -746,6 +746,7 @@ if $macos_missing; then
     echo "  - it went out without the macOS archive (GitHub had no runner for it): when macOS runners are free, add it with gh workflow run release-macos-archive.yml -R $repo --ref $tag (it waits for your approval in the \"release\" environment);"
 fi
 cat <<EOF
+  - sign its checksums$($macos_missing && echo ', once that archive is there' || true): just sign-release $tag (docs/release-signing.md);
   - check the container images (docs/developer-guide.md, Container images);
   - archive the shipped backlog items, close the issues the release fixed, and sign off the plan.
 EOF
