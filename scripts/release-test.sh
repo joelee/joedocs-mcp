@@ -8,7 +8,7 @@
 # `gh` answers from the case's files and records every call. Nothing touches
 # this repository, the network, your git configuration or your signing key.
 #
-# Needs: bash, git, ssh-keygen, shasum. Linux and macOS. The cases that sign a
+# Needs: bash, git, jq, ssh-keygen, shasum. Linux and macOS. The cases that sign a
 # release need OpenSSH 10.6 or later, and are skipped, saying so, on an older
 # one.
 set -euo pipefail
@@ -30,6 +30,10 @@ today=$(date -u +%Y-%m-%d)
 passed=0
 failed=0
 skipped=0
+
+# The repository whose releases are signed; a fork sets its own.
+RELEASE_REPO=$(sed -n 's/^repo=//p' "$source_scripts/sign-release.sh")
+export RELEASE_REPO
 
 # The fakes, shared by every case. The fake gh reads $FAKE (the case's
 # directory): for each kind of call it keeps a counter, answers with the file
@@ -89,7 +93,34 @@ case "$1 $2" in
         if [ -x "$FAKE/uploaded.hook" ]; then "$FAKE/uploaded.hook"; fi
         exit 0
         ;;
-    "attestation verify") key="attest-$(basename "$3")" ;;
+    # An archive's attestation: $FAKE/attested/<archive>.json has its
+    # subjects and .from the commit, ref and workflow it was made for. As the
+    # real gh does, it refuses one that a flag asks more of, and prints the
+    # rest through its own --jq. attest-<archive>.exit refuses it anyway.
+    "attestation verify")
+        name=$(basename "$3")
+        shift 3
+        if [ -f "$FAKE/attest-$name.exit" ] || [ ! -f "$FAKE/attested/$name.json" ]; then
+            echo "no attestation of $name" >&2
+            exit 1
+        fi
+        read -r commit ref workflow <"$FAKE/attested/$name.from"
+        jq=.
+        while [ $# -gt 0 ]; do
+            case "$1" in
+                -R) [ "$2" = "$RELEASE_REPO" ] || exit 1 ;;
+                --source-digest) [ "$2" = "$commit" ] || { echo "expected SourceRepositoryDigest $2, got $commit" >&2; exit 1; } ;;
+                --source-ref) [ "$2" = "$ref" ] || { echo "expected SourceRepositoryRef $2, got $ref" >&2; exit 1; } ;;
+                --signer-workflow) [ "$2" = "$RELEASE_REPO/.github/workflows/$workflow" ] || { echo "no attestation by $2" >&2; exit 1; } ;;
+                --format) [ "$2" = json ] || exit 1 ;;
+                --jq) jq=$2 ;;
+                *) echo "fake gh: unexpected flag: $1" >&2; exit 3 ;;
+            esac
+            shift 2
+        done
+        jq -r '[{verificationResult: {statement: {subject: .}}}]' "$FAKE/attested/$name.json" | jq -r "$jq"
+        exit 0
+        ;;
     "pr list") key=tap ;;
     *)
         if [[ $1 == api && $all == *"-X POST"* ]]; then
@@ -722,11 +753,18 @@ check "the closing list names just sign-release" \
 
 # 41. just sign-release: signing a release's SHA256SUMS.
 script=sign-release.sh
-# Whether this OpenSSH has the hybrid key type (10.6 or later).
-hybrid=true
-ssh-keygen -q -t mldsa44-ed25519 -N "" -C release-test -f "$work/release-key" 2>/dev/null || hybrid=false
-$hybrid && ssh-keygen -q -t mldsa44-ed25519 -N "" -C other -f "$work/other-key"
-if ! $hybrid; then
+# Whether this OpenSSH has the hybrid key type (10.6 or later). Only then are
+# the cases that sign run, and a key that cannot be made fails the test.
+hybrid=false
+if ssh -Q key | grep -qx ssh-mldsa44-ed25519; then
+    hybrid=true
+    for key in release-key other-key; do
+        ssh-keygen -q -t mldsa44-ed25519 -N "" -C "$key" -f "$work/$key" || {
+            echo "release-test: FAIL ssh-keygen cannot make a key of a type that ssh knows" >&2
+            exit 1
+        }
+    done
+else
     # Enough for the cases that stop before a key is used.
     echo "ssh-mldsa44-ed25519 AAAA release-test" >"$work/release-key.pub"
 fi
@@ -734,9 +772,20 @@ linux=joedocs-$version-x86_64-unknown-linux-musl.tar.gz
 arm=joedocs-$version-aarch64-unknown-linux-musl.tar.gz
 mac=joedocs-$version-aarch64-apple-darwin.tar.gz
 
+# Attests the release's archive $1, as release.yml does for the tag, but for
+# what is given: the name $2 and the digest $3 in it, the ref $4, the workflow
+# $5.
+attest() {
+    local sum
+    sum=$(cd "$FAKE/release" && shasum -a 256 "$1" | cut -d' ' -f1)
+    mkdir -p "$FAKE/attested"
+    printf '[{"name": "%s", "digest": {"sha256": "%s"}}]\n' "${2:-$1}" "${3:-$sum}" >"$FAKE/attested/$1.json"
+    echo "$(git -C "$repo_dir" rev-parse "$tag^{commit}") ${4:-refs/tags/$tag} ${5:-release.yml}" >"$FAKE/attested/$1.from"
+}
+
 # A new case: a released v9.9.9, its tag signed and pushed, its three
-# archives and SHA256SUMS on GitHub, and the release key in
-# docs/release-signers.
+# archives, with their attestations, and SHA256SUMS on GitHub, and the release
+# key in docs/release-signers.
 new_sign_case() {
     new_case "sign-$1"
     mkdir -p "$repo_dir/docs" "$FAKE/release"
@@ -744,9 +793,12 @@ new_sign_case() {
     git -C "$repo_dir" tag -s "$tag" -m "JoeDocs $version"
     git -C "$repo_dir" push -q origin "$tag"
     for archive in "$linux" "$arm" "$mac"; do echo "the bytes of $archive" >"$FAKE/release/$archive"; done
+    for archive in "$linux" "$arm" "$mac"; do attest "$archive"; done
     (cd "$FAKE/release" && shasum -a 256 joedocs-*.tar.gz >SHA256SUMS)
     cp -R "$FAKE/release" "$case_dir/before"
 }
+# What the release holds now is what the case starts from.
+from_here() { rm -r "$case_dir/before" && cp -R "$FAKE/release" "$case_dir/before"; }
 # Whether the release still holds what it did, byte for byte, and nothing
 # was sent to it.
 unchanged() { diff -r "$case_dir/before" "$FAKE/release" && ! grep -qs "release upload" "$FAKE/calls.log"; }
@@ -770,6 +822,8 @@ new_sign_case good
 run_release "$tag" --key "$work/release-key"
 check_hybrid "sign-release signs the checksums and uploads the signature" \
     '[ $status = 0 ] && signature_good && [ "$(calls "release upload")" = 1 ] && diff "$case_dir/before/SHA256SUMS" "$FAKE/release/SHA256SUMS"'
+check "it shows who signed the tag" \
+    'grep -q "Good \"git\" signature for release-test@example.invalid" "$case_dir/out"'
 check_hybrid "every archive's attestation is checked, against the tag's commit" \
     '[ "$(calls "attestation verify .*--source-digest $(git -C "$repo_dir" rev-parse "$tag^{commit}")")" = 3 ]'
 if $hybrid; then echo "changed" >>"$FAKE/release/SHA256SUMS"; fi
@@ -794,6 +848,69 @@ run_release "$tag" --key "$work/release-key"
 check "an archive that SHA256SUMS does not list stops it" \
     '[ $status = 1 ] && grep -q "FAILED at the checksums: SHA256SUMS does not list $arm" "$case_dir/out" && unchanged'
 
+# A list that is not the release's own, though every line of it is right.
+other=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+for kind in comment repeated-line other-file other-order no-last-newline; do
+    new_sign_case "list-$kind"
+    list=$FAKE/release/SHA256SUMS
+    case $kind in
+        comment) echo "# trust also $other" >>"$list" ;;
+        repeated-line) tail -n 1 "$case_dir/before/SHA256SUMS" >>"$list" ;;
+        other-file)
+            echo "echo hello" >"$FAKE/release/install.sh"
+            (cd "$FAKE/release" && shasum -a 256 install.sh) >>"$list"
+            ;;
+        other-order) sort -r "$case_dir/before/SHA256SUMS" >"$list" ;;
+        no-last-newline) printf %s "$(cat "$case_dir/before/SHA256SUMS")" >"$list" ;;
+    esac
+    from_here
+    run_release "$tag" --key "$work/release-key"
+    check "a list with another thing in it is not signed: $kind" \
+        '[ $status = 1 ] && grep -q "FAILED at the checksums" "$case_dir/out" && unchanged'
+    run_release "$tag" --dry-run
+    check "and a dry run says so: $kind" \
+        '[ $status = 1 ] && grep -q "FAILED at the checksums" "$case_dir/out" && unchanged'
+done
+
+# An archive whose attestation is not for it: another archive's bytes under
+# its name, another digest, both in two subjects, another tag or commit, or a
+# workflow that does not make it.
+for kind in name digest two-subjects ref workflow macos-workflow commit; do
+    new_sign_case "attested-$kind"
+    case $kind in
+        name)
+            cp "$FAKE/release/$linux" "$FAKE/release/$arm"
+            (cd "$FAKE/release" && shasum -a 256 joedocs-*.tar.gz >SHA256SUMS)
+            attest "$arm" "$linux"
+            ;;
+        digest) attest "$arm" "$arm" "$other" ;;
+        two-subjects)
+            attest "$arm" "$linux"
+            jq --arg name "$arm" --arg other "$other" '. + [{name: $name, digest: {sha256: $other}}]' \
+                "$FAKE/attested/$arm.json" >"$FAKE/attested/two" && mv "$FAKE/attested/two" "$FAKE/attested/$arm.json"
+            ;;
+        ref) attest "$arm" "" "" refs/tags/v9.9.8 ;;
+        workflow) attest "$arm" "" "" "" ci.yml ;;
+        macos-workflow) attest "$arm" "" "" "" release-macos-archive.yml ;;
+        commit) sed "s/^[0-9a-f]*/${other:0:40}/" "$FAKE/attested/$arm.from" >"$FAKE/attested/from" && mv "$FAKE/attested/from" "$FAKE/attested/$arm.from" ;;
+    esac
+    from_here
+    run_release "$tag" --key "$work/release-key"
+    check "an archive attested otherwise stops it: $kind" \
+        '[ $status = 1 ] && grep -q "FAILED at the attestation of $arm" "$case_dir/out" && unchanged'
+done
+new_sign_case macos-other-workflow
+attest "$mac" "" "" "" ci.yml
+run_release "$tag" --key "$work/release-key"
+check "a macOS archive that another workflow made stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the attestation of $mac" "$case_dir/out" && unchanged'
+new_sign_case macos-added-later
+attest "$mac" "" "" "" release-macos-archive.yml
+run_release "$tag" --key "$work/release-key"
+check_hybrid "a macOS archive that was added later is signed" '[ $status = 0 ] && signature_good'
+run_release "$tag" --dry-run
+check "and a dry run accepts it" '[ $status = 0 ]'
+
 new_sign_case bad-attestation
 answer "attest-$linux.exit" 1
 run_release "$tag" --key "$work/release-key"
@@ -812,6 +929,15 @@ git -C "$repo_dir" push -q -f origin "$tag"
 run_release "$tag" --key "$work/release-key"
 check "a tag without a good signature stops it" \
     '[ $status = 1 ] && grep -q "FAILED at the tag" "$case_dir/out" && unchanged'
+
+# An earlier release's tag, signed for itself, under this one's name.
+new_sign_case renamed-tag
+git -C "$repo_dir" tag -s v9.9.8 -m "JoeDocs 9.9.8"
+git -C "$repo_dir" update-ref "refs/tags/$tag" "$(git -C "$repo_dir" rev-parse v9.9.8)"
+git -C "$repo_dir" push -q -f origin "$tag"
+run_release "$tag" --key "$work/release-key"
+check "a signed tag of another name stops it" \
+    '[ $status = 1 ] && grep -q "FAILED at the tag.*v9.9.8" "$case_dir/out" && unchanged'
 
 new_sign_case moved-tag
 git -C "$repo_dir" commit -q --allow-empty -m later

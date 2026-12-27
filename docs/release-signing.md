@@ -120,7 +120,13 @@ This is for a maintainer of JoeDocs, or of a fork that publishes its own release
    just sign-release vX.Y.Z
    ```
 
-   It checks the tag's signature, downloads the archives and `SHA256SUMS`, and checks every checksum, and that GitHub attests each archive as built from the tag's commit. Only then does it sign, asking for the passphrase. It checks the signature against `docs/release-signers`, uploads `SHA256SUMS.sig`, downloads it again and checks it once more. It stops at the first problem and says what it is.
+   Before it signs, it checks that:
+
+   - the tag has a good signature and is the tag of this version, not an earlier one under its name. It shows who signed the tag: **read that line**, since any key that git trusts on your computer passes;
+   - `SHA256SUMS` lists the release's three archives and nothing else, byte for byte, and each checksum matches;
+   - GitHub attests each archive, under its own name and with its own SHA-256, as built by this repository's release workflow for this tag, from its commit. For the Apple silicon archive that may be the workflow that adds it later.
+
+   Only then does it sign, asking for the passphrase. It checks the signature against `docs/release-signers`, uploads `SHA256SUMS.sig`, downloads it again and checks it once more. It stops at the first problem and says what it is.
 
    - If the macOS archive is still to come, sign after it is there: adding it changes `SHA256SUMS`.
    - It never replaces a signature unless you add `--replace`.

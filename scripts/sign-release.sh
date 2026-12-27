@@ -5,10 +5,11 @@
 # Runs in the maintainer's terminal, with their release signing key: a hybrid
 # ML-DSA-44 and Ed25519 SSH key, of which docs/release-signers has the public
 # half (docs/release-signing.md says what it is for, and how to make one). It
-#   1. checks the tag's signature, and that the release has its three archives
-#      and SHA256SUMS;
-#   2. downloads them, and checks every checksum, and every archive's GitHub
-#      attestation against the tag's commit;
+#   1. checks the tag's signature and the name inside the tag, shows who signed
+#      it, and checks that the release has its three archives and SHA256SUMS;
+#   2. downloads them, checks that SHA256SUMS is the list of these three and
+#      nothing else, byte for byte, and that GitHub attests each archive, by
+#      name and SHA-256, for the tag, its commit and the workflow that makes it;
 #   3. signs SHA256SUMS (ssh-keygen asks for the key's passphrase), and checks
 #      the signature against docs/release-signers;
 #   4. uploads SHA256SUMS.sig, downloads both files again and checks them.
@@ -96,15 +97,23 @@ git verify-tag "$tag" 2>"$work/tag" || {
     cat "$work/tag" >&2
     fail "the tag" "$tag has no good signature (git tag -v $tag)"
 }
+# A tag's signature covers the name in it, not the name it has here: an older
+# release's tag under this one's name has a good signature too.
+tag_name=$(git cat-file tag "$tag_object" | sed -n '/^$/q;s/^tag //p')
+[ "$tag_name" = "$tag" ] ||
+    fail "the tag" "$tag is the signed tag of $tag_name, under another name"
 commit=$(git rev-parse "$tag^{commit}")
-pass "$tag has a good signature, on $commit"
+pass "$tag has a good signature, on $commit, by:"
+sed 's/^/sign-release:        /' "$work/tag"
 
 assets=$(gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name') ||
     fail "the release" "gh cannot read the release $tag"
+# In the order the workflows list them in SHA256SUMS.
+mac="joedocs-$version-aarch64-apple-darwin.tar.gz"
 archives=(
-    "joedocs-$version-x86_64-unknown-linux-musl.tar.gz"
+    "$mac"
     "joedocs-$version-aarch64-unknown-linux-musl.tar.gz"
-    "joedocs-$version-aarch64-apple-darwin.tar.gz"
+    "joedocs-$version-x86_64-unknown-linux-musl.tar.gz"
 )
 for name in "${archives[@]}" SHA256SUMS; do
     grep -qxF "$name" <<<"$assets" ||
@@ -132,13 +141,43 @@ for name in "${archives[@]}"; do
 done
 (cd "$work/release" && shasum -a 256 -c SHA256SUMS) ||
     fail "the checksums" "the release's files do not match its SHA256SUMS"
-pass "every checksum in SHA256SUMS matches"
+# The signature covers the whole file, so it is the list made here, or none.
+(cd "$work/release" && shasum -a 256 "${archives[@]}") >"$work/SHA256SUMS"
+diff "$work/SHA256SUMS" "$work/release/SHA256SUMS" >&2 ||
+    fail "the checksums" "SHA256SUMS is not the list of the ${#archives[@]} archives and nothing else, in the workflows' order"
+pass "SHA256SUMS lists the ${#archives[@]} archives and nothing else, and every checksum matches"
+# Whether GitHub attests that the workflow $2 built the archive $1 for this tag:
+# its name and its SHA-256 on one subject. gh finds an attestation by the bytes
+# alone, so another platform's archive under this name would pass without that.
+attested() {
+    gh attestation verify "$work/release/$1" -R "$repo" \
+        --source-digest "$commit" --source-ref "refs/tags/$tag" \
+        --signer-workflow "$repo/.github/workflows/$2" \
+        --format json --jq '.[].verificationResult.statement.subject[] | .digest.sha256 + "  " + .name' \
+        >"$work/subjects" 2>>"$work/attestation" || return 1
+    grep -qxF "$(grep -F "  $1" "$work/SHA256SUMS")" "$work/subjects" || {
+        echo "the attestation is for:" && cat "$work/subjects"
+        return 1
+    } >>"$work/attestation"
+}
 for name in "${archives[@]}"; do
-    gh attestation verify "$work/release/$name" -R "$repo" --source-digest "$commit" >"$work/attestation" 2>&1 || {
+    # A macOS archive that got no runner in time is added by a workflow of its
+    # own.
+    workflows=(release.yml)
+    if [ "$name" = "$mac" ]; then workflows+=(release-macos-archive.yml); fi
+    : >"$work/attestation"
+    built_by=""
+    for workflow in "${workflows[@]}"; do
+        if attested "$name" "$workflow"; then
+            built_by=$workflow
+            break
+        fi
+    done
+    [ -n "$built_by" ] || {
         cat "$work/attestation" >&2
-        fail "the attestation of $name" "GitHub does not attest that this repository's workflows built it from $commit"
+        fail "the attestation of $name" "GitHub does not attest that this repository's release workflow built it, under this name, for $tag from $commit"
     }
-    pass "$name was built by this repository's workflows from $commit"
+    pass "$name was built by $built_by for $tag"
 done
 
 # 3. The key and the signature.
