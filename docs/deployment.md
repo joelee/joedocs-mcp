@@ -23,14 +23,14 @@ flowchart LR
 | Linux or macOS | A prebuilt binary from [GitHub Releases](https://github.com/joelee/joedocs-mcp/releases) (0.4.3 or later; below) |
 | Linux or macOS | `cargo install joedocs --locked` (Rust 1.99 or newer and a C compiler; installs to `~/.cargo/bin`) |
 | Linux or macOS | `cargo binstall joedocs` (with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)): downloads the release archive for Linux x86_64 and aarch64 and Apple silicon Macs into `~/.cargo/bin` instead of compiling (the metadata is in `Cargo.toml` from 0.5.7). Intel Macs and other targets have no archive and build from source. It does not check the attestation |
-| Docker | `docker run -d --name joedocs -p 127.0.0.1:8750:8750 -v joedocs-vault:/data/vault -v joedocs-state:/data/state joeworks/joedocs:0.7.8` (from 0.5.6, on Docker Hub and `ghcr.io/joelee/joedocs`; see the [Docker installation guide](docker.md)) |
+| Docker | `docker run -d --name joedocs -p 127.0.0.1:8750:8750 -v joedocs-vault:/data/vault -v joedocs-state:/data/state joeworks/joedocs:0.7.9` (from 0.5.6, on Docker Hub and `ghcr.io/joelee/joedocs`; see the [Docker installation guide](docker.md)) |
 
 JoeDocs needs `git` at run time (`sudo pacman -S git`, `sudo apt install git`, or the Xcode Command Line Tools on macOS).
 
 **Prebuilt binaries.** Each release has `joedocs-X.Y.Z-<target>.tar.gz` for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` (static, so they run on any distribution) and `aarch64-apple-darwin` (Apple silicon), with a `SHA256SUMS` file and a build-provenance attestation for each archive. When GitHub has no macOS runner free at release time, the macOS archive follows later, and the release notes say so until it is there (Homebrew and `cargo binstall joedocs` build from source on a Mac meanwhile). Check both before installing. Set `T` to your target; it needs [`gh`](https://cli.github.com) 2.68 or later:
 
 ```bash
-V=0.7.8 T=x86_64-unknown-linux-musl
+V=0.7.9 T=x86_64-unknown-linux-musl
 A="joedocs-$V-$T.tar.gz"
 D=$(mktemp -d) && cd "$D" &&
   gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS &&

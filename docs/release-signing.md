@@ -73,7 +73,7 @@ ssh -V
 Set `V` to the version and `T` to your system: `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` or `aarch64-apple-darwin`.
 
 ```bash
-V=0.7.8 T=x86_64-unknown-linux-musl
+V=0.7.9 T=x86_64-unknown-linux-musl
 A="joedocs-$V-$T.tar.gz"
 D=$(mktemp -d) && cd "$D" &&
   gh release download "v$V" -R joelee/joedocs-mcp -p "$A" -p SHA256SUMS -p SHA256SUMS.sig &&
@@ -95,7 +95,7 @@ It is **good** when the signature line says so, and the archive's name is follow
 
 ```text
 Good "joedocs-release" signature for joedocs with MLDSA44-ED25519 key SHA256:99qihgbr...
-joedocs-0.7.8-x86_64-unknown-linux-musl.tar.gz: OK
+joedocs-0.7.9-x86_64-unknown-linux-musl.tar.gz: OK
 ```
 
 When it stops, the last lines say why:

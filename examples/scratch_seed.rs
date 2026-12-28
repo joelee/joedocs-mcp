@@ -26,11 +26,18 @@
 //!
 //! Then a sample brief (JD-141), a `briefs` document waiting for a plan.
 //!
+//! Then approvals (JD-173): a plan that asks for one, and a plan that the
+//! user `SCRATCH_APPROVER` approved in the web interface, with an amendment
+//! approved in a chat and one that asks. The person's approval goes through
+//! the pages, with their one-time password from `SCRATCH_APPROVER_PASSWORD`.
+//! And a note with every heading level, for "On this page".
+//!
 //! `SCRATCH_ONLY=links` writes only the link map's documents,
 //! `SCRATCH_ONLY=comments` only the comments' document,
-//! `SCRATCH_ONLY=quicklinks` only the quick links' documents, and
-//! `SCRATCH_ONLY=briefs` only the brief, to add them to a store seeded
-//! before they existed.
+//! `SCRATCH_ONLY=quicklinks` only the quick links' documents,
+//! `SCRATCH_ONLY=briefs` only the brief, and `SCRATCH_ONLY=approvals` only
+//! the approvals' documents and the note with every heading level, to add
+//! them to a store seeded before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -41,6 +48,9 @@ use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::{RoleClient, ServiceExt as _};
 use serde_json::{Value, json};
+
+#[path = "scratch/approver.rs"]
+mod approver;
 
 type Client = RunningService<RoleClient, ClientConfig>;
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -68,7 +78,7 @@ async fn main() -> Result<()> {
     // reqwest is built with rustls but no crypto provider, as in the tests.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let transport = StreamableHttpClientTransport::from_config(
-        StreamableHttpClientTransportConfig::with_uri(url).auth_header(token),
+        StreamableHttpClientTransportConfig::with_uri(url.clone()).auth_header(token),
     );
     let client = ClientConfig::new(
         ClientCapabilities::default(),
@@ -100,6 +110,10 @@ async fn main() -> Result<()> {
     }
     if only.is_empty() || only == "briefs" {
         briefs(&client).await?;
+    }
+    if only.is_empty() || only == "approvals" {
+        approvals(&client, url.trim_end_matches("/mcp")).await?;
+        headings(&client).await?;
     }
 
     client.cancel().await?;
@@ -1027,4 +1041,102 @@ async fn briefs(client: &Client) -> Result<()> {
     .await?;
     say("a brief")?;
     Ok(())
+}
+
+/// A plan with one step, for the approvals' samples.
+fn small_plan(title: &str, outcome: &str) -> String {
+    format!(
+        "# Delivery plan - {title}\n\n> [!abstract] In short\n> {outcome} One step, no open decisions.\n\n## 1. Objective and outcome\n\n{outcome}\n\n## 11. Steps\n\n### STEP-01 - Measure first\n\n- **Objective:** know today's times.\n- **Verification:** the times are in the plan's log.\n\n## 14. Acceptance criteria\n\n- [ ] AC-01 Half the time of today.\n"
+    )
+}
+
+/// Requests for approval and approvals of both kinds (JD-173).
+async fn approvals(client: &Client, server: &str) -> Result<()> {
+    const ASKS: &str = "Approve this plan";
+    let user = std::env::var("SCRATCH_APPROVER").map_err(|_| "SCRATCH_APPROVER is not set")?;
+    let password = std::env::var("SCRATCH_APPROVER_PASSWORD")
+        .map_err(|_| "SCRATCH_APPROVER_PASSWORD is not set")?;
+    let asking = json!({ "approval_requested": ASKS, "implementation_status": "not-started",
+        "build_ready": false, "blocking_decisions": 0 });
+    let title = "Approval request sample";
+    let (waits, _) = create(
+        client,
+        "demo",
+        ("plans", "draft"),
+        &format!("Delivery plan - {title}"),
+        &small_plan(title, "Search answers in half the time."),
+        asking.clone(),
+    )
+    .await?;
+
+    let title = "Approvals sample";
+    let (id, _) = create(
+        client,
+        "demo",
+        ("plans", "draft"),
+        &format!("Delivery plan - {title}"),
+        &small_plan(title, "The Board opens in half the time."),
+        asking,
+    )
+    .await?;
+    let mut person = approver::Approver::sign_in(server, &user, &password).await?;
+    person
+        .approve(&id, "Good. Measure on a phone as well.")
+        .await?;
+    // The agent marks it, builds it, and adds an amendment that the user
+    // approved in the chat, then one that asks.
+    let mark = |file: Option<&str>, set: Value, summary: &str| {
+        let mut args = json!({ "document_id": id, "set": set, "summary": summary });
+        if let Some(file) = file {
+            args["file"] = json!(file);
+        }
+        args
+    };
+    let approved = json!({ "status": "approved", "build_ready": true, "approved_by": user });
+    let write = "change_document_front_matter";
+    call(
+        client,
+        write,
+        mark(None, approved.clone(), "Approve delivery plan"),
+    )
+    .await?;
+    let built = json!({ "status": "review", "implementation_status": "completed" });
+    call(client, write, mark(None, built, "Build complete")).await?;
+    let (first, second) = ("amendments/01-review-fixes", "amendments/02-phones");
+    let amendment = "# Amendment 01 - Review fixes\n\n> [!abstract] In short\n> Fixes the two findings of the review.\n";
+    add_text_file(client, &id, first, amendment).await?;
+    call(
+        client,
+        write,
+        mark(Some(first), approved, "Approve amendment 01"),
+    )
+    .await?;
+    let amendment =
+        "# Amendment 02 - Phones\n\n> [!abstract] In short\n> The same times on a phone.\n";
+    add_text_file(client, &id, second, amendment).await?;
+    let asks = json!({ "status": "draft", "approval_requested": "Approve amendment 02" });
+    call(
+        client,
+        write,
+        mark(Some(second), asks, "Ask for the approval of amendment 02"),
+    )
+    .await?;
+    say(&format!(
+        "approvals: {waits} asks for one; {id} has one by {user} and one an agent recorded, and its amendment 02 asks"
+    ))
+}
+
+/// A note with every heading level, for "On this page" (JD-171).
+async fn headings(client: &Client) -> Result<()> {
+    let text = "# Heading levels sample\n\nThe list beside this text shows levels 1 to 3, or as many as `admin.web_toc_depth` says. Links to the deeper ones still work, such as [the sixth](#h-the-sixth-level).\n\n## The second level\n\n### The third level\n\nThe last one in the list.\n\n#### The fourth level\n\n##### The fifth level\n\n###### The sixth level\n\nToo deep for the list.\n\n## The second level again\n\n### Another third level\n";
+    let (id, _) = create(
+        client,
+        "demo",
+        ("notes", "approved"),
+        "Heading levels sample",
+        text,
+        json!({"tags": ["sample"]}),
+    )
+    .await?;
+    say(&format!("every heading level on {id}"))
 }

@@ -106,6 +106,15 @@ Changes made after the backup are lost, so go back soon or not at all.
 
 ## Version notes
 
+### 0.7.8 to 0.7.9
+
+- **Migration 19** runs on the first start, making the database version 19: it adds the approvals, empty until the first one. Nothing existing changes, and the index is not rebuilt. **Take the backup in step 1 first:** going back to 0.7.8 means restoring it, because 0.7.8 refuses a version 19 database (`database schema version 19 is newer than this build supports (18)`). Changes made after the backup are lost ([going back](#4-going-back)).
+- **Approve on a page.** When an agent asks for an approval, the document shows a notice and its card lights up. An admin of the project answers there, with a code from their authenticator. A code works once, so right after signing in you wait for the next one. Five wrong codes in a row lock the user for 15 minutes, for signing in too. To approve without a code, set `approvals.require_totp = false` ([Configuration](configuration.md#keys)). Writers can send feedback, and do not approve.
+- **Approving in the chat still works.** Nothing has to change in how you work. To allow approvals in the web interface only, say so in the project's `AGENTS.md` ([Approving](skills/README.md#approving)).
+- **What is recorded from now on:** every approval in the web interface, and every `approved_by` or `signed_off_by` that an agent writes. **Approvals from before the upgrade are not on the Approvals tab.** They are still in the documents and their histories.
+- **Start a new session in each agent,** so that it reads the new planner and builder skills and finds the tool `list_approvals`. If your server replaces the planner or the builder skill with a text of your own, compare it with the new one. Give the new skills to no older server: they need 0.7.9.
+- **"On this page" lists heading levels 1 to 3.** Set `admin.web_toc_depth = 6` to list them all, as before.
+
 ### 0.7.7 to 0.7.8
 
 - **No migration, no index rebuild and no configuration change.** The database stays at version 18, so 0.7.7 can be installed again over the same store.

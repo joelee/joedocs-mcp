@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.9] - 2026-12-28
+
+Approve in the web interface. An agent asks for an approval on a document, and you approve it or send feedback on a page, with a fresh code from your authenticator. JoeDocs keeps a record of each approval that no agent can write in your place, and shows them in a tab of their own. Approving in the agent's chat works as before, and is recorded too. The index is not rebuilt, but the database moves to version 19, so going back to 0.7.8 needs the backup: see [0.7.8 to 0.7.9](docs/upgrading.md#078-to-079).
+
+### Added
+
+- **Approve in the web interface** (JD-173): a file asks with the front matter key `approval_requested`, such as "Approve this plan". The request lights the Board, the Overview and the link map as an `attention` flag does, and shows as a notice on the document. An admin of the project opens it, reads what is asked, of which file and revision and what changed since the last approval, and presses Approve, with an optional note and a code from their authenticator. It is refused when the file or the request changed since the page was opened. Approving changes neither the text nor the status: the agent that asked goes on from there.
+- **Send feedback on a request** (JD-173): on the same page, with its own field and button, for admins and writers. It becomes a comment that names the request, and approves nothing.
+- **The Approvals tab** (JD-173) lists a document's approvals: who approved, which file and revision, whether a code was checked, and whether the text is still the one that was approved. Each has an ID, such as `JD-42-A3`, a file beside the document's own in the vault, and a commit in the history. Nothing edits or deletes one. See [Approvals](docs/reference/documents.md#approvals).
+- **Approvals given in the chat are recorded** (JD-173): when an agent writes your name as `approved_by` or `signed_off_by`, the tab shows an approval "Recorded by the key", with the agent's key and the name it gave. The two kinds never look alike, since JoeDocs cannot know who spoke to an agent.
+- **Withdraw an approval** (JD-173), of either kind, with a reason and a code. The record stays and shows as withdrawn, and the builder skill stops there.
+- **`list_approvals`** (JD-173): a new MCP tool, which only reads. `check_for_changes` takes and gives `last_approval` and reports new approvals and withdrawals, and so does the event `document.changed` (beta), so an agent that follows a document wakes up when you approve.
+- **`approvals.require_totp`** (JD-173): on by default. Off, being signed in is enough to approve and to withdraw, and the record says so.
+- **`admin.web_toc_depth`** (JD-173): how many heading levels "On this page" lists, 3 by default.
+
+### Changed
+
+- **The skills ask on the page** (JD-173): the planner asks for each plan, amendment and sign-off with `approval_requested`, and marks a plan approved when it finds your approval of that very text, without a word in the chat. The builder checks the approval's record at the start, when it resumes and before each commit. A project's `AGENTS.md` may say that only approvals in the web interface count. Both skills need a server with 0.7.9.
+- **"On this page" lists heading levels 1 to 3** (JD-173), on documents and skills. Links to the deeper headings still work.
+
+### Fixed
+
+- "On this page" shows which heading belongs to which (JD-171): each level starts one step further in, from the page's highest. Levels 1 and 2 looked the same, and so did 4 to 6.
+- The [release signing guide](docs/release-signing.md#a-lost-key) says how to mark a lost signing key, and `just release-test` accepts it (JD-173). It refused the repository just as the guide told a maintainer to leave it.
+
 ## [0.7.8] - 2026-12-28
 
 ### Added
@@ -990,7 +1015,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.8...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.9...HEAD
+[0.7.9]: https://github.com/joelee/joedocs-mcp/compare/v0.7.8...v0.7.9
 [0.7.8]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...v0.7.6
