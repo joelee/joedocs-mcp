@@ -159,7 +159,7 @@ impl Store {
             actor,
         };
         super::folders::add_files(&scope, files.into_values().collect(), &mut pending)?;
-        super::comments::bring_back(&scope, history.as_ref(), &archived, &mut pending)?;
+        super::beside::bring_back(&scope, history.as_ref(), &archived, &mut pending)?;
         let super::folders::Pending {
             journal,
             touched,

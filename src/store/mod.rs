@@ -20,10 +20,13 @@
 
 mod admin_files;
 mod admin_tokens;
+mod approval_replay;
+mod approvals;
 mod archive;
 mod attention;
 mod audit;
 mod backup;
+mod beside;
 mod changes;
 mod check;
 mod comment_changes;
@@ -74,6 +77,10 @@ use std::sync::Arc;
 pub use admin_files::{MoveOptions, MovedFile};
 pub use admin_tokens::{
     AdminRefusal, CreatedAdminToken, LOCK_SECONDS, MAX_FAILED_LOGINS, OpenedSession, WebSession,
+};
+pub use approvals::{
+    APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovedText,
+    InvalidApprovalId,
 };
 pub use archive::ArchivedInfo;
 pub use attention::{AttentionShown, ResolvedAttention};

@@ -167,9 +167,9 @@ pub(super) fn parse_path(
     FilePath::parse_client(file, main_stem(row)).map_err(|message| Error::invalid(field, message))
 }
 
-/// Checks the main file, every live sub-file and every live comment of
-/// `row` against the index, so a revision never commits a file changed by
-/// hand (JD-137 AMD01-REQ-01).
+/// Checks the main file, every live sub-file, every live comment and every
+/// approval of `row` against the index, so a revision never commits a file
+/// changed by hand (JD-137 AMD01-REQ-01).
 pub(super) fn verify_all(
     conn: &Connection,
     home: &Path,
@@ -180,7 +180,7 @@ pub(super) fn verify_all(
     for file in live {
         read_verified_file(home, row, file)?;
     }
-    super::comments::verify_comments(conn, home, row)
+    super::beside::verify(conn, home, row)
 }
 
 /// Sets `key` in `extra` to `value`, or removes it when there is none.

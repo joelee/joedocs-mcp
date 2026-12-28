@@ -763,7 +763,7 @@ impl Store {
         super::legacy_keys::refuse_main(&row, &parsed.fields)?;
         if row.multifile {
             super::files::verify_files(&tx, &paths.home, &row)?;
-            super::comments::verify_comments(&tx, &paths.home, &row)?;
+            super::beside::verify(&tx, &paths.home, &row)?;
         }
 
         row.revision += 1;
@@ -1198,7 +1198,7 @@ fn checked_draft(
     let text = read_verified(home, &row)?;
     if row.multifile {
         super::files::verify_files(conn, home, &row)?;
-        super::comments::verify_comments(conn, home, &row)?;
+        super::beside::verify(conn, home, &row)?;
     }
     let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
     super::legacy_keys::refuse_main(&row, &parsed.fields)?;

@@ -226,12 +226,23 @@ impl Store {
         super::documents::check_member("type", doc_type, &self.settings.types)?;
         let file = file.map(str::trim).filter(|f| !f.is_empty());
         let list = self.key_list(project)?;
-        // Comment files are the server's own (JD-137 D-02): no key may be
-        // written on them, and every key they hold is reserved.
-        let comment =
-            file.is_some_and(|f| keys::pattern_matches(super::comments::COMMENTS_PATTERN, f));
-        let (reserved, validated) = if comment {
-            (super::comments::COMMENT_KEYS.to_vec(), Vec::new())
+        // Comment and approval files are the server's own (JD-137 D-02,
+        // JD-173 D-15): no key may be written on them, and every key they
+        // hold is reserved.
+        let own = [
+            (
+                super::comments::COMMENTS_PATTERN,
+                super::comments::COMMENT_KEYS.as_slice(),
+            ),
+            (
+                super::approvals::APPROVALS_PATTERN,
+                super::approvals::APPROVAL_KEYS.as_slice(),
+            ),
+        ]
+        .into_iter()
+        .find(|(pattern, _)| file.is_some_and(|f| keys::pattern_matches(pattern, f)));
+        let (reserved, validated) = if let Some((_, keys)) = own {
+            (keys.to_vec(), Vec::new())
         } else if file.is_some() {
             let mut reserved = FILE_SERVER_OWNED.to_vec();
             reserved.extend(KEY_IDS);
@@ -250,8 +261,8 @@ impl Store {
             project: project.map(str::to_owned),
             doc_type: doc_type.to_owned(),
             file: file.map(str::to_owned),
-            pattern: if comment {
-                Some(super::comments::COMMENTS_PATTERN.to_owned())
+            pattern: if let Some((pattern, _)) = own {
+                Some(pattern.to_owned())
             } else {
                 file.and_then(|f| list.key_pattern_for(doc_type, f).map(str::to_owned))
             },
@@ -265,7 +276,7 @@ impl Store {
                 .into_iter()
                 .map(|(pattern, form)| (pattern.to_owned(), form.clone()))
                 .collect(),
-            rules: if comment {
+            rules: if own.is_some() {
                 keys::Rules::default()
             } else {
                 list.rules_for(doc_type, file)

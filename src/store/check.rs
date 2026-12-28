@@ -113,8 +113,8 @@ impl Store {
                     }
                     known.insert(vault);
                 }
-                for (_, path) in super::comments::live_comments(&self.conn, &row)? {
-                    known.insert(path);
+                for file in super::beside::all(&self.conn, &row)? {
+                    known.insert(file.path(&row));
                 }
             }
             known.insert(row.path);

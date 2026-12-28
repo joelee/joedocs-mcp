@@ -51,6 +51,9 @@ mod file_provenance;
 #[path = "comments_tests.rs"]
 mod comments;
 
+#[path = "approvals_tests.rs"]
+mod approvals;
+
 #[path = "comment_integrity_tests.rs"]
 mod comment_integrity;
 

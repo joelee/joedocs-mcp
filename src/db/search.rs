@@ -183,7 +183,7 @@ pub fn clear_documents(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM doc_fields; DELETE FROM doc_fts; DELETE FROM doc_titles; DELETE FROM revision_files;
          DELETE FROM doc_links;
-         DELETE FROM comment_fts; DELETE FROM comments;
+         DELETE FROM comment_fts; DELETE FROM comments; DELETE FROM approvals;
          DELETE FROM document_files; DELETE FROM revisions; DELETE FROM documents;",
     )
 }

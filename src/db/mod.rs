@@ -7,6 +7,7 @@
 //! `docs/plan.md` section 10.
 
 mod admin;
+mod approvals;
 mod comments;
 mod documents;
 mod files;
@@ -26,6 +27,10 @@ pub use admin::{
     AdminSecrets, AdminTokenRow, SessionKind, SessionRow, admin_secrets, find_admin_token_by_id,
     find_admin_token_by_name, find_session, insert_admin_token, insert_session, list_admin_tokens,
     record_failed_login, record_login, revoke_admin_token, revoke_session, touch_session,
+};
+pub use approvals::{
+    ApprovalAction, ApprovalRow, document_approvals, insert_approval, last_approval_seq,
+    set_last_approval_seq,
 };
 pub use comments::{
     CommentRow, document_comments, get_comment, index_comment, insert_comment, last_before,
@@ -111,6 +116,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0016_doc_links.sql"),
     include_str!("migrations/0017_roles.sql"),
     include_str!("migrations/0018_file_created_key.sql"),
+    include_str!("migrations/0019_approvals.sql"),
 ];
 
 /// The schema version this build expects.
@@ -670,7 +676,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 18);
+        assert_eq!(SCHEMA_VERSION, 19);
         assert_eq!(find_key_by_name(&conn, "laptop").unwrap().unwrap().id, "k1");
         assert_eq!(
             find_admin_token_by_name(&conn, "ops").unwrap().unwrap().id,
@@ -880,6 +886,9 @@ mod tests {
         assert_eq!(version, SCHEMA_VERSION);
         assert_eq!(last_comment_seq(&conn, "JD-1").unwrap(), 0);
         assert_eq!(document_comments(&conn, "JD-1").unwrap(), []);
+        // Nor any approval number, since 0.7.9 (JD-173).
+        assert_eq!(last_approval_seq(&conn, "JD-1").unwrap(), 0);
+        assert_eq!(document_approvals(&conn, "JD-1").unwrap(), []);
         let row = get_document(&conn, "JD-1").unwrap().unwrap();
         assert_eq!((row.status.as_str(), row.revision), ("approved", 3));
     }
@@ -915,7 +924,7 @@ mod tests {
         let version: usize = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
-        assert_eq!((version, SCHEMA_VERSION), (18, 18));
+        assert_eq!((version, SCHEMA_VERSION), (19, 19));
         let files = live_files(&conn, "JD-1").unwrap();
         assert_eq!(files.len(), 1);
         assert_eq!(
