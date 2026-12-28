@@ -80,6 +80,9 @@ pub(crate) struct Shown {
     pub(crate) reply: Option<ReplyLink>,
     /// The attention flag it resolved (JD-159 REQ-09), if it did.
     pub(crate) resolved: Option<String>,
+    /// The request for approval it answered with feedback, and the file
+    /// that asked when it is not the main one (JD-173 REQ-03).
+    pub(crate) answered: Option<(String, Option<String>)>,
     /// The body rendered as documents are; empty for a removed comment.
     pub(crate) html: String,
     pub(crate) removed: Option<Removed>,
@@ -95,6 +98,7 @@ struct CommentsPage<'a> {
     chrome: Chrome<'a>,
     document: &'a DocumentInfo,
     tab: CommentsTab,
+    approvals_tab: Option<super::approvals::ApprovalsTab>,
     view_href: String,
     source_href: String,
     history_href: String,
@@ -195,6 +199,9 @@ pub(crate) fn list(
                         removed: removed.contains(&number),
                     }),
                 resolved: comment.resolved_attention,
+                answered: comment
+                    .answered_request
+                    .map(|request| (request, comment.answered_file)),
                 html,
                 removed: gone,
                 mine: gone_or_mine(row, user),
@@ -217,15 +224,15 @@ pub(crate) fn list(
             href: tab_href(&document.id),
             live,
         },
+        approvals_tab: super::approvals::tab(store, &document.id),
         view_href: href(&document.id, None, None, false),
         source_href: href(&document.id, None, None, true),
         history_href: format!("/admin/documents/{}/history", document.id),
         comments,
         notice: notice(request, &document.id),
-        notice_kind: if request.query("done") == Some("attention-kept") {
-            "warn"
-        } else {
-            "ok"
+        notice_kind: match request.query("done") {
+            Some("attention-kept" | "feedback-kept") => "warn",
+            _ => "ok",
         },
         writes,
         new_href: (writes && document.multifile).then(|| format!("{}/new", tab_href(&document.id))),
@@ -312,6 +319,14 @@ fn saved_draft(
             "",
         )),
         "resolved" | "attention-kept" => Some(super::attention::draft(session, &document.id)),
+        "feedback" | "feedback-kept" => {
+            let file = listed(store, document, number).ok()??.answered_file;
+            Some(super::approvals::feedback_draft(
+                session,
+                &document.id,
+                file.as_deref(),
+            ))
+        }
         _ => None,
     }
 }
@@ -330,6 +345,16 @@ fn notice(request: &WebRequest, id: &str) -> Option<String> {
         "attention-kept" => {
             return Some(format!(
                 "Comment {id}-{number} added, but the attention flag could not be removed: {id} still has it. The server's log says why."
+            ));
+        }
+        "feedback" => {
+            return Some(format!(
+                "Feedback sent as comment {id}-{number}. It approved nothing."
+            ));
+        }
+        "feedback-kept" => {
+            return Some(format!(
+                "Comment {id}-{number} added, but the request could not be taken off: {id} still asks. The server's log says why."
             ));
         }
         _ => return None,
@@ -490,6 +515,23 @@ fn comment_row(
                 document.id
             )))
         })
+}
+
+/// Comment `number` of `document` as the tab lists it, with its text.
+fn listed(
+    store: &Store,
+    document: &DocumentInfo,
+    number: u64,
+) -> Result<Option<store::ListedComment>, WebError> {
+    let page = store
+        .list_comments(&CommentsRequest {
+            document_id: &document.id,
+            since: number.saturating_sub(1),
+            start: 1,
+            limit: 1,
+        })
+        .map_err(|e| WebError::from_store(&e))?;
+    Ok(page.comments.into_iter().next())
 }
 
 /// The parts of the page that adds a comment, or a reply to `reply`.
@@ -690,17 +732,7 @@ pub(crate) fn edit_page(
     let document = store.document_info(id).map_err(|e| refused(&e))?;
     let row = comment_row(store, &document, number)?;
     let parts = edit_parts(session, &document, &row)?;
-    let text = store
-        .list_comments(&CommentsRequest {
-            document_id: &document.id,
-            since: number - 1,
-            start: 1,
-            limit: 1,
-        })
-        .map_err(|e| WebError::from_store(&e))?
-        .comments
-        .into_iter()
-        .next()
+    let text = listed(store, &document, number)?
         .and_then(|comment| comment.content)
         .unwrap_or_default();
     Ok(form_page(

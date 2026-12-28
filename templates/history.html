@@ -11,6 +11,7 @@
   <a href="{{ source_href }}">Source</a>
   <a href="#main" aria-current="page">History</a>
   {% if let Some(tab) = comments_tab %}<a href="{{ tab.href }}">Comments ({{ tab.live }})</a>{% endif %}
+  {% if let Some(tab) = approvals_tab %}<a href="{{ tab.href }}">Approvals ({{ tab.standing }})</a>{% endif %}
 </nav>
 
 {% if rows.is_empty() %}

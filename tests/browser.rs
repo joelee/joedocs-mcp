@@ -8,6 +8,8 @@
 //! and CI's `browser` job runs that. A failing test keeps a screenshot in
 //! `target/browser-screenshots/`.
 
+#[path = "browser/approvals.rs"]
+mod approvals;
 #[expect(dead_code, reason = "these tests use only the MCP client helpers")]
 mod common;
 // Only this crate uses the WebDriver client, so it is not in common/mod.rs.
@@ -1396,6 +1398,11 @@ async fn sign_in_as_a_user(page: &Page) -> TestResult<()> {
 
 /// [`sign_in_as_a_user`] as a new user called `name`.
 async fn sign_in_as(page: &Page, name: &str) -> TestResult<()> {
+    sign_in_with_secret(page, name).await.map(|_| ())
+}
+
+/// [`sign_in_as`], giving the user's authenticator secret.
+async fn sign_in_with_secret(page: &Page, name: &str) -> TestResult<Vec<u8>> {
     let created = cli(page.server.dir.path(), &["user", "create", name])?;
     let initial = last_line(&created)?;
     let s = &page.session;
@@ -1444,7 +1451,7 @@ async fn sign_in_as(page: &Page, name: &str) -> TestResult<()> {
         WAIT,
     )
     .await?;
-    Ok(())
+    Ok(secret)
 }
 
 /// Whether the Change status dialog is open.

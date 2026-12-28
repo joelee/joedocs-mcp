@@ -54,6 +54,8 @@ struct HistoryPage<'a> {
     source_href: String,
     /// The Comments tab, unless the comments cannot be read (JD-137).
     comments_tab: Option<super::comments::CommentsTab>,
+    /// The Approvals tab, unless the approvals cannot be read (JD-173).
+    approvals_tab: Option<super::approvals::ApprovalsTab>,
     /// Whether a file's rows offer Restore: to the project's admins
     /// (JD-148 REQ-04).
     restores: bool,
@@ -125,6 +127,7 @@ pub(crate) fn history(
         view_href: href(&document.id, file, None, false),
         source_href: href(&document.id, file, None, true),
         comments_tab: super::comments::tab(store, &document.id),
+        approvals_tab: super::approvals::tab(store, &document.id),
         restores: session
             .roles
             .allows(&document.project, crate::store::Capability::ManageProject),

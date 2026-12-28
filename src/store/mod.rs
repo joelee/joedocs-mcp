@@ -84,7 +84,7 @@ pub use approvals::{
     APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovalPage,
     ApprovalsRequest, ApprovedText, InvalidApprovalId,
 };
-pub use approving::{AnsweredRequest, ApprovedRequest, RequestShown};
+pub use approving::{AnsweredRequest, ApprovalRequested, ApprovedRequest, RequestShown};
 pub use archive::ArchivedInfo;
 pub use attention::{AttentionShown, ResolvedAttention};
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};

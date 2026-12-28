@@ -1,0 +1,25 @@
+{% extends "layout.html" %}
+{% block scripts %}{% if needs_pele %}<script src="{{ assets.pele|safe }}" defer></script>{% endif %}{% endblock %}
+{% block content %}
+<div class="page-head doc-head">
+  <p class="crumbs"><a href="/admin/projects/{{ document.project }}">{{ document.project }}</a> / <a href="/admin/documents/{{ document.id }}"><code>{{ document.id }}</code></a> / <a href="{{ back_href }}">Approvals</a> / Withdraw</p>
+  <h1>Withdraw {{ approval.id }}</h1>
+  <p class="doc-meta"><span>{{ document.title }}</span></p>
+</div>
+<article class="comment approval {% if approval.by_user %}approval-user{% else %}approval-key{% endif %}" id="a{{ approval.number }}" aria-label="Approval {{ approval.id }}">
+  <p class="comment-head">{% include "approval_head.html" %}</p>
+  {% include "approval_facts.html" %}
+</article>
+<form method="post" action="{{ action }}" class="stack approval-withdraw" data-busy="Withdrawing…">
+  <p>The approval stays on the tab, shown as withdrawn with your reason{% for record in approval.followers %}{% if loop.first %}, and so does what follows it: {% else %}, {% endif %}{{ record.id }}{% endfor %}. Work already done on it is not undone.</p>
+  {% if let Some(text) = error %}<p class="notice error" role="alert">{{ text }}</p>{% endif %}
+  <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+  <label for="withdraw-reason">Reason <span class="hint">kept with the withdrawal</span></label>
+  <input id="withdraw-reason" name="reason" required data-needs-text="Give a reason, not only spaces." autocomplete="off" placeholder="Approved the wrong revision" value="{{ reason }}"{% if code_error.is_none() %} autofocus{% endif %}>
+  {% include "approval_code.html" %}
+  <div class="form-actions">
+    <button type="submit" class="danger">Withdraw {{ approval.id }}</button>
+    <a class="button secondary" href="{{ back_href }}">Cancel</a>
+  </div>
+</form>
+{% endblock %}

@@ -249,6 +249,18 @@ struct DocumentPage<'a> {
     link_map: Option<LinkMap>,
     /// The Comments tab, unless the comments cannot be read (JD-137).
     comments_tab: Option<super::comments::CommentsTab>,
+    /// The Approvals tab, unless the approvals cannot be read (JD-173).
+    approvals_tab: Option<super::approvals::ApprovalsTab>,
+    /// What the document asks (JD-173 REQ-01), on the latest revision: on
+    /// the main page every file's request, on a file's page its own.
+    outstanding: super::approvals::Outstanding,
+}
+
+impl DocumentPage<'_> {
+    /// The approval page the Actions menu opens: the first request's.
+    fn answer(&self) -> Option<&str> {
+        self.outstanding.requests.first()?.answer.as_deref()
+    }
 }
 
 /// The Actions menu of the page shown.
@@ -626,6 +638,8 @@ pub(crate) fn view(
         star: star_toggle(store, session, &document.id, file),
         link_map,
         comments_tab: super::comments::tab(store, &document.id),
+        approvals_tab: super::approvals::tab(store, &document.id),
+        outstanding: super::approvals::outstanding(store, session, document, file, pinned),
         fetched: &fetched,
     };
     let needs_pele = page.needs_pele;

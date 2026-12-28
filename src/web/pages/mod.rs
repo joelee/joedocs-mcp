@@ -1,6 +1,7 @@
 //! The pages: one module per workspace, each with its handlers and the
 //! Askama structs of its templates.
 
+mod approvals;
 mod archive;
 mod attention;
 mod audit;
@@ -34,7 +35,7 @@ use axum::response::Response;
 
 use super::assets::Urls;
 use super::pins::Pins;
-use super::{Route, Session, WebError, WebRequest, WebState};
+use super::{ApprovalsRoute, Route, Session, WebError, WebRequest, WebState};
 use crate::store::{Admin, Store};
 
 /// The error page.
@@ -433,6 +434,7 @@ fn editor_page(
         Route::CommentEdit(id, n) => comments::edit(store, request, session, id, *n),
         Route::AttentionPage(id) => attention::open(store, session, id),
         Route::AttentionResolve(id) => attention::resolve(store, request, session, id),
+        Route::Approvals(id, route) => approvals::page(store, state, request, session, id, *route),
         Route::Preview => editing::preview(store, state, request, session),
         Route::DocumentNew => editing::new_page(store, state, request, session),
         Route::DocumentCreate => editing::create(store, state, request, session),
@@ -476,6 +478,10 @@ pub(crate) fn page(
         | Route::CommentEdit(..)
         | Route::AttentionPage(_)
         | Route::AttentionResolve(_)
+        | Route::Approvals(
+            _,
+            ApprovalsRoute::Page | ApprovalsRoute::Approve | ApprovalsRoute::Feedback,
+        )
         | Route::Preview
         | Route::DocumentNew
         | Route::Upload
@@ -497,6 +503,7 @@ pub(crate) fn page(
         Route::Diff(id) => history::diff(store, request, session, id),
         Route::Download(id) => document::download(store, request, id),
         Route::Comments(id) => comments::list(store, state, request, session, id),
+        Route::Approvals(id, route) => approvals::page(store, state, request, session, id, *route),
         Route::CommentRemove(id, n) => comments::remove(store, request, session, id, *n),
         Route::CommentRestore(id, n) => comments::restore(store, session, id, *n),
         Route::Print(id) => document::print(store, state, request, session, id),

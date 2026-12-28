@@ -54,8 +54,8 @@ pub use keys::{
 pub use links::{
     FieldLink, IncomingTextLink, documents_naming, file_field, file_headings, files_quick_linking,
     files_wiki_linking, incoming_fields, incoming_text_links, index_comment_links,
-    index_file_links, index_main_links, main_field, outgoing_fields, unindex_comment_links,
-    unindex_file_links, unindex_main_links,
+    index_file_links, index_main_links, key_values, main_field, outgoing_fields,
+    unindex_comment_links, unindex_file_links, unindex_main_links,
 };
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,

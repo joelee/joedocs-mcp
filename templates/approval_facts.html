@@ -1,0 +1,10 @@
+    {% if let Some(text) = approval.asked %}<p class="approval-text">{{ text }}</p>{% endif %}
+    <dl class="facts">
+      <dt>File</dt><dd>{% if let Some(name) = approval.file %}{{ name }}{% else %}The main file{% endif %}, <a href="{{ approval.revision_href }}">revision {{ approval.revision }}</a></dd>
+      <dt>Its text</dt><dd>{% match approval.text %}{% when TextNow::Unchanged %}Unchanged since{% when TextNow::Changed(href) %}Changed since: <a href="{{ href }}">see what changed</a>{% when TextNow::Gone(at) %}The file left the document in revision {{ at }}{% endmatch %}{% if let Some(name) = approval.renamed_to %}; the file is now {{ name }}{% endif %}</dd>
+      <dt>Checked</dt><dd>{% if approval.by_user %}Signed in as {{ approval.author }}, {{ approval.role }}, {% if approval.by_code %}with a code from their authenticator{% else %}no code was asked for{% endif %}{% else %}No: {{ approval.author }} wrote {% if let Some((name, key)) = approval.stated %}<code>{{ key }}: {{ name }}</code>{% endif %}, and JoeDocs cannot know who said it{% endif %}</dd>
+    </dl>
+    {% if !approval.note.is_empty() %}<div class="markdown comment-body"{% if let Some(src) = highlight %} data-highlight-src="{{ src|safe }}"{% endif %}>{{ approval.note|safe }}</div>{% endif %}
+    {% for record in approval.followers %}
+    <p class="approval-follower" id="a{{ record.number }}"><a href="#a{{ record.number }}" class="comment-id"><code>{{ record.id }}</code></a> Recorded in the document by {{ record.author }}, <a href="{{ record.revision_href }}">revision {{ record.revision }}</a>{% if let Some((name, key)) = record.stated %} <span class="hint">(<code>{{ key }}: {{ name }}</code>)</span>{% endif %} <time datetime="{{ record.at }}">{{ record.at }}</time></p>
+    {% endfor %}

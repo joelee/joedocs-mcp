@@ -16,6 +16,9 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
+#[path = "web/approvals.rs"]
+mod approvals;
+
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 /// The Content-Security-Policy every page sends when no `PlantUML` server is
@@ -21773,6 +21776,23 @@ const ROLE_ACTIONS: &[RoleAction] = &[
     (1, "GET", "/admin/documents/JD-1", &[], 200),
     (1, "GET", "/admin/documents/JD-1/history", &[], 200),
     (1, "GET", "/admin/documents/JD-3/comments", &[], 200),
+    (1, "GET", "/admin/documents/JD-3/approvals", &[], 200),
+    // Allowed, and refused as JD-3 has no approval 1: whoever approved
+    // may withdraw, whatever their role is now.
+    (
+        1,
+        "GET",
+        "/admin/documents/JD-3/approvals/1/withdraw",
+        &[],
+        404,
+    ),
+    (
+        1,
+        "POST",
+        "/admin/documents/JD-3/approvals/1/withdraw",
+        &[("reason", "x"), ("code", "000000")],
+        404,
+    ),
     (1, "GET", "/admin/projects/joedocs", &[], 200),
     (1, "GET", "/admin/skills", &[], 200),
     (1, "GET", "/admin/skills/joedocs-planner", &[], 200),
@@ -21806,6 +21826,15 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         "POST",
         "/admin/documents/JD-3/resolve-attention",
         &[("attention", "Which?"), ("content", "Yes.")],
+        409,
+    ),
+    (3, "GET", "/admin/documents/JD-3/approvals/new", &[], 200),
+    // Allowed, and refused as JD-3 asks for no approval.
+    (
+        3,
+        "POST",
+        "/admin/documents/JD-3/approvals/feedback",
+        &[("request", "Agreed?"), ("content", "Yes.")],
         409,
     ),
     (
@@ -21869,6 +21898,17 @@ const ROLE_ACTIONS: &[RoleAction] = &[
         "/admin/documents/JD-2/archive",
         &[("reason", "done")],
         303,
+    ),
+    (
+        4,
+        "POST",
+        "/admin/documents/JD-3/approvals",
+        &[
+            ("request", "Agreed?"),
+            ("revision", "1"),
+            ("code", "000000"),
+        ],
+        409,
     ),
     (
         4,

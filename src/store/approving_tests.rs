@@ -597,3 +597,75 @@ fn an_approver_whose_role_is_lower_now_still_withdraws_their_own() {
     assert_eq!(done.unwrap(), "JD-1-A2");
     assert_eq!(rows(&fx)[1].role.as_deref(), Some("reader"));
 }
+
+/// The pages name every request of a document, the main file's first, and
+/// who made it: the write that brought its text, not a later one.
+#[test]
+fn a_documents_requests_say_who_asked() {
+    let (mut fx, _) = asked();
+    let list = |fx: &Fixture| fx.store.approval_requests("JD-1").unwrap();
+    let requested = |file: Option<&str>, text: &str, revision| ApprovalRequested {
+        file: file.map(str::to_owned),
+        text: text.into(),
+        revision,
+    };
+    let both = [
+        requested(None, ASKED, 1),
+        requested(Some(AMENDMENT), ASKED_AMENDMENT, 2),
+    ];
+    assert_eq!(list(&fx), both);
+    let by = |fx: &Fixture, request: &ApprovalRequested| {
+        let asked = fx.store.who_asked("JD-1", request).unwrap().unwrap();
+        (asked.author, asked.revision)
+    };
+    // A later write that keeps the request is not the one that asked.
+    let other = Actor::new("other-key", "codex").with_key("k2");
+    let tags = fields(json!({"tags": ["a"]}));
+    fx.store
+        .change_front_matter(&other, "JD-1", &tags, &[], None)
+        .unwrap();
+    let main = &list(&fx)[0];
+    assert_eq!((main.revision, by(&fx, main)), (3, ("laptop".into(), 1)));
+    assert_eq!(by(&fx, &both[1]), ("laptop".into(), 2));
+    // Another text is another request.
+    let again = fields(json!({"approval_requested": "Approve revision 4"}));
+    fx.store
+        .change_front_matter(&other, "JD-1", &again, &[], None)
+        .unwrap();
+    let main = &list(&fx)[0];
+    assert_eq!(by(&fx, main), ("other-key".into(), 4));
+    // One that is not there has no asker; a blank one is no request.
+    let gone = fx.store.who_asked("JD-1", &both[0]).unwrap();
+    assert!(gone.is_none(), "{gone:?}");
+    let blank = fields(json!({"approval_requested": " "}));
+    fx.store
+        .change_front_matter(&other, "JD-1", &blank, &[], None)
+        .unwrap();
+    assert_eq!(list(&fx), both[1..]);
+}
+
+/// The withdraw page asks before it shows its form, with the store's words.
+#[test]
+fn only_a_standing_approval_can_be_withdrawn() {
+    let (mut fx, people) = asked();
+    let alice = person(&fx, "alice");
+    let code = now_code(&fx, &people.alice);
+    fx.store
+        .approve(&alice, &shown(None), "", Some(&code))
+        .unwrap();
+    assert_eq!(fx.store.withdrawable("JD-1-A1").unwrap().id, "JD-1-A1");
+    fx.clock.advance(30);
+    let code = now_code(&fx, &people.alice);
+    fx.store
+        .withdraw_approval(&alice, "JD-1-A1", "Too soon", Some(&code))
+        .unwrap();
+    for (id, why) in [
+        ("JD-1-A1", "is withdrawn already, by JD-1-A2"),
+        ("JD-1-A2", "is a withdrawal"),
+    ] {
+        let error = fx.store.withdrawable(id).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+    }
+    let error = fx.store.withdrawable("JD-1-A3").unwrap_err();
+    assert!(matches!(error, Error::ApprovalNotFound(_)), "{error}");
+}

@@ -7,17 +7,20 @@
 //! the first write, the authenticator code last, so that a refused form
 //! does not use it up (D-13).
 
-use super::approvals::ApprovalId;
+use serde_json::Value;
+
+use super::approvals::{Approval, ApprovalId};
 use super::comments::{Answers, check_new};
 use super::documents::{live_row, read_verified};
 use super::file_changes::{parse_path, require_multifile};
 use super::files::read_verified_file;
 use super::sign_in::can_sign_in_now;
 use super::{
-    Actor, AddedComment, AdminRefusal, Capability, Changed, Error, NewComment, Store, begin_write,
-    effective_role,
+    Actor, AddedComment, AdminRefusal, Capability, Changed, Error, NewComment, RevisionInfo, Store,
+    begin_write, effective_role,
 };
 use crate::db::{self, ApprovalAction, ApprovalRow, DocumentRow, FileRow, Role, UserRow};
+use crate::document::front_matter;
 use crate::totp;
 
 /// The front matter key a file asks for an approval with, on any file.
@@ -38,6 +41,17 @@ pub struct RequestShown<'a> {
     pub file: Option<&'a str>,
     /// What it asks.
     pub text: &'a str,
+    /// The revision that last changed the file.
+    pub revision: u64,
+}
+
+/// A request for approval, as a file of a document has it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalRequested {
+    /// The file that asks; `None` for the main file.
+    pub file: Option<String>,
+    /// What it asks.
+    pub text: String,
     /// The revision that last changed the file.
     pub revision: u64,
 }
@@ -92,7 +106,100 @@ impl Asked {
     }
 }
 
+/// How many revisions of a file are read to find who asked.
+const MAX_ASKED_REVISIONS: u64 = 25;
+
 impl Store {
+    /// The requests for approval of the live document `id`, its main
+    /// file's first, then its other files' by path.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`], [`Error::Archived`] and database
+    /// errors.
+    pub fn approval_requests(&self, id: &str) -> Result<Vec<ApprovalRequested>, Error> {
+        let row = live_row(&self.conn, &super::documents::parse_id(id)?)?;
+        let mut requests = Vec::new();
+        for (file, text) in db::key_values(&self.conn, &row.id, REQUEST_KEY)? {
+            if text.trim().is_empty() {
+                continue;
+            }
+            requests.push(ApprovalRequested {
+                revision: file
+                    .as_ref()
+                    .map_or(row.main_revision, |file| file.revision),
+                file: file.map(|file| file.path),
+                text,
+            });
+        }
+        requests.sort_by(|a, b| a.file.cmp(&b.file));
+        Ok(requests)
+    }
+
+    /// The revision of document `id` that brought `request`, the newest of
+    /// a run of revisions of its file that all have its text. `None` when
+    /// the file no longer asks it, or has asked it for too long to look.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::history_file`] and [`Store::get_file`].
+    pub fn who_asked(
+        &self,
+        id: &str,
+        request: &ApprovalRequested,
+    ) -> Result<Option<RevisionInfo>, Error> {
+        let document = self.document_info(id)?;
+        let file = request.file.as_deref().unwrap_or(&document.title);
+        let page = self.history_file(id, file, 1, MAX_ASKED_REVISIONS)?;
+        let whole = page.next_start.is_none();
+        let mut brought = None;
+        for info in page.revisions {
+            let fetched = match (&request.file, &info.file) {
+                (Some(_), Some(then)) => self.get_file(id, then, Some(info.revision))?,
+                _ => self.get(id, Some(info.revision))?,
+            };
+            let asked = front_matter::parse(&fetched.markdown).is_ok_and(|parsed| {
+                let asked = parsed.fields.get(REQUEST_KEY).and_then(Value::as_str);
+                asked == Some(request.text.as_str())
+            });
+            if !asked {
+                return Ok(brought);
+            }
+            brought = Some(info);
+        }
+        Ok(brought.filter(|_| whole))
+    }
+
+    /// Whether approving and withdrawing ask for an authenticator code
+    /// (`approvals.require_totp`).
+    #[must_use]
+    pub fn approvals_ask_for_a_code(&self) -> bool {
+        self.settings.approvals_require_totp
+    }
+
+    /// The approval `id`, which can be withdrawn.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::ApprovalNotFound`], and [`Error::Invalid`] with why
+    /// for a malformed ID, a withdrawal, an approval withdrawn already or
+    /// one that follows another; the errors of [`Store::approvals`].
+    pub fn withdrawable(&self, id: &str) -> Result<Approval, Error> {
+        let id: ApprovalId = id
+            .parse()
+            .map_err(|e: super::InvalidApprovalId| Error::invalid("approval", e.to_string()))?;
+        let approvals = self.approvals(&id.document().to_string())?;
+        let records: Vec<_> = approvals.iter().map(|a| a.record.clone()).collect();
+        let approval = approvals
+            .into_iter()
+            .find(|approval| approval.record.number == id.number())
+            .ok_or_else(|| Error::ApprovalNotFound(id.to_string()))?;
+        match not_withdrawable(&records, &approval.record) {
+            Some(why) => Err(Error::invalid("approval", format!("{id} {why}"))),
+            None => Ok(approval),
+        }
+    }
+
     /// Approves the file a person was shown, answering its request: the
     /// approval record, then the document's revision "Approved in JD-n-Am"
     /// that takes the request off, under one write lock. The status stays

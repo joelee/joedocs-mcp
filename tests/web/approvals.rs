@@ -1,0 +1,854 @@
+//! Requests for approval, the approval and withdraw pages and the
+//! Approvals tab (JD-173 STEP-05).
+
+use joedocs::document::front_matter::Fields;
+use joedocs::store::{Actor, GlobalRole, NewDocument, NewFile, RequestShown, Role, Settings};
+use serde_json::json;
+
+use super::*;
+
+/// What JD-1 asks, with characters HTML must escape.
+const ASKED: &str = "Approve <this> plan: \"A\" & B";
+const ASKED_HTML: &str = "Approve &#60;this&#62; plan: &#34;A&#34; &#38; B";
+const AMENDMENT: &str = "amendments/01-more";
+const ASKED_MORE: &str = "Approve amendment 01";
+const TAB: &str = "/admin/documents/JD-1/approvals";
+const PAGE: &str = "/admin/documents/JD-1/approvals/new";
+const FEEDBACK: &str = "/admin/documents/JD-1/approvals/feedback";
+
+fn fields(value: serde_json::Value) -> Fields {
+    match value {
+        serde_json::Value::Object(map) => map.into_iter().collect(),
+        _ => Fields::new(),
+    }
+}
+
+fn agent() -> Actor {
+    Actor::new("mm-claude", "claude-code").with_key("key-1")
+}
+
+/// JD-1, a plan in `review` at revision 2, whose main file and whose
+/// amendment each ask for an approval, and JD-2, which asks for nothing.
+fn requests_fixture(store: &mut Store) -> TestResult<()> {
+    store.add_project("joedocs", "JD", Some("JoeDocs"))?;
+    let new = |title: &str, doc_type: &str, front: serde_json::Value| NewDocument {
+        project: "joedocs".into(),
+        doc_type: Some(doc_type.into()),
+        status: Some("review".into()),
+        title: title.into(),
+        content: format!("# {title}\n\nThe text.\n"),
+        front_matter: fields(front),
+        multifile: true,
+        ..NewDocument::default()
+    };
+    let front = json!({"approval_requested": ASKED, "planner_model": "unknown"});
+    store.create(&agent(), new("Plan", "plans", front))?;
+    store.create_file(
+        &agent(),
+        &NewFile {
+            document_id: "JD-1".into(),
+            file: AMENDMENT.into(),
+            content: "More.\n".into(),
+            front_matter: fields(json!({
+                "approval_requested": ASKED_MORE, "planner_model": "unknown",
+            })),
+            ..NewFile::default()
+        },
+    )?;
+    store.create(&agent(), new("Quiet", "notes", json!({})))?;
+    Ok(())
+}
+
+async fn asking_server(edit: impl FnOnce(&mut Config)) -> TestResult<(Server, String, String)> {
+    start_with_two_users_configured(edit, requests_fixture).await
+}
+
+/// Sets and removes front matter keys of `file` of `id`, as a key does.
+fn change(server: &Server, id: &str, file: Option<&str>, set: serde_json::Value) -> TestResult<()> {
+    let mut store = beside(server)?;
+    match file {
+        None => store.change_front_matter(&agent(), id, &fields(set), &[], None)?,
+        Some(file) => {
+            store.change_file_front_matter(&agent(), id, file, &fields(set), &[], None)?
+        }
+    };
+    Ok(())
+}
+
+/// Replaces the text of `file` of JD-1, as a key does.
+fn rewrite(server: &Server, file: Option<&str>, content: &str) -> TestResult<()> {
+    let mut store = beside(server)?;
+    let expected_revision = store.document_info("JD-1")?.revision;
+    match file {
+        None => store.update(
+            &agent(),
+            joedocs::store::Update {
+                id: "JD-1".into(),
+                content: content.into(),
+                expected_revision,
+                front_matter: Fields::new(),
+                summary: None,
+            },
+        )?,
+        Some(file) => {
+            store.update_file(&agent(), "JD-1", file, content, &Fields::new(), None, None)?
+        }
+    };
+    Ok(())
+}
+
+/// Approves as `name` without a code, as a server set so does.
+fn approve_as(server: &Server, name: &str, file: Option<&str>, text: &str) -> TestResult<String> {
+    let paths = joedocs::store::Paths {
+        home: server.dir.path().join("vault"),
+        state_dir: server.dir.path().join("state"),
+    };
+    let mut store = Store::open(
+        paths.clone(),
+        Settings {
+            approvals_require_totp: false,
+            ..Settings::from_config(&Config::default())
+        },
+        Box::new(joedocs::history::GitCli::new(paths.git_dir(), &paths.home)),
+        Arc::new(joedocs::clock::SystemClock),
+    )?;
+    let asked = store.approval_requests("JD-1")?;
+    let revision = asked
+        .iter()
+        .find(|request| request.file.as_deref() == file)
+        .ok_or("no request")?
+        .revision;
+    let user = Actor::new(name, "joedocs-web").with_user(store.user(name)?.id);
+    let shown = RequestShown {
+        document_id: "JD-1",
+        file,
+        text,
+        revision,
+    };
+    let approved = store.approve(&user, &shown, "", None)?;
+    approved.cleared?;
+    Ok(approved.approval)
+}
+
+fn notices(page: &Reply) -> Vec<&str> {
+    page.body
+        .split("<div class=\"notice warn attention-notice approval-notice\">")
+        .skip(1)
+        .map(|rest| &rest[..rest.find("</div>").unwrap_or(rest.len())])
+        .collect()
+}
+
+/// The card of approval `n` on the tab.
+fn card(page: &Reply, n: u64) -> String {
+    let id = page.body.find(&format!(" id=\"a{n}\"")).unwrap_or(0);
+    let from = page.body[..id].rfind("<article ").unwrap_or(0);
+    let rest = &page.body[from..];
+    rest[..rest.find("</article>").unwrap_or(rest.len())].to_owned()
+}
+
+/// The code's field is there, and empty.
+fn no_code_sent_back(page: &Reply) {
+    let field = segment(&page.body, "<input id=\"approval-code\"", ">");
+    assert!(!field.is_empty(), "{}", page.body);
+    lacks(field, &["value="]);
+}
+
+fn has(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
+fn lacks(text: &str, parts: &[&str]) {
+    for part in parts {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_shows_at_the_top_of_its_page() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let shown = notices(&page);
+    assert_eq!(shown.len(), 2, "{}", page.body);
+    has(
+        shown[0],
+        &[
+            "Approval requested:</strong>",
+            ASKED_HTML,
+            &format!("href=\"{PAGE}\">Approve or send feedback"),
+        ],
+    );
+    let more = format!("{PAGE}?file=amendments%2F01-more");
+    has(
+        shown[1],
+        &[
+            "Approval requested for <a href=\"/admin/documents/JD-1?file=amendments%2F01-more\">",
+            ASKED_MORE,
+            &format!("href=\"{more}\">Approve or send feedback"),
+        ],
+    );
+    let menu = segment(&page.body, "id=\"doc-actions\"", "</div>");
+    let item =
+        |href: &str| format!("<a role=\"menuitem\" href=\"{href}\">Approve or send feedback");
+    has(menu, &[&item(PAGE)]);
+    lacks(menu, &[&item(&more)]);
+
+    // A file's own page has its own request, and no other file's.
+    let path = "/admin/documents/JD-1?file=amendments/01-more";
+    let page = server.get(path, Some(&alice)).await?;
+    let shown = notices(&page);
+    assert_eq!(shown.len(), 1, "{}", page.body);
+    has(shown[0], &["Approval requested:</strong>", ASKED_MORE]);
+    has(&page.body, &[&item(&more)]);
+
+    // Not on an older revision, nor where nothing is asked.
+    change(&server, "JD-1", None, json!({"tags": ["a"]}))?;
+    for path in ["/admin/documents/JD-1?version=1", "/admin/documents/JD-2"] {
+        let quiet = server.get(path, Some(&alice)).await?;
+        assert_eq!(quiet.status, 200, "{path}: {}", quiet.body);
+        lacks(
+            &quiet.body,
+            &["approval-notice", "Approve or send feedback"],
+        );
+    }
+    // An admin token's session reads it, and cannot answer it.
+    let token = server.login().await?;
+    let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
+    assert_eq!(notices(&page).len(), 2, "{}", page.body);
+    lacks(&page.body, &["approvals/new"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_role_says_how_a_request_may_be_answered() -> TestResult<()> {
+    let (server, people) = start_roles().await?;
+    let ask = json!({"approval_requested": "Agreed?"});
+    change(&server, "JD-3", None, ask)?;
+    let base = "/admin/documents/JD-3/approvals";
+    let revision = beside(&server)?.document_info("JD-3")?.revision.to_string();
+    let before = shape_of(&server, "JD-3")?;
+    let shown = [
+        ("request", "Agreed?"),
+        ("revision", revision.as_str()),
+        ("content", "Not yet."),
+        ("code", "000000"),
+    ];
+    for ((cookie, csrf), (name, level)) in people.iter().zip(ROLE_PEOPLE) {
+        let page = server.get("/admin/documents/JD-3", Some(cookie)).await?;
+        assert_eq!(notices(&page).len(), 1, "{name}: {}", page.body);
+        let approves = page.body.contains(">Approve or send feedback");
+        assert_eq!(approves, level >= 4, "{name}");
+        assert_eq!(page.body.contains(">Send feedback"), level == 3, "{name}");
+        let tab = server.get(base, Some(cookie)).await?;
+        assert_eq!(tab.status, 200, "{name}");
+        has(&tab.body, &["No approvals yet", "Agreed?"]);
+        let form = server.get(&format!("{base}/new"), Some(cookie)).await?;
+        assert_eq!(form.status, if level >= 3 { 200 } else { 403 }, "{name}");
+        if level >= 3 {
+            let approve = format!("action=\"{base}\"");
+            assert_eq!(form.body.contains(&approve), level >= 4, "{name}");
+            has(&form.body, &[&format!("action=\"{base}/feedback\"")]);
+        }
+        if level < 4 {
+            let refused = server.post_form(base, cookie, Some(csrf), &shown).await?;
+            assert_eq!(refused.status, 403, "{name}: {}", refused.body);
+        }
+        if level < 3 {
+            let to = format!("{base}/feedback");
+            let refused = server.post_form(&to, cookie, Some(csrf), &shown).await?;
+            assert_eq!(refused.status, 403, "{name}: {}", refused.body);
+        }
+    }
+    // An admin token's session reads the tab and does nothing.
+    let token = server.login().await?;
+    let csrf = server.csrf(&token).await?;
+    assert_eq!(server.get(base, Some(&token)).await?.status, 200);
+    let form = server.get(&format!("{base}/new"), Some(&token)).await?;
+    assert_eq!(form.status, 403);
+    for to in [base.to_owned(), format!("{base}/feedback")] {
+        let refused = server.post_form(&to, &token, Some(&csrf), &shown).await?;
+        assert_eq!(refused.status, 403, "{to}: {}", refused.body);
+    }
+    // Where the project is hidden there is no document.
+    beside(&server)?.set_project_role("test", "joedocs", "will", Some(Role::NoAccess))?;
+    let (will, _) = people.get(2).ok_or("no will")?;
+    for path in [base.to_owned(), format!("{base}/new")] {
+        let hidden = server.get(&path, Some(will)).await?;
+        assert_eq!(hidden.status, 404, "{path}");
+        lacks(&hidden.body, &["Agreed?"]);
+    }
+    assert_eq!(shape_of(&server, "JD-3")?, before);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn a_request_is_approved_with_a_code() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, csrf, secret) = signed_in_as(&server, "alice", &initial).await?;
+    change(&server, "JD-1", None, json!({"tags": ["a"]}))?;
+    let page = server.get(PAGE, Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let head = segment(
+        &page.body,
+        "<section class=\"card approval-asked\"",
+        "</section>",
+    );
+    has(
+        head,
+        &[
+            ASKED_HTML,
+            "mm-claude",
+            "The main file, revision 3",
+            "href=\"/admin/documents/JD-1?version=3\"",
+            "target=\"_blank\"",
+        ],
+    );
+    let form = segment(
+        &page.body,
+        "<form method=\"post\" action=\"/admin/documents/JD-1/approvals\"",
+        "</form>",
+    );
+    has(
+        form,
+        &[
+            "data-max-bytes=",
+            "data-too-long hidden",
+            "inputmode=\"numeric\" autocomplete=\"one-time-code\" pattern=\"[0-9]{6}\" maxlength=\"6\" required",
+            "Approve revision 3</button>",
+            "works once",
+        ],
+    );
+    lacks(form, &["autofocus"]);
+    assert_eq!(field_of(&page, "request"), ASKED);
+    assert_eq!(field_of(&page, "revision"), "3");
+
+    // A change to another file does not matter (D-12).
+    rewrite(&server, Some(AMENDMENT), "More words.\n")?;
+    let code = code_for(&server, &secret);
+    let sent = [
+        ("request", ASKED),
+        ("revision", "3"),
+        ("note", "Go *ahead*."),
+        ("code", code.as_str()),
+    ];
+    let done = server.post_form(TAB, &alice, Some(&csrf), &sent).await?;
+    assert_eq!(done.status, 303, "{}", done.body);
+    let to = format!("{TAB}?done=approved&approval=1");
+    assert_eq!(done.header("location"), Some(format!("{to}#a1").as_str()));
+    let tab = server.get(&to, Some(&alice)).await?;
+    assert_eq!(html_problems(&tab.body), Vec::<String>::new());
+    has(
+        &tab.body,
+        &[
+            "role=\"status\">JD-1-A1 recorded: alice approved revision 3.</p>",
+            "aria-current=\"page\">Approvals (1)</a>",
+        ],
+    );
+    let first = card(&tab, 1);
+    has(
+        &first,
+        &[
+            "Approved by alice",
+            ASKED_HTML,
+            "href=\"/admin/documents/JD-1?version=3\"",
+            "with a code",
+            "Unchanged",
+            "<em>ahead</em>",
+            &format!("href=\"{TAB}/1/withdraw\""),
+        ],
+    );
+    let after = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(notices(&after).len(), 1, "the amendment still asks");
+    has(&after.body, &["badge-status-review", "Approvals (1)</a>"]);
+
+    let codes = audited(&server, "admin:approvals.approve", &code)?;
+    assert_eq!(codes, ["ok"]);
+    for entry in walk(server.dir.path())? {
+        let bytes = std::fs::read(&entry)?;
+        let kept = String::from_utf8_lossy(&bytes).contains(&code);
+        assert!(!kept, "the code is in {}", entry.display());
+    }
+    server.stop().await
+}
+
+/// The outcomes of `tool` in the audit log, whose rows all name JD-1 and
+/// hold the `code` nowhere.
+fn audited(server: &Server, tool: &str, code: &str) -> TestResult<Vec<String>> {
+    let conn = rusqlite::Connection::open(server.dir.path().join("state/joedocs.db"))?;
+    let mut rows = conn.prepare("SELECT * FROM audit_log WHERE tool = ?1")?;
+    let columns = rows.column_count();
+    let rows = rows
+        .query_map([tool], |row| {
+            (0..columns)
+                .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                .map(|value| value.map(|value| format!("{value:?}")))
+                .collect::<Result<Vec<_>, _>>()
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    for row in rows {
+        let row = row.join(" ");
+        assert!(row.contains("Text(\"JD-1\")"), "{row}");
+        assert!(!row.contains(code), "{row}");
+    }
+    outcomes_of(server, tool)
+}
+
+/// Every text file of the vault below `root`.
+fn walk(root: &std::path::Path) -> TestResult<Vec<std::path::PathBuf>> {
+    let mut found = Vec::new();
+    let mut open = vec![root.join("vault")];
+    while let Some(dir) = open.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                open.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[tokio::test]
+async fn a_refused_approval_keeps_the_note_and_empties_the_code() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, csrf, secret) = signed_in_as(&server, "alice", &initial).await?;
+    let post = async |revision: &str, request: &str, code: &str| {
+        let sent = [
+            ("request", request),
+            ("revision", revision),
+            ("note", "Typed & kept."),
+            ("code", code),
+        ];
+        server.post_form(TAB, &alice, Some(&csrf), &sent).await
+    };
+    let kept = |page: &Reply| {
+        assert_eq!(field_of(page, "note"), "Typed & kept.");
+        no_code_sent_back(page);
+        assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    };
+    for (code, status, why) in [
+        ("", 400, "type the code your authenticator shows now"),
+        ("000000", 401, "wrong, or was used already"),
+    ] {
+        let page = post("1", ASKED, code).await?;
+        assert_eq!(page.status, status, "{}", page.body);
+        kept(&page);
+        let alert = segment(&page.body, "id=\"approval-code-error\"", "</p>");
+        has(alert, &["role=\"alert\"", why]);
+        let field = segment(&page.body, "<input id=\"approval-code\"", ">");
+        has(
+            field,
+            &["autofocus", "aria-invalid=\"true\"", "approval-code-error"],
+        );
+        lacks(&page.body, &["the admin token or code"]);
+    }
+    // The file changed meanwhile: the new revision, and what changed.
+    rewrite(&server, None, "# Plan\n\nAnother text.\n")?;
+    let code = code_for(&server, &secret);
+    let page = post("1", ASKED, &code).await?;
+    assert_eq!(page.status, 409, "{}", page.body);
+    kept(&page);
+    has(
+        &page.body,
+        &[
+            "role=\"alert\"",
+            "is at revision 3 now",
+            "href=\"/admin/documents/JD-1/diff?from=1&#38;to=3&#38;file=Plan\"",
+            "Approve revision 3</button>",
+        ],
+    );
+    assert_eq!(field_of(&page, "revision"), "3");
+    // The request was taken off: nothing can be sent, the note is there.
+    beside(&server)?.change_front_matter(
+        &agent(),
+        "JD-1",
+        &Fields::new(),
+        &["approval_requested".to_owned()],
+        None,
+    )?;
+    let page = post("3", ASKED, &code).await?;
+    assert_eq!(page.status, 409, "{}", page.body);
+    has(
+        &page.body,
+        &["asks for no approval now", "Typed &#38; kept."],
+    );
+    lacks(&page.body, &[">Approve revision", "Send feedback</button>"]);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    // Five wrong codes in a row lock the user (D-13).
+    change(&server, "JD-1", None, json!({"approval_requested": ASKED}))?;
+    let mut last = 0;
+    for _ in 0..5 {
+        last = post("5", ASKED, "000000").await?.status;
+    }
+    assert!(matches!(last, 401 | 429), "{last}");
+    let page = post("5", ASKED, &code).await?;
+    assert_eq!(page.status, 429, "{}", page.body);
+    kept(&page);
+    has(&page.body, &["your user is locked until "]);
+    assert!(page.header("retry-after").is_some(), "{}", page.head);
+    assert_eq!(beside(&server)?.approvals("JD-1")?.len(), 0);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn feedback_answers_a_request_and_approves_nothing() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &initial).await?;
+    let path = format!("{PAGE}?file={AMENDMENT}");
+    let page = server.get(&path, Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    let form = segment(
+        &page.body,
+        &format!("<form method=\"post\" action=\"{FEEDBACK}\""),
+        "</form>",
+    );
+    has(
+        form,
+        &[
+            "data-max-bytes=",
+            "name=\"content\"",
+            "Send feedback</button>",
+            "approvals/feedback?file=amendments/01-more",
+        ],
+    );
+    lacks(form, &["autofocus"]);
+    assert_eq!(field_of(&page, "file"), AMENDMENT);
+    // An empty text is refused, and the page comes back.
+    let send = async |request: &str, content: &str| {
+        let sent = [
+            ("file", AMENDMENT),
+            ("request", request),
+            ("revision", "2"),
+            ("content", content),
+            ("draft_sent", "send-1"),
+        ];
+        server.post_form(FEEDBACK, &alice, Some(&csrf), &sent).await
+    };
+    let page = send(ASKED_MORE, "  ").await?;
+    assert_eq!(page.status, 400, "{}", page.body);
+    has(&page.body, &["role=\"alert\"", "Send feedback</button>"]);
+    // Another request now: refused, the text kept.
+    let page = send("Approve something else", "Not *yet*.").await?;
+    assert_eq!(page.status, 409, "{}", page.body);
+    assert_eq!(field_of(&page, "content"), "Not *yet*.");
+    assert_eq!(field_of(&page, "request"), ASKED_MORE);
+    // A newer revision with the same request is no obstacle.
+    rewrite(&server, Some(AMENDMENT), "More words.\n")?;
+    let done = send(ASKED_MORE, "Not *yet*.").await?;
+    assert_eq!(done.status, 303, "{}", done.body);
+    let to = "/admin/documents/JD-1/comments?done=feedback&comment=1&sent=send-1";
+    assert_eq!(done.header("location"), Some(format!("{to}#c1").as_str()));
+    let tab = server.get(to, Some(&alice)).await?;
+    has(
+        &tab.body,
+        &[
+            "Feedback sent as comment JD-1-1. It approved nothing.</p>",
+            "data-draft-done=\"joedocs-draft:v2:alice:/admin/documents/JD-1/approvals/feedback?file=amendments/01-more\"",
+            &format!(
+                "<p class=\"comment-resolved\"><strong>Feedback on the request for {AMENDMENT}:</strong> {ASKED_MORE}</p>"
+            ),
+            "<em>yet</em>",
+        ],
+    );
+    assert_eq!(beside(&server)?.approvals("JD-1")?.len(), 0);
+    let page = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    assert_eq!(notices(&page).len(), 1, "{}", page.body);
+    let asked = server.get(&path, Some(&alice)).await?;
+    assert_eq!(asked.status, 200);
+    has(&asked.body, &["asks for no approval now"]);
+    let codes = audited(&server, "admin:approvals.feedback", "code")?;
+    assert_eq!(codes, ["invalid_argument", "conflict", "ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_approval_is_withdrawn_with_a_reason_and_a_code() -> TestResult<()> {
+    let (server, initial, bob_initial) = asking_server(|_| {}).await?;
+    let (alice, csrf, secret) = signed_in_as(&server, "alice", &initial).await?;
+    let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
+    approve_as(&server, "alice", None, ASKED)?;
+    let approved = json!({"status": "approved", "approved_by": "Joe Lee"});
+    change(&server, "JD-1", None, approved)?;
+    let path = format!("{TAB}/1/withdraw");
+    let page = server.get(&path, Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    has(
+        &page.body,
+        &[
+            "Withdraw JD-1-A1</h1>",
+            "Approved by alice",
+            "JD-1-A2",
+            "is not undone",
+            "id=\"approval-code\"",
+        ],
+    );
+    let post = async |reason: &str, code: &str| {
+        let sent = [("reason", reason), ("code", code)];
+        server.post_form(&path, &alice, Some(&csrf), &sent).await
+    };
+    for (reason, code, status, why) in [
+        ("Too soon", "000000", 401, "wrong, or was used already"),
+        (" ", "000000", 400, "must not be empty"),
+    ] {
+        let page = post(reason, code).await?;
+        assert_eq!(page.status, status, "{}", page.body);
+        has(&page.body, &["role=\"alert\"", why]);
+        assert_eq!(field_of(&page, "reason"), reason);
+        no_code_sent_back(&page);
+    }
+    let code = code_for(&server, &secret);
+    let done = post("Too <soon>", &code).await?;
+    assert_eq!(done.status, 303, "{}", done.body);
+    let to = format!("{TAB}?done=withdrawn&approval=3");
+    assert_eq!(done.header("location"), Some(format!("{to}#a3").as_str()));
+    let tab = server.get(&to, Some(&bob)).await?;
+    assert_eq!(html_problems(&tab.body), Vec::<String>::new());
+    has(
+        &tab.body,
+        &[
+            "role=\"status\">JD-1-A1 withdrawn by alice, in JD-1-A3.</p>",
+            "Approvals (0)</a>",
+        ],
+    );
+    let first = card(&tab, 1);
+    has(
+        &first,
+        &[
+            "Withdrawn",
+            "id=\"a3\"",
+            "Withdrawn by alice",
+            "Too &#60;soon&#62;",
+            "id=\"a2\"",
+        ],
+    );
+    lacks(&tab.body, &["/withdraw\""]);
+    // Once only, and nothing else can be: each says why.
+    for (n, status, why) in [
+        (1, 400, "is withdrawn already, by JD-1-A3"),
+        (3, 400, "is a withdrawal"),
+        (9, 404, "JD-1-A9"),
+    ] {
+        let page = server
+            .get(&format!("{TAB}/{n}/withdraw"), Some(&alice))
+            .await?;
+        assert_eq!(page.status, status, "{n}: {}", page.body);
+        has(&page.body, &[why]);
+    }
+    let codes = audited(&server, "admin:approvals.withdraw", &code)?;
+    assert_eq!(codes, ["unauthorized", "invalid_argument", "ok"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn an_approver_with_a_lower_role_withdraws_only_their_own() -> TestResult<()> {
+    let (server, initial, bob_initial) = asking_server(|_| {}).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &initial).await?;
+    signed_in_as(&server, "bob", &bob_initial).await?;
+    approve_as(&server, "alice", None, ASKED)?;
+    beside(&server)?.set_user_role("bob", GlobalRole::Admin)?;
+    approve_as(&server, "bob", Some(AMENDMENT), ASKED_MORE)?;
+    beside(&server)?.set_user_role("alice", GlobalRole::Reader)?;
+    let tab = server.get(TAB, Some(&alice)).await?;
+    assert_eq!(tab.status, 200, "{}", tab.body);
+    has(&card(&tab, 1), &["/1/withdraw\""]);
+    lacks(&card(&tab, 2), &["/withdraw\""]);
+    let own = server
+        .get(&format!("{TAB}/1/withdraw"), Some(&alice))
+        .await?;
+    assert_eq!(own.status, 200, "{}", own.body);
+    let path = format!("{TAB}/2/withdraw");
+    let sent = [("reason", "Mine?"), ("code", "000000")];
+    for refused in [
+        server.get(&path, Some(&alice)).await?,
+        server.post_form(&path, &alice, Some(&csrf), &sent).await?,
+    ] {
+        assert_eq!(refused.status, 403, "{}", refused.body);
+    }
+    // An admin token's session withdraws nothing.
+    let token = server.login().await?;
+    let tab = server.get(TAB, Some(&token)).await?;
+    lacks(&tab.body, &["/withdraw\""]);
+    let refused = server.get(&path, Some(&token)).await?;
+    assert_eq!(refused.status, 403, "{}", refused.body);
+    server.stop().await
+}
+
+/// JD-172 section 18: the eight cases the tab must tell apart.
+#[tokio::test]
+async fn the_tab_tells_the_eight_cases_apart() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    let empty = server.get(TAB, Some(&alice)).await?;
+    has(
+        &empty.body,
+        &["Approvals (0)</a>", "No approvals yet", ASKED_HTML],
+    );
+    lacks(&empty.body, &["comment-list"]);
+
+    // A1 a user's; A2 a key's that follows it.
+    approve_as(&server, "alice", None, ASKED)?;
+    let approved = json!({"status": "approved", "approved_by": "Joe Lee"});
+    change(&server, "JD-1", None, approved.clone())?;
+    // A3 a key's alone, on the amendment, whose text then changes, and
+    // which is then renamed.
+    change(&server, "JD-1", Some(AMENDMENT), approved)?;
+    rewrite(&server, Some(AMENDMENT), "More, and more.\n")?;
+    let mut store = beside(&server)?;
+    let to = "amendments/01-renamed";
+    store.rename_file(&agent(), "JD-1", AMENDMENT, to, None)?;
+    // A4 a key's on a file that leaves the document.
+    store.create_file(
+        &agent(),
+        &NewFile {
+            document_id: "JD-1".into(),
+            file: "amendments/02-gone".into(),
+            content: "Gone.\n".into(),
+            front_matter: fields(json!({
+                "status": "approved", "approved_by": "Joe Lee", "planner_model": "unknown",
+            })),
+            ..NewFile::default()
+        },
+    )?;
+    store.archive_file(&agent(), "JD-1", "amendments/02-gone", None, None)?;
+    let gone = store.document_info("JD-1")?.revision;
+
+    let tab = server.get(TAB, Some(&alice)).await?;
+    assert_eq!(tab.status, 200, "{}", tab.body);
+    assert_eq!(html_problems(&tab.body), Vec::<String>::new());
+    // The one that follows is the same decision, and is not counted.
+    has(&tab.body, &["aria-current=\"page\">Approvals (3)</a>"]);
+    assert_eq!(tab.body.matches("<article ").count(), 3, "{}", tab.body);
+    let first = card(&tab, 1);
+    has(
+        &first,
+        &[
+            "approval-user",
+            "Approved by alice",
+            "Unchanged",
+            "id=\"a2\"",
+            "Recorded in the document by mm-claude, <a href=\"/admin/documents/JD-1?version=4\">revision 4</a>",
+            "Joe Lee",
+        ],
+    );
+    lacks(&first, &["Recorded by the key"]);
+    let third = card(&tab, 3);
+    has(
+        &third,
+        &[
+            "approval-key",
+            "Recorded by the key mm-claude: approved by Joe Lee",
+            "amendments/01-more",
+            "now amendments/01-renamed",
+            "/diff?from=5&#38;file=amendments%2F01-renamed",
+            "approved_by",
+        ],
+    );
+    lacks(&third, &["approval-user", "Unchanged", "with a code"]);
+    let fourth = card(&tab, 4);
+    has(
+        &fourth,
+        &[
+            "amendments/02-gone",
+            &format!("left the document in revision {gone}"),
+        ],
+    );
+    lacks(&fourth, &["Unchanged", "/diff?"]);
+
+    // The plan's own text changes: A1 says so, with what changed.
+    rewrite(&server, None, "# Plan\n\nAnother text.\n")?;
+    let tab = server.get(TAB, Some(&alice)).await?;
+    let first = card(&tab, 1);
+    has(&first, &["/diff?from=1&#38;file=Plan", "Changed"]);
+    lacks(&first, &["Unchanged"]);
+    server.stop().await
+}
+
+#[tokio::test]
+async fn every_page_of_a_document_has_the_five_tabs() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    approve_as(&server, "alice", None, ASKED)?;
+    for path in [
+        "",
+        "?view=source",
+        "?file=amendments/01-more",
+        "/history",
+        "/comments",
+        "/approvals",
+    ] {
+        let page = server
+            .get(&format!("/admin/documents/JD-1{path}"), Some(&alice))
+            .await?;
+        assert_eq!(page.status, 200, "{path}");
+        let tabs = segment(&page.body, "<nav class=\"tabs\"", "</nav>");
+        assert_eq!(tabs.matches("<a ").count(), 5, "{path}: {tabs}");
+        assert_eq!(tabs.matches("aria-current=\"page\"").count(), 1, "{path}");
+        assert!(
+            tabs.trim_end().ends_with("Approvals (1)</a>"),
+            "{path}: {tabs}"
+        );
+    }
+    server.stop().await
+}
+
+/// `approvals.require_totp = false`: no code is asked for, and the record
+/// says how the approver was checked (REQ-09).
+#[tokio::test]
+async fn a_server_that_asks_for_no_code_says_so() -> TestResult<()> {
+    let (server, initial, _) =
+        asking_server(|config| config.approvals.require_totp = false).await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &initial).await?;
+    let page = server.get(PAGE, Some(&alice)).await?;
+    lacks(&page.body, &["one-time-code", "authenticator"]);
+    let sent = [("request", ASKED), ("revision", "1"), ("note", "")];
+    let done = server.post_form(TAB, &alice, Some(&csrf), &sent).await?;
+    assert_eq!(done.status, 303, "{}", done.body);
+    let tab = server.get(TAB, Some(&alice)).await?;
+    has(&card(&tab, 1), &["no code was asked for"]);
+    lacks(&card(&tab, 1), &["with a code", "comment-body"]);
+    let withdraw = server
+        .get(&format!("{TAB}/1/withdraw"), Some(&alice))
+        .await?;
+    lacks(&withdraw.body, &["one-time-code"]);
+    server.stop().await
+}
+
+/// After an earlier approval the page links what changed since (D-11).
+#[tokio::test]
+async fn the_page_says_what_changed_since_the_last_approval() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    let first = server.get(PAGE, Some(&alice)).await?;
+    lacks(&first.body, &["changed since"]);
+    approve_as(&server, "alice", None, ASKED)?;
+    rewrite(&server, None, "# Plan\n\nAnother text.\n")?;
+    change(
+        &server,
+        "JD-1",
+        None,
+        json!({"approval_requested": "Again?"}),
+    )?;
+    let page = server.get(PAGE, Some(&alice)).await?;
+    has(
+        &page.body,
+        &[
+            "JD-1-A1",
+            "href=\"/admin/documents/JD-1/diff?from=1&#38;to=5&#38;file=Plan\"",
+            "changed since",
+        ],
+    );
+    // A page for a file that is not there is not found.
+    let missing = server
+        .get(&format!("{PAGE}?file=nope"), Some(&alice))
+        .await?;
+    assert_eq!(missing.status, 404, "{}", missing.body);
+    server.stop().await
+}
