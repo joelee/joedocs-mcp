@@ -316,6 +316,21 @@ struct FileEdit<'a> {
     relink: bool,
 }
 
+impl<'a> FileEdit<'a> {
+    /// The removal of a front matter key of `file`, at any revision.
+    fn key_removal((id, file): (&'a str, &'a str), summary: Option<String>) -> Self {
+        Self {
+            id,
+            file,
+            expected: None,
+            action: Action::FrontMatter,
+            summary,
+            new_file: None,
+            relink: false,
+        }
+    }
+}
+
 impl Store {
     /// Whether `file` names the main file of multi-file document `id`, so a
     /// tool given `file` acts on the main file.
@@ -594,6 +609,63 @@ impl Store {
         edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Renamed, Error> {
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
+        self.revise_file_locked(actor, request, edit)
+    }
+
+    /// Whether [`Store::remove_file_key_locked`] with these would be
+    /// refused: every check it makes, writing nothing. The caller holds the
+    /// write lock.
+    pub(super) fn check_file_key_removal(
+        &self,
+        actor: &Actor,
+        (id, file): (&str, &str),
+        key: &str,
+    ) -> Result<(), Error> {
+        let guard = self.key_guard_for(id)?;
+        let now = self.now();
+        let request = FileEdit::key_removal((id, file), None);
+        let (mut row, _, file, mut draft) =
+            checked_file(&self.conn, &self.paths.home, &request, &parse_id(id)?)?;
+        let before = draft.extra.clone();
+        let vars = WriteContext {
+            actor,
+            now: &now,
+            keys: guard.as_ref(),
+            restore_keys: None,
+        };
+        draft.set(&Fields::new(), &[key.to_owned()], "front_matter", &vars)?;
+        if let Some(guard) = &guard {
+            guard.check(&row.doc_type, Some(&file.path), &before, &draft.extra, None)?;
+        }
+        row.revision += 1;
+        render(&row, &file, actor, &now, &draft, &self.settings)?;
+        Ok(())
+    }
+
+    /// Removes `key` from the front matter of sub-file `file` in one
+    /// revision, whatever revision it is at. The caller holds the write
+    /// lock.
+    pub(super) fn remove_file_key_locked(
+        &mut self,
+        actor: &Actor,
+        (id, file): (&str, &str),
+        key: &str,
+        summary: &str,
+    ) -> Result<Changed, Error> {
+        let request = FileEdit::key_removal((id, file), tidy_line(Some(summary)));
+        self.revise_file_locked(actor, &request, |draft, vars| {
+            draft.set(&Fields::new(), &[key.to_owned()], "front_matter", vars)
+        })
+        .map(|renamed| renamed.changed)
+    }
+
+    /// [`Store::revise_file_with`] while the caller holds the write lock.
+    fn revise_file_locked(
+        &mut self,
+        actor: &Actor,
+        request: &FileEdit<'_>,
+        edit: impl FnOnce(&mut FileDraft, &WriteContext<'_>) -> Result<(), Error>,
+    ) -> Result<Renamed, Error> {
         // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.key_guard_for(request.id)?;
         let id = parse_id(request.id)?;

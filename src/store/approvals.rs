@@ -247,20 +247,14 @@ impl Store {
         Some(text_hash(parsed.body))
     }
 
-    /// Writes `record` as the next approval of `row`, a live multi-file
-    /// document, while the caller holds the write lock: one file and one
-    /// commit, with no revision of the document. The number, the time and
-    /// who wrote it are filled in here. The caller has checked everything
-    /// else.
+    /// [`Store::prepare_approval`], then [`Store::write_approval`].
     ///
     /// # Errors
     ///
-    /// Returns [`Error::TooLarge`], [`Error::Integrity`] when a file the
-    /// index does not know holds the record's path, and storage errors;
-    /// nothing is then written.
+    /// As those.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "JD-173 STEP-02 adds its first caller")
+        expect(dead_code, reason = "JD-173 STEP-03 adds its first caller")
     )]
     pub(super) fn record_approval_locked(
         &mut self,
@@ -268,9 +262,28 @@ impl Store {
         row: &DocumentRow,
         record: ApprovalRow,
     ) -> Result<ApprovalRow, Error> {
+        let record = self.prepare_approval(actor, row, record)?;
+        self.write_approval(actor, row, record)
+    }
+
+    /// `record` as the next approval of `row`, a live multi-file document,
+    /// with the number, the time and who writes it filled in, and every
+    /// check made that can refuse it. Writes nothing. The caller holds the
+    /// write lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::TooLarge`], [`Error::Integrity`] when a file the
+    /// index does not know holds the record's path, and database errors.
+    pub(super) fn prepare_approval(
+        &self,
+        actor: &Actor,
+        row: &DocumentRow,
+        record: ApprovalRow,
+    ) -> Result<ApprovalRow, Error> {
         let number = db::last_approval_seq(&self.conn, &row.id)? + 1;
         let at = self.clock.now();
-        let mut record = ApprovalRow {
+        let record = ApprovalRow {
             document_id: row.id.clone(),
             number,
             author: actor.name().to_owned(),
@@ -280,23 +293,40 @@ impl Store {
             created_at: crate::clock::format_timestamp(at),
             ..record
         };
-        let text = super::comments::render_comment(&fields_of(&record), &record.note)?;
-        let size = text.len() as u64;
+        let size = text_of(&record)?.len() as u64;
         if size > self.settings.max_document_bytes {
             return Err(Error::TooLarge {
                 size,
                 limit: self.settings.max_document_bytes,
             });
         }
-        record.content_sha256 = sha256(text.as_bytes());
-        let path = super::files::vault_path(row, &format!("{APPROVALS_DIR}/{number}"));
-        let full = self.paths.home.join(&path);
-        if full.exists() {
+        let path = record_path(row, number);
+        if self.paths.home.join(&path).exists() {
             return Err(Error::Integrity {
                 id: row.id.clone(),
                 path,
             });
         }
+        Ok(record)
+    }
+
+    /// Writes what [`Store::prepare_approval`] gave under the same write
+    /// lock: one file and one commit, with no revision of the document.
+    ///
+    /// # Errors
+    ///
+    /// Returns storage errors; nothing is then written.
+    pub(super) fn write_approval(
+        &mut self,
+        actor: &Actor,
+        row: &DocumentRow,
+        mut record: ApprovalRow,
+    ) -> Result<ApprovalRow, Error> {
+        let number = record.number;
+        let text = text_of(&record)?;
+        record.content_sha256 = sha256(text.as_bytes());
+        let path = record_path(row, number);
+        let at = self.clock.now();
         let message = format!(
             "{}\n\n{APPROVAL_TRAILER}: {}-A{number}\nJoeDocs-Client: {}\n",
             subject(&record),
@@ -305,7 +335,7 @@ impl Store {
         );
         let tx = self.conn.transaction()?;
         let mut journal = Journal::default();
-        journal.write(&full, text.as_bytes())?;
+        journal.write(&self.paths.home.join(&path), text.as_bytes())?;
         let commit_id = self.history.commit(&Commit {
             paths: vec![path],
             author: actor.name().to_owned(),
@@ -319,6 +349,16 @@ impl Store {
         tx.commit()?;
         Ok(record)
     }
+}
+
+/// The vault path of record `number` of `row`.
+fn record_path(row: &DocumentRow, number: u64) -> String {
+    super::files::vault_path(row, &format!("{APPROVALS_DIR}/{number}"))
+}
+
+/// The text of `record`'s file.
+fn text_of(record: &ApprovalRow) -> Result<String, Error> {
+    super::comments::render_comment(&fields_of(record), &record.note)
 }
 
 /// SHA-256, in hex, of a file's text without its front matter.

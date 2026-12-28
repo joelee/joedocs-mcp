@@ -52,7 +52,7 @@ pub use keys::{
     reactivate_key, remove_grant, revoke_key, set_grant, set_key_name, set_key_secret, touch_key,
 };
 pub use links::{
-    FieldLink, IncomingTextLink, documents_naming, file_headings, files_quick_linking,
+    FieldLink, IncomingTextLink, documents_naming, file_field, file_headings, files_quick_linking,
     files_wiki_linking, incoming_fields, incoming_text_links, index_comment_links,
     index_file_links, index_main_links, main_field, outgoing_fields, unindex_comment_links,
     unindex_file_links, unindex_main_links,
@@ -89,10 +89,10 @@ pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,
     devices_of, end_setup, find_device, find_user_by_id, find_user_by_name, find_user_session,
     insert_device, insert_user, insert_user_session, list_users, record_device_failure,
-    record_user_login, rehash_password, renew_device, revoke_all_of, revoke_device, revoke_others,
-    revoke_user_session, set_initial_password, set_password, set_user_disabled, set_user_email,
-    set_user_removed, start_setup, throttle_clear, throttle_failure, throttle_of, throttle_rows,
-    touch_device, touch_user_session, user_secrets,
+    record_totp_step, record_user_login, rehash_password, renew_device, revoke_all_of,
+    revoke_device, revoke_others, revoke_user_session, set_initial_password, set_password,
+    set_user_disabled, set_user_email, set_user_removed, start_setup, throttle_clear,
+    throttle_failure, throttle_of, throttle_rows, touch_device, touch_user_session, user_secrets,
 };
 
 /// Schema migrations, applied in order. The schema version

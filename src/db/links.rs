@@ -76,10 +76,25 @@ pub fn main_field(
     document_id: &str,
     key: &str,
 ) -> rusqlite::Result<Option<String>> {
+    file_field(conn, document_id, None, key)
+}
+
+/// The first value of `key` in the sub-file `file_id` of `document_id`, or
+/// in its main file for `None`, if any.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn file_field(
+    conn: &Connection,
+    document_id: &str,
+    file_id: Option<i64>,
+    key: &str,
+) -> rusqlite::Result<Option<String>> {
     conn.query_row(
-        "SELECT value FROM doc_fields WHERE document_id = ?1 AND key = ?2 AND file_id IS NULL
+        "SELECT value FROM doc_fields WHERE document_id = ?1 AND key = ?2 AND file_id IS ?3
          ORDER BY rowid LIMIT 1",
-        params![document_id, key],
+        params![document_id, key, file_id],
         |row| row.get(0),
     )
     .optional()

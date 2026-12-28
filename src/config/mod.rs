@@ -50,6 +50,8 @@ pub struct Config {
     pub skills: SkillsConfig,
     /// The MCP Events extension (`[events]`, JD-164).
     pub events: EventsConfig,
+    /// Approvals in the web interface (`[approvals]`, JD-173).
+    pub approvals: ApprovalsConfig,
     /// The status workflow (`[status_workflow]`, JD-128).
     pub status_workflow: StatusWorkflowConfig,
 }
@@ -534,6 +536,21 @@ pub struct EventsConfig {
 impl Default for EventsConfig {
     fn default() -> Self {
         Self { extension: true }
+    }
+}
+
+/// Approvals in the web interface (`[approvals]`, JD-173 D-21).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ApprovalsConfig {
+    /// Whether approving a document, and withdrawing an approval, need a
+    /// fresh code from the user's authenticator.
+    pub require_totp: bool,
+}
+
+impl Default for ApprovalsConfig {
+    fn default() -> Self {
+        Self { require_totp: true }
     }
 }
 

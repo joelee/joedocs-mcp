@@ -1,11 +1,11 @@
 //! Listing a document's comments, a page at a time (JD-137 D-08).
 
 use super::comment_changes::read_comment;
-use super::comments::{RESOLVED_ATTENTION, comment_path};
+use super::comments::{ANSWERED_FILE, ANSWERED_REQUEST, RESOLVED_ATTENTION, comment_path};
 use super::documents::{integrity, live_row, parse_id};
 use super::{Error, Store};
 use crate::db::{self, CommentRow};
-use crate::document::front_matter;
+use crate::document::front_matter::{self, Fields};
 
 /// Most comments one page may hold.
 pub const MAX_COMMENT_LIMIT: u64 = 200;
@@ -38,6 +38,11 @@ pub struct ListedComment {
     /// The attention flag it resolved (JD-159 D-15), on a live comment
     /// that did.
     pub resolved_attention: Option<String>,
+    /// The request for approval it answered with feedback (JD-173 REQ-03),
+    /// on a live comment that did.
+    pub answered_request: Option<String>,
+    /// The file that asked, when it was not the main file.
+    pub answered_file: Option<String>,
 }
 
 /// One page of a document's comments.
@@ -89,23 +94,25 @@ impl Store {
             .skip(skip)
             .take(take)
             .map(|comment| {
-                let (content, resolved_attention) = if comment.removed_at.is_some() {
-                    (None, None)
+                let (content, fields) = if comment.removed_at.is_some() {
+                    (None, Fields::new())
                 } else {
                     let path = comment_path(&row, comment.number);
                     let text = read_comment(&self.paths.home, &row, &comment, &path)?;
                     let parsed = front_matter::parse(&text).map_err(|_| integrity(&row))?;
-                    let resolved = parsed.fields.get(RESOLVED_ATTENTION);
-                    (
-                        Some(parsed.body.to_owned()),
-                        resolved.and_then(|v| v.as_str()).map(str::to_owned),
-                    )
+                    (Some(parsed.body.to_owned()), parsed.fields)
+                };
+                let text = |key: &str| {
+                    let value = fields.get(key).and_then(serde_json::Value::as_str);
+                    value.map(str::to_owned)
                 };
                 Ok(ListedComment {
                     id: format!("{}-{}", row.id, comment.number),
                     reply_to: comment.reply_to.map(|n| format!("{}-{n}", row.id)),
                     content,
-                    resolved_attention,
+                    resolved_attention: text(RESOLVED_ATTENTION),
+                    answered_request: text(ANSWERED_REQUEST),
+                    answered_file: text(ANSWERED_FILE),
                     row: comment,
                 })
             })

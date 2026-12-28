@@ -165,6 +165,12 @@ extension = true
 # check_for_changes still works.
 extension = true
 
+[approvals]
+# Ask for a fresh code from the user's authenticator to approve a document,
+# or to withdraw an approval, in the web interface (0.7.9). false asks for
+# none: being signed in is enough, and each approval says so.
+require_totp = true
+
 [status_workflow]
 # Check every status change against the transitions below (0.7.1): a write
 # from MCP or the web interface that changes a document's status must follow

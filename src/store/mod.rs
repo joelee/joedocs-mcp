@@ -22,6 +22,7 @@ mod admin_files;
 mod admin_tokens;
 mod approval_replay;
 mod approvals;
+mod approving;
 mod archive;
 mod attention;
 mod audit;
@@ -82,6 +83,7 @@ pub use approvals::{
     APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovedText,
     InvalidApprovalId,
 };
+pub use approving::{AnsweredRequest, ApprovedRequest, RequestShown};
 pub use archive::ArchivedInfo;
 pub use attention::{AttentionShown, ResolvedAttention};
 pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
@@ -192,6 +194,9 @@ pub enum Error {
     /// No comment has this ID (JD-137 D-07).
     #[error("comment {0} does not exist")]
     CommentNotFound(String),
+    /// No approval has this ID (JD-173 D-15).
+    #[error("approval {0} does not exist")]
+    ApprovalNotFound(String),
     /// The comment is removed (JD-137 D-06): refused as `archived`.
     #[error("comment {0} is removed; an administrator can restore it")]
     CommentRemoved(String),
@@ -246,6 +251,23 @@ pub enum Error {
         /// Document ID.
         id: String,
         /// The flag's text now, if there is one.
+        now: Option<String>,
+    },
+    /// What a person was about to approve, or to answer, is not what the
+    /// page showed them (JD-173 D-12): the file or its request changed.
+    #[error(
+        "document {id}: {} is at revision {revision} and {}; read it again",
+        .file.as_deref().map_or_else(|| "its main file".to_owned(), |file| format!("file {file}")),
+        .now.as_ref().map_or_else(|| "asks for no approval".to_owned(), |text| format!("asks \"{text}\""))
+    )]
+    RequestChanged {
+        /// Document ID.
+        id: String,
+        /// The file, when it is not the main file.
+        file: Option<String>,
+        /// The revision that last changed the file.
+        revision: u64,
+        /// What it asks now, if anything.
         now: Option<String>,
     },
     /// A project's files changed since the client read them.
@@ -416,10 +438,12 @@ impl Error {
                 | Self::CommentDenied(_)
                 | Self::RoleRequired(_)
                 | Self::CommentNotFound(_)
+                | Self::ApprovalNotFound(_)
                 | Self::CommentRemoved(_)
                 | Self::KeyNameRetired(_)
                 | Self::Conflict { .. }
                 | Self::AttentionChanged { .. }
+                | Self::RequestChanged { .. }
                 | Self::ProjectConflict { .. }
                 | Self::KeyFileConflict { .. }
                 | Self::FrontMatterKey { .. }
@@ -520,6 +544,9 @@ pub struct Settings {
     /// How long a session lasts unused, in hours
     /// (`admin.auth_session_idle_expiry`, JD-148 D-06).
     pub session_idle_hours: u32,
+    /// Whether approving and withdrawing in the web interface need an
+    /// authenticator code (`approvals.require_totp`, JD-173 D-21).
+    pub approvals_require_totp: bool,
 }
 
 impl Settings {
@@ -536,6 +563,7 @@ impl Settings {
             front_matter_keys: config.documents.front_matter_keys,
             status_workflow: config.status_workflow.clone(),
             session_idle_hours: config.admin.auth_session_idle_expiry,
+            approvals_require_totp: config.approvals.require_totp,
         }
     }
 }

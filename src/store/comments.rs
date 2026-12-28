@@ -29,9 +29,16 @@ pub const COMMENTS_PATTERN: &str = "~comments/*";
 /// flag's text (JD-159 D-15).
 pub(super) const RESOLVED_ATTENTION: &str = "resolved_attention";
 
+/// The key of a comment sent as feedback on a request for approval: the
+/// request's text (JD-173 REQ-03).
+pub(super) const ANSWERED_REQUEST: &str = "answered_request";
+
+/// The key naming the file that asked, when it is not the main file.
+pub(super) const ANSWERED_FILE: &str = "answered_file";
+
 /// The front matter keys of a comment file, all written by the server, in
 /// the order they are written (D-02).
-pub const COMMENT_KEYS: [&str; 12] = [
+pub const COMMENT_KEYS: [&str; 14] = [
     "id",
     "document",
     "comment",
@@ -42,6 +49,8 @@ pub const COMMENT_KEYS: [&str; 12] = [
     "created_by_user",
     "client",
     RESOLVED_ATTENTION,
+    ANSWERED_REQUEST,
+    ANSWERED_FILE,
     "edited_at",
     "edited_by",
 ];
@@ -125,6 +134,35 @@ pub struct NewComment<'a> {
     pub reply_to: Option<&'a str>,
 }
 
+/// What a comment written with it takes off its document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Answers<'a> {
+    /// Nothing: a plain comment.
+    Nothing,
+    /// The document's `attention` flag, with this text.
+    Attention(&'a str),
+    /// A file's request for approval, with this text.
+    Request {
+        /// The request.
+        text: &'a str,
+        /// The file that asked; `None` for the main file.
+        file: Option<&'a str>,
+    },
+}
+
+impl Answers<'_> {
+    /// The front matter keys that say so.
+    fn keys(self) -> Vec<(&'static str, String)> {
+        match self {
+            Self::Nothing => Vec::new(),
+            Self::Attention(flag) => vec![(RESOLVED_ATTENTION, flag.to_owned())],
+            Self::Request { text, file } => std::iter::once((ANSWERED_REQUEST, text.to_owned()))
+                .chain(file.map(|file| (ANSWERED_FILE, file.to_owned())))
+                .collect(),
+        }
+    }
+}
+
 /// What [`Store::add_comment`] wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedComment {
@@ -160,17 +198,17 @@ impl Store {
     ) -> Result<AddedComment, Error> {
         check_new(actor, request)?;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
-        self.add_comment_locked(actor, request, None)
+        self.add_comment_locked(actor, request, Answers::Nothing)
     }
 
     /// [`Store::add_comment`] while the caller holds the write lock;
-    /// `resolved` is the attention flag it resolves. Refuses before it
+    /// `answers` is the flag or the request it answers. Refuses before it
     /// writes anything.
     pub(super) fn add_comment_locked(
         &mut self,
         actor: &Actor,
         request: &NewComment<'_>,
-        resolved: Option<&str>,
+        answers: Answers<'_>,
     ) -> Result<AddedComment, Error> {
         let id = check_new(actor, request)?;
         let row = live_row(&self.conn, &id)?;
@@ -193,8 +231,8 @@ impl Store {
         let at = self.clock.now();
         let created = crate::clock::format_timestamp(at);
         let mut fields = new_fields(actor, &comment_id, number, reply_to.as_ref(), &created);
-        if let Some(flag) = resolved {
-            fields.insert(RESOLVED_ATTENTION.into(), flag.into());
+        for (key, value) in answers.keys() {
+            fields.insert(key.to_owned(), value.into());
         }
         let text = render_comment(&fields, request.content)?;
         let size = text.len() as u64;
