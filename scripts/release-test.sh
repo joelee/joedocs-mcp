@@ -1077,7 +1077,8 @@ check_hybrid "what GitHub holds after the upload is checked again" \
 keys_documented() {
     local signers=${1:-$source_scripts/../docs/release-signers} readme=${2:-$source_scripts/../README.md}
     local line fingerprint lost="" current=0
-    while read -r line; do
+    # A last line without a line break is a line too.
+    while read -r line || [ -n "$line" ]; do
         case "$line" in
             "# Lost"*)
                 # One mark for one key, with the day.
@@ -1397,6 +1398,15 @@ keys_recorded() {
     check "a second current key that the README does not name is refused" '! keys_documented "$kept" "$readme"'
     echo "$new" >>"$readme"
     check "two current keys, both in the README" 'keys_documented "$kept" "$readme"'
+    # The last line of a file edited by hand may have no line break.
+    documented_case last-line
+    truncate -s -1 "$kept"
+    check "a last line without a line break is read" 'keys_documented "$kept" "$readme"'
+    echo >>"$kept"
+    current_key spaces-key
+    truncate -s -1 "$kept"
+    check "an undocumented key in a last line without a line break is refused" \
+        '[ -n "$(tail -c 1 "$kept")" ] && ! keys_documented "$kept" "$readme"'
 
     lost_case lost
     check "after a loss, the files the guide asks for pass" 'keys_documented "$kept" "$readme"'

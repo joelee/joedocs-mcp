@@ -1,10 +1,11 @@
 //! The sample's person, for `scratch_seed.rs` (JD-173): signs in to the web
 //! interface with a one-time password, sets up an authenticator, and
-//! approves a request with a code, as no agent can. The password it sets is
-//! dropped with it: `joedocs user reset-password` gives a new one.
+//! approves with a code, sends feedback and withdraws, as no agent can. The
+//! password it sets is dropped with it: `joedocs user reset-password` gives a
+//! new one.
 
 use std::error::Error;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use joedocs::totp;
 use reqwest::{Response, header};
@@ -12,6 +13,7 @@ use reqwest::{Response, header};
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) struct Approver {
+    pub(crate) name: String,
     http: reqwest::Client,
     /// The server's address, such as `http://127.0.0.1:8760`.
     server: String,
@@ -25,6 +27,7 @@ impl Approver {
     /// Signs `user` in for the first time, with their one-time password.
     pub(crate) async fn sign_in(server: &str, user: &str, one_time: &str) -> Result<Self> {
         let mut this = Self {
+            name: user.to_owned(),
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
@@ -39,7 +42,7 @@ impl Approver {
         let secret = between(&page, "id=\"totp-secret\">", "<").ok_or("no authenticator secret")?;
         this.secret = totp::base32_decode(secret.trim()).ok_or("a bad authenticator secret")?;
         let password = format!("{one_time} {one_time}");
-        let code = this.code()?;
+        let code = this.code().await?;
         let fields = [
             ("code", code.as_str()),
             ("password", &password),
@@ -51,11 +54,33 @@ impl Approver {
 
     /// Approves what the main file of the document `id` asks, with `note`.
     pub(crate) async fn approve(&mut self, id: &str, note: &str) -> Result<()> {
-        let page = self
-            .get(&format!("/admin/documents/{id}/approvals/new"))
-            .await?;
-        let form = between(&page, "class=\"stack approval-form\"", "</form>")
-            .ok_or("the page has no form to approve with")?;
+        let code = self.code().await?;
+        let page = format!("/admin/documents/{id}/approvals/new");
+        self.submit(&page, "approval-form", &[("note", note), ("code", &code)])
+            .await
+    }
+
+    /// Sends feedback on what the main file of the document `id` asks.
+    pub(crate) async fn feedback(&mut self, id: &str, text: &str) -> Result<()> {
+        let page = format!("/admin/documents/{id}/approvals/new");
+        self.submit(&page, "comment-form", &[("content", text)])
+            .await
+    }
+
+    /// Withdraws approval `number` of the document `id`, with `reason`.
+    pub(crate) async fn withdraw(&mut self, id: &str, number: u64, reason: &str) -> Result<()> {
+        let code = self.code().await?;
+        let page = format!("/admin/documents/{id}/approvals/{number}/withdraw");
+        let fields = [("reason", reason), ("code", &code)];
+        self.submit(&page, "approval-withdraw", &fields).await
+    }
+
+    /// Fills in and sends the form of `page` with this `class`, its hidden
+    /// fields as they are.
+    async fn submit(&mut self, page: &str, class: &str, filled: &[(&str, &str)]) -> Result<()> {
+        let page = self.get(page).await?;
+        let form = between(&page, &format!("class=\"stack {class}\""), "</form>")
+            .ok_or(format!("the page has no form {class}"))?;
         let head = page
             .split(form)
             .next()
@@ -63,8 +88,7 @@ impl Approver {
             .and_then(|rest| rest.split('"').next())
             .ok_or("the form has no address")?
             .to_owned();
-        let code = self.code()?;
-        let mut fields = vec![("note", note), ("code", code.as_str())];
+        let mut fields = filled.to_vec();
         for input in form.split("<input type=\"hidden\" name=\"").skip(1) {
             let (name, rest) = input.split_once('"').ok_or("a field with no name")?;
             let value = between(rest, "value=\"", "\"").ok_or("a field with no value")?;
@@ -74,11 +98,18 @@ impl Approver {
         self.post(&head, &fields).await
     }
 
-    /// A code that was not used yet. The server takes the next step's too.
-    fn code(&mut self) -> Result<String> {
-        let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-        self.step = totp::step_at(now).max(self.step + 1);
-        Ok(totp::code(&self.secret, self.step))
+    /// A code that was not used yet. The server takes the next step's too, so
+    /// a third code in a row waits, up to half a minute.
+    async fn code(&mut self) -> Result<String> {
+        loop {
+            let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
+            let current = totp::step_at(now);
+            if self.step <= current {
+                self.step = current.max(self.step + 1);
+                return Ok(totp::code(&self.secret, self.step));
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     async fn get(&mut self, path: &str) -> Result<String> {

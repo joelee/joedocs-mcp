@@ -28,16 +28,20 @@
 //!
 //! Then approvals (JD-173): a plan that asks for one, and a plan that the
 //! user `SCRATCH_APPROVER` approved in the web interface, with an amendment
-//! approved in a chat and one that asks. The person's approval goes through
-//! the pages, with their one-time password from `SCRATCH_APPROVER_PASSWORD`.
-//! And a note with every heading level, for "On this page".
+//! approved in a chat, whose approval the user withdrew, and one that asks.
+//! A plan with a flag and a request, a plan with the user's feedback, and a
+//! note with a quick link to each kind of record. What the person does goes
+//! through the pages, with their one-time password from
+//! `SCRATCH_APPROVER_PASSWORD`. And a note with every heading level, for "On
+//! this page".
 //!
 //! `SCRATCH_ONLY=links` writes only the link map's documents,
 //! `SCRATCH_ONLY=comments` only the comments' document,
 //! `SCRATCH_ONLY=quicklinks` only the quick links' documents,
-//! `SCRATCH_ONLY=briefs` only the brief, and `SCRATCH_ONLY=approvals` only
-//! the approvals' documents and the note with every heading level, to add
-//! them to a store seeded before they existed.
+//! `SCRATCH_ONLY=briefs` only the brief, `SCRATCH_ONLY=approvals` only
+//! the approvals' documents and the note with every heading level, and
+//! `SCRATCH_ONLY=requests` only the last three of the approvals' documents,
+//! to add them to a store seeded before they existed.
 
 use std::error::Error;
 use std::io::Write as _;
@@ -51,6 +55,8 @@ use serde_json::{Value, json};
 
 #[path = "scratch/approver.rs"]
 mod approver;
+
+use approver::Approver;
 
 type Client = RunningService<RoleClient, ClientConfig>;
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -111,9 +117,16 @@ async fn main() -> Result<()> {
     if only.is_empty() || only == "briefs" {
         briefs(&client).await?;
     }
+    let server = url.trim_end_matches("/mcp");
     if only.is_empty() || only == "approvals" {
-        approvals(&client, url.trim_end_matches("/mcp")).await?;
+        let mut person = person(server).await?;
+        let plan = approvals(&client, &mut person).await?;
+        requests(&client, &mut person, &plan).await?;
         headings(&client).await?;
+    }
+    if only == "requests" {
+        let plan = approvals_sample(&client).await?;
+        requests(&client, &mut person(server).await?, &plan).await?;
     }
 
     client.cancel().await?;
@@ -1050,14 +1063,25 @@ fn small_plan(title: &str, outcome: &str) -> String {
     )
 }
 
-/// Requests for approval and approvals of both kinds (JD-173).
-async fn approvals(client: &Client, server: &str) -> Result<()> {
-    const ASKS: &str = "Approve this plan";
+/// The sample's person, signed in for the first time.
+async fn person(server: &str) -> Result<Approver> {
     let user = std::env::var("SCRATCH_APPROVER").map_err(|_| "SCRATCH_APPROVER is not set")?;
     let password = std::env::var("SCRATCH_APPROVER_PASSWORD")
         .map_err(|_| "SCRATCH_APPROVER_PASSWORD is not set")?;
-    let asking = json!({ "approval_requested": ASKS, "implementation_status": "not-started",
-        "build_ready": false, "blocking_decisions": 0 });
+    Approver::sign_in(server, &user, &password).await
+}
+
+/// The front matter of a draft plan that asks for its approval.
+fn asking() -> Value {
+    json!({ "approval_requested": "Approve this plan", "implementation_status": "not-started",
+        "build_ready": false, "blocking_decisions": 0 })
+}
+
+const APPROVALS_SAMPLE: &str = "Approvals sample";
+
+/// Requests for approval and approvals of both kinds (JD-173). Returns the
+/// ID of the plan with the approvals.
+async fn approvals(client: &Client, person: &mut Approver) -> Result<String> {
     let title = "Approval request sample";
     let (waits, _) = create(
         client,
@@ -1065,26 +1089,25 @@ async fn approvals(client: &Client, server: &str) -> Result<()> {
         ("plans", "draft"),
         &format!("Delivery plan - {title}"),
         &small_plan(title, "Search answers in half the time."),
-        asking.clone(),
+        asking(),
     )
     .await?;
 
-    let title = "Approvals sample";
+    let title = APPROVALS_SAMPLE;
     let (id, _) = create(
         client,
         "demo",
         ("plans", "draft"),
         &format!("Delivery plan - {title}"),
         &small_plan(title, "The Board opens in half the time."),
-        asking,
+        asking(),
     )
     .await?;
-    let mut person = approver::Approver::sign_in(server, &user, &password).await?;
     person
         .approve(&id, "Good. Measure on a phone as well.")
         .await?;
     // The agent marks it, builds it, and adds an amendment that the user
-    // approved in the chat, then one that asks.
+    // approved in the chat and then withdrew on the page, then one that asks.
     let mark = |file: Option<&str>, set: Value, summary: &str| {
         let mut args = json!({ "document_id": id, "set": set, "summary": summary });
         if let Some(file) = file {
@@ -1092,7 +1115,7 @@ async fn approvals(client: &Client, server: &str) -> Result<()> {
         }
         args
     };
-    let approved = json!({ "status": "approved", "build_ready": true, "approved_by": user });
+    let approved = json!({ "status": "approved", "build_ready": true, "approved_by": person.name });
     let write = "change_document_front_matter";
     let mut record = mark(None, approved.clone(), "Approve delivery plan");
     record["approval"] = json!(format!("{id}-A1"));
@@ -1108,6 +1131,9 @@ async fn approvals(client: &Client, server: &str) -> Result<()> {
         mark(Some(first), approved, "Approve amendment 01"),
     )
     .await?;
+    person
+        .withdraw(&id, 3, "Too early: fix the first finding only.")
+        .await?;
     let amendment =
         "# Amendment 02 - Phones\n\n> [!abstract] In short\n> The same times on a phone.\n";
     add_text_file(client, &id, second, amendment).await?;
@@ -1119,7 +1145,73 @@ async fn approvals(client: &Client, server: &str) -> Result<()> {
     )
     .await?;
     say(&format!(
-        "approvals: {waits} asks for one; {id} has one by {user} and one an agent recorded, and its amendment 02 asks"
+        "approvals: {waits} asks for one; {id} has one by {}, one an agent recorded and {} withdrew, and its amendment 02 asks",
+        person.name, person.name
+    ))?;
+    Ok(id)
+}
+
+/// The ID of the plan that [`approvals`] wrote in an earlier run.
+async fn approvals_sample(client: &Client) -> Result<String> {
+    let title = format!("Delivery plan - {APPROVALS_SAMPLE}");
+    let found = call(
+        client,
+        "search_documents",
+        json!({ "project": "demo", "type": "plans", "query": format!("title:\"{APPROVALS_SAMPLE}\"") }),
+    )
+    .await?;
+    let items = found["items"].as_array().ok_or("no items")?;
+    let sample = items.iter().find(|item| item["title"] == title.as_str());
+    let id = sample.and_then(|item| item["id"].as_str());
+    Ok(id.ok_or(format!("no plan \"{title}\""))?.to_owned())
+}
+
+/// What a request can meet (JD-173 AMD01): a flag beside it, the person's
+/// feedback, and quick links to the records of `plan`, the approvals' sample.
+async fn requests(client: &Client, person: &mut Approver, plan: &str) -> Result<()> {
+    let title = "Flag and request sample";
+    let mut both = asking();
+    both["attention"] = json!("Question: which phone do we measure on?");
+    let (flagged, _) = create(
+        client,
+        "demo",
+        ("plans", "draft"),
+        &format!("Delivery plan - {title}"),
+        &small_plan(title, "The Board opens in half the time on a phone."),
+        both,
+    )
+    .await?;
+    let title = "Feedback sample";
+    let (answered, _) = create(
+        client,
+        "demo",
+        ("plans", "draft"),
+        &format!("Delivery plan - {title}"),
+        &small_plan(title, "Pages print in half the time."),
+        asking(),
+    )
+    .await?;
+    person
+        .feedback(
+            &answered,
+            "Please measure **printing on A5** too, in a step of its own.",
+        )
+        .await?;
+    let text = format!(
+        "# Approval links sample\n\nA quick link opens a record on the Approvals tab, also when you type it in the search box.\n\n- the user's approval: (({plan}-A1))\n- what the agent wrote for it: (({plan}-A2))\n- an approval given in a chat, withdrawn since: (({plan}-A3))\n- its withdrawal: (({plan}-A4))\n- none with this number: (({plan}-A99))\n"
+    );
+    let (links, _) = create(
+        client,
+        "demo",
+        ("notes", "approved"),
+        "Approval links sample",
+        &text,
+        json!({"tags": ["sample"]}),
+    )
+    .await?;
+    say(&format!(
+        "requests: {flagged} has a flag and a request, {answered} has feedback by {}, {links} links to the records of {plan}",
+        person.name
     ))
 }
 
