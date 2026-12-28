@@ -20,6 +20,7 @@ use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
 use super::files::{folder, is_main_name, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
 use super::relink::{self, Plan, RenameOptions, Renamed, RenamedFile};
+use super::stated::{Stated, stated_in_file};
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow};
@@ -314,6 +315,9 @@ struct FileEdit<'a> {
     new_file: Option<&'a str>,
     /// With `new_file`: rewrite the quick links to the file.
     relink: bool,
+    /// The front matter the client gave, which may state an approval
+    /// (JD-173 D-16); none for a write that takes none.
+    given: Option<&'a Fields>,
 }
 
 impl<'a> FileEdit<'a> {
@@ -327,7 +331,16 @@ impl<'a> FileEdit<'a> {
             summary,
             new_file: None,
             relink: false,
+            given: None,
         }
+    }
+
+    /// The approvals the change states, for `file` whose keys were
+    /// `before` and are `after`.
+    fn stated(&self, file: &str, before: &Fields, after: &Fields) -> Vec<Stated> {
+        self.given.map_or_else(Vec::new, |given| {
+            stated_in_file(file, given, Some(before), after)
+        })
     }
 }
 
@@ -374,6 +387,7 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
             relink: false,
+            given: Some(front_matter),
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -417,6 +431,7 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
             relink: false,
+            given: None,
         };
         self.revise_file(actor, &edit, |draft, _| {
             let body = apply_edits(&draft.body, edits)?;
@@ -456,6 +471,7 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
             relink: false,
+            given: None,
         };
         self.revise_file(actor, &edit, |draft, _| {
             draft.body = appended(&draft.body, content);
@@ -517,6 +533,7 @@ impl Store {
             summary: tidy_line(summary),
             new_file: None,
             relink: false,
+            given: Some(set),
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -583,6 +600,7 @@ impl Store {
             summary: None,
             new_file: Some(new_file),
             relink: options.rewrite_links,
+            given: None,
         };
         self.revise_file_with(actor, &edit, |_, _| Ok(()))
     }
@@ -703,6 +721,7 @@ impl Store {
         if let Some(guard) = &guard {
             guard.check(&row.doc_type, Some(&file.path), &before, &draft.extra, None)?;
         }
+        let decided = request.stated(&file.path, &before, &draft.extra);
         let (own, others) = match &from {
             Some(old) if request.relink => {
                 let renamed = RenamedFile::new(&row, &live, (old, &file.path), short_forms);
@@ -754,15 +773,16 @@ impl Store {
         if old_vault != new_vault {
             remove_empty_dirs(home, &row, &old_vault);
         }
+        let changed = Changed {
+            id: row.id,
+            revision: row.revision,
+            path: new_vault,
+            file: Some(file.path),
+            front_matter: fields,
+            warnings: super::key_files::warnings_of(guard.as_ref()),
+        };
         Ok(Renamed {
-            changed: Changed {
-                id: row.id,
-                revision: row.revision,
-                path: new_vault,
-                file: Some(file.path),
-                front_matter: fields,
-                warnings: super::key_files::warnings_of(guard.as_ref()),
-            },
+            changed: self.with_stated(actor, changed, &decided),
             relinked: relink::refreshed(relinked),
         })
     }
@@ -816,7 +836,7 @@ impl Store {
             let mut future = converted_row(&tx, &paths.home, &row)?;
             let planned = plan_writes(&paths.home, settings, &future, &[], request, &vars)?;
             future.revision += 2;
-            for (file, draft) in &planned {
+            for Planned { file, draft, .. } in &planned {
                 render(&future, file, actor, &now, draft, settings)?;
             }
             drop(tx);
@@ -830,7 +850,14 @@ impl Store {
 
         bump(&tx, &mut row, actor, &now)?;
         let mut rendered = Vec::with_capacity(planned.len());
-        for (file, draft) in planned {
+        let mut decided = Vec::new();
+        for Planned {
+            file,
+            draft,
+            stated,
+        } in planned
+        {
+            decided.extend(stated);
             let text = render(&row, &file, actor, &now, &draft, settings)?;
             rendered.push((file, text));
         }
@@ -865,10 +892,7 @@ impl Store {
             vaults.push(vault);
         }
         let summary =
-            tidy_line(request.summary.as_deref()).unwrap_or_else(|| match written.len() {
-                1 => "1 file".to_owned(),
-                n => format!("{n} files"),
-            });
+            tidy_line(request.summary.as_deref()).unwrap_or_else(|| files_summary(written.len()));
         let changed: Vec<&str> = vaults.iter().map(String::as_str).collect();
         let commit = Change {
             row: &row,
@@ -881,11 +905,13 @@ impl Store {
             stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
+        let mut warnings = super::key_files::warnings_of(guard.as_ref());
+        warnings.extend(self.record_stated(actor, (&row.id, row.revision), &decided));
         Ok(WrittenFiles {
             id: row.id,
             revision: row.revision,
             files: written,
-            warnings: super::key_files::warnings_of(guard.as_ref()),
+            warnings,
         })
     }
 }
@@ -1010,6 +1036,22 @@ fn write_moved(
     }
 }
 
+/// The commit summary of `count` files written together without one.
+fn files_summary(count: usize) -> String {
+    match count {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    }
+}
+
+/// One file [`Store::write_files`] will write.
+struct Planned {
+    file: FileRow,
+    draft: FileDraft,
+    /// The approvals its front matter states (JD-173 D-16).
+    stated: Vec<Stated>,
+}
+
 /// Checks every entry of a [`Store::write_files`] request and returns the
 /// files that change with their new drafts, in the order given. New files
 /// have row ID 0.
@@ -1020,7 +1062,7 @@ fn plan_writes(
     live: &[FileRow],
     request: &WriteFiles,
     vars: &WriteContext<'_>,
-) -> Result<Vec<(FileRow, FileDraft)>, Error> {
+) -> Result<Vec<Planned>, Error> {
     if request.files.is_empty() || request.files.len() as u64 > settings.max_files {
         return Err(Error::invalid(
             "files",
@@ -1097,20 +1139,15 @@ fn plan_writes(
         }
         entry.content.clone_into(&mut draft.body);
         if before.as_ref() != Some(&draft) {
-            planned.push((file, draft));
+            let was = (file.id != 0).then_some(&before_keys);
+            planned.push(Planned {
+                stated: stated_in_file(&file.path, &entry.front_matter, was, &draft.extra),
+                file,
+                draft,
+            });
         }
     }
-    if live.len() as u64 + new_files > settings.max_files {
-        return Err(Error::invalid(
-            "documents.max_files",
-            format!(
-                "{} has {} files besides its main file; {new_files} more would pass the limit of {}",
-                row.id,
-                live.len(),
-                settings.max_files
-            ),
-        ));
-    }
+    check_file_count(row, live, new_files, settings)?;
     if planned.is_empty() {
         return Err(Error::invalid(
             "files",
@@ -1118,6 +1155,27 @@ fn plan_writes(
         ));
     }
     Ok(planned)
+}
+
+/// Refuses `new_files` more files than `row` may have.
+fn check_file_count(
+    row: &DocumentRow,
+    live: &[FileRow],
+    new_files: u64,
+    settings: &Settings,
+) -> Result<(), Error> {
+    if live.len() as u64 + new_files <= settings.max_files {
+        return Ok(());
+    }
+    Err(Error::invalid(
+        "documents.max_files",
+        format!(
+            "{} has {} files besides its main file; {new_files} more would pass the limit of {}",
+            row.id,
+            live.len(),
+            settings.max_files
+        ),
+    ))
 }
 
 /// A row for a new sub-file of `row` at `path`, filled in by [`save`].

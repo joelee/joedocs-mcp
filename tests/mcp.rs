@@ -6,6 +6,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+#[path = "mcp/approvals.rs"]
+mod approvals;
 mod common;
 #[path = "mcp/events.rs"]
 mod events;

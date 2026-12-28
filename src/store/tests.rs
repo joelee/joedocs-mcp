@@ -57,6 +57,9 @@ mod approvals;
 #[path = "approving_tests.rs"]
 mod approving;
 
+#[path = "stated_tests.rs"]
+mod stated;
+
 #[path = "comment_integrity_tests.rs"]
 mod comment_integrity;
 

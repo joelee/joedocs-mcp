@@ -78,6 +78,18 @@ JoeDocs writes all of a record's front matter, in this order. Its body is the ap
 
 Approving and withdrawing need a fresh code from the person's authenticator, unless [`approvals.require_totp`](../configuration.md#keys) is off. A code works once, for this or for signing in, and five wrong ones in a row lock the user for 15 minutes, for signing in too. If the server stops between the two commits, the record or the comment is there and the request is still open.
 
+**An approval given in the chat.** An agent that was told "approved" writes the approver's name into the file's front matter, as `approved_by`, or as `signed_off_by` for a sign-off. JoeDocs records that too, in the same call and right after the revision, whichever tool wrote it:
+
+| A write with an API key | Recorded? |
+| --- | --- |
+| Gives `approved_by` or `signed_off_by` a name the file did not have | Yes |
+| Gives the same name again, and moves the file to `approved` (for `approved_by`) or to `done` (for `signed_off_by`) | Yes |
+| Sends back the name the file already has, with no such move | No |
+| Sets a status without a name | No |
+| Restores an earlier revision | No |
+
+A person's own edit of these keys, and a command run on the server, are never recorded: a person approves on the approval page. When the file's text is still the one a user approved in the web interface, the record `follows` that approval instead of standing for a decision of its own; one record follows each approval. If a record cannot be written, the document's change stands, the answer's `warnings` say so, and the server logs the reason.
+
 **What a record proves.** A record with `created_by_user` was made by that signed-in user. A record with `created_by_key` proves only that the API key wrote an approver's name: JoeDocs cannot know who that was. Neither is protected against somebody who can change the server's own files and history.
 
 ### Quick links
@@ -211,6 +223,8 @@ These are ordinary keys on the built-in list, but JoeDocs gives them a meaning, 
 | Key | Read by | Effect |
 | --- | --- | --- |
 | `attention` | Board, Overview, link map card | Non-empty text lights the document's card and shows the text, and lists the document under the Overview's Needs attention. Set it only while a person is needed, and remove it after (never write `false` or `""`). Main file only. |
+| `approved_by`, `signed_off_by` | Approvals | A new name, written with an API key, is recorded as an [approval](#approvals) (0.7.9). |
+| `approval_requested` | Approvals | Non-empty text asks a person to approve this file, on its main file or another one (0.7.9). Answering it takes the key off. |
 | `implementation_status` | Board | On a plan, `in-progress`, `blocked`, `waiting-for-user` or `fixing` shows the building mark (on an `approved` or `in-progress` plan); `completed` or `in-review` shows the built mark (on a plan in `review`, 0.7.1). |
 | `current_step` | Board | Shown in the building mark, cut short. |
 | `amendment` | Board | On a plan's main file (0.7.1), a number: the amendment being or last built, which the builder sets. The built mark reads `built (01)` and the fixing mark `fixing (01)`. An amendment file's own `amendment` key is separate. |

@@ -20,6 +20,7 @@ use super::documents::{
     parse_id, revision_with_content, sha256, tidy_line,
 };
 use super::journal::Journal;
+use super::stated::stated_in_file;
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow, RevisionFileRow};
@@ -533,14 +534,16 @@ impl Store {
             stamped: false,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        Ok(Changed {
+        let decided = stated_in_file(&file.path, &request.front_matter, None, &parsed.fields);
+        let changed = Changed {
             id: row.id,
             revision: row.revision,
             path: vault,
             file: Some(path.as_str()),
             front_matter: parsed.fields,
             warnings: super::key_files::warnings_of(guard.as_ref()),
-        })
+        };
+        Ok(self.with_stated(actor, changed, &decided))
     }
 
     /// Reads one file of a multi-file document: the latest revision, or

@@ -61,6 +61,7 @@ mod search;
 mod search_links;
 mod settings;
 mod sign_in;
+mod stated;
 mod suggest;
 mod summary;
 mod text_filters;

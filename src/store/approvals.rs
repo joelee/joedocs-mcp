@@ -252,10 +252,6 @@ impl Store {
     /// # Errors
     ///
     /// As those.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "JD-173 STEP-03 adds its first caller")
-    )]
     pub(super) fn record_approval_locked(
         &mut self,
         actor: &Actor,

@@ -8,6 +8,7 @@ use rusqlite::Transaction;
 use sha2::{Digest as _, Sha256};
 
 use super::journal::Journal;
+use super::stated::stated;
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use std::fmt::Write as _;
@@ -427,20 +428,8 @@ impl Store {
         };
         let seq = db::allocate_seq(&tx, project.id)?;
         let id = DocumentId::new(&project.key, seq).to_string();
-        let path = choose_path(
-            &tx,
-            &paths.home,
-            &project.name,
-            &doc_type,
-            &title,
-            &id,
-            None,
-            &if request.multifile {
-                Layout::Folder(&[])
-            } else {
-                Layout::Single
-            },
-        )?;
+        let named = (project.name.as_str(), doc_type.as_str(), title.as_str());
+        let path = first_path(&tx, &paths.home, named, &id, request.multifile)?;
         let row = DocumentRow {
             id: id.clone(),
             project_id: project.id,
@@ -495,7 +484,28 @@ impl Store {
             stamped: true,
         };
         finish(tx, history.as_ref(), journal, &commit)?;
-        Ok(changed)
+        let decided = stated(
+            None,
+            &request.front_matter,
+            None,
+            (Some(&row.status), &extra),
+        );
+        Ok(self.with_stated(actor, changed, &decided))
+    }
+
+    /// `changed`, once the approvals its write `stated` are recorded, with
+    /// a warning for each that could not be. The caller holds the write
+    /// lock.
+    pub(super) fn with_stated(
+        &mut self,
+        actor: &Actor,
+        mut changed: Changed,
+        stated: &[super::stated::Stated],
+    ) -> Changed {
+        let written = (changed.id.as_str(), changed.revision);
+        let warnings = self.record_stated(actor, written, stated);
+        changed.warnings.extend(warnings);
+        changed
     }
 
     /// Checks a new document's type, status, title and front matter, with
@@ -547,24 +557,26 @@ impl Store {
     /// [`Error::Invalid`] when neither the body nor the front matter would
     /// change, and the errors of [`Store::create`].
     pub fn update(&mut self, actor: &Actor, request: Update) -> Result<Changed, Error> {
-        let summary = tidy_line(request.summary.as_deref());
-        self.revise(
-            actor,
-            &request.id,
-            Some(request.expected_revision),
-            Action::Update,
-            summary,
-            |draft, settings, vars| {
-                let before = draft.clone();
-                apply_front_matter(draft, &request.front_matter, &[], settings, vars)?;
-                draft.body = request.content;
-                draft.changed_from(
-                    &before,
-                    "content",
-                    "the content and front matter are unchanged",
-                )
-            },
-        )
+        let revision = Revision {
+            expected: Some(request.expected_revision),
+            given: Some(&request.front_matter),
+            ..Revision::of(
+                &request.id,
+                Action::Update,
+                tidy_line(request.summary.as_deref()),
+            )
+        };
+        self.revise_with(actor, &revision, |draft, settings, vars| {
+            let before = draft.clone();
+            apply_front_matter(draft, &request.front_matter, &[], settings, vars)?;
+            draft.body = request.content;
+            draft.changed_from(
+                &before,
+                "content",
+                "the content and front matter are unchanged",
+            )
+        })
+        .map(|(changed, _)| changed)
     }
 
     /// Changes a document's title, moving its file and keeping the old
@@ -624,13 +636,9 @@ impl Store {
             Ok(())
         };
         let request = Revision {
-            id,
             expected: expected_revision,
-            action: Action::Rename,
-            summary: None,
-            reason: None,
             relink: options.rewrite_links,
-            whole_document: false,
+            ..Revision::of(id, Action::Rename, None)
         };
         let (changed, relinked) = self.revise_with(actor, &request, edit)?;
         Ok(super::Renamed { changed, relinked })
@@ -675,22 +683,21 @@ impl Store {
                 "nothing to change; give keys to set or remove",
             ));
         }
-        self.revise(
-            actor,
-            id,
-            expected_revision,
-            Action::FrontMatter,
-            tidy_line(summary),
-            |draft, settings, vars| {
-                let before = draft.clone();
-                apply_front_matter(draft, set, remove, settings, vars)?;
-                draft.changed_from(
-                    &before,
-                    "front_matter",
-                    "nothing would change; the keys already have these values",
-                )
-            },
-        )
+        let revision = Revision {
+            expected: expected_revision,
+            given: Some(set),
+            ..Revision::of(id, Action::FrontMatter, tidy_line(summary))
+        };
+        self.revise_with(actor, &revision, |draft, settings, vars| {
+            let before = draft.clone();
+            apply_front_matter(draft, set, remove, settings, vars)?;
+            draft.changed_from(
+                &before,
+                "front_matter",
+                "nothing would change; the keys already have these values",
+            )
+        })
+        .map(|(changed, _)| changed)
     }
 
     /// The web interface's Change status (JD-128 D-05): sets the main
@@ -716,13 +723,9 @@ impl Store {
         let mut set = Fields::new();
         set.insert("status".to_owned(), status.into());
         let request = Revision {
-            id,
             expected: Some(expected_revision),
-            action: Action::FrontMatter,
-            reason: tidy_line(Some(reason)),
-            summary: tidy_line(Some(reason)),
-            relink: false,
             whole_document: true,
+            ..Revision::of(id, Action::FrontMatter, tidy_line(Some(reason)))
         };
         self.revise_with(actor, &request, |draft, settings, vars| {
             let before = draft.clone();
@@ -958,13 +961,8 @@ impl Store {
         edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Changed, Error> {
         let request = Revision {
-            id,
             expected,
-            action,
-            reason: summary.clone(),
-            summary,
-            relink: false,
-            whole_document: false,
+            ..Revision::of(id, action, summary)
         };
         self.revise_with(actor, &request, edit)
             .map(|(changed, _)| changed)
@@ -981,13 +979,9 @@ impl Store {
         edit: impl FnOnce(&mut Draft, &Settings, &WriteContext<'_>) -> Result<(), Error>,
     ) -> Result<Changed, Error> {
         let request = Revision {
-            id,
             expected,
-            action: Action::Restore,
-            summary: Some(summary),
             reason,
-            relink: false,
-            whole_document: false,
+            ..Revision::of(id, Action::Restore, Some(summary))
         };
         self.revise_with(actor, &request, edit)
             .map(|(changed, _)| changed)
@@ -1062,7 +1056,18 @@ impl Store {
         } = self;
         let tx = conn.transaction()?;
         let vars = (actor, now.as_str(), guard.as_ref(), restore_keys.as_deref());
+        let mut before = None;
+        let edit = |draft: &mut Draft, settings: &Settings, vars: &WriteContext<'_>| {
+            before = Some((draft.status.clone(), draft.extra.clone()));
+            edit(draft, settings, vars)
+        };
         let (mut row, draft) = checked_draft(&tx, &paths.home, settings, request, vars, edit)?;
+        let decided = request.given.map_or_else(Vec::new, |given| {
+            let before = before
+                .as_ref()
+                .map(|(status, extra)| (Some(status.as_str()), extra));
+            stated(None, given, before, (Some(&draft.status), &draft.extra))
+        });
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
         } else {
@@ -1120,7 +1125,7 @@ impl Store {
             super::folders::clean_after_move(&paths.home, &old_path, Some(&row.path));
         }
         let relinked = super::relink::refreshed(relinked);
-        Ok((changed, relinked))
+        Ok((self.with_stated(actor, changed, &decided), relinked))
     }
 
     /// Whether [`Store::remove_key_locked`] with these would be refused:
@@ -1135,7 +1140,7 @@ impl Store {
         let guard = self.revision_guard(id, Action::FrontMatter)?;
         let now = self.now();
         let vars = (actor, now.as_str(), guard.as_ref(), None);
-        let request = Revision::front_matter(id, None);
+        let request = Revision::of(id, Action::FrontMatter, None);
         let (mut row, draft) = checked_draft(
             &self.conn,
             &self.paths.home,
@@ -1167,7 +1172,7 @@ impl Store {
         key: &str,
         summary: &str,
     ) -> Result<Changed, Error> {
-        let request = Revision::front_matter(id, tidy_line(Some(summary)));
+        let request = Revision::of(id, Action::FrontMatter, tidy_line(Some(summary)));
         self.revise_locked(actor, &request, |draft, settings, vars| {
             apply_front_matter(draft, &Fields::new(), &[key.to_owned()], settings, vars)
         })
@@ -1211,6 +1216,22 @@ fn checked_draft(
     };
     edit_checked(&mut draft, settings, vars, request.reason.as_deref(), edit)?;
     Ok((row, draft))
+}
+
+/// Where the new document `id` goes, with its project, type and title.
+fn first_path(
+    conn: &Connection,
+    home: &Path,
+    (project, doc_type, title): (&str, &str, &str),
+    id: &str,
+    multifile: bool,
+) -> Result<String, Error> {
+    let layout = if multifile {
+        Layout::Folder(&[])
+    } else {
+        Layout::Single
+    };
+    choose_path(conn, home, project, doc_type, title, id, None, &layout)
 }
 
 /// Where `row` goes after its title or type changed from `old_path`.
@@ -1258,19 +1279,23 @@ struct Revision<'a> {
     /// not only to the main file: the web interface's Change status, so a
     /// user approves only what they saw (JD-128 AMD01-REQ-05).
     whole_document: bool,
+    /// The front matter the client gave, which may state an approval
+    /// (JD-173 D-16); none for a write that takes none.
+    given: Option<&'a Fields>,
 }
 
 impl<'a> Revision<'a> {
-    /// A change to the main file's front matter, at any revision.
-    fn front_matter(id: &'a str, summary: Option<String>) -> Self {
+    /// A write of `id` at any revision, `summary` also its reason.
+    fn of(id: &'a str, action: Action, summary: Option<String>) -> Self {
         Self {
             id,
             expected: None,
-            action: Action::FrontMatter,
+            action,
             reason: summary.clone(),
             summary,
             relink: false,
             whole_document: false,
+            given: None,
         }
     }
 }
