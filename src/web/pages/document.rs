@@ -13,7 +13,8 @@ use serde_json::Value;
 
 use super::super::assets::{self, Urls};
 use super::super::link_map::{self, LinkMap};
-use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
+use super::super::markdown::{self, CommentState, QuickDocument, Resolver, Target};
+use super::super::on_this_page::{Listed, listed};
 use super::super::plantuml::Diagrams;
 use super::super::quick_links::QuickLinks;
 use super::super::{Session, WebError, WebRequest, WebState, redirect, render};
@@ -223,7 +224,7 @@ struct DocumentPage<'a> {
     files: Vec<FileItem>,
     revisions: Vec<Link>,
     older: bool,
-    headings: Vec<Heading>,
+    headings: Vec<Listed>,
     rendered_href: String,
     source_href: String,
     latest_href: String,
@@ -607,7 +608,7 @@ pub(crate) fn view(
         files: file_tree(&document.id, &files, file, pinned),
         revisions: revision_links(&document.id, file, source, latest, shown_version),
         older: latest > PICKER_REVISIONS,
-        headings: rendered.headings,
+        headings: listed(rendered.headings, state.options.toc_depth),
         rendered_href: href(&document.id, file, pinned, false),
         source_href: href(&document.id, file, pinned, true),
         latest_href: href(&document.id, file, None, source),

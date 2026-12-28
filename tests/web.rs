@@ -18,6 +18,8 @@ use tokio::sync::oneshot;
 
 #[path = "web/approvals.rs"]
 mod approvals;
+#[path = "web/on_this_page.rs"]
+mod on_this_page;
 
 type TestResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 

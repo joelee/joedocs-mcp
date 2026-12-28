@@ -106,6 +106,9 @@ board_preview_ms = 2000
 # (40 to 400; 0 turns the cap off). Paragraphs, lists, headings and quotes
 # stop there; tables, code and diagrams use the page's whole width.
 web_text_width = 100
+# How many heading levels "On this page" lists beside a document or a skill
+# (1 to 6): 3 lists levels 1 to 3. The others keep their addresses.
+web_toc_depth = 3
 # The web interface's light and dark themes for anyone who has not chosen
 # their own on the Account page (0.6.6): "joedocs", a bundled theme
 # ("catppuccin-latte", "flexoki-light", "lupine", "rose-pine" and "white" are

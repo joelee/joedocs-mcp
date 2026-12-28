@@ -157,6 +157,7 @@
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── markdown_help.rs  The editor's Markdown help: each example and key (each example checked against the renderer)
+│   │   ├── on_this_page.rs "On this page": the headings listed beside a document and a skill, and how far in each is (JD-173)
 │   │   ├── link_map.rs     The document page's link map: which linked documents a viewer sees, in full or by ID only, the drawing in a wide and a narrow layout, and each group's "+N more" pop-up list (JD-122)
 │   │   ├── quick_links.rs  What a quick link opens and how it reads, inside and outside the reader's project set
 │   │   ├── plantuml.rs     How PlantUML diagrams are drawn (CLI, server or source) and the server URL encoding
@@ -233,6 +234,7 @@
     ├── admin_api.rs        The admin API: off by default, login, lockout, sessions, audit
     ├── browser.rs          Ignored tests of the page scripts in headless Chrome and Firefox (just test-browser)
     ├── browser/approvals.rs The approval pages in the browsers (a module of browser.rs)
+    ├── browser/on_this_page.rs The indent of "On this page" in the browsers (a module of browser.rs)
     ├── client.rs           Client mode: login, sessions, prompts, parity with local commands
     ├── common/mod.rs       Shared MCP client and raw HTTP helpers
     ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
@@ -259,7 +261,8 @@
     ├── user_api.rs         The admin API's user routes: sign-in, setup, lock, devices, users, deprecation
     ├── user_client.rs      joedocs auth ... and remote user commands: TOTP setup, devices, credential choice
     ├── web.rs              The admin web interface: pages, sessions, checks, audit, parity with the commands, accessibility
-    └── web/approvals.rs    Requests, approving, feedback, withdrawing and the Approvals tab (a module of web.rs)
+    ├── web/approvals.rs    Requests, approving, feedback, withdrawing and the Approvals tab (a module of web.rs)
+    └── web/on_this_page.rs "On this page": the levels listed, their steps, and skills (a module of web.rs)
 ```
 
 Unit tests live next to the code in `#[cfg(test)] mod tests`. Integration tests in `tests/` run the compiled binary with a cleared environment in a temporary directory, or drive the library's store against a temporary vault. Tests that touch history need `git` on `PATH`.

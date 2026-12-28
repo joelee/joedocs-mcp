@@ -436,6 +436,9 @@ pub struct AdminConfig {
     /// quotes stop there, while tables, code and diagrams use the page's
     /// whole width. 0 turns the cap off.
     pub web_text_width: u32,
+    /// How many heading levels "On this page" lists beside a document or a
+    /// skill (1 to 6, 0.7.9): 3 lists levels 1 to 3.
+    pub web_toc_depth: u32,
     /// The web interface's light theme when a user has not chosen one
     /// (0.6.6): `joedocs`, a bundled light theme, or one from the themes
     /// directory.
@@ -479,6 +482,7 @@ impl Default for AdminConfig {
             board_refresh_ms: 1000,
             board_preview_ms: 2000,
             web_text_width: 100,
+            web_toc_depth: 3,
             web_theme_light: "joedocs".to_owned(),
             web_theme_dark: "joedocs".to_owned(),
             web_themes_dir: PathBuf::new(),

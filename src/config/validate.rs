@@ -257,6 +257,12 @@ impl Config {
                 "must be from 40 to 400 (characters), or 0 for no cap",
             ));
         }
+        if !(1..=6).contains(&self.admin.web_toc_depth) {
+            return Err(Violation::new(
+                "admin.web_toc_depth",
+                "must be from 1 to 6 (heading levels)",
+            ));
+        }
         if self.admin.web_pinned_projects > 10 {
             return Err(Violation::new(
                 "admin.web_pinned_projects",
@@ -680,6 +686,20 @@ mod tests {
         for limit in [0, 10] {
             config.admin.web_pinned_projects = limit;
             assert!(config.validate().is_ok(), "{limit}");
+        }
+    }
+
+    #[test]
+    fn on_this_page_lists_one_to_six_levels() {
+        for depth in [0, 7] {
+            let v = violation(|c| c.admin.web_toc_depth = depth);
+            assert_eq!(v.key, "admin.web_toc_depth", "{depth}");
+        }
+        let mut config = Config::default();
+        assert_eq!(config.admin.web_toc_depth, 3);
+        for depth in [1, 6] {
+            config.admin.web_toc_depth = depth;
+            assert!(config.validate().is_ok(), "{depth}");
         }
     }
 

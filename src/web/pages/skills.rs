@@ -10,7 +10,8 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
-use super::super::markdown::{self, CommentState, Heading, QuickDocument, Resolver, Target};
+use super::super::markdown::{self, CommentState, QuickDocument, Resolver, Target};
+use super::super::on_this_page::{Listed, listed};
 use super::super::plantuml::Diagrams;
 use super::super::{Session, WebError, WebState, render};
 use super::document::{PropValue, Property, highlight_src, property, with_pele_policy};
@@ -138,7 +139,7 @@ struct SkillPage<'a> {
     /// head shows.
     properties: Vec<Property>,
     rendered: String,
-    headings: Vec<Heading>,
+    headings: Vec<Listed>,
     needs_pele: bool,
     highlight: Option<&'static str>,
     text_width: u32,
@@ -197,7 +198,7 @@ pub(crate) fn skill(state: &WebState, session: &Session, name: &str) -> Result<R
         properties,
         needs_pele: rendered.needs_pele,
         highlight: highlight_src(&rendered),
-        headings: rendered.headings,
+        headings: listed(rendered.headings, state.options.toc_depth),
         rendered: rendered.html,
         text_width: state.options.text_width,
         skill,

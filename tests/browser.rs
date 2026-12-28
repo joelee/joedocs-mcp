@@ -12,6 +12,8 @@
 mod approvals;
 #[expect(dead_code, reason = "these tests use only the MCP client helpers")]
 mod common;
+#[path = "browser/on_this_page.rs"]
+mod on_this_page;
 // Only this crate uses the WebDriver client, so it is not in common/mod.rs.
 #[path = "common/webdriver.rs"]
 mod webdriver;

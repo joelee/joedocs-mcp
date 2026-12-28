@@ -136,6 +136,7 @@ mod key_names;
 mod link_map;
 pub(crate) mod markdown;
 pub(crate) mod markdown_help;
+mod on_this_page;
 mod pages;
 mod pins;
 pub mod plantuml;
@@ -179,6 +180,8 @@ pub struct WebOptions {
     /// `admin.web_text_width`: the longest line of a document's text, in
     /// characters; 0 for no cap.
     pub text_width: u32,
+    /// `admin.web_toc_depth`: how many heading levels "On this page" lists.
+    pub toc_depth: u32,
     /// The themes: the built-in and bundled ones, and the themes
     /// directory's when the server loaded it, with the server's defaults.
     pub themes: Arc<themes::Catalogue>,
