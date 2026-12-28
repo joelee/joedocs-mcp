@@ -258,9 +258,13 @@ struct DocumentPage<'a> {
 }
 
 impl DocumentPage<'_> {
-    /// The approval page the Actions menu opens: the first request's.
-    fn answer(&self) -> Option<&str> {
-        self.outstanding.requests.first()?.answer.as_deref()
+    /// The approval page the button beside Actions opens, the first
+    /// request's, and which file that is on.
+    fn answer(&self) -> Option<(&str, &str)> {
+        let first = self.outstanding.requests.first()?;
+        let shown = first.file.as_ref().map(|(name, _)| name.as_str());
+        let on = shown.or(self.file).unwrap_or("the main file");
+        Some((first.answer.as_deref()?, on))
     }
 }
 

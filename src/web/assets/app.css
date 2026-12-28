@@ -29,6 +29,9 @@
   --ok-soft: light-dark(var(--l-ok-soft, #e4f3e9), var(--d-ok-soft, #1d3326));
   --warn: light-dark(var(--l-warn, #8a5a00), var(--d-warn, #f2c86b));
   --warn-soft: light-dark(var(--l-warn-soft, #fbf0d9), var(--d-warn-soft, #3a2f17));
+  /* A request for approval (JD-173 AMD01): one orange for every theme, no
+     theme colour yet. A test holds it apart from --warn and --bad. */
+  --request: light-dark(#e65100, #ff7a00);
   --bad: light-dark(var(--l-bad, #a8261b), var(--d-bad, #ff9a8f));
   --bad-soft: light-dark(var(--l-bad-soft, #fbe6e3), var(--d-bad-soft, #3d2220));
   --added: light-dark(var(--l-added, #e3f4e7), var(--d-added, #1a3323));
@@ -545,6 +548,10 @@ button:disabled, button[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 .attention-notice { margin-bottom: var(--space-4); overflow-wrap: anywhere; }
 .attention-notice p { margin: 0; white-space: pre-line; }
 .attention-notice p + p { margin-top: var(--space-2); }
+/* A request for approval (JD-173): orange. A stronger ground takes the
+   links under 4.5:1 in some themes. */
+.approval-notice { border-color: var(--request); background: color-mix(in srgb, var(--request) 8%, var(--surface)); }
+.request-mark { color: var(--request); }
 .agents-notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-4); }
 .agents-notice p { margin: 0; }
 .agents-notice form.inline { margin: 0; }
@@ -615,9 +622,11 @@ pre.token { background: var(--surface); white-space: pre-wrap; overflow-wrap: an
 .pager { display: flex; gap: var(--space-4); align-items: center; margin-top: var(--space-3); }
 
 /* Document actions */
-/* The breadcrumb's line, with the Actions button at its right end (JD-84). */
+/* The breadcrumb's line, with the Actions button at its right end (JD-84)
+   and, before it, the one that answers a request for approval (JD-173). */
 .doc-crumbline { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
 .doc-crumbline .crumbs { margin: 0; }
+.doc-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .doc-actions { display: inline-flex; align-items: center; gap: var(--space-2); }
 /* The title and its star toggle (JD-84). */
 .doc-title { display: flex; align-items: center; gap: var(--space-2); }
@@ -1146,8 +1155,12 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 .bcard-build { margin-left: auto; display: inline-flex; gap: var(--space-1); align-items: center; font-size: 0.95rem; line-height: 1; }
 .bcard-step { font-family: var(--mono); font-size: 0.7rem; color: var(--muted); }
 .bcard-reason { margin: var(--space-1) 0 0; font-size: 0.75rem; color: var(--warn); }
-.bcard-attention { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn), 0 0 14px -2px color-mix(in srgb, var(--warn) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
-@keyframes bcard-glow { 50% { box-shadow: 0 0 0 1px var(--warn), 0 0 22px 0 color-mix(in srgb, var(--warn) 75%, transparent); } }
+/* A request's words keep the text's colour; its mark is orange. */
+.bcard-asks { color: var(--text); }
+/* A lit card: yellow for a flag, orange for a request, with or without one. */
+.bcard-attention { --lit: var(--warn); border-color: var(--lit); box-shadow: 0 0 0 1px var(--lit), 0 0 14px -2px color-mix(in srgb, var(--lit) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
+.bcard-request { --lit: var(--request); }
+@keyframes bcard-glow { 50% { box-shadow: 0 0 0 1px var(--lit), 0 0 22px 0 color-mix(in srgb, var(--lit) 75%, transparent); } }
 /* One soft pulse when a card moved, changed or came. */
 .bcard-flash { animation: bcard-flash 1.1s ease-out; }
 @keyframes bcard-flash { 0% { background: var(--accent-soft); box-shadow: 0 0 0 2px var(--accent); } }
@@ -1189,7 +1202,7 @@ button.fchip-more { min-height: 1.75rem; padding: 0 0.65em; border-radius: 999px
 /* The Overview's panels (JD-88 amendment 01): colour-coded frames, Needs
    attention glowing as the Board's lit cards do; Starred and Recently
    viewed side by side where there is room, one alone across the row. */
-.ov-attention .table-wrap { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn), 0 0 14px -2px color-mix(in srgb, var(--warn) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
+.ov-attention .table-wrap { --lit: var(--warn); border-color: var(--lit); box-shadow: 0 0 0 1px var(--lit), 0 0 14px -2px color-mix(in srgb, var(--lit) 55%, transparent); animation: bcard-glow 2.8s ease-in-out infinite; }
 .ov-starred .table-wrap { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .ov-viewed .table-wrap { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
 .ov-panel tfoot td { border-bottom: 0; }

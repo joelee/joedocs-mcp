@@ -5,7 +5,8 @@
 <div class="page-head doc-head">
   <div class="doc-crumbline">
     <p class="crumbs"><a href="/admin/projects/{{ fetched.document.project }}">{{ fetched.document.project }}</a> / {% if let Some(file) = file %}<a href="/admin/documents/{{ fetched.document.id }}"><code>{{ fetched.document.id }}</code></a> / {{ file }}{% else %}<code>{{ fetched.document.id }}</code>{% endif %}</p>
-    <button type="button" class="secondary doc-actions" id="doc-actions-button" popovertarget="doc-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button>
+    <div class="doc-buttons">{% if let Some((href, on)) = self.answer() %}<a class="button doc-answer" href="{{ href }}" title="{{ outstanding.label }} on {{ on }}">{{ outstanding.label }}<span class="visually-hidden"> on {{ on }}</span></a>
+    {% endif %}<button type="button" class="secondary doc-actions" id="doc-actions-button" popovertarget="doc-actions" aria-haspopup="menu" data-menu-button>Actions <span class="caret" aria-hidden="true"></span></button></div>
   </div>
   <div class="doc-title"><h1>{{ facts.title }}</h1>{% if let Some(toggle) = star %}{{ toggle|safe }}{% endif %}</div>
   <p class="doc-meta">
@@ -30,7 +31,6 @@
     {% if menu.revert.is_some() %}<button type="button" role="menuitem" commandfor="revert-dialog" command="show-modal">Revert to this revision…</button>{% endif %}
     {% if let Some(href) = menu.comment %}<a role="menuitem" href="{{ href }}">Add new comment…</a>{% endif %}
     {% if let Some(href) = menu.resolve %}<a role="menuitem" href="{{ href }}">Resolve attention with comment</a>{% endif %}
-    {% if let Some(href) = self.answer() %}<a role="menuitem" href="{{ href }}">{{ outstanding.label }}</a>{% endif %}
     {% if !menu.statuses.is_empty() %}<button type="button" role="menuitem" commandfor="status-dialog" command="show-modal">Change status</button>{% endif %}
     {% if menu.archive %}<button type="button" role="menuitem" commandfor="archive-dialog" command="show-modal" class="menu-danger">Archive document</button>{% endif %}
   </div>

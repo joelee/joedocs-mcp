@@ -63,7 +63,7 @@
           <td><a href="/admin/documents/{{ doc.id }}">{{ doc.title }}</a></td>
           <td>{{ doc.project }}</td>
           <td><span class="badge badge-status-{{ doc.status }}">{{ doc.status }}</span></td>
-          <td>{% for reason in reasons.lines() %}{% if !loop.first %}<br>{% endif %}<span aria-hidden="true">&#9873;</span> {{ reason }}{% endfor %}</td>
+          <td>{% for reason in reasons.lines() %}{% if !loop.first %}<br>{% endif %}{% include "reason.html" %}{% endfor %}</td>
           <td class="nowrap" data-sort-value="{{ doc.updated }}"><time datetime="{{ doc.updated }}" title="{{ doc.updated }}">{{ self.age(doc.updated) }}</time></td>
         </tr>
         {% endfor %}

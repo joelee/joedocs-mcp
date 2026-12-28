@@ -148,7 +148,7 @@ fn approve_as(server: &Server, name: &str, file: Option<&str>, text: &str) -> Te
 
 fn notices(page: &Reply) -> Vec<&str> {
     page.body
-        .split("<div class=\"notice warn attention-notice approval-notice\">")
+        .split("<div class=\"notice attention-notice approval-notice\">")
         .skip(1)
         .map(|rest| &rest[..rest.find("</div>").unwrap_or(rest.len())])
         .collect()
@@ -206,11 +206,21 @@ async fn a_request_shows_at_the_top_of_its_page() -> TestResult<()> {
             &format!("href=\"{more}\">Approve or send feedback"),
         ],
     );
-    let menu = segment(&page.body, "id=\"doc-actions\"", "</div>");
-    let item =
-        |href: &str| format!("<a role=\"menuitem\" href=\"{href}\">Approve or send feedback");
-    has(menu, &[&item(PAGE)]);
-    lacks(menu, &[&item(&more)]);
+    // The first one's page is a button's too, beside Actions, whose menu
+    // has no such item (JD-173 AMD01-REQ-11).
+    let button = |page: &Reply, href: &str, file: &str| {
+        let line = segment(&page.body, "<div class=\"doc-crumbline\">", "<h1>").to_owned();
+        let shown = format!(
+            "<a class=\"button doc-answer\" href=\"{href}\" title=\"Approve or send feedback on {file}\">Approve or send feedback<span class=\"visually-hidden\"> on {file}</span></a>"
+        );
+        has(&line, &[&shown]);
+        assert_eq!(line.matches("doc-answer").count(), 1, "{line}");
+        assert!(line.find("doc-answer") < line.find("doc-actions-button"));
+        let menu = segment(&page.body, "id=\"doc-actions\"", "</div>");
+        has(menu, &["role=\"menuitem\""]);
+        lacks(menu, &["approvals/new", "feedback"]);
+    };
+    button(&page, PAGE, "the main file");
 
     // A file's own page has its own request, and no other file's.
     let path = "/admin/documents/JD-1?file=amendments/01-more";
@@ -218,7 +228,7 @@ async fn a_request_shows_at_the_top_of_its_page() -> TestResult<()> {
     let shown = notices(&page);
     assert_eq!(shown.len(), 1, "{}", page.body);
     has(shown[0], &["Approval requested:</strong>", ASKED_MORE]);
-    has(&page.body, &[&item(&more)]);
+    button(&page, &more, AMENDMENT);
 
     // Not on an older revision, nor where nothing is asked.
     change(&server, "JD-1", None, json!({"tags": ["a"]}))?;
@@ -234,7 +244,7 @@ async fn a_request_shows_at_the_top_of_its_page() -> TestResult<()> {
     let token = server.login().await?;
     let page = server.get("/admin/documents/JD-1", Some(&token)).await?;
     assert_eq!(notices(&page).len(), 2, "{}", page.body);
-    lacks(&page.body, &["approvals/new"]);
+    lacks(&page.body, &["approvals/new", "doc-answer"]);
     server.stop().await
 }
 
@@ -257,6 +267,8 @@ async fn a_role_says_how_a_request_may_be_answered() -> TestResult<()> {
         let approves = page.body.contains(">Approve or send feedback");
         assert_eq!(approves, level >= 4, "{name}");
         assert_eq!(page.body.contains(">Send feedback"), level == 3, "{name}");
+        let buttons = page.body.matches("class=\"button doc-answer\"").count();
+        assert_eq!(buttons, usize::from(level >= 3), "{name}");
         let tab = server.get(base, Some(cookie)).await?;
         assert_eq!(tab.status, 200, "{name}");
         has(&tab.body, &["No approvals yet", "Agreed?"]);
@@ -281,6 +293,9 @@ async fn a_role_says_how_a_request_may_be_answered() -> TestResult<()> {
     let token = server.login().await?;
     let csrf = server.csrf(&token).await?;
     assert_eq!(server.get(base, Some(&token)).await?.status, 200);
+    let page = server.get("/admin/documents/JD-3", Some(&token)).await?;
+    assert_eq!(notices(&page).len(), 1, "{}", page.body);
+    lacks(&page.body, &["doc-answer"]);
     let form = server.get(&format!("{base}/new"), Some(&token)).await?;
     assert_eq!(form.status, 403);
     for to in [base.to_owned(), format!("{base}/feedback")] {
@@ -955,6 +970,18 @@ const BOTH: [&str; 2] = [
     "Approval requested: Approve &#60;this&#62; plan: &#34;A&#34; &#38; B (and 2 more)",
 ];
 
+/// The marks of a flag's line and of a request's (JD-173 AMD01-D-09).
+const FLAG: &str = "<span aria-hidden=\"true\">&#9873;</span>";
+const ASKS: &str = "<span class=\"request-mark\" aria-hidden=\"true\">&#9670;</span>";
+
+/// The two lines of a document with a flag and a request, the flag's first.
+fn both_lines() -> String {
+    format!(
+        "<p class=\"bcard-reason\">{FLAG} {}</p><p class=\"bcard-reason bcard-asks\">{ASKS} {}</p>",
+        BOTH[0], BOTH[1]
+    )
+}
+
 /// AC-01: a request on any file of a document lights its card, and counts
 /// once, with the flag's text beside it, wherever attention is counted.
 #[tokio::test]
@@ -970,16 +997,18 @@ async fn a_request_lights_the_card() -> TestResult<()> {
     has(
         first,
         &[
-            "bcard-attention",
+            "class=\"bcard bcard-attention bcard-request\"",
             &format!("data-attention=\"{more}\""),
-            &format!("</span> {more}</p>"),
+            &format!("{ASKS} {more}</p>"),
         ],
     );
     assert_eq!(first.matches("bcard-reason").count(), 1, "{first}");
     let second = board_card(&board.body, "JD-2");
-    for reason in BOTH {
-        has(second, &[&format!("</span> {reason}</p>")]);
-    }
+    let shown = both_lines();
+    has(
+        second,
+        &["class=\"bcard bcard-attention bcard-request\"", &shown],
+    );
     has(
         second,
         &[&format!("data-attention=\"{}\"", BOTH.join(" · "))],
@@ -997,9 +1026,7 @@ async fn a_request_lights_the_card() -> TestResult<()> {
     let preview = server
         .get("/admin/board/preview/JD-2?set=all", Some(&alice))
         .await?;
-    for reason in BOTH {
-        has(&preview.body, &[&format!("</span> {reason}</p>")]);
-    }
+    has(&preview.body, &[&shown]);
 
     let overview = server.get("/admin/", Some(&alice)).await?;
     assert_eq!(html_problems(&overview.body), Vec::<String>::new());
@@ -1009,16 +1036,26 @@ async fn a_request_lights_the_card() -> TestResult<()> {
         "</section>",
     );
     assert_eq!(panel.matches("<code>JD-").count(), 2, "{panel}");
-    has(panel, &[more, BOTH[0], BOTH[1]]);
+    has(
+        panel,
+        &[
+            &format!("<td>{ASKS} {more}</td>"),
+            &format!("<td>{FLAG} {}<br>{ASKS} {}</td>", BOTH[0], BOTH[1]),
+        ],
+    );
     let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
     has(&project.body, &["attention=1\">2</a></dd>"]);
     // The link map's cards are the Board's.
     let links = server.get("/admin/documents/JD-4", Some(&alice)).await?;
+    has(&links.body, &[&format!("{ASKS} {more}</p>"), &shown]);
+    // A flag alone is as it was, and so is a document nobody waits for.
+    change(&server, "JD-4", None, json!({"attention": "Decide"}))?;
+    let board = server.get(all, Some(&alice)).await?;
     has(
-        &links.body,
+        board_card(&board.body, "JD-4"),
         &[
-            &format!("</span> {more}</p>"),
-            &format!("</span> {}</p>", BOTH[1]),
+            "class=\"bcard bcard-attention\"",
+            &format!("<p class=\"bcard-reason\">{FLAG} Decide</p>"),
         ],
     );
     server.stop().await

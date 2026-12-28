@@ -48,6 +48,8 @@ JoeDocs makes about 29 colours from a palette's eight: page and card backgrounds
 
 Status is always written in words too, so no page relies on colour alone. Themes from the themes directory are held to the contrast rule but not to this distance.
 
+**A request for approval is orange in every theme** (0.7.9). The edge and glow of its card, its mark and its notice use one orange, `#e65100` in light themes and `#ff7a00` in dark ones, which a palette does not set. In every bundled theme it reaches 3:1 on the page and on a card, stays at least ΔE 15 from the warning and bad colours, and keeps the notice's text and links at 4.5:1. A theme from the themes directory is not checked against it.
+
 ## 4. Choosing themes
 
 **For the whole server**, in `config.toml`:

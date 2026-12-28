@@ -112,15 +112,35 @@ async fn approve_by_keyboard(page: &Page) -> TestResult<()> {
 }
 
 /// Feedback is written in the editor, with its preview and its draft, from
-/// the Actions menu. When the file changed meanwhile, the page comes back
+/// the button beside Actions. When the file changed meanwhile, the page comes back
 /// with the text and what changed; the draft goes with the comment.
 async fn send_feedback(page: &Page) -> TestResult<()> {
     let (id, _) = asking(page).await?;
     let s = &page.session;
-    s.click(&s.find("#doc-actions-button").await?).await?;
-    s.click(
-        &s.find("#doc-actions a[role=\"menuitem\"][href$=\"/approvals/new\"]")
-            .await?,
+    // It is the next stop after the breadcrumb, and Actions follows it.
+    s.run(
+        "document.querySelector('.doc-crumbline .crumbs a').focus();",
+        &[],
+    )
+    .await?;
+    s.press(TAB).await?;
+    let focus = s.run(FOCUSED, &[]).await?;
+    ensure(
+        focus == json!("Approve or send feedback on the main file"),
+        || format!("Tab: {focus}"),
+    )?;
+    s.press(TAB).await?;
+    let focus = s.run(FOCUSED, &[]).await?;
+    ensure(focus == json!("doc-actions-button"), || {
+        format!("Tab: {focus}")
+    })?;
+    s.run("document.querySelector('.doc-answer').focus();", &[])
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the approval page",
+        "return location.pathname.endsWith('/approvals/new') && document.readyState === 'complete';",
+        WAIT,
     )
     .await?;
     editor_ready(page).await?;
@@ -251,6 +271,7 @@ async fn the_pages_fit_a_narrow_window(page: &Page) -> TestResult<()> {
     let base = format!("/admin/documents/{id}");
     for path in [
         base.clone(),
+        format!("{base}?file={file}"),
         format!("{base}/approvals"),
         format!("{base}/approvals/new"),
         format!("{base}/approvals/new?file={file}"),
@@ -282,6 +303,104 @@ async fn the_pages_fit_a_narrow_window(page: &Page) -> TestResult<()> {
     )
 }
 
+/// What each lit card of `arguments[0]` shows: its edge, its glow and its
+/// lines' marks and words.
+const LIGHTS: &str = "
+const text = getComputedStyle(document.body).color;
+return arguments[0].map((id) => {
+  const card = document.getElementById('card-' + id);
+  const style = getComputedStyle(card);
+  const lines = [...card.querySelectorAll('.bcard-reason')].map((line) => {
+    const mark = line.querySelector('[aria-hidden]');
+    return { mark: mark.textContent, colour: getComputedStyle(mark).color, plain: getComputedStyle(line).color === text };
+  });
+  return { edge: style.borderTopColor, glow: style.boxShadow, moves: style.animationName, lines };
+});
+";
+
+/// JD-173 AMD01-REQ-10: a card that asks for an approval is orange, with or
+/// without a flag, and one with only a flag is not, in both modes. The
+/// request's words keep the text's colour. `moves` is the glow's animation.
+async fn the_lights_can_be_told_apart(page: &Page, moves: &str) -> TestResult<()> {
+    let mut ids = Vec::new();
+    for (title, keys) in [
+        ("Flag", json!({ "attention": "Decide" })),
+        ("Asks", json!({ "approval_requested": "Approve it" })),
+        (
+            "Both",
+            json!({ "attention": "Decide", "approval_requested": "Approve it" }),
+        ),
+    ] {
+        let id = page.server.new_document(title, "Text.\n").await?;
+        let set = json!({ "document_id": id, "set": keys });
+        page.server.mcp("change_document_front_matter", set).await?;
+        ids.push(id);
+    }
+    let (flag, asks) = ("\u{2691}", "\u{25c6}");
+    let s = &page.session;
+    for (theme, orange) in [("light", "rgb(230, 81, 0)"), ("dark", "rgb(255, 122, 0)")] {
+        let remember = "localStorage.setItem('joedocs-theme', arguments[0]);";
+        s.run(remember, &[json!(theme)]).await?;
+        page.goto("/admin/board").await?;
+        let seen = s.run(LIGHTS, &[json!(ids)]).await?;
+        for (card, marks) in [(0, vec![flag]), (1, vec![asks]), (2, vec![flag, asks])] {
+            let shown = &seen[card];
+            let is_orange = marks.contains(&asks);
+            let lines = shown["lines"].as_array().ok_or("no lines")?;
+            let told = lines.iter().zip(&marks).all(|(line, mark)| {
+                let ours = *mark == asks;
+                line["mark"] == *mark
+                    && (line["colour"] == orange) == ours
+                    && line["plain"] == json!(ours)
+            });
+            let glow = shown["glow"].as_str().unwrap_or_default();
+            ensure(
+                (shown["edge"] == orange) == is_orange
+                    && glow.contains(orange) == is_orange
+                    && shown["moves"] == moves
+                    && lines.len() == marks.len()
+                    && told,
+                || format!("{theme}, card {card}: {shown}"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+async fn the_lights_glow(page: &Page) -> TestResult<()> {
+    the_lights_can_be_told_apart(page, "bcard-glow").await
+}
+
+async fn the_lights_keep_still(page: &Page) -> TestResult<()> {
+    the_lights_can_be_told_apart(page, "none").await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_lights_can_be_told_apart() -> TestResult<()> {
+    in_browser(Browser::Chrome, "lights", the_lights_glow).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_lights_can_be_told_apart() -> TestResult<()> {
+    in_browser(Browser::Firefox, "lights", the_lights_glow).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_lights_keep_still_under_reduced_motion() -> TestResult<()> {
+    let still = the_lights_keep_still;
+    in_browser_motion(Browser::Chrome, "lights-reduced", &[], true, still).await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_lights_keep_still_under_reduced_motion() -> TestResult<()> {
+    let still = the_lights_keep_still;
+    in_browser_motion(Browser::Firefox, "lights-reduced", &[], true, still).await
+}
+
 /// AC-01 (STEP-06): on an open Board a card lights up when one of its
 /// document's files asks for an approval, and goes out when the request is
 /// answered elsewhere.
@@ -305,7 +424,7 @@ async fn an_open_board_lights_and_goes_out(page: &Page) -> TestResult<()> {
         .await?;
     s.wait_for(
         "the card to light up",
-        &reason("\u{2691} Approval requested: Approve note one"),
+        &reason("\u{25c6} Approval requested: Approve note one"),
         WAIT,
     )
     .await?;
