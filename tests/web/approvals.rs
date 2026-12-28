@@ -250,7 +250,6 @@ async fn a_role_says_how_a_request_may_be_answered() -> TestResult<()> {
         ("request", "Agreed?"),
         ("revision", revision.as_str()),
         ("content", "Not yet."),
-        ("code", "000000"),
     ];
     for ((cookie, csrf), (name, level)) in people.iter().zip(ROLE_PEOPLE) {
         let page = server.get("/admin/documents/JD-3", Some(cookie)).await?;
@@ -448,9 +447,10 @@ async fn a_refused_approval_keeps_the_note_and_empties_the_code() -> TestResult<
         no_code_sent_back(page);
         assert_eq!(html_problems(&page.body), Vec::<String>::new());
     };
+    let wrong = wrong_code_for(&server, &secret);
     for (code, status, why) in [
         ("", 400, "type the code your authenticator shows now"),
-        ("000000", 401, "wrong, or was used already"),
+        (wrong.as_str(), 401, "wrong, or was used already"),
     ] {
         let page = post("1", ASKED, code).await?;
         assert_eq!(page.status, status, "{}", page.body);
@@ -500,7 +500,7 @@ async fn a_refused_approval_keeps_the_note_and_empties_the_code() -> TestResult<
     change(&server, "JD-1", None, json!({"approval_requested": ASKED}))?;
     let mut last = 0;
     for _ in 0..5 {
-        last = post("5", ASKED, "000000").await?.status;
+        last = post("5", ASKED, &wrong).await?.status;
     }
     assert!(matches!(last, 401 | 429), "{last}");
     let page = post("5", ASKED, &code).await?;
@@ -537,27 +537,43 @@ async fn feedback_answers_a_request_and_approves_nothing() -> TestResult<()> {
     lacks(form, &["autofocus"]);
     assert_eq!(field_of(&page, "file"), AMENDMENT);
     // An empty text is refused, and the page comes back.
-    let send = async |request: &str, content: &str| {
+    let send = async |request: &str, revision: &str, content: &str| {
         let sent = [
             ("file", AMENDMENT),
             ("request", request),
-            ("revision", "2"),
+            ("revision", revision),
             ("content", content),
             ("draft_sent", "send-1"),
         ];
         server.post_form(FEEDBACK, &alice, Some(&csrf), &sent).await
     };
-    let page = send(ASKED_MORE, "  ").await?;
+    let page = send(ASKED_MORE, "2", "  ").await?;
     assert_eq!(page.status, 400, "{}", page.body);
     has(&page.body, &["role=\"alert\"", "Send feedback</button>"]);
     // Another request now: refused, the text kept.
-    let page = send("Approve something else", "Not *yet*.").await?;
+    let page = send("Approve something else", "2", "Not *yet*.").await?;
     assert_eq!(page.status, 409, "{}", page.body);
     assert_eq!(field_of(&page, "content"), "Not *yet*.");
     assert_eq!(field_of(&page, "request"), ASKED_MORE);
-    // A newer revision with the same request is no obstacle.
+    // The same request on another text: refused too, with what changed.
     rewrite(&server, Some(AMENDMENT), "More words.\n")?;
-    let done = send(ASKED_MORE, "Not *yet*.").await?;
+    let before = shape_of(&server, "JD-1")?;
+    let page = send(ASKED_MORE, "2", "Not *yet*.").await?;
+    assert_eq!(page.status, 409, "{}", page.body);
+    assert_eq!(html_problems(&page.body), Vec::<String>::new());
+    assert_eq!(field_of(&page, "content"), "Not *yet*.");
+    assert_eq!(field_of(&page, "revision"), "3");
+    has(
+        &page.body,
+        &[
+            "is at revision 3 now",
+            "href=\"/admin/documents/JD-1/diff?from=2&#38;to=3&#38;file=amendments%2F01-more\"",
+        ],
+    );
+    assert_eq!(shape_of(&server, "JD-1")?, before);
+    // A change to another file is no obstacle.
+    rewrite(&server, None, "# Plan\n\nAnother text.\n")?;
+    let done = send(ASKED_MORE, "3", "Not *yet*.").await?;
     assert_eq!(done.status, 303, "{}", done.body);
     let to = "/admin/documents/JD-1/comments?done=feedback&comment=1&sent=send-1";
     assert_eq!(done.header("location"), Some(format!("{to}#c1").as_str()));
@@ -580,7 +596,7 @@ async fn feedback_answers_a_request_and_approves_nothing() -> TestResult<()> {
     assert_eq!(asked.status, 200);
     has(&asked.body, &["asks for no approval now"]);
     let codes = audited(&server, "admin:approvals.feedback", "code")?;
-    assert_eq!(codes, ["invalid_argument", "conflict", "ok"]);
+    assert_eq!(codes, ["invalid_argument", "conflict", "conflict", "ok"]);
     server.stop().await
 }
 
@@ -609,11 +625,12 @@ async fn an_approval_is_withdrawn_with_a_reason_and_a_code() -> TestResult<()> {
         let sent = [("reason", reason), ("code", code)];
         server.post_form(&path, &alice, Some(&csrf), &sent).await
     };
-    for (reason, code, status, why) in [
-        ("Too soon", "000000", 401, "wrong, or was used already"),
-        (" ", "000000", 400, "must not be empty"),
+    let wrong = wrong_code_for(&server, &secret);
+    for (reason, status, why) in [
+        ("Too soon", 401, "wrong, or was used already"),
+        (" ", 400, "must not be empty"),
     ] {
-        let page = post(reason, code).await?;
+        let page = post(reason, &wrong).await?;
         assert_eq!(page.status, status, "{}", page.body);
         has(&page.body, &["role=\"alert\"", why]);
         assert_eq!(field_of(&page, "reason"), reason);
@@ -665,7 +682,7 @@ async fn an_approval_is_withdrawn_with_a_reason_and_a_code() -> TestResult<()> {
 #[tokio::test]
 async fn an_approver_with_a_lower_role_withdraws_only_their_own() -> TestResult<()> {
     let (server, initial, bob_initial) = asking_server(|_| {}).await?;
-    let (alice, csrf, _) = signed_in_as(&server, "alice", &initial).await?;
+    let (alice, csrf, secret) = signed_in_as(&server, "alice", &initial).await?;
     signed_in_as(&server, "bob", &bob_initial).await?;
     approve_as(&server, "alice", None, ASKED)?;
     beside(&server)?.set_user_role("bob", GlobalRole::Admin)?;
@@ -680,7 +697,8 @@ async fn an_approver_with_a_lower_role_withdraws_only_their_own() -> TestResult<
         .await?;
     assert_eq!(own.status, 200, "{}", own.body);
     let path = format!("{TAB}/2/withdraw");
-    let sent = [("reason", "Mine?"), ("code", "000000")];
+    let wrong = wrong_code_for(&server, &secret);
+    let sent = [("reason", "Mine?"), ("code", wrong.as_str())];
     for refused in [
         server.get(&path, Some(&alice)).await?,
         server.post_form(&path, &alice, Some(&csrf), &sent).await?,
@@ -833,6 +851,16 @@ async fn a_server_that_asks_for_no_code_says_so() -> TestResult<()> {
         .get(&format!("{TAB}/1/withdraw"), Some(&alice))
         .await?;
     lacks(&withdraw.body, &["one-time-code"]);
+    // So does its withdrawal (JD-174 LOW-01).
+    let path = format!("{TAB}/1/withdraw");
+    let sent = [("reason", "Too soon")];
+    let done = server.post_form(&path, &alice, Some(&csrf), &sent).await?;
+    assert_eq!(done.status, 303, "{}", done.body);
+    let tab = server.get(TAB, Some(&alice)).await?;
+    let card = card(&tab, 1);
+    let withdrawn = segment(&card, "Withdrawn by alice", "</p>");
+    has(withdrawn, &["no code was asked for"]);
+    lacks(withdrawn, &["with a code"]);
     server.stop().await
 }
 

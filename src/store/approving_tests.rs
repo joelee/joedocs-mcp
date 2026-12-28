@@ -434,7 +434,7 @@ fn feedback_is_a_comment_that_names_the_request_and_approves_nothing() {
 }
 
 #[test]
-fn feedback_needs_a_writer_and_is_taken_on_a_newer_revision_too() {
+fn feedback_needs_a_writer_and_the_text_they_were_shown() {
     let (mut fx, _) = asked();
     active_user(&mut fx, "rae");
     fx.store.set_user_role("rae", GlobalRole::Reader).unwrap();
@@ -443,13 +443,77 @@ fn feedback_needs_a_writer_and_is_taken_on_a_newer_revision_too() {
         fx.store.send_feedback(&rae, &shown(None), "Hm.")
     });
     assert!(matches!(error, Error::RoleRequired(_)), "{error:?}");
+    // The main file is another text now, with the same request.
+    let wendy = person(&fx, "wendy");
     fx.store
         .append(&actor(), "JD-1", "More.", None, None)
         .unwrap();
-    let wendy = person(&fx, "wendy");
+    let error = refused(&mut fx, |fx| {
+        fx.store.send_feedback(&wendy, &shown(None), "Not yet.")
+    });
+    assert!(
+        matches!(&error, Error::RequestChanged { now: Some(text), revision: 3, .. } if text == ASKED),
+        "{error:?}"
+    );
+    let now = RequestShown {
+        revision: 3,
+        ..shown(None)
+    };
+    // A change to another file does not matter.
+    fx.store
+        .append_file(&actor(), "JD-1", AMENDMENT, "More.", None, None)
+        .unwrap();
+    fx.store.send_feedback(&wendy, &now, "Not yet.").unwrap();
+}
+
+/// The comment's file says what the sender was on the project (JD-174
+/// MED-06), and nothing done to the comment or the index loses it.
+#[test]
+fn feedback_records_the_role_of_who_sent_it() {
+    let (mut fx, _) = asked();
+    let (wendy, alice) = (person(&fx, "wendy"), person(&fx, "alice"));
     fx.store
         .send_feedback(&wendy, &shown(None), "Not yet.")
         .unwrap();
+    fx.store
+        .send_feedback(&alice, &shown(Some(AMENDMENT)), "Split step 2.")
+        .unwrap();
+    fx.store
+        .add_comment(
+            &alice,
+            &NewComment {
+                document_id: "JD-1",
+                content: "Just a comment.",
+                reply_to: None,
+            },
+        )
+        .unwrap();
+    let roles = |fx: &Fixture| -> Vec<Option<String>> {
+        let listed = fx.store.list_comments(&CommentsRequest {
+            document_id: "JD-1",
+            since: 0,
+            start: 1,
+            limit: 50,
+        });
+        let listed = listed.unwrap().comments.into_iter();
+        listed.map(|c| c.answered_role).collect()
+    };
+    let sent = [Some("writer".to_owned()), Some("admin".to_owned()), None];
+    assert_eq!(roles(&fx), sent);
+    // It is what they were then, not what they are.
+    fx.store.set_user_role("wendy", GlobalRole::Admin).unwrap();
+    fx.store
+        .edit_comment(&wendy, "JD-1-1", "Not yet, no.")
+        .unwrap();
+    let admin = Actor::new("admin", "cli");
+    fx.store
+        .remove_comment(&admin, "JD-1-2", "Mistake")
+        .unwrap();
+    assert_eq!(roles(&fx)[1], None);
+    fx.store.restore_comment(&admin, "JD-1-2").unwrap();
+    fx.store.reindex().unwrap();
+    assert_eq!(roles(&fx), sent);
+    assert_eq!(fx.store.check().unwrap().problems(), 0);
 }
 
 /// What a key records of JD-1-A1, as STEP-03 writes it.

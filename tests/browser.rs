@@ -10,6 +10,8 @@
 
 #[path = "browser/approvals.rs"]
 mod approvals;
+#[path = "common/codes.rs"]
+mod codes;
 #[expect(dead_code, reason = "these tests use only the MCP client helpers")]
 mod common;
 #[path = "browser/on_this_page.rs"]

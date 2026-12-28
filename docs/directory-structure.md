@@ -239,6 +239,7 @@
     ├── browser/on_this_page.rs The indent of "On this page" in the browsers (a module of browser.rs)
     ├── client.rs           Client mode: login, sessions, prompts, parity with local commands
     ├── common/mod.rs       Shared MCP client and raw HTTP helpers
+    ├── common/codes.rs     A wrong authenticator code for web.rs and browser.rs, wrong at any time
     ├── common/webdriver.rs The WebDriver client and driver start-up of browser.rs
     ├── deployment.rs       Ignored black-box suite for a running server (just docker-test)
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex

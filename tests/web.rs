@@ -18,6 +18,8 @@ use tokio::sync::oneshot;
 
 #[path = "web/approvals.rs"]
 mod approvals;
+#[path = "common/codes.rs"]
+mod codes;
 #[path = "web/on_this_page.rs"]
 mod on_this_page;
 
@@ -5421,6 +5423,12 @@ fn shown_secret(body: &str) -> Option<Vec<u8>> {
     let start = body.find("id=\"totp-secret\">")? + "id=\"totp-secret\">".len();
     let end = body[start..].find('<')?;
     joedocs::totp::base32_decode(&body[start..start + end])
+}
+
+/// A code that is wrong for `secret` whichever step the server takes: a
+/// fixed one is right now and then (JD-174 LOW-02).
+fn wrong_code_for(server: &Server, secret: &[u8]) -> String {
+    codes::wrong_code(secret, server.clock.now().as_second())
 }
 
 fn code_for(server: &Server, secret: &[u8]) -> String {

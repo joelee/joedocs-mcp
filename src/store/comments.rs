@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use super::documents::{live_row, parse_id, sha256};
 use super::journal::Journal;
-use super::{Actor, Error, Store, begin_write};
+use super::{Actor, Error, Role, Store, begin_write};
 use crate::db::{self, CommentRow, DocumentRow};
 use crate::document::DocumentId;
 use crate::document::front_matter::Fields;
@@ -36,9 +36,13 @@ pub(super) const ANSWERED_REQUEST: &str = "answered_request";
 /// The key naming the file that asked, when it is not the main file.
 pub(super) const ANSWERED_FILE: &str = "answered_file";
 
+/// The key saying what the person who sent the feedback was on the project
+/// then, `admin` or `writer` (JD-173 AMD01-REQ-07).
+pub(super) const ANSWERED_ROLE: &str = "answered_role";
+
 /// The front matter keys of a comment file, all written by the server, in
 /// the order they are written (D-02).
-pub const COMMENT_KEYS: [&str; 14] = [
+pub const COMMENT_KEYS: [&str; 15] = [
     "id",
     "document",
     "comment",
@@ -51,6 +55,7 @@ pub const COMMENT_KEYS: [&str; 14] = [
     RESOLVED_ATTENTION,
     ANSWERED_REQUEST,
     ANSWERED_FILE,
+    ANSWERED_ROLE,
     "edited_at",
     "edited_by",
 ];
@@ -147,6 +152,8 @@ pub(super) enum Answers<'a> {
         text: &'a str,
         /// The file that asked; `None` for the main file.
         file: Option<&'a str>,
+        /// What the person who answers is on the project now.
+        role: Role,
     },
 }
 
@@ -156,9 +163,12 @@ impl Answers<'_> {
         match self {
             Self::Nothing => Vec::new(),
             Self::Attention(flag) => vec![(RESOLVED_ATTENTION, flag.to_owned())],
-            Self::Request { text, file } => std::iter::once((ANSWERED_REQUEST, text.to_owned()))
-                .chain(file.map(|file| (ANSWERED_FILE, file.to_owned())))
-                .collect(),
+            Self::Request { text, file, role } => {
+                std::iter::once((ANSWERED_REQUEST, text.to_owned()))
+                    .chain(file.map(|file| (ANSWERED_FILE, file.to_owned())))
+                    .chain([(ANSWERED_ROLE, role.as_str().to_owned())])
+                    .collect()
+            }
         }
     }
 }

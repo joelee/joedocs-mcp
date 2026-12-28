@@ -260,16 +260,19 @@ impl Store {
     }
 
     /// Answers a request a person was shown with feedback: a comment that
-    /// names the request (`answered_request`, `answered_file`), then the
-    /// document's revision "Feedback in JD-n-m" that takes the request off,
-    /// under one write lock. It approves nothing (REQ-03). As with the
-    /// `attention` flag, only the request must still be the one shown.
+    /// names the request (`answered_request`, `answered_file`) and what they
+    /// are on the project (`answered_role`), then the document's revision
+    /// "Feedback in JD-n-m" that takes the request off, under one write
+    /// lock. It approves nothing (REQ-03). As for an approval, the request
+    /// and its file's revision must be the ones shown (AMD01-REQ-04): the
+    /// feedback is on the text the person read.
     ///
     /// # Errors
     ///
     /// Returns [`Error::RoleRequired`] for anyone but a signed-in writer or
-    /// admin of the project, [`Error::RequestChanged`] when the request is
-    /// not the one shown, and the errors of [`Store::add_comment`];
+    /// admin of the project, [`Error::RequestChanged`] when the request or
+    /// the file is not the one shown, and the errors of
+    /// [`Store::add_comment`];
     /// nothing is then written.
     pub fn send_feedback(
         &mut self,
@@ -285,14 +288,15 @@ impl Store {
         check_new(actor, &comment)?;
         let _lock = begin_write(&self.paths, &self.conn, self.history.as_ref())?;
         let asked = self.asked(shown)?;
-        self.person(actor, &asked.row, Capability::Write)?;
-        if asked.request.as_deref() != Some(shown.text) {
+        let (_, role) = self.person(actor, &asked.row, Capability::Write)?;
+        if asked.request.as_deref() != Some(shown.text) || asked.revision() != shown.revision {
             return Err(asked.changed());
         }
         self.check_request_removal(actor, &asked)?;
         let answers = Answers::Request {
             text: shown.text,
             file: asked.path(),
+            role,
         };
         let comment = self.add_comment_locked(actor, &comment, answers)?;
         let summary = format!("Feedback in {}", comment.comment_id);

@@ -1,7 +1,9 @@
 //! Listing a document's comments, a page at a time (JD-137 D-08).
 
 use super::comment_changes::read_comment;
-use super::comments::{ANSWERED_FILE, ANSWERED_REQUEST, RESOLVED_ATTENTION, comment_path};
+use super::comments::{
+    ANSWERED_FILE, ANSWERED_REQUEST, ANSWERED_ROLE, RESOLVED_ATTENTION, comment_path,
+};
 use super::documents::{integrity, live_row, parse_id};
 use super::{Error, Store};
 use crate::db::{self, CommentRow};
@@ -43,6 +45,9 @@ pub struct ListedComment {
     pub answered_request: Option<String>,
     /// The file that asked, when it was not the main file.
     pub answered_file: Option<String>,
+    /// The role on the project, when they sent it, of the person whose
+    /// feedback it is: `admin` or `writer`.
+    pub answered_role: Option<String>,
 }
 
 /// One page of a document's comments.
@@ -138,6 +143,7 @@ impl Store {
                     resolved_attention: text(RESOLVED_ATTENTION),
                     answered_request: text(ANSWERED_REQUEST),
                     answered_file: text(ANSWERED_FILE),
+                    answered_role: text(ANSWERED_ROLE),
                     row: comment,
                 })
             })

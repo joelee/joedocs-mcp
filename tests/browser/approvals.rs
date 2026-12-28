@@ -28,8 +28,15 @@ async fn ask(page: &Page, id: &str, text: &str) -> TestResult<()> {
 /// The code after the one the sign-in used, which the server takes as an
 /// authenticator's clock may be a step ahead.
 fn next_code(secret: &[u8]) -> TestResult<String> {
-    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())?;
-    Ok(joedocs::totp::code(secret, joedocs::totp::step_at(now) + 1))
+    Ok(joedocs::totp::code(
+        secret,
+        joedocs::totp::step_at(now()?) + 1,
+    ))
+}
+
+fn now() -> TestResult<i64> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH)?;
+    Ok(i64::try_from(since.as_secs())?)
 }
 
 /// Opens the approval page with the notice's link and Enter.
@@ -70,7 +77,8 @@ async fn approve_by_keyboard(page: &Page) -> TestResult<()> {
     s.press(TAB).await?;
     let focus = s.run(FOCUSED, &[]).await?;
     ensure(focus == json!("approval-code"), || format!("Tab: {focus}"))?;
-    s.type_into(&s.find("#approval-code").await?, "000000")
+    let wrong = crate::codes::wrong_code(&secret, now()?);
+    s.type_into(&s.find("#approval-code").await?, &wrong)
         .await?;
     s.press(ENTER).await?;
     s.wait_across_pages(
@@ -104,7 +112,8 @@ async fn approve_by_keyboard(page: &Page) -> TestResult<()> {
 }
 
 /// Feedback is written in the editor, with its preview and its draft, from
-/// the Actions menu; the draft goes with the comment.
+/// the Actions menu. When the file changed meanwhile, the page comes back
+/// with the text and what changed; the draft goes with the comment.
 async fn send_feedback(page: &Page) -> TestResult<()> {
     let (id, _) = asking(page).await?;
     let s = &page.session;
@@ -134,6 +143,22 @@ async fn send_feedback(page: &Page) -> TestResult<()> {
         WAIT,
     )
     .await?;
+    let more = json!({ "document_id": id, "content": "More words." });
+    page.server.mcp("append_to_document", more).await?;
+    s.click(&s.find(".comment-form .form-actions button").await?)
+        .await?;
+    s.wait_across_pages(
+        "the page again, with the text and what changed",
+        "return document.querySelector('.notice.error a[href*=\"/diff?from=2&to=3\"]') && document.getElementById('feedback-text')?.value === 'Not **yet**.';",
+        WAIT,
+    )
+    .await?;
+    editor_ready(page).await?;
+    let kept = s.run(
+        "return document.getElementById('feedback-text').value === 'Not **yet**.';",
+        &[],
+    );
+    ensure(kept.await? == json!(true), || "the text is gone".into())?;
     s.click(&s.find(".comment-form .form-actions button").await?)
         .await?;
     s.wait_across_pages(

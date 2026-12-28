@@ -146,6 +146,10 @@ pub struct CommentOut {
     /// The file that asked, when it was not the main file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answered_file: Option<String>,
+    /// What that person was on the project when they sent the feedback:
+    /// `admin` or `writer`. Written by the server; absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_role: Option<String>,
     /// When it was last edited (UTC), if it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<String>,
@@ -179,6 +183,7 @@ impl From<ListedComment> for CommentOut {
             resolved_attention: listed.resolved_attention,
             answered_request: listed.answered_request,
             answered_file: listed.answered_file,
+            answered_role: listed.answered_role,
             edited_at: row.edited_at.filter(|_| live),
             edited_by: row.edited_by.filter(|_| live),
             removed: (!live).then_some(true),
