@@ -10,23 +10,26 @@ Approve in the web interface. An agent asks for an approval on a document, and y
 
 ### Added
 
-- **Approve in the web interface** (JD-173): a file asks with the front matter key `approval_requested`, such as "Approve this plan". The request lights the Board, the Overview and the link map as an `attention` flag does, and shows as a notice on the document. An admin of the project opens it, reads what is asked, of which file and revision and what changed since the last approval, and presses Approve, with an optional note and a code from their authenticator. It is refused when the file or the request changed since the page was opened. Approving changes neither the text nor the status: the agent that asked goes on from there.
-- **Send feedback on a request** (JD-173): on the same page, with its own field and button, for admins and writers. It becomes a comment that names the request, and approves nothing.
+- **Approve in the web interface** (JD-173): a file asks with the front matter key `approval_requested`, such as "Approve this plan". The request lights the document's card on the Board in orange, where an `attention` flag has the theme's warning colour, shows on the Overview and the link map, and is a notice on the document. An admin of the project opens it there, or with the button beside Actions, reads what is asked, of which file and revision and what changed since the last approval, and presses Approve, with an optional note and a code from their authenticator. It is refused when the file or the request changed since the page was opened. Approving changes neither the text nor the status: the agent that asked goes on from there.
+- **Send feedback on a request** (JD-173): on the same page, with its own field and button, for admins and writers. It becomes a comment that names the request and the sender's role (`answered_request`, `answered_file` and `answered_role` in `list_comments`), and approves nothing. It is refused, with the text kept, when the file changed since the page was opened.
 - **The Approvals tab** (JD-173) lists a document's approvals: who approved, which file and revision, whether a code was checked, and whether the text is still the one that was approved. Each has an ID, such as `JD-42-A3`, a file beside the document's own in the vault, and a commit in the history. Nothing edits or deletes one. See [Approvals](docs/reference/documents.md#approvals).
 - **Approvals given in the chat are recorded** (JD-173): when an agent writes your name as `approved_by` or `signed_off_by`, the tab shows an approval "Recorded by the key", with the agent's key and the name it gave. The two kinds never look alike, since JoeDocs cannot know who spoke to an agent.
 - **Withdraw an approval** (JD-173), of either kind, with a reason and a code. The record stays and shows as withdrawn, and the builder skill stops there.
 - **`list_approvals`** (JD-173): a new MCP tool, which only reads. `check_for_changes` takes and gives `last_approval` and reports new approvals and withdrawals, and so does the event `document.changed` (beta), so an agent that follows a document wakes up when you approve.
+- **An agent names the approval it acts on** (JD-173): `change_document_front_matter` takes `approval`, such as `JD-42-A3`, with the `approved_by` or `signed_off_by` it records. The server checks in the same step that the approval stands and covers this file, its text and this decision, and writes nothing otherwise, so an approval that you withdraw a moment before is not acted on. The tab then shows the two as one approval.
+- **Quick links to approvals** (JD-173): `((JD-42-A3))` links to the record on the Approvals tab, opens from the top bar's search box, and finds what links to its document. `target` has `approval` in `search_documents`, `joedocs search` and the admin API.
 - **`approvals.require_totp`** (JD-173): on by default. Off, being signed in is enough to approve and to withdraw, and the record says so.
 - **`admin.web_toc_depth`** (JD-173): how many heading levels "On this page" lists, 3 by default.
 
 ### Changed
 
-- **The skills ask on the page** (JD-173): the planner asks for each plan, amendment and sign-off with `approval_requested`, and marks a plan approved when it finds your approval of that very text, without a word in the chat. The builder checks the approval's record at the start, when it resumes and before each commit. A project's `AGENTS.md` may say that only approvals in the web interface count. Both skills need a server with 0.7.9.
+- **The skills ask on the page** (JD-173): the planner asks for each plan, amendment and sign-off with `approval_requested`, and marks a plan approved when it finds your approval of that very text, without a word in the chat. The builder checks the approval's record at the start, when it resumes and before each commit. It asks you when an agent recorded an approval again after you had withdrawn yours. The planner revises a draft on a project admin's feedback, and asks you first about a writer's. A project's `AGENTS.md` may say that only approvals in the web interface count, for plans from before 0.7.9 too. Both skills need a server with 0.7.9.
 - **"On this page" lists heading levels 1 to 3** (JD-173), on documents and skills. Links to the deeper headings still work.
 
 ### Fixed
 
 - "On this page" shows which heading belongs to which (JD-171): each level starts one step further in, from the page's highest. Levels 1 and 2 looked the same, and so did 4 to 6.
+- A file's history and changes go on before an archive and its restore (JD-173): `get_document_history` and `diff_document` with `file`, `joedocs history` and the History tab. They began at the restore.
 - The [release signing guide](docs/release-signing.md#a-lost-key) says how to mark a lost signing key, and `just release-test` accepts it (JD-173). It refused the repository just as the guide told a maintainer to leave it.
 
 ## [0.7.8] - 2026-12-28
