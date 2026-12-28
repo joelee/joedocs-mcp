@@ -673,6 +673,13 @@ pub struct ChangeFrontMatterParams {
     /// needs it: the reason for the change.
     #[serde(default)]
     pub summary: Option<String>,
+    /// The ID of the user's approval this change records, e.g. JD-42-A3,
+    /// when they gave it in the web interface (`list_approvals`). The change
+    /// must set `approved_by` or `signed_off_by`, and is refused when that
+    /// approval was withdrawn, is for another file, text or decision, or is
+    /// recorded already. Omit it for an approval given in the chat.
+    #[serde(default)]
+    pub approval: Option<String>,
 }
 
 /// Arguments of `archive_document_file`.
@@ -2234,24 +2241,17 @@ impl JoeDocsServer {
                 require_document(store, caller, &params.document_id, Permission::Write)?;
                 let set = params.set.unwrap_or_default();
                 let remove = params.remove.unwrap_or_default();
-                let changed = match sub_file(store, &params.document_id, params.file.as_deref())? {
-                    Some(file) => store.change_file_front_matter_with_summary(
-                        actor,
-                        (&params.document_id, &file),
-                        &set,
-                        &remove,
-                        params.expected_revision,
-                        params.summary.as_deref(),
-                    )?,
-                    None => store.change_front_matter_with_summary(
-                        actor,
-                        &params.document_id,
-                        &set,
-                        &remove,
-                        params.expected_revision,
-                        params.summary.as_deref(),
-                    )?,
+                let file = sub_file(store, &params.document_id, params.file.as_deref())?;
+                let change = store::FrontMatterChange {
+                    document_id: &params.document_id,
+                    file: file.as_deref(),
+                    set: &set,
+                    remove: &remove,
+                    expected_revision: params.expected_revision,
+                    summary: params.summary.as_deref(),
+                    approval: params.approval.as_deref(),
                 };
+                let changed = store.change_front_matter_as(actor, &change)?;
                 Ok(changed.into())
             },
         )

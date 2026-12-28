@@ -1094,12 +1094,9 @@ async fn approvals(client: &Client, server: &str) -> Result<()> {
     };
     let approved = json!({ "status": "approved", "build_ready": true, "approved_by": user });
     let write = "change_document_front_matter";
-    call(
-        client,
-        write,
-        mark(None, approved.clone(), "Approve delivery plan"),
-    )
-    .await?;
+    let mut record = mark(None, approved.clone(), "Approve delivery plan");
+    record["approval"] = json!(format!("{id}-A1"));
+    call(client, write, record).await?;
     let built = json!({ "status": "review", "implementation_status": "completed" });
     call(client, write, mark(None, built, "Build complete")).await?;
     let (first, second) = ("amendments/01-review-fixes", "amendments/02-phones");

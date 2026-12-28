@@ -294,104 +294,137 @@ async fn a_write_that_decides_nothing_is_not_recorded() {
     server.stop().await.unwrap();
 }
 
+/// A change of the plan's front matter, or of `file`'s, that names
+/// `approval` as the one it records.
+fn recording(file: Option<&str>, set: &Value, approval: Option<&str>) -> Value {
+    let mut args = json!({"document_id": PLAN, "set": set});
+    if let Some(file) = file {
+        args["file"] = json!(file);
+    }
+    if let Some(approval) = approval {
+        args["approval"] = json!(approval);
+    }
+    args
+}
+
 #[tokio::test]
-async fn a_key_that_repeats_a_users_approval_follows_it_while_the_text_is_the_same() {
+async fn a_change_that_names_an_approval_records_it_and_no_other_does() {
     let (server, client) = started().await.unwrap();
     let change = "change_document_front_matter";
-    let named = |file: Option<&str>| {
-        let mut args =
-            json!({"document_id": PLAN, "set": {"status": "approved", "approved_by": "Joe"}});
-        if let Some(file) = file {
-            args["file"] = json!(file);
-        }
-        args
-    };
-    let ask = |file: Option<&str>| {
-        let mut args = json!({"document_id": PLAN,
-            "set": {"status": "review", "approval_requested": "Approve this"}});
-        if let Some(file) = file {
-            args["file"] = json!(file);
-        }
-        args
-    };
-    // Asked, approved by joe, and written into the document by the key.
-    let asked = ok(
-        &client,
-        change,
-        json!({"document_id": PLAN, "set": {"approval_requested": "Approve this plan"}}),
-    )
-    .await
-    .unwrap();
-    let revision = asked["revision"].as_u64().unwrap();
-    assert_eq!(
-        approve(&server, None, "Approve this plan", revision).unwrap(),
-        "JD-1-A1"
-    );
-    // The amendment is another file, so its record is a decision of its own,
-    // though the plan's approval has no record yet.
-    ok(&client, change, named(Some(AMENDMENT))).await.unwrap();
-    ok(&client, change, named(None)).await.unwrap();
-    // One record follows one approval: the next is on its own again.
-    ok(
-        &client,
-        change,
-        json!({"document_id": PLAN, "set": {"status": "done", "signed_off_by": "Joe"}}),
-    )
-    .await
-    .unwrap();
+    let approved = json!({"status": "approved", "approved_by": "Joe"});
+    let signed = json!({"status": "done", "signed_off_by": "Joe"});
+    let revision = ask(&client, PLAN, None, "Approve this plan").await.unwrap();
+    let id = approve(&server, None, "Approve this plan", revision).unwrap();
+    assert_eq!(id, "JD-1-A1");
+
+    // Nothing is guessed: a write that names none is on its own, though the
+    // plan's approval has no record yet.
+    for args in [
+        recording(Some(AMENDMENT), &approved, None),
+        recording(None, &approved, None),
+        recording(None, &json!({"status": "review"}), None),
+        recording(None, &approved, Some("JD-1-A1")),
+    ] {
+        ok(&client, change, args).await.unwrap();
+    }
     let lines = told(&server, PLAN).unwrap();
     assert!(lines[0].ends_with(": joe"), "{lines:?}");
+    for unlinked in &lines[1..3] {
+        assert!(unlinked.ends_with("approved_by Joe by laptop"), "{lines:?}");
+    }
     assert!(
-        lines[2].ends_with("approved_by Joe by laptop, follows A1"),
-        "{lines:?}"
-    );
-    assert!(lines[1].ends_with("approved_by Joe by laptop"), "{lines:?}");
-    assert!(
-        lines[3].ends_with("signed_off_by Joe by laptop"),
+        lines[3].ends_with("approved_by Joe by laptop, follows A1"),
         "{lines:?}"
     );
 
-    // Approved again on the web, and withdrawn before the key writes it.
-    let asked = ok(&client, change, ask(Some(AMENDMENT))).await.unwrap();
-    let revision = asked["revision"].as_u64().unwrap();
-    let id = approve(&server, Some(AMENDMENT), "Approve this", revision).unwrap();
+    // The sign-off is another decision, with an approval of its own.
+    let revision = ask(&client, PLAN, None, "Sign off this plan")
+        .await
+        .unwrap();
+    let id = approve(&server, None, "Sign off this plan", revision).unwrap();
     assert_eq!(id, "JD-1-A5");
+    ok(&client, change, recording(None, &signed, Some(&id)))
+        .await
+        .unwrap();
+    assert_eq!(records(&server, PLAN).unwrap()[5].follows, Some(5));
+
+    // A renamed file is still the file joe approved.
+    let revision = ask(&client, PLAN, Some(AMENDMENT), "Approve this")
+        .await
+        .unwrap();
+    let id = approve(&server, Some(AMENDMENT), "Approve this", revision).unwrap();
+    let renamed = "amendments/01-renamed";
+    ok(
+        &client,
+        "rename_document",
+        json!({"document_id": PLAN, "file": AMENDMENT, "new_file": renamed}),
+    )
+    .await
+    .unwrap();
+    ok(
+        &client,
+        change,
+        recording(Some(renamed), &approved, Some(&id)),
+    )
+    .await
+    .unwrap();
+    let all = records(&server, PLAN).unwrap();
+    assert_eq!((all.len(), all[7].follows), (8, Some(7)));
+    rebuilds_the_same(&server, PLAN).unwrap();
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// JD-174 MAJ-01: joe withdraws the approval after the agent read it and
+/// before it writes.
+#[tokio::test]
+async fn a_change_that_names_an_approval_which_ended_writes_nothing() {
+    let (server, client) = started().await.unwrap();
+    let change = "change_document_front_matter";
+    let approved = json!({"status": "approved", "approved_by": "Joe"});
+    let revision = ask(&client, PLAN, None, "Approve this plan").await.unwrap();
+    let id = approve(&server, None, "Approve this plan", revision).unwrap();
+    let read = listed(&client, json!({"document_id": PLAN})).await.unwrap();
+    assert_eq!(read["approvals"][0]["stands"], true);
     let mut store = store_from(&server.root, &config()).unwrap();
     let joe = Actor::new("joe", "joedocs-web").with_user(store.user("joe").unwrap().id);
     store
         .withdraw_approval(&joe, &id, "Too early", None)
         .unwrap();
-    ok(&client, change, named(Some(AMENDMENT))).await.unwrap();
-    assert_eq!(records(&server, PLAN).unwrap()[6].follows, None);
 
-    // And once more, with another text in the key's write.
-    let asked = ok(&client, change, ask(Some(AMENDMENT))).await.unwrap();
-    let revision = asked["revision"].as_u64().unwrap();
-    approve(&server, Some(AMENDMENT), "Approve this", revision).unwrap();
-    let mut write = json!({"document_id": PLAN, "file": AMENDMENT, "content": "Other text.",
-                           "front_matter": {"status": "approved", "approved_by": "Joe"}});
-    write["expected_revision"] = json!(revision + 1);
-    ok(&client, "update_document", write).await.unwrap();
-    let all = records(&server, PLAN).unwrap();
-    assert_eq!((all.len(), all[8].follows), (9, None));
-
-    // A renamed file is still the file joe approved.
-    let asked = ok(&client, change, ask(Some(AMENDMENT))).await.unwrap();
-    let revision = asked["revision"].as_u64().unwrap();
-    approve(&server, Some(AMENDMENT), "Approve this", revision).unwrap();
-    ok(
-        &client,
-        "rename_document",
-        json!({"document_id": PLAN, "file": AMENDMENT, "new_file": "amendments/01-renamed"}),
-    )
-    .await
-    .unwrap();
-    ok(&client, change, named(Some("amendments/01-renamed")))
-        .await
-        .unwrap();
-    let all = records(&server, PLAN).unwrap();
-    assert_eq!((all.len(), all[10].follows), (11, Some(10)));
-    rebuilds_the_same(&server, PLAN).unwrap();
+    let plan = json!({"document_id": PLAN});
+    let before = ok(&client, "get_document", plan.clone()).await.unwrap();
+    for (args, code, detail, message) in [
+        (
+            recording(None, &approved, Some(&id)),
+            "invalid_argument",
+            ("field", "approval"),
+            "JD-1-A1 was withdrawn, by JD-1-A2",
+        ),
+        (
+            recording(None, &approved, Some("JD-1-A7")),
+            "not_found",
+            ("approval_id", "JD-1-A7"),
+            "JD-1-A7",
+        ),
+        (
+            recording(None, &approved, Some("JD-42-A1")),
+            "invalid_argument",
+            ("field", "approval"),
+            "JD-42-A1 is no approval of JD-1",
+        ),
+    ] {
+        let error = error(&client, change, args).await.unwrap();
+        assert_eq!(error["code"], code, "{error}");
+        assert_eq!(error[detail.0], detail.1, "{error}");
+        assert!(
+            error["message"].as_str().unwrap().contains(message),
+            "{error}"
+        );
+    }
+    let after = ok(&client, "get_document", plan).await.unwrap();
+    assert_eq!(after, before);
+    assert_eq!(records(&server, PLAN).unwrap().len(), 2);
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
@@ -533,13 +566,14 @@ async fn list_approvals_tells_the_eight_cases_apart() {
     assert!(session.get("note").is_none(), "{session}");
 
     // 3 and 6: recorded by a key, one of them named like the approver.
-    let named = json!({"document_id": PLAN, "set": {"status": "done", "signed_off_by": "ann"}});
+    let named = json!({"status": "approved", "approved_by": "ann"});
+    let named = recording(None, &named, Some("JD-1-A1"));
     ok(&client, change, named).await.unwrap();
     let key = one(2).await;
     assert_eq!(key["kind"], "recorded_by_key");
     assert_eq!(key["author"], "laptop");
     assert_eq!(key["stated_approver"], "ann");
-    assert_eq!(key["stated_in"], "signed_off_by");
+    assert_eq!(key["stated_in"], "approved_by");
     assert_eq!(key["follows"], "JD-1-A1");
     for absent in ["verified", "role", "withdraws", "withdrawn_by", "note"] {
         assert!(key.get(absent).is_none(), "{absent}: {key}");

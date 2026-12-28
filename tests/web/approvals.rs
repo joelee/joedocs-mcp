@@ -75,6 +75,22 @@ fn change(server: &Server, id: &str, file: Option<&str>, set: serde_json::Value)
     Ok(())
 }
 
+/// Records the approval JD-1-A1 in the plan, as a key that names it does.
+fn record_the_first(server: &Server) -> TestResult<()> {
+    let set = fields(json!({"status": "approved", "approved_by": "Joe Lee"}));
+    let change = joedocs::store::FrontMatterChange {
+        document_id: "JD-1",
+        file: None,
+        set: &set,
+        remove: &[],
+        expected_revision: None,
+        summary: None,
+        approval: Some("JD-1-A1"),
+    };
+    beside(server)?.change_front_matter_as(&agent(), &change)?;
+    Ok(())
+}
+
 /// Replaces the text of `file` of JD-1, as a key does.
 fn rewrite(server: &Server, file: Option<&str>, content: &str) -> TestResult<()> {
     let mut store = beside(server)?;
@@ -574,8 +590,7 @@ async fn an_approval_is_withdrawn_with_a_reason_and_a_code() -> TestResult<()> {
     let (alice, csrf, secret) = signed_in_as(&server, "alice", &initial).await?;
     let (bob, _, _) = signed_in_as(&server, "bob", &bob_initial).await?;
     approve_as(&server, "alice", None, ASKED)?;
-    let approved = json!({"status": "approved", "approved_by": "Joe Lee"});
-    change(&server, "JD-1", None, approved)?;
+    record_the_first(&server)?;
     let path = format!("{TAB}/1/withdraw");
     let page = server.get(&path, Some(&alice)).await?;
     assert_eq!(page.status, 200, "{}", page.body);
@@ -695,10 +710,10 @@ async fn the_tab_tells_the_eight_cases_apart() -> TestResult<()> {
 
     // A1 a user's; A2 a key's that follows it.
     approve_as(&server, "alice", None, ASKED)?;
-    let approved = json!({"status": "approved", "approved_by": "Joe Lee"});
-    change(&server, "JD-1", None, approved.clone())?;
+    record_the_first(&server)?;
     // A3 a key's alone, on the amendment, whose text then changes, and
     // which is then renamed.
+    let approved = json!({"status": "approved", "approved_by": "Joe Lee"});
     change(&server, "JD-1", Some(AMENDMENT), approved)?;
     rewrite(&server, Some(AMENDMENT), "More, and more.\n")?;
     let mut store = beside(&server)?;

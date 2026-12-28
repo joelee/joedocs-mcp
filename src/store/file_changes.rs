@@ -13,14 +13,14 @@ use std::path::Path;
 
 use super::admin_files::{convert_locked, converted_row};
 use super::documents::{
-    Action, Change, Changed, FileTouch, finish, finish_with, live_row, parse_id, read_verified,
-    sha256, tidy_line,
+    Action, Change, Changed, FileTouch, FrontMatterChange, finish, finish_with, live_row, parse_id,
+    read_verified, sha256, tidy_line,
 };
 use super::editing::{MAX_EDITS, Replacement, appended, apply_edits};
 use super::files::{folder, is_main_name, main_stem, read_verified_file, vault_path};
 use super::journal::Journal;
 use super::relink::{self, Plan, RenameOptions, Renamed, RenamedFile};
-use super::stated::{Stated, stated_in_file};
+use super::stated::{Named, Stated, following, stated_in_file};
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use crate::db::{self, Connection, DocumentRow, FileChange, FileRow};
@@ -318,6 +318,9 @@ struct FileEdit<'a> {
     /// The front matter the client gave, which may state an approval
     /// (JD-173 D-16); none for a write that takes none.
     given: Option<&'a Fields>,
+    /// The ID of the approval the client says it acts on
+    /// ([`FrontMatterChange::approval`]).
+    approval: Option<&'a str>,
 }
 
 impl<'a> FileEdit<'a> {
@@ -332,15 +335,23 @@ impl<'a> FileEdit<'a> {
             new_file: None,
             relink: false,
             given: None,
+            approval: None,
         }
     }
 
     /// The approvals the change states, for `file` whose keys were
-    /// `before` and are `after`.
-    fn stated(&self, file: &str, before: &Fields, after: &Fields) -> Vec<Stated> {
-        self.given.map_or_else(Vec::new, |given| {
+    /// `before` and are `after`, following the one it `named`, if it did.
+    fn stated(
+        &self,
+        named: Option<&Named>,
+        file: &str,
+        before: &Fields,
+        after: &Fields,
+    ) -> Result<Vec<Stated>, Error> {
+        let decided = self.given.map_or_else(Vec::new, |given| {
             stated_in_file(file, given, Some(before), after)
-        })
+        });
+        following(named, Some(file), decided)
     }
 }
 
@@ -388,6 +399,7 @@ impl Store {
             new_file: None,
             relink: false,
             given: Some(front_matter),
+            approval: None,
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -432,6 +444,7 @@ impl Store {
             new_file: None,
             relink: false,
             given: None,
+            approval: None,
         };
         self.revise_file(actor, &edit, |draft, _| {
             let body = apply_edits(&draft.body, edits)?;
@@ -472,6 +485,7 @@ impl Store {
             new_file: None,
             relink: false,
             given: None,
+            approval: None,
         };
         self.revise_file(actor, &edit, |draft, _| {
             draft.body = appended(&draft.body, content);
@@ -493,47 +507,38 @@ impl Store {
         remove: &[String],
         expected_revision: Option<u64>,
     ) -> Result<Changed, Error> {
-        self.change_file_front_matter_with_summary(
-            actor,
-            (id, file),
+        let change = FrontMatterChange {
+            document_id: id,
+            file: Some(file),
             set,
             remove,
             expected_revision,
-            None,
-        )
+            summary: None,
+            approval: None,
+        };
+        self.change_front_matter_as(actor, &change)
     }
 
-    /// [`Store::change_file_front_matter`] with a summary for the history.
-    /// A sub-file's `status` is a custom key: the status workflow does not
-    /// check it (JD-128 REQ-02).
-    ///
-    /// # Errors
-    ///
-    /// As [`Store::change_file_front_matter`].
-    pub fn change_file_front_matter_with_summary(
+    /// [`Store::change_front_matter_as`] for the sub-file `file`. Its
+    /// `status` is a custom key: the status workflow does not check it
+    /// (JD-128 REQ-02).
+    pub(super) fn change_file_front_matter_as(
         &mut self,
         actor: &Actor,
-        (id, file): (&str, &str),
-        set: &Fields,
-        remove: &[String],
-        expected_revision: Option<u64>,
-        summary: Option<&str>,
+        file: &str,
+        change: &FrontMatterChange<'_>,
     ) -> Result<Changed, Error> {
-        if set.is_empty() && remove.is_empty() {
-            return Err(Error::invalid(
-                "front_matter",
-                "nothing to change; give keys to set or remove",
-            ));
-        }
+        let FrontMatterChange { set, remove, .. } = *change;
         let edit = FileEdit {
-            id,
+            id: change.document_id,
             file,
-            expected: expected_revision,
+            expected: change.expected_revision,
             action: Action::FrontMatter,
-            summary: tidy_line(summary),
+            summary: tidy_line(change.summary),
             new_file: None,
             relink: false,
             given: Some(set),
+            approval: change.approval,
         };
         self.revise_file(actor, &edit, |draft, vars| {
             let before = draft.clone();
@@ -601,6 +606,7 @@ impl Store {
             new_file: Some(new_file),
             relink: options.rewrite_links,
             given: None,
+            approval: None,
         };
         self.revise_file_with(actor, &edit, |_, _| Ok(()))
     }
@@ -687,6 +693,7 @@ impl Store {
         // Under the write lock (JD-124 AMD01-REQ-06).
         let guard = self.key_guard_for(request.id)?;
         let id = parse_id(request.id)?;
+        let named = self.named_approval(request.id, request.approval)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let short_forms = request
@@ -721,7 +728,7 @@ impl Store {
         if let Some(guard) = &guard {
             guard.check(&row.doc_type, Some(&file.path), &before, &draft.extra, None)?;
         }
-        let decided = request.stated(&file.path, &before, &draft.extra);
+        let decided = request.stated(named.as_ref(), &file.path, &before, &draft.extra)?;
         let (own, others) = match &from {
             Some(old) if request.relink => {
                 let renamed = RenamedFile::new(&row, &live, (old, &file.path), short_forms);

@@ -58,7 +58,7 @@ JoeDocs writes all of a record's front matter, in this order. Its body is the ap
 | `text_sha256` | The SHA-256, in hex, of the approved file's text without its front matter. While the file's text has the same one, it is word for word what was approved |
 | `request` | The request it answers |
 | `stated_approver`, `stated_in` | On a record made by an API key: the name the key gave for the approver, and the front matter key it wrote it in |
-| `follows` | On a record made by an API key: the user's approval that it repeats in the document |
+| `follows` | On a record made by an API key: the user's approval that the key's write named, and that it repeats in the document |
 | `withdraws` | On a withdrawal: the approval it withdraws |
 | `created`, `created_by`, `client` | When it was written, by whom (the user's or the key's name), and with which client |
 | `created_by_user` or `created_by_key` | The ID of the user or the API key |
@@ -88,7 +88,7 @@ Approving and withdrawing need a fresh code from the person's authenticator, unl
 | Sets a status without a name | No |
 | Restores an earlier revision | No |
 
-A person's own edit of these keys, and a command run on the server, are never recorded: a person approves on the approval page. When the file's text is still the one a user approved in the web interface, the record `follows` that approval instead of standing for a decision of its own; one record follows each approval. If a record cannot be written, the document's change stands, the answer's `warnings` say so, and the server logs the reason.
+A person's own edit of these keys, and a command run on the server, are never recorded: a person approves on the approval page. A write can name the user's approval that it records ([`approval`](mcp-tools.md#approvals)): the record then `follows` that approval instead of standing for a decision of its own, and one record follows each approval. The server never guesses which one is meant. If a record cannot be written, the document's change stands, the answer's `warnings` say so, and the server logs the reason.
 
 **What a record proves.** A record with `created_by_user` was made by that signed-in user. A record with `created_by_key` proves only that the API key wrote an approver's name: JoeDocs cannot know who that was. Neither is protected against somebody who can change the server's own files and history.
 

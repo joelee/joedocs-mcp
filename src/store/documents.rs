@@ -8,7 +8,7 @@ use rusqlite::Transaction;
 use sha2::{Digest as _, Sha256};
 
 use super::journal::Journal;
-use super::stated::stated;
+use super::stated::{following, stated};
 use super::variables::{self, WriteContext};
 use super::{Actor, Error, Settings, Store, begin_write};
 use std::fmt::Write as _;
@@ -677,16 +677,52 @@ impl Store {
         expected_revision: Option<u64>,
         summary: Option<&str>,
     ) -> Result<Changed, Error> {
+        let change = FrontMatterChange {
+            document_id: id,
+            file: None,
+            set,
+            remove,
+            expected_revision,
+            summary,
+            approval: None,
+        };
+        self.change_front_matter_as(actor, &change)
+    }
+
+    /// [`Store::change_front_matter_with_summary`], or for one of its other
+    /// files [`Store::change_file_front_matter`], for a write that may name
+    /// the approval it acts on.
+    ///
+    /// # Errors
+    ///
+    /// As those; with [`FrontMatterChange::approval`],
+    /// [`Error::ApprovalNotFound`] for a number the document has not given,
+    /// and [`Error::Invalid`] on `approval` with why the write cannot act
+    /// on it. Nothing is then written.
+    pub fn change_front_matter_as(
+        &mut self,
+        actor: &Actor,
+        change: &FrontMatterChange<'_>,
+    ) -> Result<Changed, Error> {
+        let FrontMatterChange { set, remove, .. } = *change;
         if set.is_empty() && remove.is_empty() {
             return Err(Error::invalid(
                 "front_matter",
                 "nothing to change; give keys to set or remove",
             ));
         }
+        if let Some(file) = change.file {
+            return self.change_file_front_matter_as(actor, file, change);
+        }
         let revision = Revision {
-            expected: expected_revision,
+            expected: change.expected_revision,
             given: Some(set),
-            ..Revision::of(id, Action::FrontMatter, tidy_line(summary))
+            approval: change.approval,
+            ..Revision::of(
+                change.document_id,
+                Action::FrontMatter,
+                tidy_line(change.summary),
+            )
         };
         self.revise_with(actor, &revision, |draft, settings, vars| {
             let before = draft.clone();
@@ -1045,6 +1081,7 @@ impl Store {
         // key list (JD-131).
         let guard = self.revision_guard(id, action)?;
         let restore_keys = self.restore_key_list(&parse_id(id)?.to_string(), action)?;
+        let named = self.named_approval(id, request.approval)?;
         let at = self.clock.now();
         let now = crate::clock::format_timestamp(at);
         let Self {
@@ -1068,6 +1105,7 @@ impl Store {
                 .map(|(status, extra)| (Some(status.as_str()), extra));
             stated(None, given, before, (Some(&draft.status), &draft.extra))
         });
+        let decided = following(named.as_ref(), None, decided)?;
         let plans = if relink {
             super::relink::plan(&tx, &paths.home, &row, &draft.title)?
         } else {
@@ -1264,6 +1302,28 @@ fn moved_path(
     )
 }
 
+/// A change of one file's front matter, for
+/// [`Store::change_front_matter_as`].
+#[derive(Debug, Clone, Copy)]
+pub struct FrontMatterChange<'a> {
+    /// The document's ID.
+    pub document_id: &'a str,
+    /// The file, when it is not the main file.
+    pub file: Option<&'a str>,
+    /// The keys to set.
+    pub set: &'a Fields,
+    /// The keys to remove.
+    pub remove: &'a [String],
+    /// Refuse the change unless the file is as it was at this revision.
+    pub expected_revision: Option<u64>,
+    /// A summary for the history.
+    pub summary: Option<&'a str>,
+    /// The ID of the user's approval that the change acts on, such as
+    /// `JD-42-A3`: it must stand and be for this file, its present text and
+    /// the one decision that `set` states (JD-173 AMD01-D-04).
+    pub approval: Option<&'a str>,
+}
+
 /// A revision for [`Store::revise_with`] to write.
 struct Revision<'a> {
     id: &'a str,
@@ -1282,6 +1342,9 @@ struct Revision<'a> {
     /// The front matter the client gave, which may state an approval
     /// (JD-173 D-16); none for a write that takes none.
     given: Option<&'a Fields>,
+    /// The ID of the approval the client says it acts on
+    /// ([`FrontMatterChange::approval`]).
+    approval: Option<&'a str>,
 }
 
 impl<'a> Revision<'a> {
@@ -1296,6 +1359,7 @@ impl<'a> Revision<'a> {
             relink: false,
             whole_document: false,
             given: None,
+            approval: None,
         }
     }
 }

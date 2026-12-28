@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 
-use super::approvals::ApprovedText;
+use super::approvals::{Approval, ApprovalId, ApprovedText};
 use super::{Actor, Error, Store};
 use crate::db::{self, ApprovalAction, ApprovalRow};
 use crate::document::front_matter::Fields;
@@ -25,6 +25,9 @@ pub(super) struct Stated {
     name: String,
     /// What the file asked before the write, if it did.
     request: Option<String>,
+    /// The number of the user's approval it repeats, which the write named
+    /// ([`following`]).
+    follows: Option<u64>,
 }
 
 /// A file's status and its other front matter, before or after a write.
@@ -57,6 +60,7 @@ pub(super) fn stated(
                     let asked = fields.get(super::approving::REQUEST_KEY)?.as_str()?;
                     (!asked.trim().is_empty()).then(|| asked.to_owned())
                 }),
+                follows: None,
             })
         })
         .collect()
@@ -152,36 +156,172 @@ impl Store {
             request: stated.request.clone(),
             stated_approver: Some(stated.name.clone()),
             stated_in: Some(stated.key.to_owned()),
-            follows: self.repeated(&row.id, file)?,
+            follows: stated.follows,
             ..ApprovalRow::default()
         };
         self.record_approval_locked(actor, &row, record)?;
         Ok(())
     }
 
-    /// The user's approval that a key's record of `file`, as it is now,
-    /// repeats: the latest of the same file that stands, has the same text,
-    /// and that no record repeats yet (D-17).
-    fn repeated(&self, id: &str, file: Option<&str>) -> Result<Option<u64>, Error> {
-        let approvals = self.approvals(id)?;
-        let taken: Vec<u64> = approvals
+    /// The approval `id` that a write of document `document` says it acts
+    /// on, if it names one, as it stands now. The caller holds the write
+    /// lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] on `approval` for a malformed ID or one of
+    /// another document, [`Error::ApprovalNotFound`], and the errors of
+    /// [`Store::approvals`].
+    pub(super) fn named_approval(
+        &self,
+        document: &str,
+        id: Option<&str>,
+    ) -> Result<Option<Named>, Error> {
+        let Some(id) = id else {
+            return Ok(None);
+        };
+        let id: ApprovalId = id
+            .parse()
+            .map_err(|e: super::InvalidApprovalId| Error::invalid("approval", e.to_string()))?;
+        let document = super::documents::parse_id(document)?;
+        if *id.document() != document {
+            return Err(Error::invalid(
+                "approval",
+                format!("{id} is no approval of {document}"),
+            ));
+        }
+        let approvals = self.approvals(&document.to_string())?;
+        let recorded_by = approvals
             .iter()
-            .filter_map(|approval| approval.record.follows)
-            .collect();
-        Ok(approvals
-            .iter()
-            .rev()
-            .find(|approval| {
-                let now = approval
-                    .renamed_to
-                    .as_deref()
-                    .or(approval.record.file.as_deref());
-                approval.stands()
-                    && approval.record.author_user.is_some()
-                    && approval.text == Some(ApprovedText::Unchanged)
-                    && now == file
-                    && !taken.contains(&approval.record.number)
-            })
-            .map(|approval| approval.record.number))
+            .find(|approval| approval.record.follows == Some(id.number()))
+            .map(|approval| approval.id.clone());
+        let approval = approvals
+            .into_iter()
+            .find(|approval| approval.record.number == id.number())
+            .ok_or_else(|| Error::ApprovalNotFound(id.to_string()))?;
+        Ok(Some(Named {
+            approval,
+            recorded_by,
+        }))
     }
+}
+
+/// The approval a write says it acts on, read before the write (JD-173
+/// AMD01-REQ-01).
+pub(super) struct Named {
+    approval: Approval,
+    /// The ID of the record that repeats it already.
+    recorded_by: Option<String>,
+}
+
+impl Named {
+    /// Why this approval does not cover `decided`, what a write states for
+    /// `file` as it is now; `None` when it does (AMD01-D-04). The front
+    /// matter writes that name one leave the text alone, so the approval's
+    /// view of it from before the write holds after it.
+    fn refusal(&self, file: Option<&str>, decided: &[Stated]) -> Option<String> {
+        let Approval {
+            id,
+            record,
+            withdrawn_by,
+            text,
+            renamed_to,
+        } = &self.approval;
+        let called = |file: Option<&str>| file.unwrap_or("the main file").to_owned();
+        if record.action == ApprovalAction::Withdraw {
+            return Some(format!("{id} is a withdrawal"));
+        }
+        if record.author_user.is_none() {
+            return Some(format!(
+                "{id} was recorded by an API key, not given in the web interface"
+            ));
+        }
+        if let Some(by) = withdrawn_by {
+            return Some(format!(
+                "{id} was withdrawn, by {}-A{by}",
+                record.document_id
+            ));
+        }
+        if let Some(ApprovedText::Gone(at)) = text {
+            return Some(format!(
+                "{}, which {id} approves, left the document at revision {at}",
+                called(record.file.as_deref())
+            ));
+        }
+        let approves = renamed_to.as_deref().or(record.file.as_deref());
+        if approves != file {
+            return Some(format!(
+                "{id} approves {}, not {}",
+                called(approves),
+                called(file)
+            ));
+        }
+        let one = match decided {
+            [one] => one,
+            [] => {
+                return Some(
+                    "the change states no new decision in approved_by or signed_off_by".to_owned(),
+                );
+            }
+            _ => {
+                return Some(
+                    "the change states two decisions: make one change for each".to_owned(),
+                );
+            }
+        };
+        let request = record.request.as_deref().unwrap_or_default();
+        let key = key_of(request);
+        if one.key != key {
+            return Some(format!(
+                "{id} answers \"{request}\", so it goes with {key}, not with {}",
+                one.key
+            ));
+        }
+        if let Some(by) = &self.recorded_by {
+            return Some(format!("{id} is recorded already, as {by}"));
+        }
+        (*text != Some(ApprovedText::Unchanged)).then(|| {
+            format!(
+                "the text of {} changed after {id} approved it",
+                called(approves)
+            )
+        })
+    }
+}
+
+/// `decided`, what a write states for `file`, following the approval the
+/// write `named`, if it named one.
+///
+/// # Errors
+///
+/// Returns [`Error::Invalid`] on `approval` when it does not cover them.
+pub(super) fn following(
+    named: Option<&Named>,
+    file: Option<&str>,
+    mut decided: Vec<Stated>,
+) -> Result<Vec<Stated>, Error> {
+    let Some(named) = named else {
+        return Ok(decided);
+    };
+    if let Some(why) = named.refusal(file, &decided) {
+        return Err(Error::invalid("approval", why));
+    }
+    for one in &mut decided {
+        one.follows = Some(named.approval.record.number);
+    }
+    Ok(decided)
+}
+
+/// The front matter key that the answer to `request` goes with: the
+/// sign-off's for one that begins with "Sign off", in any case, as the
+/// planner skill asks for it (AMD01-D-05).
+fn key_of(request: &str) -> &'static str {
+    const SIGN_OFF: &str = "sign off";
+    let asked = request.trim_start();
+    let signs_off = asked
+        .get(..SIGN_OFF.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(SIGN_OFF))
+        && !asked[SIGN_OFF.len()..].starts_with(char::is_alphanumeric);
+    let [(approved, _), (signed_off, _)] = STATING;
+    if signs_off { signed_off } else { approved }
 }
