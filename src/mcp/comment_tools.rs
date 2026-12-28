@@ -138,6 +138,14 @@ pub struct CommentOut {
     /// anything. Absent when removed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolved_attention: Option<String>,
+    /// The request for approval (`approval_requested`) that a person
+    /// answered with this comment, in the web interface. It is feedback: it
+    /// never approves anything. Absent when removed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_request: Option<String>,
+    /// The file that asked, when it was not the main file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answered_file: Option<String>,
     /// When it was last edited (UTC), if it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub edited_at: Option<String>,
@@ -169,6 +177,8 @@ impl From<ListedComment> for CommentOut {
             created: keep(row.created_at),
             content: listed.content,
             resolved_attention: listed.resolved_attention,
+            answered_request: listed.answered_request,
+            answered_file: listed.answered_file,
             edited_at: row.edited_at.filter(|_| live),
             edited_by: row.edited_by.filter(|_| live),
             removed: (!live).then_some(true),

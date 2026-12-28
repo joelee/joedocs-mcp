@@ -59,6 +59,44 @@ pub struct CommentPage {
     pub next_start: Option<u64>,
 }
 
+/// The part of a list that a request asks for.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Page {
+    skip: usize,
+    take: usize,
+}
+
+impl Page {
+    /// `limit` items from the 1-based `start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a bad `start` or `limit`.
+    pub(super) fn new(start: u64, limit: u64) -> Result<Self, Error> {
+        if start == 0 {
+            return Err(Error::invalid("start", "must be 1 or more"));
+        }
+        if limit == 0 || limit > MAX_COMMENT_LIMIT {
+            return Err(Error::invalid(
+                "limit",
+                format!("must be 1 to {MAX_COMMENT_LIMIT}"),
+            ));
+        }
+        Ok(Self {
+            skip: usize::try_from(start - 1).unwrap_or(usize::MAX),
+            take: usize::try_from(limit).unwrap_or(usize::MAX),
+        })
+    }
+
+    /// The page of `items`, and `start` for the next one, if there is one.
+    pub(super) fn of<T>(self, items: Vec<T>) -> (Vec<T>, Option<u64>) {
+        let shown = self.skip.saturating_add(self.take);
+        let next_start = (shown < items.len()).then(|| shown as u64 + 1);
+        let page = items.into_iter().skip(self.skip).take(self.take);
+        (page.collect(), next_start)
+    }
+}
+
 impl Store {
     /// A page of the comments of live document `request.document_id`,
     /// oldest first: live comments with their text, read from their files,
@@ -71,28 +109,15 @@ impl Store {
     /// [`Error::Integrity`] for a comment file changed outside the server,
     /// and database errors.
     pub fn list_comments(&self, request: &CommentsRequest<'_>) -> Result<CommentPage, Error> {
-        if request.start == 0 {
-            return Err(Error::invalid("start", "must be 1 or more"));
-        }
-        if request.limit == 0 || request.limit > MAX_COMMENT_LIMIT {
-            return Err(Error::invalid(
-                "limit",
-                format!("must be 1 to {MAX_COMMENT_LIMIT}"),
-            ));
-        }
+        let page = Page::new(request.start, request.limit)?;
         let row = live_row(&self.conn, &parse_id(request.document_id)?)?;
         let newer: Vec<CommentRow> = db::document_comments(&self.conn, &row.id)?
             .into_iter()
             .filter(|comment| comment.number > request.since)
             .collect();
-        let skip = usize::try_from(request.start - 1).unwrap_or(usize::MAX);
-        let take = usize::try_from(request.limit).unwrap_or(usize::MAX);
-        let shown = skip.saturating_add(take);
-        let next_start = (shown < newer.len()).then(|| shown as u64 + 1);
+        let (newer, next_start) = page.of(newer);
         let comments = newer
             .into_iter()
-            .skip(skip)
-            .take(take)
             .map(|comment| {
                 let (content, fields) = if comment.removed_at.is_some() {
                     (None, Fields::new())

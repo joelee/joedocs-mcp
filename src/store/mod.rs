@@ -81,8 +81,8 @@ pub use admin_tokens::{
     AdminRefusal, CreatedAdminToken, LOCK_SECONDS, MAX_FAILED_LOGINS, OpenedSession, WebSession,
 };
 pub use approvals::{
-    APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovedText,
-    InvalidApprovalId,
+    APPROVAL_KEYS, APPROVALS_DIR, APPROVALS_PATTERN, Approval, ApprovalId, ApprovalPage,
+    ApprovalsRequest, ApprovedText, InvalidApprovalId,
 };
 pub use approving::{AnsweredRequest, ApprovedRequest, RequestShown};
 pub use archive::ArchivedInfo;
@@ -91,8 +91,8 @@ pub use audit::{AuditPage, AuditRequest, MAX_AUDIT_LIMIT};
 pub use backup::Snapshot;
 pub use changes::{
     AttentionChange, Changes, DocumentChange, Followed, MAX_CHECKED_DOCUMENTS,
-    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewCommentMade, NewRevision, Position, Standing,
-    Stands, StatusChange,
+    MAX_FOLLOWED_REVIEWS, MAX_LISTED_CHANGES, NewApprovalMade, NewCommentMade, NewRevision,
+    Position, Standing, Stands, StatusChange,
 };
 pub use check::CheckReport;
 pub use comment_changes::{EditedComment, RemovedComment, RestoredComment};

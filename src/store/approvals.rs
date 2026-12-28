@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
 
+use super::comment_list::Page;
 use super::documents::{live_row, parse_id, sha256};
 use super::journal::Journal;
 use super::{Actor, Error, Store};
@@ -152,7 +153,54 @@ impl Approval {
     }
 }
 
+/// Which approvals of a document to list.
+#[derive(Debug, Clone, Copy)]
+pub struct ApprovalsRequest<'a> {
+    /// The document's ID.
+    pub document_id: &'a str,
+    /// Only the records numbered above this.
+    pub since: u64,
+    /// 1-based position of the first one.
+    pub start: u64,
+    /// Most records to return, up to [`super::MAX_COMMENT_LIMIT`].
+    pub limit: u64,
+}
+
+/// One page of a document's approvals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalPage {
+    /// The document's ID.
+    pub document_id: String,
+    /// Oldest first, withdrawals too.
+    pub approvals: Vec<Approval>,
+    /// The highest approval number the document has given.
+    pub last_approval: u64,
+    /// `start` for the next page, if there is one.
+    pub next_start: Option<u64>,
+}
+
 impl Store {
+    /// A page of the approvals of the live document `request.document_id`,
+    /// as [`Store::approvals`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a bad `start` or `limit`, and the
+    /// errors of [`Store::approvals`].
+    pub fn list_approvals(&self, request: &ApprovalsRequest<'_>) -> Result<ApprovalPage, Error> {
+        let page = Page::new(request.start, request.limit)?;
+        let mut newer = self.approvals(request.document_id)?;
+        newer.retain(|approval| approval.record.number > request.since);
+        let (approvals, next_start) = page.of(newer);
+        let id = parse_id(request.document_id)?.to_string();
+        Ok(ApprovalPage {
+            last_approval: db::last_approval_seq(&self.conn, &id)?,
+            document_id: id,
+            approvals,
+            next_start,
+        })
+    }
+
     /// Every approval record of the live document `id`, withdrawals too,
     /// oldest first, each with how it stands now. Changes nothing.
     ///

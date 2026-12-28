@@ -117,10 +117,11 @@
 │   │   ├── documents.rs    Document, listing and revision queries
 │   │   ├── files.rs        Files of multi-file documents and the files each revision changed
 │   │   ├── comments.rs     Comment rows and their search index (comments, comment_fts, last_comment_seq; JD-137)
+│   │   ├── approvals.rs    Approval rows and the kind of each (approvals, last_approval_seq; JD-173)
 │   │   ├── links.rs        A document's front matter links: values shaped like IDs in its files, and other documents' values naming it (JD-122); the links table of links in text, and sub-files' headings (JD-138)
 │   │   ├── search.rs       Search index upkeep (doc_fts and the title index doc_titles) and the search query
 │   │   ├── suggest.rs      The top bar's suggestion queries: by ID, by title (doc_titles), by text, the title word list (JD-112)
-│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner, 0014_status_changed, 0015_comments, 0016_doc_links, 0017_roles, 0018_file_created_key)
+│   │   └── migrations/     Embedded .sql files (0001_core, 0002_audit, 0003_search, 0004_admin, 0005_files, 0006_web_sessions, 0007_users, 0008_sign_in_lock, 0009_user_marks, 0010_web_ui_config, 0011_key_names, 0012_titles, 0013_project_owner, 0014_status_changed, 0015_comments, 0016_doc_links, 0017_roles, 0018_file_created_key, 0019_approvals)
 │   ├── document/
 │   │   ├── mod.rs          Slugs and re-exports
 │   │   ├── id.rs           Project keys and DocumentId (JD-42)
@@ -138,6 +139,7 @@
 │   │   ├── user_api.rs     The admin API's user routes: sign-in, setup, me, devices, users
 │   │   ├── auth.rs         Bearer key middleware and Caller
 │   │   ├── tools.rs        Tool parameters, results and handlers
+│   │   ├── approval_tools.rs list_approvals' parameters and result
 │   │   ├── change_tools.rs check_for_changes' parameters and result, and its position to send back
 │   │   ├── comment_tools.rs The comment tools' parameters and results (add_comment, edit_comment, list_comments)
 │   │   ├── event_streams.rs    The open event streams: their limits, and ending them when the server stops
@@ -205,6 +207,12 @@
 │       ├── journal.rs      Undoable vault file writes
 │       ├── comments.rs     Comments (JD-137): CommentId, the comment file and its commit, adding one under the write lock
 │       ├── attention.rs    Resolving a document's attention flag with a comment (JD-159)
+│       ├── approvals.rs    Approvals (JD-173): ApprovalId, the approval file and its commit, how each stands now, a page of them (list_approvals)
+│       ├── approving.rs    What a person does with a request: approve, send feedback, withdraw, each with a code
+│       ├── stated.rs       Recording the approval an API key's write states (approved_by, signed_off_by)
+│       ├── approval_replay.rs Replaying approval commits in reindex, through moves and archives
+│       ├── beside.rs       What comments and approvals share: moving, archiving, checking and verifying the files kept beside a document's own
+│       ├── approvals_tests.rs, approving_tests.rs, stated_tests.rs Store tests of the approvals (modules of tests.rs)
 │       ├── comment_changes.rs Editing (its author only), removing and restoring a comment
 │       ├── comment_list.rs Listing a document's comments a page at a time (list_comments)
 │       ├── changes.rs      What changed in some documents and their reviews since a position (check_for_changes)
@@ -237,6 +245,7 @@
     ├── key_rename.rs       Renaming a front matter key across a project: documents and files, all or nothing
     ├── licence_notices.rs  about.toml agrees with deny.toml and the release targets; the template keeps its NOTICE marker; both release workflows install cargo-about with its command
     ├── mcp.rs              Every tool over HTTP, grants, Host/Origin, serve
+    ├── mcp/approvals.rs    Approvals: what a key's writes record, list_approvals, and approvals in the change reports (a module of mcp.rs)
     ├── mcp/events.rs       The MCP Events extension on the wire (a module of mcp.rs)
     ├── runner_gate.rs      scripts/runner-gate.sh: a job with no runner may pass with a warning, a job that ran and failed never does
     ├── reindex.rs          Rebuilds: identical, after a lost write or database, relinking renames and moves

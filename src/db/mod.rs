@@ -29,8 +29,8 @@ pub use admin::{
     record_failed_login, record_login, revoke_admin_token, revoke_session, touch_session,
 };
 pub use approvals::{
-    ApprovalAction, ApprovalRow, document_approvals, insert_approval, last_approval_seq,
-    set_last_approval_seq,
+    ApprovalAction, ApprovalKind, ApprovalRow, document_approvals, insert_approval,
+    last_approval_seq, set_last_approval_seq,
 };
 pub use comments::{
     CommentRow, document_comments, get_comment, index_comment, insert_comment, last_before,

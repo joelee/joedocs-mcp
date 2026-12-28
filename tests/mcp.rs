@@ -173,6 +173,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_document_history",
             "get_project",
             "get_skill",
+            "list_approvals",
             "list_comments",
             "list_document_files",
             "list_documents",
@@ -190,7 +191,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "write_document_files",
         ]
     );
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 29);
     assert!(
         names
             .iter()
@@ -211,6 +212,7 @@ async fn tools_are_listed_with_schemas_and_hints() {
             "get_document_history",
             "get_project",
             "get_skill",
+            "list_approvals",
             "list_comments",
             "list_document_files",
             "list_documents",
@@ -4322,7 +4324,8 @@ async fn check_for_changes_says_what_changed_and_no_text() {
         start,
         json!({
             "changes": [],
-            "documents": [{"document_id": "JD-1", "revision": 1, "last_comment": 0}],
+            "documents": [{"document_id": "JD-1", "revision": 1, "last_comment": 0,
+                           "last_approval": 0}],
         })
     );
     assert_eq!(check_again(&viewer, &start).await.unwrap(), start);
@@ -4355,8 +4358,7 @@ async fn check_for_changes_says_what_changed_and_no_text() {
     ok(
         &writer,
         "new_document",
-        json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT",
-               "content": "BODY-TEXT",
+        json!({"project": "joedocs", "type": "reviews", "title": "Review TITLE-TEXT", "content": "BODY-TEXT",
                "front_matter": {"related_plans": ["JD-1"], "reviewer_model": "unknown"}}),
     )
     .await
@@ -4394,8 +4396,9 @@ async fn check_for_changes_says_what_changed_and_no_text() {
                 },
             ],
             "documents": [
-                {"document_id": "JD-1", "revision": 3, "last_comment": 2,
-                 "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0}]},
+                {"document_id": "JD-1", "revision": 3, "last_comment": 2, "last_approval": 0,
+                 "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0,
+                              "last_approval": 0}]},
             ],
         })
     );

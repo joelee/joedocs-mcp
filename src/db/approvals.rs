@@ -32,6 +32,18 @@ impl ApprovalAction {
     }
 }
 
+/// What an approval record is, by what it does and who wrote it. The two
+/// kinds of approval never look alike (JD-173 REQ-07).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalKind {
+    /// A signed-in user approved, in the web interface.
+    User,
+    /// An API key wrote an approver's name in the document.
+    Key,
+    /// A withdrawal of either.
+    Withdrawal,
+}
+
 /// One approval record, of an approval or a withdrawal.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ApprovalRow {
@@ -78,6 +90,18 @@ pub struct ApprovalRow {
     pub note: String,
     /// SHA-256 of the record's file.
     pub content_sha256: Vec<u8>,
+}
+
+impl ApprovalRow {
+    /// Which kind of record it is.
+    #[must_use]
+    pub fn kind(&self) -> ApprovalKind {
+        match self.action {
+            ApprovalAction::Withdraw => ApprovalKind::Withdrawal,
+            ApprovalAction::Approve if self.author_user.is_some() => ApprovalKind::User,
+            ApprovalAction::Approve => ApprovalKind::Key,
+        }
+    }
 }
 
 const COLUMNS: &str = "document_id, number, action, file, revision, commit_id, text_sha256, \

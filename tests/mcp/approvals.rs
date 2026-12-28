@@ -1,8 +1,12 @@
-//! Approvals over MCP (JD-173): what a key's writes record (STEP-03).
+//! Approvals over MCP (JD-173): what a key's writes record (STEP-03), and
+//! what agents read of approvals (STEP-04).
 
 use joedocs::auth::OsRandom;
+use joedocs::clock::Clock as _;
 use joedocs::db::{ApprovalAction, ApprovalRow};
-use joedocs::store::{GlobalRole, RequestShown};
+use joedocs::password::Verified;
+use joedocs::store::{GlobalRole, RequestShown, SignInRequest, SignedIn};
+use joedocs::totp;
 
 use super::*;
 
@@ -11,7 +15,7 @@ const AMENDMENT: &str = "amendments/01-more";
 
 /// The configuration of these tests: no authenticator code, which has its
 /// tests in the store.
-fn config() -> Config {
+pub(super) fn config() -> Config {
     let mut config = Config::default();
     config.approvals.require_totp = false;
     config
@@ -423,6 +427,349 @@ async fn a_key_named_like_the_user_is_still_a_key() {
         "{text}"
     );
     joe.cancel().await.unwrap();
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// Asks for the approval of `file` with the text `ask`; the revision it
+/// then has.
+async fn ask(client: &Client, id: &str, file: Option<&str>, text: &str) -> TestResult<u64> {
+    let mut args = json!({"document_id": id,
+        "set": {"status": "review", "approval_requested": text}});
+    if let Some(file) = file {
+        args["file"] = json!(file);
+    }
+    let done = ok(client, "change_document_front_matter", args).await?;
+    Ok(done["revision"].as_u64().ok_or("no revision")?)
+}
+
+async fn listed(client: &Client, args: Value) -> TestResult<Value> {
+    ok(client, "list_approvals", args).await
+}
+
+/// `ann`, an admin who has set up an authenticator, approves the plan with
+/// a code of it.
+fn approve_with_a_code(server: &Server, text: &str, revision: u64) -> TestResult<String> {
+    let mut store = store_from(&server.root, &Config::default())?;
+    store.create_user("ann", "$argon2id$x", &OsRandom)?;
+    let begin = store.sign_in_begin("ann")?;
+    let right = Verified {
+        matches: true,
+        needs_rehash: false,
+    };
+    let request = |code| SignInRequest {
+        code,
+        device: None,
+        session_hours: 1,
+    };
+    let step = totp::step_at(FixedClock::at(1_793_000_000).now().as_second());
+    let first = store.sign_in_finish(&begin, right, None, &request(None), &OsRandom)?;
+    let SignedIn::Setup { ticket, totp, .. } = first else {
+        return Err("setup first".into());
+    };
+    let secret = totp.ok_or("no secret")?.secret;
+    let secret = totp::base32_decode(secret.expose_secret()).ok_or("not base32")?;
+    let code = totp::code(&secret, step);
+    store.setup_finish(&ticket, "$argon2id$y", &request(Some(&code)), &OsRandom)?;
+    let ann = Actor::new("ann", "joedocs-web").with_user(store.user("ann")?.id);
+    let shown = RequestShown {
+        document_id: PLAN,
+        file: None,
+        text,
+        revision,
+    };
+    let code = totp::code(&secret, step + 1);
+    let done = store.approve(&ann, &shown, "Good: NOTE-TEXT", Some(&code))?;
+    done.cleared?;
+    Ok(done.approval)
+}
+
+/// JD-172 section 18: the eight cases the answer must tell apart.
+#[tokio::test]
+async fn list_approvals_tells_the_eight_cases_apart() {
+    let (server, client) = started().await.unwrap();
+    let viewer = server.client(&server.reader).await.unwrap();
+    let all = json!({"document_id": PLAN});
+    let one = async |n: usize| listed(&viewer, all.clone()).await.unwrap()["approvals"][n].clone();
+
+    // 4 and 5: a status without an approval, and a comment that says so.
+    let change = "change_document_front_matter";
+    let status = json!({"document_id": PLAN, "set": {"status": "approved"}});
+    ok(&client, change, status).await.unwrap();
+    let says = json!({"document_id": PLAN, "content": "approved by joe"});
+    ok(&client, "add_comment", says).await.unwrap();
+    assert_eq!(
+        listed(&viewer, all.clone()).await.unwrap(),
+        json!({"document_id": PLAN, "approvals": [], "last_approval": 0})
+    );
+
+    // 1: a user's approval with a code.
+    let revision = ask(&client, PLAN, None, "Approve this plan").await.unwrap();
+    approve_with_a_code(&server, "Approve this plan", revision).unwrap();
+    let user = one(0).await;
+    let hash = user["text_sha256"].clone();
+    let commit = user["commit"].clone();
+    let created = user["created"].clone();
+    assert_eq!(
+        user,
+        json!({"id": "JD-1-A1", "number": 1, "kind": "user_approval", "stands": true,
+               "author": "ann", "role": "admin", "verified": "code", "client": "joedocs-web",
+               "created": created, "revision": revision, "commit": commit,
+               "text_now": "unchanged", "text_sha256": hash, "request": "Approve this plan",
+               "note": "Good: NOTE-TEXT"})
+    );
+    assert_eq!(hash.as_str().map(str::len), Some(64));
+
+    // 2: the same with the setting off, of another file.
+    let revision = ask(&client, PLAN, Some(AMENDMENT), "Approve it")
+        .await
+        .unwrap();
+    approve(&server, Some(AMENDMENT), "Approve it", revision).unwrap();
+    let session = one(1).await;
+    assert_eq!(session["kind"], "user_approval");
+    assert_eq!(session["verified"], "session");
+    assert_eq!(session["file"], AMENDMENT);
+    assert_eq!(session["revision"], revision);
+    assert!(session.get("note").is_none(), "{session}");
+
+    // 3 and 6: recorded by a key, one of them named like the approver.
+    let named = json!({"document_id": PLAN, "set": {"status": "done", "signed_off_by": "ann"}});
+    ok(&client, change, named).await.unwrap();
+    let key = one(2).await;
+    assert_eq!(key["kind"], "recorded_by_key");
+    assert_eq!(key["author"], "laptop");
+    assert_eq!(key["stated_approver"], "ann");
+    assert_eq!(key["stated_in"], "signed_off_by");
+    assert_eq!(key["follows"], "JD-1-A1");
+    for absent in ["verified", "role", "withdraws", "withdrawn_by", "note"] {
+        assert!(key.get(absent).is_none(), "{absent}: {key}");
+    }
+    let token = {
+        let mut store = store_from(&server.root, &config()).unwrap();
+        let scope = ["joedocs:write".parse().unwrap()];
+        let key = store.create_key("joe", &scope, &CountingRandom(50));
+        key.unwrap().token.expose_secret().to_owned()
+    };
+    let joe = server.client(&token).await.unwrap();
+    let named = json!({"document_id": PLAN, "set": {"approved_by": "joe"}});
+    ok(&joe, change, named).await.unwrap();
+    let same_name = one(3).await;
+    assert_eq!(same_name["kind"], "recorded_by_key");
+    assert_eq!(same_name["author"], "joe");
+    assert!(same_name.get("follows").is_none(), "{same_name}");
+    joe.cancel().await.unwrap();
+
+    // 7: withdrawn, and with it the record that follows it.
+    let mut store = store_from(&server.root, &config()).unwrap();
+    let by = Actor::new("joe", "joedocs-web").with_user(store.user("joe").unwrap().id);
+    let why = "Too early: REASON-TEXT";
+    store.withdraw_approval(&by, "JD-1-A1", why, None).unwrap();
+    for n in [0, 2] {
+        let ended = one(n).await;
+        assert_eq!(ended["stands"], false, "{ended}");
+        assert_eq!(ended["withdrawn_by"], "JD-1-A5", "{ended}");
+    }
+    let withdrawal = one(4).await;
+    let created = withdrawal["created"].clone();
+    assert_eq!(
+        withdrawal,
+        json!({"id": "JD-1-A5", "number": 5, "kind": "withdrawal", "withdraws": "JD-1-A1",
+               "author": "joe", "role": "admin", "verified": "session", "client": "joedocs-web",
+               "created": created, "note": why})
+    );
+
+    // 8: the text changed after its approval; and a file that has gone.
+    let more = json!({"document_id": PLAN, "content": "More."});
+    ok(&client, "append_to_document", more).await.unwrap();
+    assert_eq!(one(3).await["text_now"], "changed");
+    assert_eq!(one(3).await["stands"], true);
+    assert_eq!(one(1).await["text_now"], "unchanged");
+    let renamed = json!({"document_id": PLAN, "file": AMENDMENT, "new_file": "amendments/01-b"});
+    ok(&client, "rename_document", renamed).await.unwrap();
+    let renamed = one(1).await;
+    assert_eq!(renamed["file"], AMENDMENT);
+    assert_eq!(renamed["file_now"], "amendments/01-b");
+    assert_eq!(renamed["text_now"], "unchanged");
+    let gone = json!({"document_id": PLAN, "file": "amendments/01-b"});
+    let gone = ok(&client, "archive_document_file", gone).await.unwrap();
+    let left = one(1).await;
+    assert_eq!(left["text_now"], "gone");
+    assert_eq!(left["gone_at"], gone["revision"], "{gone}");
+    viewer.cancel().await.unwrap();
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn list_approvals_pages_and_answers_only_who_may_read() {
+    let (server, client) = started().await.unwrap();
+    for name in ["Ann", "Bo", "Cy", "Di"] {
+        let named = json!({"document_id": PLAN, "set": {"approved_by": name}});
+        ok(&client, "change_document_front_matter", named)
+            .await
+            .unwrap();
+    }
+    let ids = |answer: &Value| -> Vec<String> {
+        let all = answer["approvals"].as_array().unwrap();
+        all.iter()
+            .map(|a| a["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let page = json!({"document_id": "jd-1", "since": 1, "limit": 2});
+    let page = listed(&client, page).await.unwrap();
+    assert_eq!(ids(&page), ["JD-1-A2", "JD-1-A3"]);
+    assert_eq!(
+        (&page["next_start"], &page["last_approval"]),
+        (&json!(3), &json!(4))
+    );
+    let page = json!({"document_id": PLAN, "since": 1, "limit": 2, "start": 3});
+    let page = listed(&client, page).await.unwrap();
+    assert_eq!(ids(&page), ["JD-1-A4"]);
+    assert!(page.get("next_start").is_none(), "{page}");
+    let none = listed(&client, json!({"document_id": PLAN, "since": 4}));
+    assert_eq!(ids(&none.await.unwrap()), Vec::<String>::new());
+
+    for (args, code) in [
+        (json!({"document_id": "SC-1"}), "not_found"),
+        (json!({"document_id": "JD-9"}), "not_found"),
+        (json!({"document_id": "JD-1-A1"}), "invalid_argument"),
+        (json!({"document_id": PLAN, "limit": 0}), "invalid_argument"),
+        (
+            json!({"document_id": PLAN, "limit": 201}),
+            "invalid_argument",
+        ),
+        (json!({"document_id": PLAN, "start": 0}), "invalid_argument"),
+    ] {
+        let refused = error(&client, "list_approvals", args.clone())
+            .await
+            .unwrap();
+        assert_eq!(refused["code"], code, "{args}: {refused}");
+    }
+    let archive = json!({"document_id": PLAN, "reason": "done"});
+    ok(&client, "archive_document", archive).await.unwrap();
+    let refused = error(&client, "list_approvals", json!({"document_id": PLAN}));
+    assert_eq!(refused.await.unwrap()["code"], "archived");
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// REQ-03: feedback names the request it answers.
+#[tokio::test]
+async fn list_comments_says_which_request_feedback_answers() {
+    let (server, client) = started().await.unwrap();
+    let revision = ask(&client, PLAN, Some(AMENDMENT), "Approve it")
+        .await
+        .unwrap();
+    let mut store = store_from(&server.root, &config()).unwrap();
+    let joe = Actor::new("joe", "joedocs-web").with_user(store.user("joe").unwrap().id);
+    let shown = RequestShown {
+        document_id: PLAN,
+        file: Some(AMENDMENT),
+        text: "Approve it",
+        revision,
+    };
+    let answered = store.send_feedback(&joe, &shown, "Not yet").unwrap();
+    answered.cleared.unwrap();
+    let comments = ok(&client, "list_comments", json!({"document_id": PLAN}));
+    let comments = comments.await.unwrap();
+    let comment = &comments["comments"][0];
+    assert_eq!(comment["answered_request"], "Approve it", "{comment}");
+    assert_eq!(comment["answered_file"], AMENDMENT);
+    assert_eq!(comment["content"], "Not yet");
+    client.cancel().await.unwrap();
+    server.stop().await.unwrap();
+}
+
+/// A review of the plan, JD-2, that asks for its own approval.
+async fn review(client: &Client) -> TestResult<()> {
+    let new = json!({"project": "joedocs", "type": "reviews", "title": "Review", "content": "x",
+        "front_matter": {"related_plans": [PLAN], "reviewer_model": "unknown"}});
+    ok(client, "new_document", new).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn check_for_changes_names_new_approvals_and_withdrawals() {
+    let (server, client) = started().await.unwrap();
+    review(&client).await.unwrap();
+    let check = "check_for_changes";
+    let revision = ask(&client, PLAN, Some(AMENDMENT), "REQUEST-TEXT")
+        .await
+        .unwrap();
+    let start = ok(
+        &client,
+        check,
+        json!({"documents": [{"document_id": PLAN}]}),
+    );
+    let start = start.await.unwrap();
+    assert_eq!(
+        start["documents"],
+        json!([{"document_id": PLAN, "revision": 3, "last_comment": 0, "last_approval": 0,
+                "reviews": [{"document_id": "JD-2", "revision": 1, "last_comment": 0,
+                             "last_approval": 0}]}])
+    );
+    approve(&server, Some(AMENDMENT), "REQUEST-TEXT", revision).unwrap();
+    let signed = json!({"document_id": "JD-2", "set": {"status": "done", "signed_off_by": "Joe"}});
+    ok(&client, "change_document_front_matter", signed)
+        .await
+        .unwrap();
+
+    let again = json!({"documents": start["documents"]});
+    let answer = ok(&client, check, again).await.unwrap();
+    let plan = &answer["changes"][0];
+    assert_eq!(
+        plan["approvals"],
+        json!([{"id": "JD-1-A1", "kind": "user_approval", "file": AMENDMENT,
+                "revision": revision, "author": "joe", "client": "joedocs-web"}])
+    );
+    let client_name = answer["changes"][1]["revisions"][0]["client"].clone();
+    assert_eq!(
+        answer["changes"][1]["approvals"],
+        json!([{"id": "JD-2-A1", "kind": "recorded_by_key", "revision": 2, "author": "laptop",
+                "client": client_name}])
+    );
+    assert_eq!(answer["documents"][0]["last_approval"], 1);
+    assert_eq!(answer["documents"][0]["reviews"][0]["last_approval"], 1);
+
+    // A withdrawal alone is a change, though it makes no revision.
+    let mut store = store_from(&server.root, &config()).unwrap();
+    let joe = Actor::new("joe", "joedocs-web").with_user(store.user("joe").unwrap().id);
+    store
+        .withdraw_approval(&joe, "JD-1-A1", "REASON-TEXT", None)
+        .unwrap();
+    let again = json!({"documents": answer["documents"]});
+    let withdrawn = ok(&client, check, again).await.unwrap();
+    assert_eq!(
+        withdrawn["changes"],
+        json!([{"document_id": PLAN, "type": "plans", "revisions": [], "comments": [],
+                "approvals": [{"id": "JD-1-A2", "kind": "withdrawal", "withdraws": "JD-1-A1",
+                               "file": AMENDMENT, "revision": revision, "author": "joe",
+                               "client": "joedocs-web"}]}])
+    );
+    for told in [&answer, &withdrawn] {
+        assert!(!told.to_string().contains("-TEXT"), "{told}");
+    }
+    let last = json!({"documents": withdrawn["documents"]});
+    let quiet = ok(&client, check, last).await.unwrap();
+    assert_eq!(quiet["changes"], json!([]));
+
+    // As 0.7.8 knew the documents: nothing of approvals, and no error.
+    let mut old = start["documents"].clone();
+    let known = old[0].as_object_mut().unwrap();
+    known.remove("last_approval");
+    let known = old[0]["reviews"][0].as_object_mut().unwrap();
+    known.remove("last_approval");
+    let answer = ok(&client, check, json!({"documents": old})).await.unwrap();
+    assert_eq!(answer["changes"].as_array().unwrap().len(), 2, "{answer}");
+    for change in answer["changes"].as_array().unwrap() {
+        assert!(change.get("approvals").is_none(), "{change}");
+    }
+    assert_eq!(answer["documents"], withdrawn["documents"]);
+
+    // Further on than the document is.
+    let ahead = json!({"documents": [{"document_id": PLAN, "last_approval": 3}]});
+    let refused = error(&client, check, ahead).await.unwrap();
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
     client.cancel().await.unwrap();
     server.stop().await.unwrap();
 }
