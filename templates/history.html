@@ -25,13 +25,13 @@
     <tbody>
       {% for row in rows %}
       <tr data-revision="{{ row.revision }}">
-        <td class="num"><a href="{{ row.view }}">{{ row.revision }}</a></td>
+        <td class="num">{% if let Some(view) = row.view %}<a href="{{ view }}">{{ row.revision }}</a>{% else %}{{ row.revision }}{% endif %}</td>
         <td class="nowrap"><time datetime="{{ row.at }}">{{ row.at }}</time></td>
         <td><code>{{ row.action }}</code>{% if let Some(name) = row.file %} <span class="hint">{{ name }}</span>{% endif %}</td>
         <td>{{ row.author }} <span class="hint">{{ row.client }}</span></td>
         <td>{{ row.summary }}</td>
-        <td>{% if let Some(diff) = row.diff %}<a href="{{ diff }}">Diff</a>{% else %}<span class="hint">first</span>{% endif %}</td>
-        {% if restores %}{% if let Some(name) = file %}<td>{% if row.revision != document.revision %}
+        <td>{% if let Some(diff) = row.diff %}<a href="{{ diff }}">Diff</a>{% else if row.view.is_none() %}<span class="hint">left</span>{% else %}<span class="hint">first</span>{% endif %}</td>
+        {% if restores %}{% if let Some(name) = file %}<td>{% if row.view.is_none() %}{% else if row.revision != document.revision %}
           <button type="button" class="link" commandfor="restore-{{ row.revision }}" command="show-modal">Restore</button>
           <dialog id="restore-{{ row.revision }}" aria-labelledby="restore-{{ row.revision }}-heading">
             <form method="post" action="/admin/documents/{{ document.id }}/restore-file" class="stack">

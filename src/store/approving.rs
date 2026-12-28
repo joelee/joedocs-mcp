@@ -154,6 +154,10 @@ impl Store {
         let whole = page.next_start.is_none();
         let mut brought = None;
         for info in page.revisions {
+            if info.left {
+                // It came back with a restore, which asked again.
+                return Ok(brought);
+            }
             let fetched = match (&request.file, &info.file) {
                 (Some(_), Some(then)) => self.get_file(id, then, Some(info.revision))?,
                 _ => self.get(id, Some(info.revision))?,
@@ -332,6 +336,7 @@ impl Store {
             Capability::ManageProject
         };
         let (user, role) = self.person(actor, &row, needed)?;
+        super::beside::verify(&self.conn, &self.paths.home, &row)?;
         if let Some(why) = not_withdrawable(&records, record) {
             return Err(Error::invalid("approval", format!("{id} {why}")));
         }

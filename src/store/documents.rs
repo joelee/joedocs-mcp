@@ -176,6 +176,12 @@ pub struct RevisionInfo {
     /// In a file's history, the file's path inside the folder at that
     /// revision.
     pub file: Option<String>,
+    /// In a file's history, whether the file left the document in this
+    /// revision, so that it cannot be read at it.
+    pub left: bool,
+    /// In a file's history, the revision to compare this one with: the
+    /// newest earlier one that changed the file and has it.
+    pub before: Option<u64>,
 }
 
 impl From<RevisionRow> for RevisionInfo {
@@ -190,6 +196,8 @@ impl From<RevisionRow> for RevisionInfo {
             commit: row.commit_id,
             path: row.path,
             file: None,
+            left: false,
+            before: None,
         }
     }
 }

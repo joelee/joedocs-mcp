@@ -5,13 +5,14 @@
 //! write, move with the folder, and leave and come back with an archived
 //! document.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use super::Error;
 use super::approvals::APPROVALS_DIR;
 use super::comments::COMMENTS_DIR;
 use super::documents::{integrity, sha256};
-use super::files::vault_path;
+use super::files::{folder, vault_path};
 use crate::db::{self, DocumentRow};
 use crate::document::front_matter;
 use crate::history::History;
@@ -65,18 +66,34 @@ pub(super) fn all(conn: &db::Connection, row: &DocumentRow) -> Result<Vec<Beside
 }
 
 /// Refuses to go on when a file kept beside `row` is not the one the index
-/// recorded: changed, removed or unreadable outside the server.
+/// recorded (changed, removed or unreadable outside the server), or when
+/// its approvals have one the index does not know, which `check` reports
+/// (JD-173 AMD01-REQ-06).
 pub(super) fn verify(conn: &db::Connection, home: &Path, row: &DocumentRow) -> Result<(), Error> {
+    let refused = |path: String| {
+        Err(Error::Integrity {
+            id: row.id.clone(),
+            path,
+        })
+    };
+    let mut known = HashSet::new();
     for file in all(conn, row)? {
         let path = file.path(row);
         if !std::fs::read(home.join(&path)).is_ok_and(|bytes| file.holds(&bytes)) {
-            return Err(Error::Integrity {
-                id: row.id.clone(),
-                path,
-            });
+            return refused(path);
         }
+        known.insert(path);
     }
-    Ok(())
+    let folder = format!("{}/{APPROVALS_DIR}", folder(row));
+    let mut there = Vec::new();
+    if home.join(&folder).exists() {
+        super::check::walk(&home.join(&folder), &format!("{folder}/"), &mut there)?;
+    }
+    there.sort();
+    there
+        .into_iter()
+        .find(|path| !known.contains(path))
+        .map_or(Ok(()), refused)
 }
 
 /// Brings back the live comments and the approvals of `then`, the document

@@ -583,7 +583,7 @@ fn files_edited_behind_the_stores_back_are_not_overwritten() {
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "document JD-1: joedocs/plans/Plan.md was changed or removed outside JoeDocs, so it will not be overwritten"
+        "document JD-1: joedocs/plans/Plan.md was changed, added or removed outside JoeDocs, so it will not be overwritten"
     );
     assert!(!err.is_user_error());
     assert_eq!(fs::read_to_string(&file).unwrap(), "edited in place\n");

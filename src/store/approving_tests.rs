@@ -669,3 +669,70 @@ fn only_a_standing_approval_can_be_withdrawn() {
     let error = fx.store.withdrawable("JD-1-A3").unwrap_err();
     assert!(matches!(error, Error::ApprovalNotFound(_)), "{error}");
 }
+
+/// What somebody does to a file outside the server.
+type ByHand = fn(&std::path::Path);
+
+/// JD-174 MED-05: a record that somebody changed, removed or added by hand
+/// stops the next one, and the code that came with it still works.
+#[test]
+fn records_changed_by_hand_stop_every_action_and_use_up_no_code() {
+    let folder = "joedocs/plans/Plan/~approvals";
+    let by_hand: [(&str, ByHand); 3] = [
+        ("1.md", |path| {
+            std::fs::write(path, "mine").unwrap();
+        }),
+        ("1.md", |path| std::fs::remove_file(path).unwrap()),
+        ("9.md", |path| std::fs::write(path, "mine").unwrap()),
+    ];
+    for (name, change) in by_hand {
+        let (mut fx, people) = asked();
+        let alice = person(&fx, "alice");
+        let code = now_code(&fx, &people.alice);
+        fx.store
+            .approve(&alice, &shown(None), "", Some(&code))
+            .unwrap();
+        fx.clock.advance(30);
+        let code = now_code(&fx, &people.alice);
+        let path = fx.paths.home.join(folder).join(name);
+        let kept = std::fs::read(&path).ok();
+        change(&path);
+        let more = shown(Some(AMENDMENT));
+        for action in 0..3 {
+            let error = refused(&mut fx, |fx| match action {
+                0 => fx
+                    .store
+                    .withdraw_approval(&alice, "JD-1-A1", "Too soon", Some(&code))
+                    .map(drop),
+                1 => fx.store.approve(&alice, &more, "", Some(&code)).map(drop),
+                _ => fx.store.send_feedback(&alice, &more, "No.").map(drop),
+            });
+            let at = format!("{folder}/{name}");
+            assert!(
+                matches!(&error, Error::Integrity { path, .. } if *path == at),
+                "{name} {action}: {error:?}"
+            );
+        }
+        match kept {
+            Some(kept) => std::fs::write(&path, kept).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        fx.store
+            .withdraw_approval(&alice, "JD-1-A1", "Too soon", Some(&code))
+            .unwrap();
+    }
+}
+
+/// A request that comes back with its file was asked by who brought it.
+#[test]
+fn a_restored_files_request_names_who_restored_it() {
+    let (mut fx, _) = asked();
+    fx.store
+        .archive_file(&actor(), "JD-1", AMENDMENT, None, None)
+        .unwrap();
+    let other = Actor::new("other-key", "codex").with_key("k2");
+    fx.store.restore_file(&other, "JD-1", AMENDMENT, 2).unwrap();
+    let requests = fx.store.approval_requests("JD-1").unwrap();
+    let asked = fx.store.who_asked("JD-1", &requests[1]).unwrap().unwrap();
+    assert_eq!((asked.author.as_str(), asked.revision), ("other-key", 4));
+}

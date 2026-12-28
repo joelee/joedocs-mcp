@@ -15,10 +15,11 @@ use std::str::FromStr;
 
 use super::comment_list::Page;
 use super::documents::{live_row, parse_id, sha256};
+use super::identity::FileHistory;
 use super::journal::Journal;
 use super::{Actor, Error, Store};
 use crate::auth::hex;
-use crate::db::{self, ApprovalAction, ApprovalRow, DocumentRow, FileChange, RevisionFileRow};
+use crate::db::{self, ApprovalAction, ApprovalRow, DocumentRow};
 use crate::document::DocumentId;
 use crate::document::front_matter::{self, Fields};
 use crate::history::Commit;
@@ -215,7 +216,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let withdrawn = withdrawals(&records);
-        let changes = db::revision_files(&self.conn, &row.id)?;
+        let history = FileHistory::of(&self.conn, &row.id)?;
         // Each file's text is read once, by its path now.
         let mut texts: HashMap<Option<String>, Option<String>> = HashMap::new();
         Ok(records
@@ -224,8 +225,9 @@ impl Store {
                 let now = record
                     .file
                     .as_deref()
-                    .map(|file| whereabouts(&changes, file, record.revision.unwrap_or(0)))
-                    .transpose();
+                    .map(|file| history.now(file, record.revision.unwrap_or(0)))
+                    .transpose()
+                    .map(|now| now.map(str::to_owned));
                 let text = match &now {
                     Err(gone) => ApprovedText::Gone(*gone),
                     Ok(path) => {
@@ -447,35 +449,6 @@ pub(super) fn withdrawals(records: &[ApprovalRow]) -> HashMap<u64, u64> {
         }
     }
     all
-}
-
-/// The path now of the sub-file that was at `file` at `revision`, or the
-/// revision at which it left the document. One archived and then brought
-/// back to its place is there again.
-fn whereabouts(changes: &[RevisionFileRow], file: &str, revision: u64) -> Result<String, u64> {
-    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
-    let mut now = file.to_owned();
-    let mut gone = None;
-    for change in changes
-        .iter()
-        .filter(|change| !change.main && change.revision > revision)
-    {
-        match change.change {
-            FileChange::Renamed
-                if gone.is_none()
-                    && change
-                        .from_path
-                        .as_deref()
-                        .is_some_and(|from| same(from, &now)) =>
-            {
-                now.clone_from(&change.path);
-            }
-            FileChange::Removed if same(&change.path, &now) => gone = Some(change.revision),
-            FileChange::Added if same(&change.path, &now) => gone = None,
-            _ => {}
-        }
-    }
-    gone.map_or(Ok(now), Err)
 }
 
 /// The front matter of `record`, in the order of [`APPROVAL_KEYS`].

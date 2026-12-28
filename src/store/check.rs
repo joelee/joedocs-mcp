@@ -227,7 +227,7 @@ fn writable_by_others(_home: &Path) -> Result<Vec<String>, Error> {
 }
 
 /// Collects the files under `dir`, skipping names that start with a dot.
-fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) -> Result<(), Error> {
+pub(super) fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) -> Result<(), Error> {
     for entry in fs::read_dir(dir).map_err(Error::io("read", dir))? {
         let entry = entry.map_err(Error::io("read", dir))?;
         let name = entry.file_name().to_string_lossy().into_owned();

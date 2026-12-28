@@ -30,8 +30,8 @@ pub(crate) struct Row {
     pub(crate) summary: String,
     /// The file's name at this revision, for a file's history.
     pub(crate) file: Option<String>,
-    /// This revision's view.
-    pub(crate) view: String,
+    /// This revision's view; none when the file left the document in it.
+    pub(crate) view: Option<String>,
     /// Its diff with the revision before, when there is one.
     pub(crate) diff: Option<String>,
 }
@@ -136,7 +136,9 @@ pub(crate) fn history(
 }
 
 /// A History row: its view, and its diff with `older` (the next row), or
-/// with the revision before it when the next row is on another page.
+/// with the revision before it when the next row is on another page. In a
+/// file's history the diff is with the newest earlier revision that has the
+/// file, and a revision it left the document in has neither.
 fn row(
     document: &DocumentInfo,
     revision: &RevisionInfo,
@@ -148,8 +150,12 @@ fn row(
     let number = revision.revision;
     let file = revision.file.as_deref();
     let pinned = (number != latest).then_some(number);
-    let diff = (!oldest && number > 1).then(|| {
-        let from = older.unwrap_or(number - 1).to_string();
+    let from = match file {
+        Some(_) => revision.before.filter(|_| !revision.left),
+        None => (!oldest && number > 1).then(|| older.unwrap_or(number - 1)),
+    };
+    let diff = from.map(|from| {
+        let from = from.to_string();
         let to = number.to_string();
         link(
             &format!("/admin/documents/{}/diff", document.id),
@@ -165,7 +171,7 @@ fn row(
         client: revision.client.clone(),
         summary: revision.summary.clone(),
         file: revision.file.clone(),
-        view: href(&document.id, file, pinned, false),
+        view: (!revision.left).then(|| href(&document.id, file, pinned, false)),
         diff,
     }
 }

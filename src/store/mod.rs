@@ -40,6 +40,7 @@ mod editing;
 mod file_changes;
 mod files;
 mod folders;
+mod identity;
 mod index_file;
 mod journal;
 mod key_files;
@@ -324,7 +325,7 @@ pub enum Error {
     },
     /// The file on disk is not the one the store last wrote.
     #[error(
-        "document {id}: {path} was changed or removed outside JoeDocs, so it will not be overwritten"
+        "document {id}: {path} was changed, added or removed outside JoeDocs, so it will not be overwritten"
     )]
     Integrity {
         /// Document ID.

@@ -176,6 +176,7 @@
 │       ├── files.rs        Multi-file documents: create, read and list files
 │       ├── file_changes.rs Changing files: update, edit, append, front matter, rename, write several
 │       ├── folders.rs      Folder moves, archive and unarchive, folder restore, archive one file
+│       ├── identity.rs     Which file is which in a document's history: through renames and restores, and apart from another file at the same path
 │       ├── admin_files.rs  convert, move-file and restore-file (admin only)
 │       ├── revisions.rs    History pages and diffs
 │       ├── admin_tokens.rs Admin tokens, TOTP logins, lockout, sessions

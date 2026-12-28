@@ -487,6 +487,26 @@ pub fn list_revisions(
         .collect()
 }
 
+/// The revisions of a document that did one of `actions`, oldest first.
+///
+/// # Errors
+///
+/// Returns an error when the query fails.
+pub fn revisions_by_action(
+    conn: &Connection,
+    document_id: &str,
+    actions: &[&str],
+) -> rusqlite::Result<Vec<RevisionRow>> {
+    let marks = vec!["?"; actions.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {REVISION_COLUMNS} FROM revisions WHERE document_id = ? AND action IN ({marks})
+         ORDER BY revision"
+    ))?;
+    let values = std::iter::once(document_id).chain(actions.iter().copied());
+    stmt.query_map(rusqlite::params_from_iter(values), revision_from_row)?
+        .collect()
+}
+
 /// Archived documents, most recently archived first, optionally of one
 /// project.
 ///

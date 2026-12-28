@@ -364,11 +364,71 @@ fn an_approval_changed_by_hand_is_found_and_stops_writes() {
         }
         assert_eq!(git_for(&fx.paths).log().unwrap().len(), commits);
     }
+}
+
+/// JD-174 MED-05: a record nobody made stops every kind of write.
+#[test]
+fn a_file_added_to_the_approvals_by_hand_stops_every_write() {
     let mut fx = fixture();
     approved(&mut fx);
     let added = format!("{FOLDER}/~approvals/9.md");
     fs::write(fx.paths.home.join(&added), "---\nid: JD-1-A9\n---\n").unwrap();
-    assert_eq!(fx.store.check().unwrap().unknown_files, [added]);
+    assert_eq!(fx.store.check().unwrap().unknown_files, [added.as_str()]);
+    let commits = git_for(&fx.paths).log().unwrap().len();
+    let more = "amendments/01-more";
+    let (by, fields) = (actor(), Fields::new());
+    let tags: Fields = [("tags".to_owned(), vec!["a"].into())]
+        .into_iter()
+        .collect();
+    let new_file = NewFile {
+        document_id: "JD-1".into(),
+        file: "b".into(),
+        content: "B.\n".into(),
+        ..NewFile::default()
+    };
+    let write = FileWrite {
+        file: more.into(),
+        content: "Other.\n".into(),
+        front_matter: Fields::new(),
+    };
+    let writes = WriteFiles {
+        document_id: "JD-1".into(),
+        files: vec![write],
+        expected_revision: None,
+        summary: None,
+    };
+    let store = &mut fx.store;
+    let mut refused = vec![
+        store.append(&by, "JD-1", "More.", None, None).map(drop),
+        store
+            .change_front_matter(&by, "JD-1", &tags, &[], None)
+            .map(drop),
+        store
+            .append_file(&by, "JD-1", more, "More.", None, None)
+            .map(drop),
+        store.rename(&by, "JD-1", "Other", None).map(drop),
+        store.move_document(&by, "JD-1", "notes", None).map(drop),
+        store.rename_file(&by, "JD-1", more, "b", None).map(drop),
+        store.create_file(&by, &new_file).map(drop),
+        store.write_files(&by, &writes).map(drop),
+        store.archive_file(&by, "JD-1", more, None, None).map(drop),
+        store.restore_version(&by, "JD-1", 1, None, None).map(drop),
+        store.archive(&by, "JD-1", "done").map(drop),
+    ];
+    refused.push(
+        store
+            .update_file(&by, "JD-1", more, "Other.\n", &fields, None, None)
+            .map(drop),
+    );
+    for (n, refused) in refused.iter().enumerate() {
+        assert!(
+            matches!(refused, Err(Error::Integrity { path: at, .. }) if *at == added),
+            "{n}: {refused:?}"
+        );
+    }
+    assert_eq!(git_for(&fx.paths).log().unwrap().len(), commits);
+    fs::remove_file(fx.paths.home.join(&added)).unwrap();
+    fx.store.append(&by, "JD-1", "More.", None, None).unwrap();
 }
 
 #[test]
@@ -518,14 +578,16 @@ fn a_withdrawal_ends_an_approval_and_what_follows_it() {
     assert_eq!(fx.store.standing_approvals("JD-1").unwrap(), 1);
 }
 
+/// What became of the text of approval `n`, and its file's new name.
+fn text(fx: &Fixture, n: usize) -> (ApprovedText, Option<String>) {
+    let approval = fx.store.approvals("JD-1").unwrap().remove(n - 1);
+    (approval.text.unwrap(), approval.renamed_to)
+}
+
 #[test]
 fn an_approval_says_what_became_of_its_text() {
     let mut fx = fixture();
     approved(&mut fx);
-    let text = |fx: &Fixture, n: usize| {
-        let approval = fx.store.approvals("JD-1").unwrap().remove(n - 1);
-        (approval.text.unwrap(), approval.renamed_to)
-    };
     assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
     // Front matter is not the text.
     fx.store
@@ -569,4 +631,198 @@ fn an_approval_says_what_became_of_its_text() {
     assert_eq!(text(&fx, 3), (ApprovedText::Unchanged, renamed));
     let refused = fx.store.approvals("JD-9");
     assert!(matches!(refused, Err(Error::NotFound(_))), "{refused:?}");
+}
+
+const MORE: &str = "amendments/01-more";
+
+/// JD-1 with its amendment (revision 2), which a person approved.
+fn amendment_approved() -> Fixture {
+    let mut fx = fixture();
+    plan(&mut fx);
+    let amendment = approval_of(&fx, Some(MORE));
+    record(&mut fx, &person(), amendment).unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+    fx
+}
+
+fn archive_more(fx: &mut Fixture) -> u64 {
+    fx.store
+        .archive_file(&actor(), "JD-1", MORE, None, None)
+        .unwrap()
+        .revision
+}
+
+/// The text of the amendment that was approved, as another file.
+fn same_text(document: &str, file: &str) -> NewFile {
+    NewFile {
+        document_id: document.into(),
+        file: file.into(),
+        content: "More.\n".into(),
+        ..NewFile::default()
+    }
+}
+
+/// JD-174 MED-04: a file made where the approved one was is another file,
+/// though its text is the same.
+#[test]
+fn a_new_file_at_the_approved_path_is_not_the_approved_one() {
+    let made: [fn(&mut Fixture); 3] = [
+        |fx| {
+            let new = same_text("JD-1", MORE);
+            fx.store.create_file(&actor(), &new).unwrap();
+        },
+        |fx| {
+            let new = same_text("JD-1", MORE);
+            let write = FileWrite {
+                file: new.file,
+                content: new.content,
+                front_matter: Fields::new(),
+            };
+            let writes = WriteFiles {
+                document_id: "JD-1".into(),
+                files: vec![write],
+                expected_revision: None,
+                summary: None,
+            };
+            fx.store.write_files(&actor(), &writes).unwrap();
+        },
+        |fx| {
+            let other = NewDocument {
+                multifile: true,
+                ..new_doc("Other")
+            };
+            fx.store.create(&actor(), other).unwrap();
+            fx.store
+                .create_file(&actor(), &same_text("JD-2", "moves"))
+                .unwrap();
+            fx.store
+                .move_file(&actor(), "JD-2", "moves", "JD-1", Some(MORE))
+                .unwrap();
+        },
+    ];
+    for make in made {
+        let mut fx = amendment_approved();
+        let gone = archive_more(&mut fx);
+        make(&mut fx);
+        assert_eq!(text(&fx, 1), (ApprovedText::Gone(gone), None));
+        // Its history is its own, and none of it is the approved file's.
+        let history = fx.store.history_file("JD-1", MORE, 1, 50).unwrap();
+        assert_eq!(history.total, 1, "{history:?}");
+        let diff = fx.store.diff_file("JD-1", MORE, 2, None, 3);
+        assert!(matches!(diff, Err(Error::FileNotFound { .. })), "{diff:?}");
+        // Out of the way again, the approved one comes back and is itself.
+        archive_more(&mut fx);
+        fx.store.restore_file(&actor(), "JD-1", MORE, 2).unwrap();
+        assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+        assert_eq!(fx.store.check().unwrap().problems(), 0);
+        fx.store.reindex().unwrap();
+        assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+    }
+}
+
+#[test]
+fn a_restored_file_is_the_approved_one_and_its_changes_can_be_read() {
+    let mut fx = amendment_approved();
+    let archived = archive_more(&mut fx);
+    fx.store.restore_file(&actor(), "JD-1", MORE, 2).unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+    let now = fx
+        .store
+        .append_file(&actor(), "JD-1", MORE, "Even more.", None, None)
+        .unwrap()
+        .revision;
+    assert_eq!(text(&fx, 1), (ApprovedText::Changed, None));
+    let diff = fx.store.diff_file("JD-1", MORE, 2, None, 3).unwrap();
+    assert!(diff.diff.contains("+Even more."), "{}", diff.diff);
+    // Its history goes back through the archive, where there is no text.
+    let history = fx.store.history_file("JD-1", MORE, 1, 50).unwrap();
+    let seen: Vec<_> = history
+        .revisions
+        .iter()
+        .map(|r| (r.revision, r.left, r.before))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (now, false, Some(now - 1)),
+            (now - 1, false, Some(2)),
+            (archived, true, Some(2)),
+            (2, false, None),
+        ]
+    );
+    let at = |from| fx.store.diff_file("JD-1", MORE, from, None, 3);
+    let refused = at(archived);
+    assert!(
+        matches!(refused, Err(Error::FileNotFound { .. })),
+        "{refused:?}"
+    );
+    // The page of a request that came back with it says who brought it.
+    assert_eq!(at(now - 1).unwrap().files, [MORE]);
+}
+
+#[test]
+fn a_file_restored_under_an_earlier_name_is_still_the_approved_one() {
+    let mut fx = amendment_approved();
+    let later = "amendments/02";
+    fx.store
+        .rename_file(&actor(), "JD-1", MORE, later, None)
+        .unwrap();
+    let after = approval_of(&fx, Some(later));
+    record(&mut fx, &person(), after).unwrap();
+    // Live, it is renamed back; archived, it is added again.
+    fx.store.restore_file(&actor(), "JD-1", MORE, 2).unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+    assert_eq!(text(&fx, 2), (ApprovedText::Unchanged, Some(MORE.into())));
+    archive_more(&mut fx);
+    fx.store.restore_file(&actor(), "JD-1", later, 3).unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, Some(later.into())));
+    assert_eq!(text(&fx, 2), (ApprovedText::Unchanged, None));
+    // A second copy of it, beside it, is another file.
+    let copy = fx.store.restore_file(&actor(), "JD-1", MORE, 2);
+    assert_eq!(copy.unwrap().file.as_deref(), Some(MORE));
+    assert_eq!(text(&fx, 1).0, ApprovedText::Unchanged);
+    let gone = fx
+        .store
+        .archive_file(&actor(), "JD-1", later, None, None)
+        .unwrap()
+        .revision;
+    assert_eq!(text(&fx, 1), (ApprovedText::Gone(gone), None));
+}
+
+/// The whole document can bring its files back too: from the archive, and
+/// at an earlier revision, whose number a client's reason hides.
+#[test]
+fn files_that_come_back_with_their_document_are_the_approved_ones() {
+    let mut fx = amendment_approved();
+    fx.store.archive(&actor(), "JD-1", "done").unwrap();
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+    archive_more(&mut fx);
+    fx.store
+        .restore_version(&actor(), "JD-1", 2, None, Some("It was right."))
+        .unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Unchanged, None));
+
+    // Two files have been there now, so nobody can tell which came back.
+    archive_more(&mut fx);
+    fx.store
+        .create_file(&actor(), &same_text("JD-1", MORE))
+        .unwrap();
+    let gone = archive_more(&mut fx) - 2;
+    fx.store
+        .restore_version(&actor(), "JD-1", 2, None, Some("It was right."))
+        .unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Gone(gone), None));
+    // From the archive it can: the files are those it was archived with.
+    let mut fx = amendment_approved();
+    archive_more(&mut fx);
+    fx.store
+        .create_file(&actor(), &same_text("JD-1", MORE))
+        .unwrap();
+    let second = approval_of(&fx, Some(MORE));
+    record(&mut fx, &person(), second).unwrap();
+    fx.store.archive(&actor(), "JD-1", "done").unwrap();
+    fx.store.unarchive(&actor(), "JD-1").unwrap();
+    assert_eq!(text(&fx, 1), (ApprovedText::Gone(3), None));
+    assert_eq!(text(&fx, 2), (ApprovedText::Unchanged, None));
 }

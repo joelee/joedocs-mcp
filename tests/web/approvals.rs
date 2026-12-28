@@ -1012,3 +1012,56 @@ async fn an_answered_request_lights_nothing() -> TestResult<()> {
     has(&project.body, &["attention=1\">1</a></dd>"]);
     server.stop().await
 }
+
+/// JD-174 MED-04: an approved file that was archived, restored and changed.
+/// Its link to what changed opens, and so does every link of its history,
+/// where the revision that archived it has none.
+#[tokio::test]
+async fn a_restored_files_changes_open_from_its_approval_and_its_history() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    approve_as(&server, "alice", Some(AMENDMENT), ASKED_MORE)?;
+    let mut store = beside(&server)?;
+    let archived = store.archive_file(&agent(), "JD-1", AMENDMENT, None, None)?;
+    store.restore_file(&agent(), "JD-1", AMENDMENT, archived.revision - 1)?;
+    rewrite(&server, Some(AMENDMENT), "More, and more.\n")?;
+
+    let tab = server.get(TAB, Some(&alice)).await?;
+    let first = card(&tab, 1);
+    has(&first, &["Changed since:"]);
+    let changes = href_of(&first, "see what changed")?;
+    let diff = server.get(&changes, Some(&alice)).await?;
+    assert_eq!(diff.status, 200, "{}", diff.body);
+    has(&diff.body, &["More, and more."]);
+
+    let path = format!(
+        "/admin/documents/JD-1/history?file={}",
+        AMENDMENT.replace('/', "%2F")
+    );
+    let history = server.get(&path, Some(&alice)).await?;
+    assert_eq!(history.status, 200, "{}", history.body);
+    assert_eq!(html_problems(&history.body), Vec::<String>::new());
+    let row = |revision: u64| {
+        let from = format!("<tr data-revision=\"{revision}\">");
+        let rest = history.body.split_once(&from).map_or("", |(_, rest)| rest);
+        rest.split("</tr>").next().unwrap_or_default().to_owned()
+    };
+    let left = row(archived.revision);
+    has(&left, &["archive_file", ">left</span>"]);
+    lacks(&left, &["href=", "Restore</button>"]);
+    let hrefs: Vec<String> = history
+        .body
+        .split("<tr data-revision")
+        .skip(1)
+        .flat_map(|row| row.split("href=\"").skip(1))
+        .filter_map(|rest| rest.split('"').next())
+        .filter(|href| href.starts_with("/admin/documents/JD-1"))
+        .map(|href| href.replace("&#38;", "&").replace("&amp;", "&"))
+        .collect();
+    assert!(hrefs.len() > 6, "{hrefs:?}");
+    for href in hrefs {
+        let page = server.get(&href, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{href}: {}", page.body);
+    }
+    server.stop().await
+}

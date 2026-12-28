@@ -8,6 +8,7 @@ use super::{Fixture, actor, fields, fixture, git_for, new_doc, read};
 use crate::auth::OsRandom;
 use crate::document::front_matter::Fields;
 use serde_json::json;
+use std::sync::atomic::Ordering;
 
 const MAIN: &str = "joedocs/plans/Plan/Plan.md";
 const NONE: [String; 0] = [];
@@ -38,10 +39,8 @@ fn records(fx: &Fixture) -> usize {
 #[test]
 fn a_write_stands_with_a_warning_when_its_approval_cannot_be_recorded() {
     let mut fx = plan(true);
-    // Somebody put a file where the record goes.
-    let stray = fx.store.paths.home.join("joedocs/plans/Plan/~approvals");
-    std::fs::create_dir_all(&stray).unwrap();
-    std::fs::write(stray.join("1.md"), "mine").unwrap();
+    // The history takes the revision, and then not the record.
+    fx.commits_left.store(1, Ordering::SeqCst);
     let key = actor().with_key("k1");
     let done = fx
         .store
@@ -56,10 +55,9 @@ fn a_write_stands_with_a_warning_when_its_approval_cannot_be_recorded() {
     );
     assert!(read(&fx, MAIN).contains("approved_by: Joe\n"));
     assert_eq!(records(&fx), 0);
-    assert_eq!(std::fs::read_to_string(stray.join("1.md")).unwrap(), "mine");
 
-    // With the file gone, the next approval is recorded as the first.
-    std::fs::remove_file(stray.join("1.md")).unwrap();
+    // The next approval is recorded as the first.
+    fx.commits_left.store(usize::MAX, Ordering::SeqCst);
     let done = fx
         .store
         .change_front_matter(&key, "JD-1", &named("Ann"), &[], None);
