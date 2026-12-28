@@ -113,13 +113,13 @@ fn rewrite(server: &Server, file: Option<&str>, content: &str) -> TestResult<()>
     Ok(())
 }
 
-/// Approves as `name` without a code, as a server set so does.
-fn approve_as(server: &Server, name: &str, file: Option<&str>, text: &str) -> TestResult<String> {
+/// The server's store, beside it, set to ask for no code.
+fn codeless(server: &Server) -> TestResult<Store> {
     let paths = joedocs::store::Paths {
         home: server.dir.path().join("vault"),
         state_dir: server.dir.path().join("state"),
     };
-    let mut store = Store::open(
+    Ok(Store::open(
         paths.clone(),
         Settings {
             approvals_require_totp: false,
@@ -127,7 +127,12 @@ fn approve_as(server: &Server, name: &str, file: Option<&str>, text: &str) -> Te
         },
         Box::new(joedocs::history::GitCli::new(paths.git_dir(), &paths.home)),
         Arc::new(joedocs::clock::SystemClock),
-    )?;
+    )?)
+}
+
+/// Approves as `name` without a code, as a server set so does.
+fn approve_as(server: &Server, name: &str, file: Option<&str>, text: &str) -> TestResult<String> {
+    let mut store = codeless(server)?;
     let asked = store.approval_requests("JD-1")?;
     let revision = asked
         .iter()
@@ -1128,5 +1133,84 @@ async fn a_restored_files_changes_open_from_its_approval_and_its_history() -> Te
         let page = server.get(&href, Some(&alice)).await?;
         assert_eq!(page.status, 200, "{href}: {}", page.body);
     }
+    server.stop().await
+}
+
+// --- JD-173 AMD01-REQ-12: quick links to approvals ---------------------------
+
+/// JD-1's main file approved by alice (A1), recorded by the key (A2) and
+/// withdrawn (A4), its amendment approved (A3), JD-2 recorded by the key
+/// alone, and a note, JD-3, that links to them.
+fn linking_note(server: &Server) -> TestResult<()> {
+    approve_as(server, "alice", None, ASKED)?;
+    record_the_first(server)?;
+    approve_as(server, "alice", Some(AMENDMENT), ASKED_MORE)?;
+    let mut store = codeless(server)?;
+    let alice = Actor::new("alice", "joedocs-web").with_user(store.user("alice")?.id);
+    store.withdraw_approval(&alice, "JD-1-A1", "Too soon", None)?;
+    change(server, "JD-2", None, json!({"approved_by": "Joe Lee"}))?;
+    store.create(
+        &agent(),
+        NewDocument {
+            project: "joedocs".into(),
+            doc_type: Some("notes".into()),
+            title: "Linking".into(),
+            content: "((JD-2-A1)), ((JD-1-A1)), ((JD-1-A2)), ((JD-1-A3)), ((JD-1-A4)), \
+                      ((JD-1-A9)), ((JD-1-A3/x)) and JD-1-A3.\n"
+                .into(),
+            ..NewDocument::default()
+        },
+    )?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_quick_link_opens_an_approval_and_search_finds_it() -> TestResult<()> {
+    let (server, initial, _) = asking_server(|_| {}).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    linking_note(&server)?;
+    let page = server.get("/admin/documents/JD-3", Some(&alice)).await?;
+    assert_eq!(page.status, 200, "{}", page.body);
+    for (id, n, label) in [
+        ("JD-2", 1, "JD-2-A1: approval of Quiet"),
+        ("JD-1", 1, "JD-1-A1: withdrawn approval of Plan"),
+        ("JD-1", 2, "JD-1-A2: withdrawn approval of Plan"),
+        ("JD-1", 3, "JD-1-A3: approval of Plan › amendments/01-more"),
+        ("JD-1", 4, "JD-1-A4: withdrawal of JD-1-A1, Plan"),
+    ] {
+        let to = format!("/admin/documents/{id}/approvals");
+        let link = format!("<a class=\"quicklink\" href=\"{to}#a{n}\">{label}</a>");
+        has(&page.body, &[&link]);
+        // The record is there, whatever card it stands in.
+        let tab = server.get(&to, Some(&alice)).await?;
+        has(&tab.body, &[&format!("id=\"a{n}\"")]);
+        // Typed in the top bar, in any case, it opens; suggested, it is
+        // first, before the page that lists what links to its document.
+        let typed = format!("(({}-a{n}))", id.to_lowercase());
+        let opened = search_for(&server, &alice, &typed, "", false).await?;
+        assert_eq!(opened.status, 303, "{typed}: {}", opened.body);
+        let address = format!("{to}#a{n}");
+        assert_eq!(opened.header("location"), Some(address.as_str()));
+        let offered = suggest(&server, Some(&alice), &typed).await?;
+        assert_eq!(suggest_rows(&offered.body).0, [id, "search"], "{typed}");
+        let mark = format!("<mark>{id}-A{n}</mark>");
+        has(&offered.body, &[&format!("href=\"{address}\""), &mark]);
+        let listed = search_for(&server, &alice, &typed, "&start=1", false).await?;
+        assert_eq!(
+            result_links(&listed.body),
+            [address.as_str(), "/admin/documents/JD-3"],
+            "{typed}"
+        );
+        let code = format!("<code class=\"nowrap\">{id}-A{n}</code>");
+        has(&listed.body, &[&code]);
+    }
+    let none = "<span class=\"quicklink unresolved\" title=\"JD-1 has no approval A9\">((JD-1-A9))</span>, ((JD-1-A3/x)) and JD-1-A3.";
+    has(&page.body, &[none]);
+    let reply = search_for(&server, &alice, "((JD-1-A9))", "", false).await?;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    has(&reply.body, &["JD-1 has no approval A9"]);
+    // On the link map each is a link to its document.
+    let plan = server.get("/admin/documents/JD-1", Some(&alice)).await?;
+    has(&plan.body, &["<span class=\"lm-count\">1</span>"]);
     server.stop().await
 }

@@ -1006,6 +1006,17 @@ async fn a_readers_reads_leave_out_a_hidden_project_and_its_documents() -> TestR
             found.body
         );
     }
+    // An approval's link says which one (JD-173 AMD01-REQ-12).
+    let found = server
+        .post("/admin/v1/search", &bob, &json!({"query": "((jd-1-a9))"}))
+        .await?;
+    assert_eq!(
+        found.json["target"],
+        json!({"document_id": "JD-1", "approval": "JD-1-A9",
+            "missing": "JD-1 has no approval A9"}),
+        "{}",
+        found.body
+    );
     // Nor does a filter in the text (JD-168 D-13): as unknown as none.
     for name in ["hideaway", "nowhere"] {
         let query = json!({"query": format!("zebra project:{name}")});

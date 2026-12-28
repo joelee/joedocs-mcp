@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 
 use super::super::assets::{self, Urls};
-use super::super::markdown::{self, CommentState, QuickDocument, Resolver, Target};
+use super::super::markdown::{self, ApprovalRecord, CommentState, QuickDocument, Resolver, Target};
 use super::super::on_this_page::{Listed, listed};
 use super::super::plantuml::Diagrams;
 use super::super::{Session, WebError, WebState, render};
@@ -41,6 +41,10 @@ impl Resolver for NoDocuments {
 
     fn comment(&self, _: &str, _: u64) -> CommentState {
         CommentState::Missing
+    }
+
+    fn approval(&self, _: &str, _: u64) -> Option<ApprovalRecord> {
+        None
     }
 
     fn files(&self, _: &str, _: Option<u64>) -> LinkFiles {

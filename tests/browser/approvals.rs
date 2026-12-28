@@ -108,12 +108,28 @@ async fn approve_by_keyboard(page: &Page) -> TestResult<()> {
             &[],
         )
         .await?;
-    ensure(left == json!(0), || format!("{left} signs of the request"))
+    ensure(left == json!(0), || format!("{left} signs of the request"))?;
+    // Its ID, typed as a quick link in the top bar in any case, opens the
+    // record, in view (JD-173 AMD01-REQ-12).
+    let typed = format!("(({}-a1))", id.to_lowercase());
+    s.type_into(&s.find("#global-search").await?, &typed)
+        .await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "the approval its quick link names",
+        &format!(
+            "if (location.pathname !== '/admin/documents/{id}/approvals' || location.hash !== '#a1' || document.readyState !== 'complete') return false; const at = document.getElementById('a1').getBoundingClientRect(); return at.top >= 0 && at.top < window.innerHeight;"
+        ),
+        WAIT,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Feedback is written in the editor, with its preview and its draft, from
-/// the button beside Actions. When the file changed meanwhile, the page comes back
-/// with the text and what changed; the draft goes with the comment.
+/// the button beside Actions. When the file changed meanwhile, the page
+/// comes back with the text and what changed; the draft goes with the
+/// comment.
 async fn send_feedback(page: &Page) -> TestResult<()> {
     let (id, _) = asking(page).await?;
     let s = &page.session;

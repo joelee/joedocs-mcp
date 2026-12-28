@@ -252,6 +252,27 @@ impl Store {
             .collect())
     }
 
+    /// The record `number` of document `id`, live or archived, and whether
+    /// it is an approval that was withdrawn (its own, or the one it
+    /// follows); `None` when no such record was given. It reads the index
+    /// only: what became of the text is for [`Store::approvals`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Invalid`] for a malformed ID, and database errors.
+    pub fn find_approval(
+        &self,
+        id: &str,
+        number: u64,
+    ) -> Result<Option<(ApprovalRow, bool)>, Error> {
+        let records = db::document_approvals(&self.conn, &parse_id(id)?.to_string())?;
+        let withdrawn = withdrawals(&records).contains_key(&number);
+        Ok(records
+            .into_iter()
+            .find(|record| record.number == number)
+            .map(|record| (record, withdrawn)))
+    }
+
     /// How many approvals of document `id` stand: a record that follows a
     /// user's approval is the same decision, and is not counted (D-17).
     ///

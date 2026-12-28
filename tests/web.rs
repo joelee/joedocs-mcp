@@ -15789,7 +15789,13 @@ async fn a_quick_link_to_a_hidden_document_in_search_names_nothing() -> TestResu
     let (server, cookie) = start_hidden().await?;
     let token = page_set(&server.get("/admin/search", Some(&cookie)).await?.body)?;
     let set = format!("&set={token}");
-    for link in ["((HW-1))", "((HW-1-1))", "((HW-1r1))", "((HW-1#Zebra))"] {
+    for link in [
+        "((HW-1))",
+        "((HW-1-1))",
+        "((HW-1-A1))",
+        "((HW-1r1))",
+        "((HW-1#Zebra))",
+    ] {
         let none = link.replace("HW-1", "HW-77");
         for (live, more) in [(false, ""), (true, set.as_str())] {
             let hidden = search_for(&server, &cookie, link, more, live).await?;

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::super::assets::{self, Urls};
 use super::super::link_map::{self, LinkMap};
-use super::super::markdown::{self, CommentState, QuickDocument, Resolver, Target};
+use super::super::markdown::{self, ApprovalRecord, CommentState, QuickDocument, Resolver, Target};
 use super::super::on_this_page::{Listed, listed};
 use super::super::plantuml::Diagrams;
 use super::super::quick_links::QuickLinks;
@@ -137,6 +137,20 @@ impl Resolver for StoreResolver<'_> {
             Ok(Some(_)) => CommentState::Live,
             Ok(None) | Err(_) => CommentState::Missing,
         }
+    }
+
+    fn approval(&self, id: &str, number: u64) -> Option<ApprovalRecord> {
+        if !self.sees(id) {
+            return None;
+        }
+        let (record, withdrawn) = self.store.find_approval(id, number).ok()??;
+        Some(match record.withdraws {
+            Some(of) => ApprovalRecord::Withdrawal { of },
+            None => ApprovalRecord::Approval {
+                file: record.file,
+                withdrawn,
+            },
+        })
     }
 
     fn files(&self, id: &str, revision: Option<u64>) -> store::LinkFiles {

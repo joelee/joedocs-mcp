@@ -857,6 +857,43 @@ fn a_searchs_target_says_what_its_quick_link_names() {
     assert_eq!(vault.store.search(&plain).unwrap().target, None);
 }
 
+/// JD-173 AMD01-REQ-12: an approval's link finds what links to its
+/// document, as a comment's does.
+#[test]
+fn a_quick_link_to_an_approval_finds_what_links_to_its_document() {
+    let mut vault = linked_vault().unwrap();
+    let actor = Actor::new("laptop", "test").with_key("k1");
+    let approved = fields(&json!({"approved_by": "Joe Lee"}));
+    vault
+        .store
+        .change_front_matter(&actor, "JD-1", &approved, &[], None)
+        .unwrap();
+    let (hits, _) = linked(&vault, "((JD-1))", true).unwrap();
+    let expected = LinkTarget {
+        document_id: "JD-1".into(),
+        title: Some("Rate plan".into()),
+        approval: Some("JD-1-A1".into()),
+        ..LinkTarget::default()
+    };
+    for query in ["((JD-1-A1))", "((jd-1-a1))"] {
+        let found = linked(&vault, query, true).unwrap();
+        assert_eq!(found, (hits.clone(), Some(expected.clone())), "{query}");
+    }
+    for (query, missing) in [
+        ("((JD-1-A7))", "JD-1 has no approval A7"),
+        ("((JD-10-A1))", "JD-10 is archived"),
+        ("((JD-99-A1))", "No document JD-99"),
+    ] {
+        let target = linked(&vault, query, false).unwrap().1.unwrap();
+        assert_eq!(target.missing.as_deref(), Some(missing), "{query}");
+        assert_eq!(target.title, None, "{query}");
+    }
+    // With a file or a heading after it, it is words.
+    for query in ["cache ((JD-1-A1/x))", "cache ((JD-1-A1#x))"] {
+        assert_eq!(linked(&vault, query, false).unwrap().1, None, "{query}");
+    }
+}
+
 #[test]
 fn a_quick_link_to_a_hidden_document_is_as_one_to_none() {
     let vault = linked_vault().unwrap();
@@ -887,6 +924,7 @@ fn a_quick_link_to_a_hidden_document_is_as_one_to_none() {
             "((SE-9/Secret plan))",
         ),
         ("r1", "((SE-1r1))", "((SE-9r1))"),
+        ("A1", "((SE-1-A1))", "((SE-9-A1))"),
     ] {
         let (hidden, target) = search(names, Some(BOTH));
         let (missing, no_target) = search(none, Some(BOTH));
@@ -900,6 +938,7 @@ fn a_quick_link_to_a_hidden_document_is_as_one_to_none() {
         assert_eq!(
             LinkTarget {
                 document_id: "SE-9".into(),
+                approval: target.approval.map(|id| id.replace("SE-1", "SE-9")),
                 missing: Some("No document SE-9".into()),
                 ..target
             },

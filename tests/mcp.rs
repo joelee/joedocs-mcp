@@ -1241,6 +1241,16 @@ async fn search_respects_grants(writer: &Client, reader: &Client) -> TestResult<
             "((SC-99))",
             json!({"document_id": "SC-99", "missing": "No document SC-99"}),
         ),
+        (
+            "((JD-1-A1))",
+            json!({"document_id": "JD-1", "approval": "JD-1-A1",
+                "missing": "JD-1 has no approval A1"}),
+        ),
+        (
+            "((SC-1-A1))",
+            json!({"document_id": "SC-1", "approval": "SC-1-A1",
+                "missing": "No document SC-1"}),
+        ),
     ] {
         let found = ok(
             writer,

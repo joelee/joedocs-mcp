@@ -91,6 +91,16 @@ pub(crate) const EXAMPLES: &[Example] = &[
         hides: "",
     },
     Example {
+        what: "Quick links to comments and approvals",
+        typed: "((JD-2-1)) and ((JD-6-A1))",
+        gives: "Links to a comment and to an approval, by the IDs their tabs show.",
+        shows: &[
+            "href=\"/admin/documents/JD-2/comments#c1\"",
+            "href=\"/admin/documents/JD-6/approvals#a1\"",
+        ],
+        hides: "",
+    },
+    Example {
         what: "Quick links to headings",
         typed: "((JD-5#In scope))",
         gives: "A link to a heading, by its text or the ID it starts with, such as STEP-03.",

@@ -77,6 +77,23 @@ pub enum CommentState {
     Missing,
 }
 
+/// An approval record a quick link names (JD-173 AMD01-REQ-12).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalRecord {
+    /// An approval, of the main file or of a sub-file.
+    Approval {
+        /// The sub-file's path when it was approved.
+        file: Option<String>,
+        /// Whether it was withdrawn, or follows one that was.
+        withdrawn: bool,
+    },
+    /// The withdrawal of approval `of`.
+    Withdrawal {
+        /// The number of the approval it withdrew.
+        of: u64,
+    },
+}
+
 /// Resolves links against the store, for [`render`].
 pub trait Resolver {
     /// The document (or file) a wiki link target names: a title or alias,
@@ -88,6 +105,8 @@ pub trait Resolver {
     fn quick_document(&self, id: &str) -> QuickDocument;
     /// Comment `number` of the live document `id`.
     fn comment(&self, id: &str, number: u64) -> CommentState;
+    /// Approval record `number` of the live document `id`, if there is one.
+    fn approval(&self, id: &str, number: u64) -> Option<ApprovalRecord>;
     /// The files of the live document `id` at the latest revision or at
     /// `revision` (one that exists). The renderer asks once per document
     /// and revision in a render.

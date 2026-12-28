@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use super::markdown::{CommentState, QuickDocument, Resolver};
+use super::markdown::{ApprovalRecord, CommentState, QuickDocument, Resolver};
 use crate::document::headings::slug;
 use crate::document::keys::KeyList;
 use crate::document::links::{QuickLink, QuickTarget};
@@ -52,7 +52,7 @@ pub(super) struct Shown {
 struct Found {
     /// Its page's address, without the heading.
     page: String,
-    /// The document, the file or the comment, for the label.
+    /// The document, the file, the comment or the approval, for the label.
     label: String,
     /// The sub-file.
     file: Option<String>,
@@ -239,6 +239,23 @@ impl<'r> QuickLinks<'r> {
                     format!("{id}-{n}: {what} on {title}"),
                 ))
             }
+            QuickTarget::Approval(n) => {
+                let label = match self.resolver.approval(id, *n) {
+                    Some(ApprovalRecord::Approval { file, withdrawn }) => {
+                        let what = if withdrawn { "withdrawn " } else { "" };
+                        let file = file.map_or_else(String::new, |file| format!(" › {file}"));
+                        format!("{what}approval of {title}{file}")
+                    }
+                    Some(ApprovalRecord::Withdrawal { of }) => {
+                        format!("withdrawal of {id}-A{of}, {title}")
+                    }
+                    None => return Err(format!("{id} has no approval A{n}")),
+                };
+                Ok(main(
+                    format!("{page}/approvals#a{n}"),
+                    format!("{id}-A{n}: {label}"),
+                ))
+            }
             QuickTarget::File { revision, path } => {
                 if let Some(n) = revision {
                     at_revision(*n)?;
@@ -355,8 +372,8 @@ fn as_written(link: &QuickLink) -> String {
     }
 }
 
-/// The document, revision or comment `link` names: `JD-137`, `JD-137 r61`,
-/// `JD-137-4`.
+/// The document, revision, comment or approval `link` names: `JD-137`,
+/// `JD-137 r61`, `JD-137-4`, `JD-137-A3`.
 pub(super) fn id_at(link: &QuickLink) -> String {
     let id = &link.id;
     match &link.target {
@@ -366,6 +383,7 @@ pub(super) fn id_at(link: &QuickLink) -> String {
             revision: Some(n), ..
         } => format!("{id} r{n}"),
         QuickTarget::Comment(n) => format!("{id}-{n}"),
+        QuickTarget::Approval(n) => format!("{id}-A{n}"),
     }
 }
 

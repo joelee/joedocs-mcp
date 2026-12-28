@@ -30,7 +30,7 @@ use super::{Chrome, Section};
 use crate::browse::{self, SearchSpec};
 use crate::cli::{DEFAULT_SEARCH_LIMIT, SearchArgs};
 use crate::document::DocumentId;
-use crate::document::links::{QuickLink, typed_quick_link_at};
+use crate::document::links::{QuickLink, QuickTarget, typed_quick_link_at};
 use crate::search::Query;
 use crate::store::{DocumentInfo, Error, SearchHit, Settings, Store, Suggestion, TextFilters};
 
@@ -745,12 +745,15 @@ fn named_document(store: &Store, view: &SessionView, query: &str) -> Named {
 }
 
 /// The quick link that is all of `query`, with the text a document would
-/// hold for it: the key in upper case.
+/// hold for it: the key, and an approval's `A`, in upper case.
 fn whole_link(query: &str) -> Option<(QuickLink, String)> {
     let query = query.trim();
     let (link, len) = typed_quick_link_at(query)?;
     (len == query.len()).then(|| {
-        let written = format!("(({}{}", link.id, &query[2 + link.id.len()..]);
+        let written = match link.target {
+            QuickTarget::Approval(_) => format!("(({}))", id_at(&link)),
+            _ => format!("(({}{}", link.id, &query[2 + link.id.len()..]),
+        };
         (link, written)
     })
 }

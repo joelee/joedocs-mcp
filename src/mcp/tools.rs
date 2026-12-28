@@ -1188,6 +1188,9 @@ pub struct LinkTargetOut {
     /// The comment's ID, for a link to one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// The approval record's ID, for a link to one, such as `JD-42-A3`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<String>,
     /// Why the link names nothing; absent when it names something.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub missing: Option<String>,
@@ -1201,6 +1204,7 @@ impl From<LinkTarget> for LinkTargetOut {
             file: target.file,
             revision: target.revision,
             comment: target.comment,
+            approval: target.approval,
             missing: target.missing,
         }
     }

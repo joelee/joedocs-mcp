@@ -19,6 +19,8 @@ pub enum QuickTarget {
     Revision(u64),
     /// `((JD-88-12))`: comment 12 of the document.
     Comment(u64),
+    /// `((JD-88-A3))`: the approval record `JD-88-A3` (JD-173 AMD01-D-10).
+    Approval(u64),
     /// `((JD-137/<path>))` or `((JD-137r61/<path>))`: a file of the
     /// document, at the latest revision or at revision N. The path is as
     /// written, without a `.md` suffix.
@@ -47,21 +49,22 @@ pub enum QuickParse {
     /// A quick link.
     Link(QuickLink),
     /// The shape of a quick link that can never be one (a path no file can
-    /// have, a comment with a file or a heading): it stays text as a
-    /// whole, so no part of it is linked (D-12).
+    /// have, a comment or an approval with a file or a heading): it stays
+    /// text as a whole, so no part of it is linked (D-12).
     Text,
 }
 
 /// The quick link at the start of `text`, if it starts with one, and its
 /// length in bytes: `((JD-88))`, `((JD-88r2))`, `((JD-88-12))`,
-/// `((JD-137/<path>))` and `((JD-137r61/<path>))`, each but a comment's
-/// also with `#<heading>` before the `))`. The key is upper case and `r`
-/// lower case, as written; a path or heading ends at the last `)` of the
-/// first run of two or more `)` after it, so a name may hold `)`
-/// (`((JD-1/notes/x (draft)))`), and never spans a line: a head with `/`
-/// that does not close in `text`, or meets a line break first, is
-/// [`QuickParse::Text`] to the end of `text`. One with only a heading that
-/// does not close is no quick link, so its document is still a bare ID.
+/// `((JD-88-A3))`, `((JD-137/<path>))` and `((JD-137r61/<path>))`, each but
+/// a comment's and an approval's also with `#<heading>` before the `))`.
+/// The key and `A` are upper case and `r` lower case, as written; a path or
+/// heading ends at the last `)` of the first run of two or more `)` after
+/// it, so a name may hold `)` (`((JD-1/notes/x (draft)))`), and never spans
+/// a line: a head with `/` that does not close in `text`, or meets a line
+/// break first, is [`QuickParse::Text`] to the end of `text`. One with only
+/// a heading that does not close is no quick link, so its document is still
+/// a bare ID.
 ///
 /// # Examples
 ///
@@ -95,36 +98,22 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
             heading,
         })
     };
-    let (extra, after) = match after_id.as_bytes().first() {
-        Some(b'r') => {
-            let (n, after) = digits(&after_id[1..])?;
-            at += 1 + n.len();
-            (Some(Extra::Revision(n.parse().ok()?)), after)
-        }
-        Some(b'-') => {
-            let (n, after) = digits(&after_id[1..])?;
-            at += 1 + n.len();
-            (Some(Extra::Comment(n.parse().ok()?)), after)
-        }
-        _ => (None, after_id),
-    };
+    let (target, after) = target_at(after_id)?;
+    at += after_id.len() - after.len();
     if after.starts_with("))") {
-        let target = match extra {
-            None => QuickTarget::Document,
-            Some(Extra::Revision(n)) => QuickTarget::Revision(n),
-            Some(Extra::Comment(n)) => QuickTarget::Comment(n),
-        };
         return Some((link(target, None), at + 2));
     }
+    // What stands beside the document has no file and no heading.
+    let beside = matches!(target, QuickTarget::Comment(_) | QuickTarget::Approval(_));
     if let Some(raw) = after.strip_prefix('#') {
         let (heading, end) = closed(raw)?;
         let heading = heading_name(heading)?;
-        let target = match extra {
-            None => QuickTarget::Document,
-            Some(Extra::Revision(n)) => QuickTarget::Revision(n),
-            Some(Extra::Comment(_)) => return Some((QuickParse::Text, at + 1 + end)),
+        let parsed = if beside {
+            QuickParse::Text
+        } else {
+            link(target, Some(heading))
         };
-        return Some((link(target, Some(heading)), at + 1 + end));
+        return Some((parsed, at + 1 + end));
     }
     let raw = after.strip_prefix('/')?;
     // A head with `/` that does not close in this run (formatting split
@@ -143,10 +132,12 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
             None => return Some((QuickParse::Text, len)),
         },
     };
-    let revision = match extra {
-        Some(Extra::Comment(_)) => return Some((QuickParse::Text, len)),
-        Some(Extra::Revision(n)) => Some(n),
-        None => None,
+    if beside {
+        return Some((QuickParse::Text, len));
+    }
+    let revision = match target {
+        QuickTarget::Revision(n) => Some(n),
+        _ => None,
     };
     // A path no client may give is no file's: it stays text (D-12). The
     // main file's stem is allowed here, and resolved against the document.
@@ -165,8 +156,26 @@ pub fn quick_link_at(text: &str) -> Option<(QuickParse, usize)> {
     }
 }
 
+/// What the start of `after_id`, the text after a document's ID in a quick
+/// link, names beside the document (`r2`, `-12`, `-A3`), and what follows
+/// it: the document itself when it is none of them.
+fn target_at(after_id: &str) -> Option<(QuickTarget, &str)> {
+    let (rest, target): (&str, fn(u64) -> QuickTarget) =
+        if let Some(rest) = after_id.strip_prefix('r') {
+            (rest, QuickTarget::Revision)
+        } else if let Some(rest) = after_id.strip_prefix("-A") {
+            (rest, QuickTarget::Approval)
+        } else if let Some(rest) = after_id.strip_prefix('-') {
+            (rest, QuickTarget::Comment)
+        } else {
+            return Some((QuickTarget::Document, after_id));
+        };
+    let (n, after) = digits(rest)?;
+    Some((target(n.parse().ok()?), after))
+}
+
 /// [`quick_link_at`] for text a person typed to search for or open: the
-/// key may be in any case (`((jd-88))`).
+/// key, and an approval's `A`, may be in any case (`((jd-88-a3))`).
 #[must_use]
 pub fn typed_quick_link_at(text: &str) -> Option<(QuickLink, usize)> {
     let rest = text.strip_prefix("((")?;
@@ -175,7 +184,13 @@ pub fn typed_quick_link_at(text: &str) -> Option<(QuickLink, usize)> {
         return None;
     }
     // Only ASCII changes, so every length stays as in `text`.
-    let written = format!("(({}{}", key.to_ascii_uppercase(), &rest[key.len()..]);
+    let mut written = format!("(({}{}", key.to_ascii_uppercase(), &rest[key.len()..]);
+    if let Some((number, after)) = digits(&rest[key.len() + 1..])
+        && after.starts_with("-a")
+    {
+        let letter = "((".len() + key.len() + "-".len() + number.len() + "-".len();
+        written.replace_range(letter..=letter, "A");
+    }
     match quick_link_at(&written)? {
         (QuickParse::Link(link), len) => Some((link, len)),
         (QuickParse::Text, _) => None,
@@ -199,12 +214,6 @@ fn closed(raw: &str) -> Option<(&str, usize)> {
 fn heading_name(written: &str) -> Option<String> {
     let name = written.trim();
     (!name.is_empty()).then(|| name.to_owned())
-}
-
-/// A revision or comment number after the ID.
-enum Extra {
-    Revision(u64),
-    Comment(u64),
 }
 
 /// The ASCII digits at the start of `text` (at least one) and the rest.
@@ -1360,6 +1369,39 @@ mod tests {
     }
 
     #[test]
+    fn a_quick_link_may_name_an_approval() {
+        // JD-173 AMD01-REQ-12: an approval's ID, as the Approvals tab shows
+        // it. Like a comment, it has no file and no heading.
+        assert_eq!(
+            quick("((JD-42-A3)) x"),
+            Some((link("JD-42", QuickTarget::Approval(3)), 12))
+        );
+        for text in ["((JD-42-A3/x))", "((JD-42-A3#x))", "((JD-42-A3/a (b)))"] {
+            assert_eq!(quick(text), Some((QuickParse::Text, text.len())), "{text}");
+        }
+        for text in [
+            "((JD-42-A))",
+            "((JD-42-a3))",
+            "((JD-42-A3)",
+            "((JD-42-A3x))",
+            "((JD-42-A3r2))",
+            "((JD-42r2-A3))",
+            "((JD-42-A99999999999999999999999))",
+        ] {
+            assert_eq!(quick(text), None, "{text}");
+        }
+        for text in ["((jd-42-a3)) x", "((JD-42-a3)) x", "((Jd-42-A3)) x"] {
+            let typed = QuickLink {
+                id: "JD-42".to_owned(),
+                target: QuickTarget::Approval(3),
+                heading: None,
+            };
+            assert_eq!(typed_quick_link_at(text), Some((typed, 12)), "{text}");
+        }
+        assert_eq!(typed_quick_link_at("((jd-42-a3/x))"), None);
+    }
+
+    #[test]
     fn other_case_and_shapes_are_not_quick_links() {
         for text in [
             "((jd-88))",
@@ -1536,7 +1578,7 @@ mod tests {
     fn a_body_lists_its_wiki_id_and_quick_links_in_order() {
         use BodyLinkKind::{Id, Quick, Wiki};
         let body = "See [[Other plan|it]], ![[Embed#x]], [[#Here]], JD-1 and ((JD-2r3)), \
-                    ((JD-3-4)), ((JD-5/AMD01)) and ((JD-6/notes/x (draft))).\n";
+                    ((JD-3-4)), ((JD-5/AMD01)), ((JD-6/notes/x (draft))) and ((JD-7-A2)).\n";
         assert_eq!(
             found(body),
             [
@@ -1547,6 +1589,7 @@ mod tests {
                 row(Quick, "JD-3", None),
                 row(Quick, "JD-5", Some("AMD01")),
                 row(Quick, "JD-6", Some("notes/x (draft)")),
+                row(Quick, "JD-7", None),
             ]
         );
     }
@@ -1554,7 +1597,8 @@ mod tests {
     #[test]
     fn links_in_code_link_text_or_left_as_text_are_not_listed() {
         let body = "`JD-1 ((JD-2))` and\n\n```\n[[Old]] JD-3\n```\n\n    JD-4\n\n\
-                    [JD-5 ((JD-6))](https://x.test) ((JD-7/a|b)) JD-8x aJD-9 ((jd-10))\n";
+                    [JD-5 ((JD-6))](https://x.test) ((JD-7/a|b)) JD-8x aJD-9 ((jd-10)) \
+                    JD-11-A1 `((JD-12-A1))` ((JD-13-a1)) ((JD-14-A1/x))\n";
         assert_eq!(found(body), []);
     }
 

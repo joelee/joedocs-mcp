@@ -507,9 +507,10 @@ fn link_target(target: &Value) -> String {
             .as_str()
             .map_or_else(String::new, |value| format!("{before}{}", escape(value)))
     };
-    let named = match target["comment"].as_str() {
-        Some(comment) => format!("comment {} on {id}", escape(comment)),
-        None => id,
+    let named = match (target["comment"].as_str(), target["approval"].as_str()) {
+        (Some(comment), _) => format!("comment {} on {id}", escape(comment)),
+        (None, Some(approval)) => format!("approval {} of {id}", escape(approval)),
+        (None, None) => id,
     };
     let revision = target["revision"]
         .as_u64()
@@ -804,6 +805,10 @@ mod tests {
             (
                 json!({"document_id": "P-1", "title": "One", "comment": "P-1-4"}),
                 "The link names comment P-1-4 on P-1: One\n",
+            ),
+            (
+                json!({"document_id": "P-1", "title": "One", "approval": "P-1-A4"}),
+                "The link names approval P-1-A4 of P-1: One\n",
             ),
             (
                 json!({"document_id": "P-9", "missing": "No document P-9"}),

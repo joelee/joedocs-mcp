@@ -55,6 +55,20 @@ impl Resolver for Fixed {
         }
     }
 
+    fn approval(&self, id: &str, number: u64) -> Option<ApprovalRecord> {
+        let approval = |file: Option<&str>, withdrawn| ApprovalRecord::Approval {
+            file: file.map(str::to_owned),
+            withdrawn,
+        };
+        match (id, number) {
+            ("JD-6", 1) => Some(approval(None, false)),
+            ("JD-6", 2) | ("ZZ-1", 5) => Some(approval(Some("amendments/01-x"), false)),
+            ("JD-6", 3) => Some(approval(None, true)),
+            ("JD-6", 4) => Some(ApprovalRecord::Withdrawal { of: 3 }),
+            _ => None,
+        }
+    }
+
     fn files(&self, id: &str, revision: Option<u64>) -> LinkFiles {
         let paths = |paths: &[&str]| paths.iter().map(|p| (*p).to_owned()).collect();
         match (id, revision) {
@@ -163,6 +177,10 @@ impl Resolver for Counting {
 
     fn comment(&self, id: &str, number: u64) -> CommentState {
         Fixed.comment(id, number)
+    }
+
+    fn approval(&self, id: &str, number: u64) -> Option<ApprovalRecord> {
+        Fixed.approval(id, number)
     }
 
     fn files(&self, id: &str, revision: Option<u64>) -> LinkFiles {
@@ -1021,6 +1039,52 @@ fn a_removed_comment_still_links_and_says_so() {
     );
 }
 
+/// JD-173 AMD01-REQ-12: the label says what the record is.
+#[test]
+fn quick_links_name_approvals_and_withdrawals() {
+    for (written, n, label) in [
+        (
+            "((JD-6-A1))",
+            1,
+            "JD-6-A1: approval of Plan with amendments",
+        ),
+        (
+            "((JD-6-A2))",
+            2,
+            "JD-6-A2: approval of Plan with amendments › amendments/01-x",
+        ),
+        (
+            "((JD-6-A3))",
+            3,
+            "JD-6-A3: withdrawn approval of Plan with amendments",
+        ),
+        (
+            "((JD-6-A4))",
+            4,
+            "JD-6-A4: withdrawal of JD-6-A3, Plan with amendments",
+        ),
+    ] {
+        let out = html(&format!("See {written}."));
+        let link = format!(
+            "<a class=\"quicklink\" href=\"/admin/documents/JD-6/approvals#a{n}\">{label}</a>"
+        );
+        assert!(out.contains(&link), "{written}: {out}");
+        assert_eq!(out.matches("<a ").count(), 1, "{written}: {out}");
+    }
+    for written in [
+        "JD-6-A1",
+        "((JD-6-A))",
+        "((JD-6-a1))",
+        "((JD-6-A1/x))",
+        "((JD-6-A1#x))",
+    ] {
+        let out = html(&format!("See {written} and `((JD-6-A1))`."));
+        assert!(out.contains(&format!("See {written} and")), "{out}");
+        assert!(!out.contains("<a "), "{written}: {out}");
+        assert!(!out.contains("quicklink"), "{written}: {out}");
+    }
+}
+
 #[test]
 fn unresolved_quick_links_stay_as_written_with_the_reason() {
     for (written, reason) in [
@@ -1031,6 +1095,10 @@ fn unresolved_quick_links_stay_as_written_with_the_reason() {
         ("((JD-2r0))", "JD-2 has no revision 0"),
         ("((JD-2-4))", "JD-2 has no comment 4"),
         ("((JD-404-1))", "No document JD-404"),
+        ("((JD-6-A9))", "JD-6 has no approval A9"),
+        ("((JD-6-A0))", "JD-6 has no approval A0"),
+        ("((JD-7-A1))", "JD-7 is archived"),
+        ("((JD-404-A1))", "No document JD-404"),
     ] {
         let out = html(&format!("A {written} here"));
         assert!(
@@ -1332,6 +1400,10 @@ fn a_quick_link_outside_the_project_set_shows_only_what_was_written() {
         (
             "((ZZ-1-4))",
             "/admin/documents/ZZ-1/comments#c4\">ZZ-1-4</a>",
+        ),
+        (
+            "((ZZ-1-A5))",
+            "/admin/documents/ZZ-1/approvals#a5\">ZZ-1-A5</a>",
         ),
         (
             "((ZZ-1/notes/X))",
