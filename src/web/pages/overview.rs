@@ -15,6 +15,7 @@ use super::{Chrome, Section};
 use crate::db::AuditRow;
 use crate::status::{self, Health, StatusReport};
 use crate::store::{AuditRequest, DocumentInfo, RECENT_VIEWS, STARRED, Store, VIEWED};
+use crate::web::reasons::Reasons;
 
 /// How long before `now` the timestamp `updated` was, in one short unit:
 /// "5 min", "3 h", "2 d", and weeks from 14 days on; "now" within a minute
@@ -63,7 +64,7 @@ struct OverviewPage<'a> {
     audit: Option<Vec<AuditRow>>,
     /// The documents that need attention, longest waiting first, with
     /// their reasons; at most [`PANEL_ROWS`].
-    attention: Vec<(DocumentInfo, String)>,
+    attention: Vec<(DocumentInfo, Reasons)>,
     /// More need attention than are shown: "View more…".
     attention_more: bool,
     /// The Board that shows each of them ([`super::board::attention_href`]).

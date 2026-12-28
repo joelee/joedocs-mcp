@@ -153,6 +153,7 @@
 │   │   ├── session.rs      Session cookie, CSRF token, same-origin and HTTPS rules
 │   │   ├── assets.rs       Static files, and the generated themes.css and web app manifest, under content-hashed paths
 │   │   ├── assets/         app.css, app.js, board.js (the Board), filters.js (the filter parts: pills, picker, chips), document.js (a live document page), editor.js (the Markdown editor, JD-141), the icons (favicon.svg, favicon.ico, apple-touch-icon.png and android/, the web app manifest's, from the maintainer's icon set; icons/, the side menu's SVGs), and vendor/ (htmx, Pele and highlight.js, each with its licence, and vendored.toml, their packages, versions and SHA-256, checked by a test against the files and package-lock.json)
+│   │   ├── reasons.rs      Why a document needs a person now, as cards say it: its attention flag and its requests for approval (JD-173)
 │   │   ├── icons.rs        The side menu's icons as one inline SVG sprite per page
 │   │   ├── markdown.rs     Markdown (wiki links, callouts, embeds) to safe HTML, and the links it resolved (tests in markdown_tests.rs)
 │   │   ├── markdown_help.rs  The editor's Markdown help: each example and key (each example checked against the renderer)

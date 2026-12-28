@@ -852,3 +852,148 @@ async fn the_page_says_what_changed_since_the_last_approval() -> TestResult<()> 
     assert_eq!(missing.status, 404, "{}", missing.body);
     server.stop().await
 }
+
+// --- STEP-06: the Board, the Overview and the project's page ----------------
+
+/// [`requests_fixture`], with only the amendment of JD-1 asking; JD-2 has a
+/// flag, a request on its main file and two more on other files; JD-3 is
+/// closed and still asks; JD-4 links to both of the first.
+fn lit_fixture(store: &mut Store) -> TestResult<()> {
+    requests_fixture(store)?;
+    let asks = ["approval_requested".to_owned()];
+    store.change_front_matter(&agent(), "JD-1", &Fields::new(), &asks, None)?;
+    let both = fields(json!({"attention": "Decide <it>", "approval_requested": ASKED}));
+    store.change_front_matter(&agent(), "JD-2", &both, &[], None)?;
+    for file in ["notes/b", "notes/a"] {
+        store.create_file(
+            &agent(),
+            &NewFile {
+                document_id: "JD-2".into(),
+                file: file.into(),
+                content: "More.\n".into(),
+                front_matter: fields(json!({"approval_requested": format!("Approve {file}")})),
+                ..NewFile::default()
+            },
+        )?;
+    }
+    for (title, status, content, front) in [
+        (
+            "Closed",
+            "done",
+            "Over.\n",
+            json!({"approval_requested": "Too late"}),
+        ),
+        (
+            "Links",
+            "review",
+            "See JD-1 and JD-2.\n",
+            json!({"related": ["JD-1", "JD-2"]}),
+        ),
+    ] {
+        store.create(
+            &agent(),
+            NewDocument {
+                project: "joedocs".into(),
+                doc_type: Some("notes".into()),
+                status: Some(status.into()),
+                title: title.into(),
+                content: content.into(),
+                front_matter: fields(front),
+                multifile: true,
+                ..NewDocument::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+const BOTH: [&str; 2] = [
+    "Decide &#60;it&#62;",
+    "Approval requested: Approve &#60;this&#62; plan: &#34;A&#34; &#38; B (and 2 more)",
+];
+
+/// AC-01: a request on any file of a document lights its card, and counts
+/// once, with the flag's text beside it, wherever attention is counted.
+#[tokio::test]
+async fn a_request_lights_the_card() -> TestResult<()> {
+    let (server, initial, _) = start_with_two_users_on(lit_fixture).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    let all = "/admin/board?status=draft,review,approved,done";
+    let board = server.get(all, Some(&alice)).await?;
+    assert_eq!(html_problems(&board.body), Vec::<String>::new());
+    has(&board.body, &["data-lit=\"2\""]);
+    let first = board_card(&board.body, "JD-1");
+    let more = "Approval requested: Approve amendment 01";
+    has(
+        first,
+        &[
+            "bcard-attention",
+            &format!("data-attention=\"{more}\""),
+            &format!("</span> {more}</p>"),
+        ],
+    );
+    assert_eq!(first.matches("bcard-reason").count(), 1, "{first}");
+    let second = board_card(&board.body, "JD-2");
+    for reason in BOTH {
+        has(second, &[&format!("</span> {reason}</p>")]);
+    }
+    has(
+        second,
+        &[&format!("data-attention=\"{}\"", BOTH.join(" · "))],
+    );
+    // A closed document is never lit, as with the flag.
+    lacks(
+        board_card(&board.body, "JD-3"),
+        &["bcard-attention", "Too late"],
+    );
+    let only = server
+        .get(&format!("{all}&attention=1"), Some(&alice))
+        .await?;
+    assert_eq!(board_cards(&only.body), ["JD-1", "JD-2"]);
+    // The card's preview says the same.
+    let preview = server
+        .get("/admin/board/preview/JD-2?set=all", Some(&alice))
+        .await?;
+    for reason in BOTH {
+        has(&preview.body, &[&format!("</span> {reason}</p>")]);
+    }
+
+    let overview = server.get("/admin/", Some(&alice)).await?;
+    assert_eq!(html_problems(&overview.body), Vec::<String>::new());
+    let panel = segment(
+        &overview.body,
+        "aria-labelledby=\"attention-heading\"",
+        "</section>",
+    );
+    assert_eq!(panel.matches("<code>JD-").count(), 2, "{panel}");
+    has(panel, &[more, BOTH[0], BOTH[1]]);
+    let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    has(&project.body, &["attention=1\">2</a></dd>"]);
+    // The link map's cards are the Board's.
+    let links = server.get("/admin/documents/JD-4", Some(&alice)).await?;
+    has(
+        &links.body,
+        &[
+            &format!("</span> {more}</p>"),
+            &format!("</span> {}</p>", BOTH[1]),
+        ],
+    );
+    server.stop().await
+}
+
+/// Answering the request puts the light out.
+#[tokio::test]
+async fn an_answered_request_lights_nothing() -> TestResult<()> {
+    let (server, initial, _) = start_with_two_users_on(lit_fixture).await?;
+    let (alice, _, _) = signed_in_as(&server, "alice", &initial).await?;
+    approve_as(&server, "alice", Some(AMENDMENT), ASKED_MORE)?;
+    let board = server.get("/admin/board", Some(&alice)).await?;
+    lacks(
+        board_card(&board.body, "JD-1"),
+        &["bcard-attention", "bcard-reason"],
+    );
+    has(&board.body, &["data-lit=\"1\""]);
+    let project = server.get("/admin/projects/joedocs", Some(&alice)).await?;
+    has(&project.body, &["attention=1\">1</a></dd>"]);
+    server.stop().await
+}

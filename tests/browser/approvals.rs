@@ -257,6 +257,79 @@ async fn the_pages_fit_a_narrow_window(page: &Page) -> TestResult<()> {
     )
 }
 
+/// AC-01 (STEP-06): on an open Board a card lights up when one of its
+/// document's files asks for an approval, and goes out when the request is
+/// answered elsewhere.
+async fn an_open_board_lights_and_goes_out(page: &Page) -> TestResult<()> {
+    let id = page.server.new_document("Rollout", "# Rollout\n").await?;
+    sign_in_as_a_user(page).await?;
+    page.goto("/admin/board").await?;
+    let s = &page.session;
+    let reason = |text: &str| {
+        format!(
+            "const card = document.getElementById('card-{id}'); return !!card && (card.querySelector('.bcard-reason')?.textContent.trim() ?? '') === {text:?};"
+        )
+    };
+    s.wait_for("the card, not lit", &reason(""), WAIT).await?;
+    page.server
+        .mcp(
+            "new_document_file",
+            json!({ "document_id": id, "file": "notes/one", "content": "One.\n",
+                    "front_matter": { "approval_requested": "Approve note one" } }),
+        )
+        .await?;
+    s.wait_for(
+        "the card to light up",
+        &reason("\u{2691} Approval requested: Approve note one"),
+        WAIT,
+    )
+    .await?;
+    // Another tab approves: its form, sent by this page.
+    let sent = s
+        .run(
+            &format!(
+                "return fetch('/admin/documents/{id}/approvals/new?file=notes/one')
+                   .then((reply) => reply.text())
+                   .then((text) => {{
+                     const form = new DOMParser().parseFromString(text, 'text/html').querySelector('.approval-form');
+                     return fetch(form.getAttribute('action'), {{ method: 'POST', body: new URLSearchParams(new FormData(form)) }});
+                   }})
+                   .then((reply) => reply.status + ' ' + new URL(reply.url).search);"
+            ),
+            &[],
+        )
+        .await?;
+    ensure(sent == json!("200 ?done=approved&approval=1"), || {
+        format!("the approval: {sent}")
+    })?;
+    s.wait_for("the light to go out", &reason(""), WAIT).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_an_open_board_lights_and_goes_out() -> TestResult<()> {
+    in_browser_with(
+        Browser::Chrome,
+        "approval-board",
+        NO_CODES,
+        an_open_board_lights_and_goes_out,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_an_open_board_lights_and_goes_out() -> TestResult<()> {
+    in_browser_with(
+        Browser::Firefox,
+        "approval-board",
+        NO_CODES,
+        an_open_board_lights_and_goes_out,
+    )
+    .await
+}
+
 #[tokio::test]
 #[ignore = "drives a real browser; run `just test-browser`"]
 async fn chrome_approve_by_keyboard() -> TestResult<()> {

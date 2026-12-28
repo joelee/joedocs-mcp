@@ -140,6 +140,7 @@ mod pages;
 mod pins;
 pub mod plantuml;
 mod quick_links;
+mod reasons;
 mod session;
 pub mod themes;
 

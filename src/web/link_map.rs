@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use super::pages::view::SessionView;
+use super::reasons::Reasons;
 use crate::store::{
     self, Arrow, Direction, DocumentInfo, LinkGraph, LinkKind, Node, Side, Store, Style, TextLink,
     Way, succession,
@@ -111,8 +112,8 @@ pub(crate) struct Card {
     pub(crate) updated: Option<String>,
     /// The ways it is linked, in words.
     pub(crate) ways: Vec<String>,
-    /// Its `attention` text, if any.
-    pub(crate) attention: Option<String>,
+    /// Why it needs a person now, if it does.
+    pub(crate) attention: Option<Reasons>,
 }
 
 /// One group: the nodes of one type on one side.
@@ -433,7 +434,10 @@ fn describe(
                     status: Some(info.status.clone()),
                     updated: Some(info.updated.clone()),
                     ways,
-                    attention: store.attention_text(&info.id)?,
+                    attention: Reasons::of(
+                        store.attention_text(&info.id)?,
+                        &store.approval_requests(&info.id)?,
+                    ),
                 },
             )
         }

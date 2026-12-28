@@ -224,7 +224,7 @@ These are ordinary keys on the built-in list, but JoeDocs gives them a meaning, 
 | --- | --- | --- |
 | `attention` | Board, Overview, link map card | Non-empty text lights the document's card and shows the text, and lists the document under the Overview's Needs attention. Set it only while a person is needed, and remove it after (never write `false` or `""`). Main file only. |
 | `approved_by`, `signed_off_by` | Approvals | A new name, written with an API key, is recorded as an [approval](#approvals) (0.7.9). |
-| `approval_requested` | Approvals | Non-empty text asks a person to approve this file, on its main file or another one (0.7.9). Answering it takes the key off. |
+| `approval_requested` | Approvals, Board | Non-empty text asks a person to approve this file, on its main file or another one, and lights the document's card with the text (0.7.9). Answering it takes the key off. |
 | `implementation_status` | Board | On a plan, `in-progress`, `blocked`, `waiting-for-user` or `fixing` shows the building mark (on an `approved` or `in-progress` plan); `completed` or `in-review` shows the built mark (on a plan in `review`, 0.7.1). |
 | `current_step` | Board | Shown in the building mark, cut short. |
 | `amendment` | Board | On a plan's main file (0.7.1), a number: the amendment being or last built, which the builder sets. The built mark reads `built (01)` and the fixing mark `fixing (01)`. An amendment file's own `amendment` key is separate. |
