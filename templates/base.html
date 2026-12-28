@@ -11,6 +11,9 @@
 <link rel="manifest" href="{{ assets.manifest|safe }}">
 <link rel="stylesheet" href="{{ assets.css|safe }}">
 <link rel="stylesheet" href="{{ assets.themes|safe }}">
+{# Back and Forward load the page again, as our scripts set the filters up
+   only when a page loads (JD-168). #}
+<meta name="htmx-config" content='{"history": "reload"}'>
 <script src="{{ assets.htmx|safe }}" defer></script>
 {% block scripts %}{% endblock %}
 <script src="{{ assets.js|safe }}" defer></script>

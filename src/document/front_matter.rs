@@ -470,7 +470,8 @@ fn check_list(
     Ok(())
 }
 
-fn check_tag(tag: &str) -> Result<(), String> {
+/// Whether `tag` can be a tag; the error is the rule it breaks.
+pub(crate) fn check_tag(tag: &str) -> Result<(), String> {
     let valid = !tag.is_empty()
         && tag
             .chars()

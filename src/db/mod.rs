@@ -48,8 +48,9 @@ pub use keys::{
 };
 pub use links::{
     FieldLink, IncomingTextLink, documents_naming, file_headings, files_quick_linking,
-    incoming_fields, incoming_text_links, index_comment_links, index_file_links, index_main_links,
-    main_field, outgoing_fields, unindex_comment_links, unindex_file_links, unindex_main_links,
+    files_wiki_linking, incoming_fields, incoming_text_links, index_comment_links,
+    index_file_links, index_main_links, main_field, outgoing_fields, unindex_comment_links,
+    unindex_file_links, unindex_main_links,
 };
 pub use marks::{
     clear_mark, clear_marks_of, count_marked_in, has_mark, marked_among, marked_by, record_latest,
@@ -66,9 +67,9 @@ pub use roles::{
 pub use rusqlite::{Connection, Error as SqlError};
 use rusqlite::{OptionalExtension as _, params};
 pub use search::{
-    CommentHitRow, LinkFilter, SearchQuery, SearchRow, clear_documents, file_fts_rowid,
-    files_mentioning, fts_rowid, index_document, index_file, main_writer_keys, search_comments,
-    search_documents, unindex_document, unindex_file,
+    ColumnFilter, CommentHitRow, DocumentColumn, LinkFilter, SearchQuery, SearchRow,
+    clear_documents, file_fts_rowid, files_mentioning, fts_rowid, index_document, index_file,
+    main_writer_keys, search_comments, search_documents, unindex_document, unindex_file,
 };
 pub use settings::{
     MAX_PROJECT_SETS, MAX_WEB_UI_CONFIG_BYTES, Saved, SetRefusal, clear_web_ui_config,
@@ -76,7 +77,8 @@ pub use settings::{
     set_active_project_set, set_themes, update_project_set, web_ui_config,
 };
 pub use suggest::{
-    Entry, documents_by_number, text_matches, title_matches, title_word_held, title_words,
+    Entry, Narrow, documents_by_number, newest, text_matches, title_matches, title_word_held,
+    title_words,
 };
 pub use users::{
     DeviceRow, ThrottleRow, UserRow, UserSecrets, UserSessionRow, clear_totp, confirm_totp,

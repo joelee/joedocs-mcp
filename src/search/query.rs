@@ -12,6 +12,15 @@
 //! must not after a `-` (JD-164 D-14). Beside an `OR`, right after a
 //! `title:` or `body:`, or in quotes, it is words like any other text.
 //!
+//! `type:`, `status:`, `project:` and `tag:` (or `tags:`, any case) with a
+//! value right after them narrow the search (JD-168 D-08): `type:plans`,
+//! `type:plans,issues` for either, `-type:plans` for neither. The value runs
+//! to the next space or quote mark. The same prefix again adds to its
+//! values, with or without an `OR` between; an `OR` between a filter and
+//! anything else is refused. Which values exist is the store's to check.
+//! Without a value, in quotes, or right after `title:` or `body:`, the
+//! prefix is a word.
+//!
 //! Every term is quoted when translated, so no input can produce an invalid
 //! FTS5 expression: an unclosed quote runs to the end of the query, and
 //! terms without a letter or digit are ignored.
@@ -53,6 +62,83 @@ impl Column {
             rest.get(..prefix.len())
                 .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
                 .then_some((column, prefix.len()))
+        })
+    }
+}
+
+/// What a filter in the text looks at (JD-168 D-01).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterKey {
+    /// The document's type.
+    Type,
+    /// The file's own `status`.
+    Status,
+    /// The document's project.
+    Project,
+    /// The file's own `tags`.
+    Tag,
+}
+
+impl FilterKey {
+    /// The prefixes, as written in a query (matched ignoring case).
+    const PREFIXES: [(Self, &'static str); 5] = [
+        (Self::Type, "type:"),
+        (Self::Status, "status:"),
+        (Self::Project, "project:"),
+        (Self::Tag, "tag:"),
+        (Self::Tag, "tags:"),
+    ];
+
+    /// Its name: `type`, `status`, `project` or `tag`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Type => "type",
+            Self::Status => "status",
+            Self::Project => "project",
+            Self::Tag => "tag",
+        }
+    }
+}
+
+/// A filter in the text, such as `-type:plans,ideas` (JD-168 D-08).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextFilter {
+    /// What it looks at.
+    pub key: FilterKey,
+    /// Whether its values are left out.
+    pub excluded: bool,
+    /// Its values as written, at least one and none empty.
+    pub values: Vec<String>,
+    /// The text it was read from, without its `-`.
+    pub written: String,
+}
+
+impl TextFilter {
+    /// The filter `rest` starts with, and its length in bytes; `None` for a
+    /// prefix with no value right after it.
+    fn at(rest: &str, excluded: bool) -> Option<(Self, usize)> {
+        let (key, prefix) = FilterKey::PREFIXES.into_iter().find(|(_, prefix)| {
+            rest.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })?;
+        let len = rest
+            .find(|c: char| c.is_whitespace() || c == '"')
+            .unwrap_or(rest.len());
+        let written = &rest[..len];
+        let values: Vec<String> = written[prefix.len()..]
+            .split(',')
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .collect();
+        (!values.is_empty()).then(|| {
+            let filter = Self {
+                key,
+                excluded,
+                values,
+                written: written.to_owned(),
+            };
+            (filter, len)
         })
     }
 }
@@ -99,13 +185,34 @@ enum Token {
         excluded: bool,
         written: String,
     },
+    Filter(TextFilter),
+}
+
+impl Token {
+    fn filter(&self) -> Option<&TextFilter> {
+        match self {
+            Self::Filter(filter) => Some(filter),
+            _ => None,
+        }
+    }
+
+    /// A word on its own, without the commas after it: neither in quotes,
+    /// nor limited to a column, nor ending in `*`.
+    fn bare_word(&self) -> Option<&str> {
+        match self {
+            Self::Term { term, .. } if !term.quoted && !term.prefix && term.column.is_none() => {
+                Some(term.text.trim_end_matches(','))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// A query's words for one full-text index, as FTS5 expressions.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Words {
     /// The words to find, with those to leave out; `None` for a query of
-    /// quick links only.
+    /// quick links and filters only.
     pub find: Option<String>,
     /// The words to leave out, when there are none to find.
     pub leave_out: Option<String>,
@@ -122,6 +229,8 @@ pub struct Query {
     links: Vec<QuickLink>,
     /// The quick links no result may link to.
     excluded_links: Vec<QuickLink>,
+    /// The filters, in the order written.
+    filters: Vec<TextFilter>,
 }
 
 impl Query {
@@ -130,8 +239,9 @@ impl Query {
     ///
     /// # Errors
     ///
-    /// Returns [`Invalid`] when the query is too long, has too many terms,
-    /// or only excludes.
+    /// Returns [`Invalid`] when the query is too long, has too many terms (a
+    /// filter counts each of its values), joins a filter to something else
+    /// with `OR`, or only excludes words or links.
     pub fn parse(input: &str) -> Result<Option<Self>, Invalid> {
         if input.chars().count() > MAX_QUERY_CHARS {
             return Err(Invalid(format!(
@@ -139,20 +249,40 @@ impl Query {
             )));
         }
         let tokens = tokenize(input);
-        let terms = tokens.iter().filter(|t| !matches!(t, Token::Or)).count();
+        let terms: usize = tokens
+            .iter()
+            .map(|token| match token {
+                Token::Or => 0,
+                Token::Filter(filter) => filter.values.len(),
+                Token::Term { .. } | Token::Link { .. } => 1,
+            })
+            .sum();
         if terms > MAX_TERMS {
             return Err(Invalid(format!("must have at most {MAX_TERMS} terms")));
+        }
+        if let Some(filter) = mixed_filter(&tokens) {
+            let minus = if filter.excluded { "-" } else { "" };
+            let written = &filter.written;
+            return Err(Invalid(format!(
+                "OR cannot join {minus}{written} with something else. Leave out the OR, or put \
+                 {written} in quotes to search for the words"
+            )));
         }
         let mut query = Self {
             groups: Vec::new(),
             excluded: Vec::new(),
             links: Vec::new(),
             excluded_links: Vec::new(),
+            filters: Vec::new(),
         };
         let mut joined = false;
         for token in tokens {
             match token {
                 Token::Or => joined = !query.groups.is_empty(),
+                Token::Filter(filter) => {
+                    query.filters.push(filter);
+                    joined = false;
+                }
                 Token::Link { link, excluded, .. } => {
                     if excluded {
                         query.excluded_links.push(link);
@@ -177,7 +307,7 @@ impl Query {
                 }
             }
         }
-        if query.groups.is_empty() && query.links.is_empty() {
+        if query.groups.is_empty() && query.links.is_empty() && query.filters.is_empty() {
             if query.excluded.is_empty() && query.excluded_links.is_empty() {
                 return Ok(None);
             }
@@ -186,6 +316,48 @@ impl Query {
             ));
         }
         Ok(Some(query))
+    }
+
+    /// The filter `input` ends in while it has no value yet, such as `type:`
+    /// in `cache -type:` (JD-168 D-16). Until it has one it is a word.
+    #[must_use]
+    pub fn open_filter(input: &str) -> Option<FilterKey> {
+        let tokens = tokenize(input);
+        let word = tokens.last()?.bare_word()?;
+        FilterKey::PREFIXES
+            .into_iter()
+            .find_map(|(key, prefix)| word.eq_ignore_ascii_case(prefix).then_some(key))
+    }
+
+    /// Whether [`Query::parse`] refuses `input` for a filter that more typing
+    /// may make whole (JD-168 D-16): one beside an `OR`, or the beginning of
+    /// one that leaves out, such as `-sta`, with nothing to find.
+    #[must_use]
+    pub fn is_unfinished(input: &str) -> bool {
+        if input.chars().count() > MAX_QUERY_CHARS {
+            return false;
+        }
+        let tokens = tokenize(input);
+        if mixed_filter(&tokens).is_some() {
+            return true;
+        }
+        let excludes = |token: &Token| {
+            matches!(
+                token,
+                Token::Term { excluded: true, .. } | Token::Link { excluded: true, .. }
+            )
+        };
+        tokens.iter().all(excludes)
+            && tokens
+                .last()
+                .and_then(Token::bare_word)
+                .is_some_and(|word| {
+                    FilterKey::PREFIXES.iter().any(|(_, prefix)| {
+                        prefix
+                            .get(..word.len())
+                            .is_some_and(|start| start.eq_ignore_ascii_case(word))
+                    })
+                })
     }
 
     /// The quick links to find: a result links to every one (JD-164 D-14).
@@ -200,6 +372,12 @@ impl Query {
         &self.excluded_links
     }
 
+    /// The filters, in the order written (JD-168 D-08).
+    #[must_use]
+    pub fn filters(&self) -> &[TextFilter] {
+        &self.filters
+    }
+
     /// The query's words for `doc_fts`.
     #[must_use]
     pub fn words(&self) -> Words {
@@ -210,7 +388,8 @@ impl Query {
     }
 
     /// The query's words for `comment_fts`; `None` when no comment can
-    /// match them.
+    /// match them, and when the query has neither words nor a quick link to
+    /// find (JD-168 D-12).
     #[must_use]
     pub fn comment_words(&self) -> Option<Words> {
         if !self.groups.is_empty() {
@@ -218,6 +397,9 @@ impl Query {
                 find: Some(find),
                 leave_out: None,
             });
+        }
+        if self.links.is_empty() {
+            return None;
         }
         let excluded = self.excluded_in_comments();
         Some(Words {
@@ -489,6 +671,32 @@ fn all_of(parts: &[String]) -> String {
     }
 }
 
+/// The first filter an `OR` joins to anything but a filter of the same kind
+/// that also finds (JD-168 D-10). An `OR` with nothing before or after it
+/// joins nothing.
+fn mixed_filter(tokens: &[Token]) -> Option<&TextFilter> {
+    let mut before: Option<&Token> = None;
+    let mut joined = false;
+    for token in tokens {
+        if *token == Token::Or {
+            joined = before.is_some();
+            continue;
+        }
+        if let Some(before) = before.filter(|_| joined) {
+            let (left, right) = (before.filter(), token.filter());
+            let same = left
+                .zip(right)
+                .is_some_and(|(l, r)| l.key == r.key && !l.excluded && !r.excluded);
+            if !same && let Some(filter) = left.or(right) {
+                return Some(filter);
+            }
+        }
+        joined = false;
+        before = Some(token);
+    }
+    None
+}
+
 /// The terms of `input`, a quick link beside an `OR` as words (JD-164
 /// D-14): an `OR` between a link and a word has no meaning yet.
 fn tokenize(input: &str) -> Vec<Token> {
@@ -509,9 +717,9 @@ fn tokenize(input: &str) -> Vec<Token> {
     out
 }
 
-/// The terms of `input`, with its quick links when `links` is set, else
-/// their text as words.
-fn scan(input: &str, links: bool) -> Vec<Token> {
+/// The terms of `input`, with its quick links and filters when `special` is
+/// set, else their text as words.
+fn scan(input: &str, special: bool) -> Vec<Token> {
     let mut tokens = Vec::new();
     let mut chars = input.chars().peekable();
     while let Some(&c) = chars.peek() {
@@ -523,7 +731,7 @@ fn scan(input: &str, links: bool) -> Vec<Token> {
         if excluded {
             chars.next();
         }
-        if links && chars.peek() == Some(&'(') {
+        if special && chars.peek() == Some(&'(') {
             let rest: String = chars.clone().collect();
             if let Some((link, len)) = typed_quick_link_at(&rest) {
                 let text = &rest[..len];
@@ -533,6 +741,17 @@ fn scan(input: &str, links: bool) -> Vec<Token> {
                     excluded,
                     written: format!("{}{text}", if excluded { "-" } else { "" }),
                 });
+                continue;
+            }
+        }
+        if special && chars.peek().is_some_and(|c| "tspTSP".contains(*c)) {
+            let rest: String = chars.clone().collect();
+            if let Some((filter, len)) = TextFilter::at(&rest, excluded) {
+                chars
+                    .by_ref()
+                    .take(rest[..len].chars().count())
+                    .for_each(drop);
+                tokens.push(Token::Filter(filter));
                 continue;
             }
         }
@@ -1005,5 +1224,168 @@ mod tests {
         }
         assert!(Query::parse("-((JD-1))").is_err());
         assert!(Query::parse(&"((JD-1)) ".repeat(MAX_TERMS + 1)).is_err());
+    }
+
+    /// The filters of `input`, as `[-]key=value,value`, and its words.
+    fn filters(input: &str) -> (Vec<String>, Option<String>) {
+        let Some(query) = Query::parse(input).unwrap() else {
+            return (Vec::new(), None);
+        };
+        let filters = query.filters().iter().map(|filter| {
+            let minus = if filter.excluded { "-" } else { "" };
+            format!("{minus}{}={}", filter.key.name(), filter.values.join(","))
+        });
+        (filters.collect(), query.to_fts5())
+    }
+
+    #[test]
+    fn a_prefix_with_a_value_right_after_it_is_a_filter() {
+        for (input, found, words) in [
+            ("type:plans", vec!["type=plans"], None),
+            ("TYPE:Plans", vec!["type=Plans"], None),
+            ("type:plans,issues", vec!["type=plans,issues"], None),
+            ("type:a type:b", vec!["type=a", "type=b"], None),
+            (
+                "type:a status:b x",
+                vec!["type=a", "status=b"],
+                Some(r#""x""#),
+            ),
+            ("-type:plans,ideas", vec!["-type=plans,ideas"], None),
+            ("type:plans,", vec!["type=plans"], None),
+            ("type:,plans,,x", vec!["type=plans,x"], None),
+            ("tag:web/ui tags:b", vec!["tag=web/ui", "tag=b"], None),
+            ("project:a-b", vec!["project=a-b"], None),
+            (r#"type:plans"x y""#, vec!["type=plans"], Some(r#""x y""#)),
+            ("-status:done", vec!["-status=done"], None),
+            ("tag:caf\u{e9}", vec!["tag=caf\u{e9}"], None),
+            // A value is as written: which exist is the store's to say.
+            ("type:plan* a", vec!["type=plan*"], Some(r#""a""#)),
+        ] {
+            let (filters, fts) = filters(input);
+            assert_eq!(filters, found, "{input}");
+            assert_eq!(fts.as_deref(), words, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_without_a_value_right_after_it_is_a_word() {
+        for (input, words) in [
+            ("type:", r#""type:""#),
+            ("type: plans", r#""type:" AND "plans""#),
+            ("type:, plans", r#""type:," AND "plans""#),
+            (r#"type:"plans""#, r#""type:" AND "plans""#),
+            (r#""type:plans""#, r#""type:plans""#),
+            ("title:type:plans", r#"title : "type:plans""#),
+            ("body:tag:x", r#"body : "tag:x""#),
+            ("--type:plans a -b", r#""a""#),
+            ("types:plans", r#""types:plans""#),
+            ("mytype:plans", r#""mytype:plans""#),
+            ("type", r#""type""#),
+            ("projects status", r#""projects" AND "status""#),
+            // The words of a quick link beside an OR stay words.
+            (
+                "a OR ((JD-1#x type:y))",
+                r#"("a" OR "((JD-1#x") AND "type:y))""#,
+            ),
+        ] {
+            let (found, fts) = filters(input);
+            assert_eq!(found, Vec::<String>::new(), "{input}");
+            let fts = fts.unwrap();
+            assert!(fts.contains(words), "{input}: {fts}");
+        }
+    }
+
+    #[test]
+    fn or_joins_filters_of_one_kind_and_nothing_else() {
+        for (input, found) in [
+            ("type:a OR type:b", vec!["type=a", "type=b"]),
+            ("tag:a OR tags:b OR tag:c", vec!["tag=a", "tag=b", "tag=c"]),
+            // It joins nothing here.
+            ("OR type:a", vec!["type=a"]),
+            ("type:a OR", vec!["type=a"]),
+            ("type:a OR OR type:b", vec!["type=a", "type=b"]),
+            ("a OR b type:c", vec!["type=c"]),
+        ] {
+            assert_eq!(filters(input).0, found, "{input}");
+        }
+        for (input, named) in [
+            ("cache OR type:plans", "type:plans"),
+            ("type:plans OR cache", "type:plans"),
+            ("Type:plans OR status:draft", "Type:plans"),
+            ("((JD-1)) OR type:plans", "type:plans"),
+            ("type:a OR -type:b", "type:a"),
+            ("-type:a OR type:b", "-type:a"),
+            ("a OR b OR tag:c", "tag:c"),
+        ] {
+            let message = Query::parse(input).unwrap_err().0;
+            let start = format!("OR cannot join {named} with something else.");
+            assert!(message.starts_with(&start), "{input}: {message}");
+            let quoted = named.trim_start_matches('-');
+            assert!(message.contains(&format!("put {quoted} in quotes")));
+        }
+    }
+
+    #[test]
+    fn filters_need_no_words_and_count_their_values() {
+        assert_eq!(filters("type:a -b"), (vec!["type=a".into()], None));
+        assert!(Query::parse("-b").is_err());
+        assert!(Query::parse("-((JD-1))").is_err());
+        assert!(Query::parse("-((JD-1)) tag:a").is_ok());
+        let values = |n: usize| format!("type:{}", vec!["a"; n].join(","));
+        assert!(Query::parse(&values(MAX_TERMS)).is_ok());
+        assert!(Query::parse(&values(MAX_TERMS + 1)).is_err());
+        assert!(Query::parse(&format!("w {}", values(MAX_TERMS))).is_err());
+        // Nothing to find in a comment, and nothing to suggest.
+        let query = Query::parse("type:a -b").unwrap().unwrap();
+        assert_eq!(query.comment_words(), None);
+        assert_eq!(query.words().leave_out.as_deref(), Some(r#""b""#));
+        assert_eq!(query.wanted_words(), Vec::<String>::new());
+        assert!(!query.wants_text());
+    }
+
+    #[test]
+    fn a_prefix_at_the_end_waits_for_its_value() {
+        for (input, key) in [
+            ("type:", Some(FilterKey::Type)),
+            ("cache -Status: ", Some(FilterKey::Status)),
+            ("project:,", Some(FilterKey::Project)),
+            ("type:plans tags:", Some(FilterKey::Tag)),
+            ("type:plans,", None),
+            ("type: plans", None),
+            ("\"type:", None),
+            ("title:type:", None),
+            ("types:", None),
+            ("type", None),
+            ("", None),
+        ] {
+            assert_eq!(Query::open_filter(input), key, "{input}");
+        }
+    }
+
+    #[test]
+    fn a_filter_being_typed_is_not_yet_wrong() {
+        for (input, unfinished) in [
+            ("-s", true),
+            ("-Stat", true),
+            ("-type:", true),
+            ("-redis -ta", true),
+            ("type:plans OR", false),
+            ("type:plans OR ty", true),
+            ("cache OR type:plans", true),
+            // Refused for the words, whatever is typed next.
+            ("-redis", false),
+            ("-\"ty", false),
+            ("-ty -redis", false),
+            ("-statuses", false),
+            // Not refused.
+            ("cache -ty", false),
+            ("type:plans -s", false),
+            ("ty", false),
+            ("", false),
+        ] {
+            assert_eq!(Query::is_unfinished(input), unfinished, "{input}");
+        }
+        let long = format!("{}cache OR type:plans", "x".repeat(MAX_QUERY_CHARS));
+        assert!(!Query::is_unfinished(&long));
     }
 }

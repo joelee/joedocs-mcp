@@ -22,6 +22,7 @@ mod projects;
 mod search;
 pub(crate) mod setup;
 mod skills;
+mod text_filters;
 mod upload;
 mod user;
 pub(crate) mod users;

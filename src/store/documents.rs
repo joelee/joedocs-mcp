@@ -601,7 +601,8 @@ impl Store {
     /// The errors of [`Store::rename`]; [`Error::Integrity`] when a file of
     /// a document with links to rewrite was changed by hand; and
     /// [`Error::Invalid`] on `rewrite_links` when a rewritten file would be
-    /// over `server.max_document_bytes`.
+    /// over `server.max_document_bytes` or a link has a comment inside the
+    /// old title.
     pub fn rename_with(
         &mut self,
         actor: &Actor,

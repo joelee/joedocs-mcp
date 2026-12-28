@@ -112,9 +112,15 @@ pub(super) struct Written {
 /// to `new_title` rewrites, and checks every file of each document that
 /// has one against the index. Changes nothing.
 ///
-/// Candidates come from the search index (the old title's words in a
-/// row); each is then parsed as the web interface parses it, and a link
-/// counts when its page is the old title and resolves to `renamed`.
+/// Candidates come from the search index (the old title's words in a row)
+/// and from the links table, which has the links a comment inside the title
+/// hides from it; each is then parsed as the web interface parses it, and a
+/// link counts when its page is the old title and resolves to `renamed`.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] on `rewrite_links` for such a link with a comment
+/// inside the title.
 pub(super) fn plan(
     conn: &Connection,
     home: &Path,
@@ -127,8 +133,14 @@ pub(super) fn plan(
         .filter(|w| !w.is_empty())
         .collect();
     let mut candidates = Candidates::new();
-    for (id, file) in db::files_mentioning(conn, renamed.project_id, &renamed.id, &words)? {
+    let mentioning = db::files_mentioning(conn, renamed.project_id, &renamed.id, &words)?;
+    let linking = db::files_wiki_linking(conn, renamed.project_id, &renamed.id, old)?;
+    for (id, file) in mentioning.into_iter().chain(linking) {
         candidates.entry(id).or_default().push(file);
+    }
+    for files in candidates.values_mut() {
+        files.sort();
+        files.dedup();
     }
     let mut resolves: HashMap<String, bool> = HashMap::new();
     let mut links_here = |page: &str| -> Result<bool, Error> {
@@ -144,18 +156,32 @@ pub(super) fn plan(
         resolves.insert(page.to_owned(), found);
         Ok(found)
     };
-    plans_of(conn, home, candidates, &mut |_, body| {
-        rewrite(body, new_title, &mut links_here)
-    })
+    let mut plans = plans_of(conn, home, candidates, &mut |holder, body| {
+        rewrite(holder, body, new_title, &mut links_here)
+    })?;
+    plans.sort_by_key(|plan| plan.row.seq);
+    Ok(plans)
+}
+
+/// The refusal for a link in the file `holder` whose name has a comment
+/// inside: a new name would delete the comment, and the old one would be
+/// left behind (JD-168 AMD02-D-04).
+fn comment_inside(holder: &str) -> Error {
+    Error::invalid(
+        "rewrite_links",
+        format!(
+            "a link in {holder} has a comment inside the name to rewrite: take the comment out of the link, or rename or move without rewrite_links"
+        ),
+    )
 }
 
 /// Documents and their files (`None`: the main file) that may hold links to
 /// rewrite.
 type Candidates = IndexMap<String, Vec<Option<String>>>;
 
-/// The plan for each of `candidates` that `rewrite` (given the document's
-/// ID and a file's body) gives a new body in one of its files, with every
-/// file of it checked against the index. Changes nothing.
+/// The plan for each of `candidates` that `rewrite` (given a file, as `JD-1`
+/// or `JD-1/items/x`, and its body) gives a new body in one of its files,
+/// with every file of it checked against the index. Changes nothing.
 fn plans_of(
     conn: &Connection,
     home: &Path,
@@ -187,7 +213,7 @@ fn plans_of(
                     };
                     let text = read_verified_file(home, &plan.row, file)?;
                     let mut draft = FileDraft::of(&text).ok_or_else(|| integrity(&plan.row))?;
-                    if let Some(body) = rewrite(&id, &draft.body)? {
+                    if let Some(body) = rewrite(&format!("{id}/{path}"), &draft.body)? {
                         super::legacy_keys::refuse_file(&plan.row, &file.path, &draft.extra)?;
                         draft.body = body;
                         plan.files.push((file.clone(), draft));
@@ -291,20 +317,20 @@ impl RenamedFile {
         })
     }
 
-    /// `body`, of a file of document `holder`, with each quick link that
-    /// names the file given its new document and path, or `None` when none
-    /// does. A heading in a link stays.
+    /// `body`, of the file `holder` (`JD-1` or `JD-1/items/x`), with each
+    /// quick link that names the file given its new document and path, or
+    /// `None` when none does. A heading in a link stays.
     ///
     /// # Errors
     ///
     /// [`Error::Invalid`] on `rewrite_links` when a link cannot write the
-    /// new path.
+    /// new path, or has a comment inside the one it writes.
     pub(super) fn rewrite(&self, holder: &str, body: &str) -> Result<Option<String>, Error> {
         let mut links: Vec<(String, String)> = Vec::new();
         let mut ranges = Vec::new();
         for link in file_links(body) {
             if link.id == self.id && self.is_named(&link.path) {
-                ranges.push(link.at);
+                ranges.push(link.at.ok_or_else(|| comment_inside(holder))?);
                 links.push((self.new_id.clone(), self.new.clone()));
             } else {
                 links.push((link.id, link.path));
@@ -425,17 +451,23 @@ pub(super) fn moved_commit(
     Some((commit, subject))
 }
 
-/// `body` with the page of each link `links_here` accepts set to
-/// `new_title`, or `None` when it accepts none.
+/// `body`, of the file `holder`, with the page of each link `links_here`
+/// accepts set to `new_title`, or `None` when it accepts none.
+///
+/// # Errors
+///
+/// [`Error::Invalid`] on `rewrite_links` when one it accepts has a comment
+/// inside its page.
 fn rewrite(
+    holder: &str,
     body: &str,
     new_title: &str,
     links_here: &mut impl FnMut(&str) -> Result<bool, Error>,
 ) -> Result<Option<String>, Error> {
     let mut ranges = Vec::new();
-    for range in wiki_pages(body) {
-        if links_here(&body[range.clone()])? {
-            ranges.push(range);
+    for link in wiki_pages(body) {
+        if links_here(&link.page)? {
+            ranges.push(link.at.ok_or_else(|| comment_inside(holder))?);
         }
     }
     Ok((!ranges.is_empty()).then(|| replace_ranges(body, &ranges, new_title)))

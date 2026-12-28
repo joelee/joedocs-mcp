@@ -85,9 +85,18 @@ impl SearchSpec {
     /// # Errors
     ///
     /// Returns an invalid-argument [`Error::Store`] for `--filter` text
-    /// without `=`, `--filters` that is not a JSON object, and a key given
-    /// twice.
+    /// without `=`, `--filters` that is not a JSON object, a key given
+    /// twice, and a filter of the text read as an option.
     pub fn from_args(args: &SearchArgs) -> Result<Self, Error> {
+        if let Some((option, filter)) = misread_filter(args) {
+            return Err(invalid(
+                "query",
+                format!(
+                    "{filter} was read as the option {option}; put -- before the query: \
+                     joedocs search -- {filter}"
+                ),
+            ));
+        }
         let mut filters = match &args.filters {
             None => Map::new(),
             Some(text) => match serde_json::from_str::<Value>(text) {
@@ -126,6 +135,28 @@ impl SearchSpec {
             limit: args.limit,
         })
     }
+}
+
+/// A filter such as `-status:done` written without `--` before the query,
+/// and the option it was read as (JD-168 D-15): `-s tatus:done` finds
+/// nothing without saying why. In any letter case, as in the search text. No
+/// type, status or project has a colon in its name.
+fn misread_filter(args: &SearchArgs) -> Option<(&'static str, String)> {
+    [
+        ("-s", "tatus:", &args.status),
+        ("-t", "ype:", &args.doc_type),
+        ("-t", "ag:", &args.doc_type),
+        ("-t", "ags:", &args.doc_type),
+        ("-p", "roject:", &args.project),
+    ]
+    .into_iter()
+    .find_map(|(option, rest, value)| {
+        let value = value.as_deref()?;
+        value
+            .get(..rest.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(rest))
+            .then(|| (option, format!("{option}{value}")))
+    })
 }
 
 fn invalid(field: &'static str, message: impl Into<String>) -> Error {

@@ -8,6 +8,7 @@ Documentation is part of the product. Update docs in the same change that makes 
 - `DESIGN.md` (repository root): the admin web interface's design rules: JavaScript required, Chrome and Firefox checked, the filter parts, the address rule, themes and phone width.
 - `docs/upgrading.md`: upgrading a server: backing up, each install method, checking, going back, and notes for each version.
 - `docs/theme.md`: the web interface's themes: the bundled ones, contrast, choosing them, and adding your own (the file format, converting an Omarchy theme, the errors).
+- `docs/release-signing.md`: the key that signs a release's checksums: what it is for, checking a release, setting up a key and signing, keeping the key. `docs/release-signers` holds the public keys: a change to it, or to a fingerprint, is the maintainer's.
 - `docs/deployment.md`: installing and running a server (systemd, `brew services`, Docker), remote access, connecting clients, operations and troubleshooting.
 - `docs/reference/`: one file per section (`index.md` lists them; `docs/reference.md` only points to them), the stable interfaces users rely on: commands, exit codes, MCP tools and parameters, error codes, search syntax, front matter and history trailers.
 - `docs/skills/`: agent skills that use JoeDocs, one folder per skill with a `SKILL.md`, and an index in `docs/skills/README.md`.

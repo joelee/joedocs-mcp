@@ -16,6 +16,7 @@ use super::filters::{self, Group};
 use super::view::{self, SetCheck};
 use super::{Chrome, Section};
 use crate::db::Sort;
+use crate::document::links::without_html_comments;
 use crate::store::{
     DocumentInfo, ListRequest, MAX_LIST_LIMIT, MAX_SEARCH_LIMIT, STARRED, SearchRequest, Store,
 };
@@ -431,7 +432,7 @@ pub(crate) fn preview(
 /// [`PREVIEW_CHARS`] characters, and whether it was cut. Headings and list
 /// items are paragraphs of their own, without their marks; quotes and
 /// callouts lose theirs; a fenced block is `[diagram]` (Mermaid, `PlantUML`)
-/// or `[code]`.
+/// or `[code]`; HTML comments are left out.
 fn opening_text(body: &str) -> (Vec<String>, bool) {
     let mut paragraphs: Vec<String> = Vec::new();
     let mut current = String::new();
@@ -443,7 +444,7 @@ fn opening_text(body: &str) -> (Vec<String>, bool) {
         }
         current.clear();
     };
-    for line in body.lines() {
+    for line in without_html_comments(body).lines() {
         let trimmed = line.trim();
         if let Some(open) = fence {
             if trimmed.starts_with(open) {
@@ -1046,6 +1047,12 @@ mod tests {
             ["Title", "One two.", "first", "second", "task", "[diagram]"]
         );
         assert!(!cut);
+        // HTML comments are hidden, as on the document's page.
+        let body =
+            "<!-- hidden -->\n# Title\n\n<!--\nhidden\n\nhidden\n-->\nOne <!-- hidden -->two.";
+        assert_eq!(opening_text(body).0, ["Title", "One two."]);
+        let body = "# Title\n\nOne <!-- hidden\n\n```\nhidden\n\n--> two.\n\nThree.";
+        assert_eq!(opening_text(body).0, ["Title", "One  two.", "Three."]);
         let (text, cut) = opening_text(&"a".repeat(PREVIEW_CHARS + 5));
         assert_eq!(text[0].chars().count(), PREVIEW_CHARS);
         assert!(cut);

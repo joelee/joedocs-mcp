@@ -267,6 +267,10 @@ pub struct SearchDocumentsParams {
     /// Word endings are ignored (plans matches plan). A quick link finds
     /// what links to a document or a file of it: ((JD-42)) or
     /// ((JD-42/AMD01)), alone or with words; -((JD-42)) leaves those out.
+    /// type:plans, status:draft, project:name and tag:name in the query
+    /// narrow it too (commas for "or", -type:plans leaves out), but prefer
+    /// `type`, `project` and `filters` for that; to find such text itself,
+    /// put it in "quotes".
     /// Omit to search by filters only.
     #[serde(default)]
     pub query: Option<String>,
@@ -290,7 +294,8 @@ pub struct SearchDocumentsParams {
     pub document_id: Option<String>,
     /// Search the documents' comments too: a comment hit names its
     /// comment in `comment`. `type`, `filters` and the project apply to
-    /// the comment's document. Off by default; needs `query`.
+    /// the comment's document. Off by default; needs words or a quick
+    /// link in `query`.
     #[serde(default)]
     pub include_comments: bool,
 }

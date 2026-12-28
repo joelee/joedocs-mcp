@@ -1286,6 +1286,11 @@ pub(crate) struct Session {
     pub(crate) pins: pins::Pins,
 }
 
+/// On a page's reply: nothing was asked for yet, as what is typed is still
+/// unfinished, so the request gets no audit row (JD-168 D-16).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NothingAsked;
+
 /// A refused or failed request: its status, its audit outcome, and the page
 /// to show (an error page unless the handler gives its own).
 pub(crate) struct WebError {
@@ -1567,7 +1572,8 @@ async fn run(
         // written there. A refused request still is, naming no document
         // (JD-84 D-04, narrowed by amendment 01 D-A01). A user's project
         // sets are the same (JD-100 D-14).
-        if route.audits(outcome) {
+        let asked = |reply: &Response| reply.extensions().get::<NothingAsked>().is_none();
+        if route.audits(outcome) && result.as_ref().map_or(true, asked) {
             write_audit_on(
                 &store,
                 who.as_ref(),

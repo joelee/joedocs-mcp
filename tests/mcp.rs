@@ -1258,6 +1258,62 @@ async fn search_respects_grants(writer: &Client, reader: &Client) -> TestResult<
         (bad["code"].as_str(), bad["field"].as_str()),
         (Some("invalid_argument"), Some("query"))
     );
+    search_filters_in_the_text(writer).await
+}
+
+/// `type:`, `status:`, `project:` and `tag:` in the query (JD-168 REQ-01 to
+/// REQ-03), for a key that cannot read the project `secret`.
+async fn search_filters_in_the_text(writer: &Client) -> TestResult<()> {
+    let search = |query: &str, doc_type: &str| {
+        let request = json!({"project": "*", "query": query, "type": doc_type});
+        async move { ok(writer, "search_documents", request).await }
+    };
+    let everything = search("", "all").await?;
+    let found = search("project:joedocs", "all").await?;
+    assert_eq!(found["items"], everything["items"]);
+    let shared = &found["items"][0];
+    assert_eq!(shared["id"], "JD-1", "{found}");
+    let own = |key: &str| shared[key].as_str().unwrap_or_default().to_owned();
+    let (doc_type, status) = (own("type"), own("status"));
+    for (query, total) in [
+        (format!("shared type:{doc_type}"), 1),
+        (format!("status:{status} type:reviews,{doc_type}"), 1),
+        (format!("shared -type:{doc_type}"), 0),
+        ("tag:nobody-has-this".to_owned(), 0),
+        // The words, in quotes or with a space.
+        (format!("\"type:{doc_type}\""), 0),
+    ] {
+        let found = search(&query, "all").await?;
+        assert_eq!(found["total"], total, "{query}: {found}");
+        assert_eq!(found.get("target"), None, "{query}: {found}");
+    }
+    // The argument and the text both narrow.
+    assert_eq!(search("type:reviews", &doc_type).await?["total"], 0);
+    for (query, message) in [
+        ("type:plan", "no type \"plan\"; did you mean plans? Types: "),
+        // A project the key cannot read is as unknown as none.
+        (
+            "project:secret",
+            "no project \"secret\". Projects: joedocs. To search for the words, put \
+             \"project:secret\" in quotes",
+        ),
+        (
+            "project:nowhere",
+            "no project \"nowhere\". Projects: joedocs. To search for the words, put \
+             \"project:nowhere\" in quotes",
+        ),
+        ("shared OR type:plans", "OR cannot join type:plans with"),
+    ] {
+        let request = json!({"project": "*", "query": query});
+        let refused = error(writer, "search_documents", request).await?;
+        assert_eq!(
+            (refused["code"].as_str(), refused["field"].as_str()),
+            (Some("invalid_argument"), Some("query")),
+            "{query}"
+        );
+        let said = refused["message"].as_str().unwrap_or_default();
+        assert!(said.contains(message), "{query}: {said}");
+    }
     Ok(())
 }
 
@@ -2474,10 +2530,33 @@ async fn rename_document_can_rewrite_the_quick_links_to_a_file() {
         .await
         .unwrap();
     }
+    // A link with a comment inside its name cannot follow (JD-168 AMD02-D-04).
+    ok(
+        &client,
+        "new_document_file",
+        json!({"document_id": "JD-2", "file": "split", "content": "((JD-1/items/n%%x%%ew))\n"}),
+    )
+    .await
+    .unwrap();
+    let refused = error(
+        &client,
+        "rename_document",
+        json!({"document_id": "JD-1", "file": "items/new", "new_file": "items/newer",
+               "rewrite_links": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused["code"], "invalid_argument", "{refused}");
+    assert_eq!(refused["field"], "rewrite_links", "{refused}");
+    let message = refused["message"].as_str().unwrap();
+    assert!(
+        message.contains("a link in JD-2/split has a comment inside"),
+        "{message}"
+    );
     let read = ok(&client, "get_document", json!({"document_id": "JD-2"}))
         .await
         .unwrap();
-    assert_eq!(read["document"]["revision"], 2, "{read}");
+    assert_eq!(read["document"]["revision"], 3, "only its new file: {read}");
 
     client.cancel().await.unwrap();
     server.stop().await.unwrap();

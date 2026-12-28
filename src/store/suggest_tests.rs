@@ -501,3 +501,192 @@ fn exclusions_remove_what_they_remove_in_search() {
     assert_eq!(all_ids(&found), [kept]);
     assert_eq!(all_ids(&found), searched(&fx, "rollout -redis"));
 }
+
+/// Adds a document of type `doc_type` with `status`, a second after the
+/// last, and returns its ID.
+fn add_as(fx: &mut Fixture, doc_type: &str, status: &str, title: &str, body: &str) -> String {
+    fx.clock.advance(1);
+    let mut doc = new_doc(title);
+    doc.doc_type = Some(doc_type.to_owned());
+    doc.status = Some(status.to_owned());
+    doc.content = format!("{body}\n");
+    fx.store.create(&actor(), doc).unwrap().id
+}
+
+/// Adds `file` to `document`, with `front_matter`, a second after the last.
+fn add_file(fx: &mut Fixture, document: &str, file: &str, front_matter: Value) {
+    fx.clock.advance(1);
+    let request = NewFile {
+        document_id: document.to_owned(),
+        file: file.to_owned(),
+        content: "Item\n".into(),
+        front_matter: fields(front_matter),
+        expected_revision: None,
+        summary: None,
+    };
+    fx.store.create_file(&actor(), &request).unwrap();
+}
+
+#[test]
+fn filters_in_the_text_hold_for_every_step() {
+    // JD-168 D-17: titles, close matches and the text.
+    let mut fx = fixture();
+    let plan = add_as(
+        &mut fx,
+        "plans",
+        "draft",
+        "Upload limits",
+        "For the gateway",
+    );
+    let done = add_as(
+        &mut fx,
+        "plans",
+        "done",
+        "Upload retries",
+        "A gateway again",
+    );
+    let note = add_as(&mut fx, "notes", "draft", "Upload times", "The gateway log");
+    assert_eq!(suggest(&fx, "upload").titles.len(), 3);
+    for (text, want) in [
+        ("type:plans upload", vec![&plan, &done]),
+        ("upload type:plans -status:done", vec![&plan]),
+        ("type:notes,plans status:draft upl", vec![&plan, &note]),
+        ("-type:plans upload", vec![&note]),
+        ("type:ideas upload", vec![]),
+        ("project:joedocs type:notes upload", vec![&note]),
+        ("tag:web upload", vec![]),
+        // One letter wrong: close matches.
+        ("type:plans uplaod", vec![&plan, &done]),
+        ("type:notes uplaod", vec![&note]),
+        // In the text only.
+        ("type:plans gateway ", vec![&plan, &done]),
+        ("body:gateway -type:plans", vec![&note]),
+    ] {
+        let found = suggest(&fx, text);
+        let mut want: Vec<String> = want.into_iter().cloned().collect();
+        want.sort();
+        assert_eq!(all_ids(&found), want, "{text}");
+        assert!(found.newest.is_empty() && !found.unfinished, "{text}");
+        assert_eq!(
+            found.titles.iter().any(|r| r.close),
+            text.contains("uplaod"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_close_word_only_other_types_use_is_not_offered() {
+    // As between projects (JD-116): these push nothing out.
+    let mut fx = fixture();
+    let plan = add_as(&mut fx, "plans", "draft", "Gateway limits", "Body");
+    for word in [
+        "Gatewax", "Gatewaz", "Gatewaq", "Gatewav", "Gatewau", "Gatewat",
+    ] {
+        for n in 1..=2 {
+            add_as(&mut fx, "notes", "draft", &format!("{word} {n}"), "Body");
+        }
+    }
+    let found = suggest(&fx, "type:plans gatewai");
+    assert_eq!(titles(&found), [(plan, None, true)]);
+}
+
+#[test]
+fn filters_alone_list_the_five_newest_documents() {
+    let mut fx = fixture();
+    let plans: Vec<String> = (1..=6)
+        .map(|n| add_as(&mut fx, "plans", "draft", &format!("Plan {n}"), "Body"))
+        .collect();
+    let note = add_as(&mut fx, "notes", "done", "Note", "Redis");
+    let newest = |fx: &Fixture, text: &str| -> Vec<(String, Option<String>)> {
+        let found = suggest(fx, text);
+        assert!(found.titles.is_empty() && found.texts.is_empty(), "{text}");
+        assert!(!found.unfinished, "{text}");
+        let rows = found.newest.into_iter();
+        rows.map(|r| (r.document.id, r.file)).collect()
+    };
+    let main = |id: &String| (id.clone(), None);
+    let five: Vec<_> = plans.iter().rev().take(5).map(main).collect();
+    assert_eq!(newest(&fx, "type:plans"), five);
+    assert_eq!(newest(&fx, "type:plans "), five);
+    assert_eq!(newest(&fx, "-status:draft"), [main(&note)]);
+    assert_eq!(newest(&fx, "type:notes -redis"), []);
+    assert_eq!(newest(&fx, "type:ideas"), []);
+
+    // A change to any of its files makes a document the newest. It opens at
+    // its main file when that matches, else at its newest file that does.
+    for (name, status) in [("01-a", "approved"), ("02-b", "approved"), ("03-c", "done")] {
+        let path = format!("amendments/{name}");
+        add_file(&mut fx, &plans[0], &path, json!({"status": status}));
+    }
+    let rows = newest(&fx, "type:plans");
+    assert_eq!(rows.len(), 5, "one row per document: {rows:?}");
+    assert_eq!(rows[0], main(&plans[0]));
+    assert_eq!(rows[1..], five[..4]);
+    let first = plans[0].clone();
+    let amendment = Some("amendments/02-b".to_owned());
+    assert_eq!(newest(&fx, "status:approved"), [(first.clone(), amendment)]);
+
+    // The same documents as the full search, and never an archived one.
+    let mut searched = searched(&fx, "status:done,approved");
+    searched.dedup();
+    let mut listed: Vec<_> = newest(&fx, "status:done,approved")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, searched);
+    fx.store.archive(&actor(), &first, "Old").unwrap();
+    assert_eq!(newest(&fx, "status:approved"), []);
+    // A link to follow narrows them too.
+    let link = add_as(
+        &mut fx,
+        "plans",
+        "draft",
+        "Linked",
+        &format!("See (({note}))."),
+    );
+    assert_eq!(
+        newest(&fx, &format!("type:plans (({note}))")),
+        [main(&link)]
+    );
+}
+
+#[test]
+fn an_unfinished_filter_suggests_nothing_and_says_so() {
+    let mut fx = fixture();
+    add_as(
+        &mut fx,
+        "plans",
+        "draft",
+        "Type specimens",
+        "The type: a list",
+    );
+    for text in [
+        "type:",
+        "type:pla",
+        "type:pla specimens",
+        "specimens type:",
+        "-status:",
+        "-st",
+        "project:nope",
+        "tag:v0.7",
+        "type:plans OR specimens",
+    ] {
+        let found = suggest(&fx, text);
+        assert!(found.unfinished, "{text}");
+        assert!(found.is_empty(), "{text}: {found:?}");
+    }
+    for text in ["type", "specimens", "-specimens", "type:plans", "\"type:\""] {
+        assert!(!suggest(&fx, text).unfinished, "{text}");
+    }
+    // A project the reader may not see is like one that does not exist.
+    fx.store.add_project("secret", "SE", None).unwrap();
+    let all = ["joedocs".to_owned(), "secret".to_owned()];
+    let seen = |visible: &[String]| {
+        let found = fx.store.suggest(&all[..1], Some(visible), "project:secret");
+        found.unwrap().unfinished
+    };
+    assert!(seen(&all[..1]));
+    assert!(!seen(&all));
+}

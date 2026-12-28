@@ -292,8 +292,11 @@ pub struct SearchArgs {
     /// A quick link finds what links to a document or a file; quote it for
     /// the shell: `joedocs search '((JD-42)) cache'`.
     ///
-    /// Put options first, and `--` before words that start with `-`:
-    /// `joedocs search -p NAME -- cache -redis`.
+    /// `type:`, `status:`, `project:` and `tag:` narrow the search, with
+    /// commas for "or": `joedocs search type:plans,ideas status:draft cache`.
+    ///
+    /// Put options first, and `--` before words or filters that start with
+    /// `-`: `joedocs search -p NAME -- cache -redis -status:done`.
     #[arg(value_name = "QUERY")]
     pub query: Vec<String>,
     /// Only this project (default: every project).

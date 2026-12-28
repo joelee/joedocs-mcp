@@ -1006,6 +1006,22 @@ async fn a_readers_reads_leave_out_a_hidden_project_and_its_documents() -> TestR
             found.body
         );
     }
+    // Nor does a filter in the text (JD-168 D-13): as unknown as none.
+    for name in ["hideaway", "nowhere"] {
+        let query = json!({"query": format!("zebra project:{name}")});
+        let refused = server.post("/admin/v1/search", &bob, &query).await?;
+        assert_eq!(refused.status, 400, "{}", refused.body);
+        assert_eq!(
+            refused.json["error"]["message"],
+            json!(format!(
+                "invalid query: no project \"{name}\". Projects: joedocs. To search for the \
+                 words, put \"project:{name}\" in quotes"
+            ))
+        );
+    }
+    let query = json!({"query": "project:joedocs type:home"});
+    let found = server.post("/admin/v1/search", &bob, &query).await?;
+    assert_eq!(found.status, 200, "{}", found.body);
     let archive = server.send("GET", "/admin/v1/archive", &bob, "").await?;
     assert!(!output(&archive).contains("HW-2"), "{}", archive.body);
     server.stop().await

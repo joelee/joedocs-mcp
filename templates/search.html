@@ -57,7 +57,7 @@
   <div class="filters-apply"><button type="submit">Search</button></div>
 </form>
 
-<details class="search-help">
+<details class="search-help" id="search-syntax">
   <summary id="search-help-summary">Search syntax</summary>
   <p>Words match titles, aliases and bodies, ignoring case, accents and word endings (<code>plans</code> matches <code>plan</code>). Title matches rank above body matches.</p>
   <table>
@@ -70,10 +70,11 @@
       <tr><td><code>redis OR valkey</code></td><td>either word</td></tr>
       <tr><td><code>title:rollout</code></td><td>the word in titles and aliases only; also <code>title:"rate limit"</code>, <code>title:deliv*</code></td></tr>
       <tr><td><code>body:redis</code></td><td>the word in the text only; <code>-body:redis</code> excludes it there</td></tr>
+      <tr><td><code>type:plans,issues</code></td><td>documents of either type; <code>status:</code>, <code>project:</code> and <code>tag:</code> work the same way; <code>-status:done</code> leaves out what is done; <code>"type:plans"</code> in quotes is the words</td></tr>
       <tr><td><code>((JD-42))</code></td><td>what links to that document; <code>((JD-42/notes/a))</code> to that file; <code>-((JD-42))</code> what does not; the box adds the <code>))</code> once you type <code>((</code></td></tr>
     </tbody>
   </table>
-  <p>A search of exclusions only is refused. Without words, results are newest first.</p>
+  <p>A search that only leaves out words is refused; one of filters alone is not. Without words, results are newest first.</p>
   <p>In an empty box the up arrow brings back your earlier searches.</p>
   <p><strong>Filters</strong> must all hold. <code>key=value</code> means equals. The JSON filters take an object keyed by front matter key, with a plain value or operators:</p>
   <table>

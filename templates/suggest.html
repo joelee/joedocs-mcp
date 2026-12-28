@@ -1,5 +1,5 @@
 <div class="suggest-list" id="suggest-list" role="listbox" aria-label="Suggestions">
-{%- if titles.is_empty() && texts.is_empty() %}
+{%- if titles.is_empty() && texts.is_empty() && newest.is_empty() && !unfinished %}
   <p class="suggest-none" role="presentation">No documents match ‘{{ query }}’</p>
 {%- endif %}
 {%- if !titles.is_empty() %}
@@ -14,6 +14,14 @@
   <div class="suggest-group" role="group" aria-labelledby="suggest-texts">
     <p class="suggest-label" id="suggest-texts" role="presentation">In the text</p>
     {%- for r in texts %}
+    {% include "suggest_row.html" %}
+    {%- endfor %}
+  </div>
+{%- endif %}
+{%- if !newest.is_empty() %}
+  <div class="suggest-group" role="group" aria-labelledby="suggest-newest">
+    <p class="suggest-label" id="suggest-newest" role="presentation">Newest</p>
+    {%- for r in newest %}
     {% include "suggest_row.html" %}
     {%- endfor %}
   </div>

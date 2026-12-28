@@ -7203,6 +7203,15 @@ async fn reopen_stale(page: &Page, path: &str, from: u64, now: u64) -> TestResul
             WAIT,
         )
         .await?;
+    // The live warning comes with the page's stream, and moves what is under
+    // it: before it shows, a click may miss.
+    page.session
+        .wait_for(
+            "the live warning above the stale draft",
+            "return !document.querySelector('form[data-edit-stream]') || document.querySelector('[data-edit-changed]')?.hidden === false;",
+            WAIT,
+        )
+        .await?;
     Ok(())
 }
 
@@ -11369,6 +11378,245 @@ async fn firefox_a_quick_link_is_searched_from_inside_it() -> TestResult<()> {
     .await
 }
 
+// --- JD-168 AMD01-01: search tips in the empty search box ---------------------
+
+/// Whether the tips show, the suggestions show, and the search box says it
+/// has a list open.
+const TIPS: &str = "
+const t = document.getElementById('search-tips');
+return [t.checkVisibility(), document.getElementById('suggest-list').checkVisibility(),
+  document.getElementById('global-search').getAttribute('aria-expanded')];";
+
+/// Fails unless the tips show or not, as `open` says, with the suggestions
+/// closed.
+async fn expect_tips(s: &Session, what: &str, open: bool) -> TestResult<()> {
+    let shown = s.run(TIPS, &[]).await?;
+    ensure(shown == json!([open, false, "false"]), || {
+        format!("{what}: tips, suggestions and aria-expanded are {shown}")
+    })
+}
+
+/// A click in the empty search box, `/` and Down open the tips, asking the
+/// server for nothing; Tab does not, nor does a box with text. The first
+/// character closes them, and so do Escape, an earlier search, a click
+/// outside and leaving the form (JD-168 AMD01-D-02, D-03).
+async fn the_empty_search_box_shows_tips(page: &Page) -> TestResult<()> {
+    page.server.new_document("Cache plan", "Text.\n").await?;
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    let find = async || s.find("#global-search").await;
+    expect_tips(s, "the page as opened", false).await?;
+    let requests = "return performance.getEntriesByType('resource').length;";
+    let before = s.run(requests, &[]).await?;
+    s.click(&find().await?).await?;
+    expect_tips(s, "a click in the empty box", true).await?;
+    let said = "return document.getElementById('live-region').textContent;";
+    let spoken = s.run(said, &[]).await?;
+    ensure(
+        spoken == json!("Search tips shown. Press Tab for all search syntax."),
+        || format!("announced {spoken}"),
+    )?;
+    s.run(HOLD_SUGGESTIONS, &[]).await?;
+    type_keys(s, "c").await?;
+    expect_tips(s, "the first character", false).await?;
+    s.press(BACKSPACE).await?;
+    expect_tips(s, "the text deleted again", false).await?;
+    let after = s.run(requests, &[]).await?;
+    ensure(before == after, || {
+        format!("{before} requests before the tips, {after} after")
+    })?;
+    s.press(ARROW_DOWN).await?;
+    expect_tips(s, "Down in the empty box", true).await?;
+    s.press(ESCAPE).await?;
+    expect_tips(s, "Escape", false).await?;
+    expect_box(s, "Escape", "|").await?;
+    s.click(&find().await?).await?;
+    expect_tips(s, "another click", true).await?;
+    // A press on the tips keeps them, and the focus in the box.
+    s.click(&s.find("#search-tips-title").await?).await?;
+    expect_tips(s, "a click on the tips", true).await?;
+    expect_box(s, "a click on the tips", "|").await?;
+    s.click(&s.find("h1").await?).await?;
+    expect_tips(s, "a click outside", false).await?;
+    s.press("/").await?;
+    expect_tips(s, "the / shortcut", true).await?;
+    expect_box(s, "the / shortcut", "|").await?;
+
+    // Two letters bring the suggestions, and only those.
+    s.run("window.joedocsRelease();", &[]).await?;
+    type_keys(s, "ca").await?;
+    s.wait_for(
+        "the suggestions in place of the tips",
+        "return document.getElementById('suggest-list').checkVisibility() && !document.getElementById('search-tips').checkVisibility();",
+        WAIT,
+    )
+    .await?;
+    // A box with text never opens them.
+    s.press(ESCAPE).await?;
+    s.click(&find().await?).await?;
+    expect_tips(s, "a click in a box with text", false).await?;
+    tips_and_earlier_searches(page).await?;
+    the_tips_link_to_the_syntax(page).await
+}
+
+/// Up and Down go through the earlier searches as before: one shown closes
+/// the tips, and with none kept the tips stay.
+async fn tips_and_earlier_searches(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    s.press(ARROW_UP).await?;
+    expect_tips(s, "Up with no earlier search", true).await?;
+    search_from_the_top_bar(page, "cache").await?;
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    expect_tips(s, "a click", true).await?;
+    s.press(ARROW_UP).await?;
+    expect_box(s, "Up", "cache|").await?;
+    expect_tips(s, "an earlier search", false).await?;
+    s.press(ARROW_DOWN).await?;
+    expect_box(s, "Down again", "|").await?;
+    expect_tips(s, "back in the empty box", false).await?;
+    s.press(ARROW_DOWN).await?;
+    expect_tips(s, "Down in the empty box", true).await
+}
+
+/// Tab into the box opens nothing. From the box with the tips open, Tab
+/// goes to their link, where Escape closes them and Enter opens the Search
+/// page at its syntax section; on that page it opens the section in place.
+async fn the_tips_link_to_the_syntax(page: &Page) -> TestResult<()> {
+    const ON: &str = "return document.activeElement.id || document.activeElement.textContent;";
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    s.run("document.querySelector('.brand').focus();", &[])
+        .await?;
+    s.press(TAB).await?;
+    let on = s.run(ON, &[]).await?;
+    ensure(on == json!("global-search"), || format!("Tab went to {on}"))?;
+    expect_tips(s, "Tab into the box", false).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(TAB).await?;
+    let on = s.run(ON, &[]).await?;
+    ensure(on == json!("All search syntax"), || {
+        format!("Tab from the box went to {on}")
+    })?;
+    expect_tips(s, "the link with focus", true).await?;
+    s.press(ESCAPE).await?;
+    expect_tips(s, "Escape on the link", false).await?;
+    expect_box(s, "Escape on the link", "|").await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(TAB).await?;
+    s.press(TAB).await?;
+    expect_tips(s, "Tab past the link", false).await?;
+
+    s.click(&s.find("#global-search").await?).await?;
+    s.press(TAB).await?;
+    s.press(ENTER).await?;
+    let open = "const d = document.getElementById('search-syntax'); if (location.pathname !== '/admin/search' || !d?.open) return false; const at = d.getBoundingClientRect(); return at.top >= document.querySelector('.topbar').getBoundingClientRect().bottom && at.top < innerHeight;";
+    s.wait_across_pages("the syntax section, open", open, WAIT)
+        .await?;
+
+    // On the Search page itself, nothing chosen there is lost.
+    page.goto("/admin/search?type=notes").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    s.click(&s.find("#search-tips a").await?).await?;
+    s.wait_for("the section opened in place", open, WAIT)
+        .await?;
+    expect_tips(s, "the link followed", false).await?;
+    let kept = s.run("return location.search;", &[]).await?;
+    ensure(kept == json!("?type=notes"), || {
+        format!("the filters became {kept}")
+    })
+}
+
+/// The line on `/` is there only while the shortcut is on, and in a narrow
+/// window the tips fill the width under the top bar, with no sideways
+/// scroll.
+async fn the_tips_fit_and_name_the_shortcut(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    page.goto("/admin/").await?;
+    let slash = "return document.querySelector('[data-slash-tip]').checkVisibility();";
+    for (stored, wanted) in [("off", false), ("on", true)] {
+        s.run(
+            "localStorage.setItem('joedocs-slash-search', arguments[0]);",
+            &[json!(stored)],
+        )
+        .await?;
+        page.goto("/admin/").await?;
+        s.click(&s.find("#global-search").await?).await?;
+        let shown = s.run(slash, &[]).await?;
+        ensure(shown == json!(wanted), || {
+            format!("the line on / with the shortcut {stored}: {shown}")
+        })?;
+    }
+    for height in [900, 480] {
+        s.window_size(390, height).await?;
+        fits_narrow(page, "/admin/").await?;
+        s.click(&s.find("#global-search").await?).await?;
+        expect_tips(s, "a narrow window", true).await?;
+        let place = s
+            .run(
+                "const t = document.getElementById('search-tips'); const at = t.getBoundingClientRect();
+                 const bar = document.querySelector('.topbar').getBoundingClientRect();
+                 const e = document.documentElement;
+                 return { left: at.left, wide: Math.round(at.width) === e.clientWidth, under: Math.abs(at.top - bar.bottom) <= 1,
+                   inside: at.bottom <= innerHeight + 1, sideways: t.scrollWidth > t.clientWidth || e.scrollWidth > e.clientWidth };",
+                &[],
+            )
+            .await?;
+        ensure(
+            place
+                == json!({ "left": 0, "wide": true, "under": true, "inside": true, "sideways": false }),
+            || format!("the tips in a window {height} px high: {place}"),
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_empty_search_box_shows_tips() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "search-tips",
+        the_empty_search_box_shows_tips,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_empty_search_box_shows_tips() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "search-tips",
+        the_empty_search_box_shows_tips,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_tips_fit_and_name_the_shortcut() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "search-tips-fit",
+        the_tips_fit_and_name_the_shortcut,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_tips_fit_and_name_the_shortcut() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "search-tips-fit",
+        the_tips_fit_and_name_the_shortcut,
+    )
+    .await
+}
+
 // --- JD-164 AMD01-03: earlier searches on the arrow keys ----------------------
 
 /// The up arrow key.
@@ -11890,6 +12138,487 @@ async fn firefox_earlier_searches_are_one_persons_until_signing_out() -> TestRes
         Browser::Firefox,
         "searches-whose",
         earlier_searches_are_one_persons_until_signing_out,
+    )
+    .await
+}
+
+// --- JD-168 STEP-03: the Search page's filters -------------------------------
+
+/// The Search page's filters and results as the page shows them.
+const SEARCH_FILTERS: &str = r#"
+const badge = document.querySelector('[data-filter-count]');
+const lit = (name) => [...document.querySelectorAll(`#search-filters input[name="${name}"]:checked`)].map((i) => i.value);
+return {
+  lit: [lit('project'), lit('type'), lit('status')],
+  matter: [document.getElementById('s-filter-1').value, document.getElementById('s-filters').value],
+  chips: [...document.querySelectorAll('[data-filter-chips] .fchip-text')].map((c) => c.textContent),
+  count: badge.hidden ? '' : badge.textContent,
+  address: decodeURIComponent(location.search),
+  hits: [...document.querySelectorAll('#results .hit-head code')].map((c) => c.textContent).sort(),
+  alert: document.querySelector('#results [role="alert"]')?.textContent ?? '',
+};
+"#;
+
+/// Waits until the Search page shows `wanted`, also while it loads.
+async fn search_shows(s: &Session, what: &str, wanted: &Value) -> TestResult<()> {
+    let started = Instant::now();
+    loop {
+        let shown = s.run(SEARCH_FILTERS, &[]).await;
+        if shown.as_ref().is_ok_and(|shown| shown == wanted) {
+            return Ok(());
+        }
+        if started.elapsed() > WAIT {
+            return Err(format!("{what}: the page shows {shown:?}, not {wanted}").into());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Six documents in three projects, each named by its project, type and
+/// status, with `x_area` and, for three, `x_rank`.
+async fn documents_to_filter(page: &Page) -> TestResult<()> {
+    let dir = page.server.dir.path();
+    for (name, key, title) in [("site", "SITE", "Site"), ("tools", "TOOL", "Tools")] {
+        cli(
+            dir,
+            &["project", "add", name, "--key", key, "--title", title],
+        )?;
+        cli(dir, &["key", "grant", "browser", &format!("{name}:write")])?;
+    }
+    for (project, doc_type, status, front_matter) in [
+        (
+            "demo",
+            "notes",
+            "draft",
+            json!({"x_area": "cache", "x_rank": 3}),
+        ),
+        (
+            "demo",
+            "specs",
+            "review",
+            json!({"x_area": "cache", "x_rank": 1}),
+        ),
+        (
+            "demo",
+            "home",
+            "draft",
+            json!({"x_area": "cache", "x_rank": 3}),
+        ),
+        ("demo", "notes", "done", json!({"x_area": "cache"})),
+        ("site", "specs", "draft", json!({"x_area": "search"})),
+        ("tools", "notes", "draft", json!({"x_area": "cache"})),
+    ] {
+        page.server
+            .mcp(
+                "new_document",
+                json!({
+                    "project": project, "type": doc_type, "status": status,
+                    "title": format!("{project} {doc_type} {status}"),
+                    "content": "Text.\n", "front_matter": front_matter,
+                }),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// The filter typed as JSON.
+const JSON_FILTER: &str = r#"{"x_rank": {"gte": 2}}"#;
+
+/// Chooses two projects, two types and two statuses and types both front
+/// matter filters, checking the page after each; returns what it shows and
+/// its chips.
+async fn narrow_the_search(s: &Session, nothing: &Value) -> TestResult<(Value, Vec<&'static str>)> {
+    // Two projects in the picker.
+    s.click(
+        &s.find("[data-filter-group=\"project\"] [data-picker-open]")
+            .await?,
+    )
+    .await?;
+    for name in ["demo", "site"] {
+        s.click(&s.find(&format!("label[for=\"sf-project-{name}\"]")).await?)
+            .await?;
+    }
+    s.press(ESCAPE).await?;
+    let mut shown = nothing.clone();
+    shown["lit"][0] = json!(["demo", "site"]);
+    let mut chips = vec!["Projects:Demo, Site"];
+    shown["chips"] = json!(chips);
+    shown["count"] = json!("1");
+    shown["address"] = json!("?project=demo,site&start=1");
+    shown["hits"] = json!(["DEMO-1", "DEMO-2", "DEMO-3", "DEMO-4", "SITE-1"]);
+    search_shows(s, "two projects", &shown).await?;
+
+    // Two types, then two statuses, by their pills.
+    for (at, group, values, chip, address, hits) in [
+        (
+            1,
+            "type",
+            ["specs", "notes"],
+            "Types:specs, notes",
+            "?project=demo,site&type=specs,notes&start=1",
+            json!(["DEMO-1", "DEMO-2", "DEMO-4", "SITE-1"]),
+        ),
+        (
+            2,
+            "status",
+            ["draft", "review"],
+            "Statuses:draft, review",
+            "?project=demo,site&type=specs,notes&status=draft,review&start=1",
+            json!(["DEMO-1", "DEMO-2", "SITE-1"]),
+        ),
+    ] {
+        for value in values {
+            s.click(
+                &s.find(&format!("label[for=\"sf-{group}-{value}\"]"))
+                    .await?,
+            )
+            .await?;
+        }
+        shown["lit"][at] = json!(values);
+        chips.push(chip);
+        shown["chips"] = json!(chips);
+        shown["count"] = json!((at + 1).to_string());
+        shown["address"] = json!(address);
+        shown["hits"] = hits;
+        search_shows(s, &format!("two values of {group}"), &shown).await?;
+    }
+
+    // The front matter filters, as typed.
+    for (at, field, text, chip, more, hits) in [
+        (
+            0,
+            "#s-filter-1",
+            "x_area=cache",
+            "Front matter:x_area=cache",
+            "&filter=x_area=cache",
+            json!(["DEMO-1", "DEMO-2"]),
+        ),
+        (
+            1,
+            "#s-filters",
+            JSON_FILTER,
+            r#"JSON:{"x_rank": {"gte": 2}}"#,
+            r#"&filter=x_area=cache&filters={"x_rank": {"gte": 2}}"#,
+            json!(["DEMO-1"]),
+        ),
+    ] {
+        s.type_into(&s.find(field).await?, text).await?;
+        // Typing leaves the chips to the field's change, on leaving it.
+        s.press(TAB).await?;
+        shown["matter"][at] = json!(text);
+        chips.push(chip);
+        shown["chips"] = json!(chips);
+        shown["count"] = json!((4 + at).to_string());
+        shown["address"] = json!(format!(
+            "?project=demo,site&type=specs,notes&status=draft,review{more}&start=1"
+        ));
+        shown["hits"] = hits;
+        search_shows(s, &format!("{text} in {field}"), &shown).await?;
+    }
+
+    Ok((shown, chips))
+}
+
+/// Each filter of the Search page narrows the results at once, with its
+/// chip, the count and the address in the comma form; a chip's × and Clear
+/// all take them away; Back, Forward and a reload bring filters and
+/// results back (JD-168 REQ-08).
+async fn the_search_filters_narrow_and_come_back(page: &Page) -> TestResult<()> {
+    documents_to_filter(page).await?;
+    let s = &page.session;
+    page.goto("/admin/search").await?;
+    let nothing = json!({
+        "lit": [[], [], []], "matter": ["", ""], "chips": [], "count": "",
+        "address": "", "hits": [], "alert": "",
+    });
+    search_shows(s, "the page as opened", &nothing).await?;
+    let (mut shown, mut chips) = narrow_the_search(s, &nothing).await?;
+
+    // One away by its chip, whose place the next one takes with the focus.
+    s.click(
+        &s.find("[data-filter-chips] button[aria-label=\"Remove the types filter\"]")
+            .await?,
+    )
+    .await?;
+    shown["lit"][1] = json!([]);
+    chips.remove(1);
+    shown["chips"] = json!(chips);
+    shown["count"] = json!("4");
+    shown["address"] = json!(format!(
+        "?project=demo,site&status=draft,review&filter=x_area=cache&filters={JSON_FILTER}&start=1"
+    ));
+    shown["hits"] = json!(["DEMO-1", "DEMO-3"]);
+    search_shows(s, "the types' chip removed", &shown).await?;
+    let focus = s
+        .run(
+            "return document.activeElement.getAttribute('aria-label');",
+            &[],
+        )
+        .await?;
+    ensure(focus == json!("Remove the statuses filter"), || {
+        format!("after a chip went, the focus is on {focus}")
+    })?;
+
+    // All away.
+    s.click(&s.find("[data-filter-clear]").await?).await?;
+    let mut cleared = nothing.clone();
+    cleared["address"] = json!("?start=1");
+    search_shows(s, "Clear all", &cleared).await?;
+
+    // Back, forward, back and a reload.
+    for (what, script, wanted) in [
+        ("Back", "history.back();", &shown),
+        ("Forward", "history.forward();", &cleared),
+        ("Back again", "history.back();", &shown),
+        ("a reload", "location.reload();", &shown),
+    ] {
+        s.run(script, &[]).await?;
+        search_shows(s, what, wanted).await?;
+    }
+
+    back_sets_up_the_documents_filters(page).await
+}
+
+/// Back sets the filters up on the other filter pages too: the chips are
+/// drawn and the picker opens.
+async fn back_sets_up_the_documents_filters(page: &Page) -> TestResult<()> {
+    let s = &page.session;
+    page.goto("/admin/documents?type=notes").await?;
+    let chip_is = |text: &str| {
+        format!(
+            "return document.querySelector('[data-filter-chips] .fchip-text')?.textContent === '{text}';"
+        )
+    };
+    s.click(
+        &s.find("label:has(input[name=\"type\"][value=\"specs\"])")
+            .await?,
+    )
+    .await?;
+    s.wait_for(
+        "Documents of two types",
+        &chip_is("Types:specs, notes"),
+        WAIT,
+    )
+    .await?;
+    s.wait_for(
+        "the address of two types",
+        "return location.search.includes('type=specs,notes');",
+        WAIT,
+    )
+    .await?;
+    s.run("history.back();", &[]).await?;
+    s.wait_across_pages("Documents of one type", &chip_is("Types:notes"), WAIT)
+        .await?;
+    s.click(
+        &s.find("[data-filter-group=\"project\"] [data-picker-open]")
+            .await?,
+    )
+    .await?;
+    s.wait_for(
+        "the picker to open",
+        "return document.querySelector('[data-filter-group=\"project\"] [data-picker-pop]').matches(':popover-open');",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_the_search_filters_narrow_and_come_back() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "search-filters",
+        the_search_filters_narrow_and_come_back,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_the_search_filters_narrow_and_come_back() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "search-filters",
+        the_search_filters_narrow_and_come_back,
+    )
+    .await
+}
+
+// --- JD-168 STEP-04: filters typed in Words ----------------------------------
+
+/// A filter typed in Words is a hint until its value is whole, never an
+/// alert; then the page says what the text narrowed, beside its own
+/// filters, and why the two together find nothing. The address of an
+/// unknown value is refused (JD-168 D-16).
+async fn a_filter_typed_in_words_is_a_hint_until_whole(page: &Page) -> TestResult<()> {
+    documents_to_filter(page).await?;
+    let s = &page.session;
+    page.goto("/admin/search").await?;
+    s.run(
+        "window.joedocsAlerts = [];
+         new MutationObserver(() => {
+           const alert = document.querySelector('#results [role=\"alert\"]');
+           if (alert) { window.joedocsAlerts.push(alert.textContent); }
+         }).observe(document.getElementById('results'), { childList: true, subtree: true });",
+        &[],
+    )
+    .await?;
+    let shows = |hits: &str, first: &str| {
+        format!(
+            "return [...document.querySelectorAll('#results .hit-head code')].map((c) => c.textContent).sort().join() === '{hits}'
+               && document.querySelector('#results > p')?.textContent === '{first}';"
+        )
+    };
+    s.click(&s.find("#s-q").await?).await?;
+    type_keys(s, "type:").await?;
+    s.wait_for(
+        "the types to choose from",
+        "return document.querySelector('#results .filter-values')?.textContent.startsWith('Types: home, plans, ');",
+        WAIT,
+    )
+    .await?;
+    type_keys(s, "spe").await?;
+    let hint = "No type \"spe\"; did you mean specs? Types: home, plans, ideas, issues, reviews, \
+                research, specs, notes, briefs. To search for the words, put \"type:spe\" in quotes";
+    s.wait_for("the hint", &shows("", hint), WAIT).await?;
+    let said = format!("return document.getElementById('live-region').textContent === '{hint}';");
+    s.wait_for("the hint to be announced", &said, WAIT).await?;
+    type_keys(s, "cs text").await?;
+    let line = "From your text: type specs";
+    s.wait_for("the specs", &shows("DEMO-2,SITE-1", line), WAIT)
+        .await?;
+
+    // With a pill, what both allow; the controls show only their own.
+    s.click(&s.find("label[for=\"sf-status-draft\"]").await?)
+        .await?;
+    s.wait_for("the draft specs", &shows("SITE-1", line), WAIT)
+        .await?;
+    s.click(&s.find("label[for=\"sf-type-home\"]").await?)
+        .await?;
+    s.wait_for(
+        "the reason nothing is found",
+        "return document.querySelector('#results .empty')?.textContent === 'Your text asks for specs and the Types filter for home.';",
+        WAIT,
+    )
+    .await?;
+    let chips = s
+        .run(
+            "return [...document.querySelectorAll('[data-filter-chips] .fchip-text')].map((c) => c.textContent);",
+            &[],
+        )
+        .await?;
+    ensure(chips == json!(["Types:home", "Statuses:draft"]), || {
+        format!("the chips are {chips}")
+    })?;
+    let alerts = s.run("return window.joedocsAlerts;", &[]).await?;
+    ensure(alerts == json!([]), || format!("alerts: {alerts}"))?;
+
+    page.goto("/admin/search?q=type:spe").await?;
+    let refused = s
+        .run(
+            "return document.querySelector('#results [role=\"alert\"]')?.textContent ?? '';",
+            &[],
+        )
+        .await?;
+    ensure(
+        refused
+            .as_str()
+            .is_some_and(|text| text.contains("no type \"spe\"; did you mean specs?")),
+        || format!("the address of an unknown type shows {refused}"),
+    )
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_filter_typed_in_words_is_a_hint_until_whole() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "filter-in-words",
+        a_filter_typed_in_words_is_a_hint_until_whole,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_filter_typed_in_words_is_a_hint_until_whole() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "filter-in-words",
+        a_filter_typed_in_words_is_a_hint_until_whole,
+    )
+    .await
+}
+
+// --- JD-168 STEP-05: filters in the top bar's suggestions --------------------
+
+/// A filter typed in the top bar lists the newest documents, then keeps the
+/// suggestions to it, and Down and Enter open the one found; while its
+/// value is unfinished the list and the live region never say that nothing
+/// matches (JD-168 D-17).
+async fn a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it(page: &Page) -> TestResult<()> {
+    documents_to_filter(page).await?;
+    let s = &page.session;
+    let shows = |query: &str, label: &str, rows: &str| {
+        format!(
+            "const l = document.getElementById('suggest-list');
+             const last = l?.querySelector('[data-id=search]');
+             return !!l && !l.hidden && last?.textContent.endsWith('‘{query}’')
+               && [...l.querySelectorAll('.suggest-label')].map((g) => g.textContent).join() === '{label}'
+               && [...l.querySelectorAll('[role=option]')].map((r) => r.dataset.id).join() === '{rows}';"
+        )
+    };
+    page.goto("/admin/").await?;
+    s.click(&s.find("#global-search").await?).await?;
+    type_keys(s, "type:spe").await?;
+    let unfinished = shows("type:spe", "", "search");
+    s.wait_for("only the last row", &unfinished, WAIT).await?;
+    let said = s
+        .run(
+            "return [document.getElementById('suggest-list').textContent.trim(), document.getElementById('live-region').textContent];",
+            &[],
+        )
+        .await?;
+    ensure(said == json!(["Search for ‘type:spe’", ""]), || {
+        format!("an unfinished filter shows and says {said}")
+    })?;
+    type_keys(s, "cs").await?;
+    let newest = shows("type:specs", "Newest", "SITE-1,DEMO-2,search");
+    s.wait_for("the newest specs", &newest, WAIT).await?;
+    type_keys(s, " demo").await?;
+    let titled = shows("type:specs demo", "Titles", "DEMO-2,search");
+    s.wait_for("the specs of that title", &titled, WAIT).await?;
+    s.press(ARROW_DOWN).await?;
+    s.press(ENTER).await?;
+    s.wait_across_pages(
+        "Down and Enter to open the document",
+        "return location.pathname === '/admin/documents/DEMO-2' && document.readyState === 'complete';",
+        WAIT,
+    )
+    .await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn chrome_a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it() -> TestResult<()> {
+    in_browser(
+        Browser::Chrome,
+        "filter-in-top-bar",
+        a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it,
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "drives a real browser; run `just test-browser`"]
+async fn firefox_a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it() -> TestResult<()> {
+    in_browser(
+        Browser::Firefox,
+        "filter-in-top-bar",
+        a_filter_typed_in_the_top_bar_keeps_the_suggestions_to_it,
     )
     .await
 }

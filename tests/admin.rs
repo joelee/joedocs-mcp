@@ -812,6 +812,105 @@ fn search_finds_documents_in_every_project() {
     }
 }
 
+/// The columns ID and FILE of `joedocs search`'s table.
+fn hits(root: &Path, args: &[&str]) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let output = cmd(root).arg("search").args(args).output()?;
+    let text = String::from_utf8(output.stdout)?;
+    if !output.status.success() {
+        return Err(String::from_utf8(output.stderr)?.into());
+    }
+    let mut hits: Vec<String> = text
+        .lines()
+        .skip(1)
+        .filter(|line| line.starts_with("P-") || line.starts_with("Q-"))
+        .map(|line| {
+            let columns: Vec<&str> = line.split_whitespace().take(2).collect();
+            columns.join(" ").replace(" -", "")
+        })
+        .collect();
+    hits.sort();
+    Ok(hits)
+}
+
+/// JD-168 REQ-01 and REQ-03: the filters in the text, as over MCP.
+#[test]
+fn search_takes_filters_in_the_text() {
+    let root = TempDir::new().unwrap();
+    search_store(root.path()).unwrap();
+    for (args, found) in [
+        (&["type:plans zebra"][..], &["Q-1"][..]),
+        (&["zebra", "type:notes,plans"], &["P-2 pages/zoo", "Q-1"]),
+        (
+            &["zebra", "type:plans", "type:notes"],
+            &["P-2 pages/zoo", "Q-1"],
+        ),
+        (&["zebra", "project:q"], &["Q-1"]),
+        (&["zebra", "status:draft"], &["Q-1"]),
+        (&["zebra", "-t", "notes", "type:plans"], &[]),
+        (&["zebra", "tag:none"], &[]),
+        // What starts with `-` goes after `--`.
+        (&["--", "zebra", "-type:plans"], &["P-2 pages/zoo"]),
+        (&["--", "-type:plans", "zebra"], &["P-2 pages/zoo"]),
+        (&["--", "zebra", "-status:draft"], &["P-2 pages/zoo"]),
+        (&["--", "zebra", "-project:q"], &["P-2 pages/zoo"]),
+        (&["--", "zebra", "-tag:none"], &["P-2 pages/zoo", "Q-1"]),
+    ] {
+        assert_eq!(hits(root.path(), args).unwrap(), found, "{args:?}");
+    }
+    cmd(root.path())
+        .args(["search", "project:r"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains(
+            "invalid query: no project \"r\". Projects: p, q. To search for the words",
+        ));
+}
+
+/// JD-168 D-15: `-status:done` without `--` is `-s tatus:done`, which found
+/// nothing and did not say why.
+#[test]
+fn a_filter_read_as_an_option_is_refused() {
+    let root = TempDir::new().unwrap();
+    search_store(root.path()).unwrap();
+    for (filter, option) in [
+        ("-status:done", "-s"),
+        ("-type:plans", "-t"),
+        ("-type:plans,ideas", "-t"),
+        ("-tag:x", "-t"),
+        ("-tags:x", "-t"),
+        ("-project:q", "-p"),
+        // In any letter case, as in the search text.
+        ("-sTATUS:done", "-s"),
+        ("-tYPE:plans", "-t"),
+        ("-tAG:x", "-t"),
+        ("-tAgS:x", "-t"),
+        ("-pROJECT:q", "-p"),
+    ] {
+        for args in [vec!["zebra", filter], vec![filter], vec!["-n", "5", filter]] {
+            cmd(root.path())
+                .arg("search")
+                .args(&args)
+                .assert()
+                .code(65)
+                .stdout("")
+                .stderr(format!(
+                    "error: invalid query: {filter} was read as the option {option}; put -- before \
+                     the query: joedocs search -- {filter}\n"
+                ));
+        }
+    }
+    // A real value is still the option's.
+    for args in [["-s", "done"], ["-t", "plans"], ["-p", "q"]] {
+        cmd(root.path()).arg("search").args(args).assert().success();
+    }
+    // An unknown value is still what it was.
+    cmd(root.path())
+        .args(["search", "-t", "plan"])
+        .assert()
+        .code(65)
+        .stderr(predicate::str::contains("\"plan\" is not one of"));
+}
+
 /// `browse_store` with P-1 at revision 3: two appends, the second with a
 /// summary holding an escape sequence.
 fn revised_store(root: &Path) -> Result<(), Box<dyn std::error::Error>> {

@@ -4,7 +4,8 @@
 //! tables, footnotes, strikethrough, task lists and wiki links. The events
 //! are then filtered before `pulldown-cmark` writes them out:
 //!
-//! - raw HTML, block or inline, becomes text, so it is escaped and shown;
+//! - raw HTML, block or inline, becomes text, so it is escaped and shown,
+//!   except its comments (`<!-- ... -->`), which are dropped;
 //! - links keep only `http`, `https`, `mailto`, relative and `#` targets,
 //!   and external ones get `rel="noopener noreferrer"`; images are never
 //!   loaded, only linked;
@@ -33,7 +34,7 @@ pub use crate::document::headings::Heading;
 use crate::document::headings::{self, Headings, slug};
 use crate::document::keys::KeyList;
 use crate::document::links::{
-    QuickLink, QuickParse, document_id_at, highlight_parts, quick_link_at, tag_at,
+    QuickLink, QuickParse, ShownText, document_id_at, highlight_parts, quick_link_at, tag_at,
 };
 use crate::store::{LinkFiles, TextLink};
 
@@ -145,7 +146,8 @@ pub fn render_with(
     diagrams: &plantuml::Diagrams,
 ) -> Rendered {
     let body = front_matter::split(markdown).map_or(markdown, |(_, body)| body);
-    let events = crate::document::links::visible_events(body);
+    let shown = ShownText::of(body);
+    let events = shown.events();
     let mut renderer = Renderer {
         resolver,
         plantuml_url: diagrams.server_url().trim_end_matches('/'),

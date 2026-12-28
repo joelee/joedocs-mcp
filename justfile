@@ -168,14 +168,18 @@ docker-test port="18750":
     JOEDOCS_TEST_PHASE=after-restart cargo nextest run --locked --test deployment --run-ignored only
 
 # The image's first run without Compose, for the source build and the `release` target from a GitHub release archive (arg: that release's version), then remove what it made
-docker-first-run-test release="0.7.6":
+docker-first-run-test release="0.7.7":
     scripts/docker-first-run-test.sh {{release}}
 
 # Release vX.Y.Z from a merged main: check, ask for the version typed back once, wait for CI on main (re-running jobs no runner picked up), sign and push the tag, watch the Release run, and approve its two deployments on that answer (args: --dry-run checks and prints the commands, changing nothing). Run it in your own terminal
 release version *args:
     scripts/release.sh {{version}} {{args}}
 
-# Check scripts/release.sh against a fake gh, in temporary repositories with a throwaway signing key
+# Sign a published release's SHA256SUMS with the release signing key, and upload the signature (args: --dry-run, --replace, --key PATH; see docs/release-signing.md)
+sign-release version *args:
+    scripts/sign-release.sh {{version}} {{args}}
+
+# Check scripts/release.sh, scripts/sign-release.sh and the documents' install commands against a fake gh, in temporary repositories with throwaway signing keys
 release-test:
     scripts/release-test.sh
 

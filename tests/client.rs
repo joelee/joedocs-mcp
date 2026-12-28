@@ -638,10 +638,22 @@ fn parity_steps() -> Vec<Vec<&'static str>> {
         // with its fixed one, so order by title once documents have changed.
         vec!["list", "-p", "joedocs", "--sort", "title"],
         vec!["list", "-p", "joedocs", "-j", "--sort", "title"],
-        vec!["search", "first", "-d", "JD-1"],
     ];
     steps.extend(front_matter_steps().into_iter().chain(empty_value_steps()));
+    steps.extend(later_search_steps());
     steps
+}
+
+/// One document searched, then filters in the text (JD-168).
+fn later_search_steps() -> Vec<Vec<&'static str>> {
+    vec![
+        vec!["search", "first", "-d", "JD-1"],
+        vec!["search", "first", "type:home", "project:joedocs", "-j"],
+        vec!["search", "first", "type:hom"],
+        vec!["search", "project:nope"],
+        vec!["search", "first", "-status:done"],
+        vec!["search", "--", "first", "-status:done"],
+    ]
 }
 
 /// The `comment` steps (JD-137): JD-3-1 removed, refused, restored.

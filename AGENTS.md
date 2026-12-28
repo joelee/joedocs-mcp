@@ -21,6 +21,7 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 | Secret scan of staged changes | `just secrets-staged` |
 | RustSec advisories, and npm's for the vendored browser files (its own CI check; blocks production releases) | `just advisories` |
 | The Rust crates' licence notices, `dist/licenses/rust-crates.html` (needs `cargo-about`; the release workflow runs it) | `just licence-notices` |
+| Check a published release before the maintainer signs its checksums; changes nothing (needs `gh` and network) | `just sign-release vX.Y.Z --dry-run` |
 | Pre-commit checks (what the git hook runs) | `just pre-commit` |
 | Check the MSRV builds (library profile) | `just msrv` |
 | Start the local Docker Compose stack (data in `.local/data`) | `just docker-up` |
@@ -34,9 +35,10 @@ This Rust project targets Linux and macOS and was generated from the team's carg
 - The toolchain is pinned in `rust-toolchain.toml` (channel, plus `rustfmt`, `clippy`, `llvm-tools`). Do not change it unless the task is a toolchain bump.
 - Edition: Rust 2024. Resolver 3 is implied by the edition; do not set an older resolver.
 - `Cargo.lock` is committed. All CI commands use `--locked`.
-- Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, `jq` (the tests of `scripts/runner-gate.sh` run it), and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
+- Required external tools: `just`, `cargo-nextest`, `cargo-llvm-cov`, `cargo-deny`, `gitleaks`, `actionlint`, `jq` (the tests of `scripts/runner-gate.sh` run it, and so does `just release-test`), and `git` (the history store runs it, and so do the tests); `npm` for `just advisories`.
 - Optional, for `just test-browser`: `chromedriver`, `geckodriver`, Chrome or Chromium, and Firefox.
 - Optional, for `just licence-notices` (a release-time tool the release workflow runs): `cargo-about`, and `python3`.
+- Optional, for the cases of `just release-test` that sign a release: OpenSSH 10.6 or later; for those that confirm a new release key by a signed tag: `gpg`. Without them these cases are skipped, and the last line says so.
 - Optional per project: `cargo-hack` (if the crate has Cargo features, to check the feature powerset), `cargo-semver-checks` (for published libraries), `insta` (snapshot tests for CLI output).
 
 ### MSRV policy
@@ -166,6 +168,7 @@ The CI platform is GitHub Actions (`.github/workflows/ci.yml`, with action updat
 - An agent may push the release branch and open its pull request once the user has reviewed and approved the work, without being asked again.
 - Merging the pull request to `main`, and creating and pushing the signed version tag (`git tag -s`, checked with `git tag -v`), are the user's only. An agent never merges or tags.
 - Once the user has pushed the tag, an agent may approve the release run's deployments in the `release` environment (the publish, then the container images), after checking that the tag's signature is good and that the run's checks, CI and advisory check passed. Never while a RustSec advisory is active (see Security).
+- Signing a release's checksums (`just sign-release vX.Y.Z`, after the release) is the user's only, and so are the release signing key and `docs/release-signers`. An agent may run it with `--dry-run`; it never reads the private key, uses it or asks for its passphrase.
 
 ## Documentation
 
@@ -178,6 +181,7 @@ Follow `docs/AGENTS.md` for documentation rules. The maintained set is:
 - `docs/docker.md` (the Docker installation guide)
 - `docs/upgrading.md`
 - `docs/theme.md` (the themes guide)
+- `docs/release-signing.md` (the release signing key: checking a release, setting up a key), with the public keys in `docs/release-signers`
 - `docs/reference/` (one file per section, with `index.md`; `docs/reference.md` only points to it)
 - `docs/skills/` (agent skills that use JoeDocs)
 - `docs/architecture.md`

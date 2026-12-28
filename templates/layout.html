@@ -9,6 +9,7 @@
     <form class="topbar-search" method="get" action="/admin/search" role="search">
       <label for="global-search" class="visually-hidden">Search documents</label>
       <input id="global-search" name="q" type="search" placeholder="Press / to search" value="{{ chrome.query }}" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="suggest-list" aria-autocomplete="list" data-suggest data-search-box data-searches="{{ chrome.searches_key }}">
+      {% include "search_tips.html" %}
       <div class="suggest-list" id="suggest-list" role="listbox" aria-label="Suggestions" hidden></div>
     </form>
     <button type="button" class="icon-button" data-width-toggle aria-pressed="false" aria-label="Full width" title="Fixed or full width">

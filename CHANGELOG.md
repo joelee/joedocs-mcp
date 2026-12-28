@@ -4,6 +4,29 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-28
+
+### Added
+
+- **Filters in the search text** (JD-168): `type:plans cache` finds "cache" in plans only. `type:`, `status:`, `project:` and `tag:` narrow a search in `search_documents`, `joedocs search`, the admin API and the web interface; `type:plans,issues` or the prefix twice means either, and `-status:done` leaves out. They only narrow what `type`, `project` and `filters` allow. An unknown value is refused with the allowed ones: `no type "plan"; did you mean plans?` See [Filters in the text](docs/reference/search.md#filters-in-the-text).
+- **The Search page explains filters in the text** (JD-168): a line above the results says what they asked for ("From your text: type plans or issues, not status done"), a prefix with no value yet lists its values, and a value still being typed gets a hint, not an error. When the text and the page's own filters leave nothing to find, it says which two exclude each other.
+- **The top bar's suggestions keep to filters in the text** (JD-168): `type:plans upload` suggests plans only, and `type:plans` alone lists the five plans changed last, under "Newest". While a filter is unfinished, the list no longer says that no documents match.
+- **Search tips** (JD-168): a click in the top bar's empty search box, `/` or the down arrow shows what you can type, from `"rate limit"` to `type:plans cache` and `((JD-42))`, with a link to all search syntax. The tips go as soon as you type.
+- **Releases are signed** (JD-168): after each production release (pre-releases are not signed) the maintainer signs its `SHA256SUMS` with a post-quantum hybrid SSH key (ML-DSA-44 and Ed25519) and adds `SHA256SUMS.sig`. Checking it is optional and needs OpenSSH 10.6 or later; the new [release signing guide](docs/release-signing.md) shows how, how to confirm the key once outside GitHub and keep that one alone, what to do when it changes, is lost or is stolen, and how a maintainer or a fork sets one up. The README also names the git key that signs the version tags, which confirms a new release key if this one is ever lost. For maintainers, `just sign-release vX.Y.Z` checks the release and signs it.
+
+### Changed
+
+- **`type:`, `status:`, `project:`, `tag:` and `tags:` right before a value are no longer searched as words** (JD-168), but narrow the search. In quotes, `"type:plans"`, or after `title:` or `body:` they still are words.
+- `joedocs search -status:done`, with no `--` before the query, is refused with what to type (JD-168). It was read as the option `-s` with the value `tatus:done`, and found nothing; `-type:`, `-tag:` and `-project:` likewise.
+- Searching by front matter is faster: a condition no longer reads every document's front matter for each document (JD-168).
+- **HTML comments are hidden** on a document's page, in the editor's Preview, in comments, in print and in the Board's card preview: `<!-- a comment -->`, within a line or over several lines and paragraphs, from the middle of a sentence too, as browsers do. Before, they were shown as text. They stay in the document, so agents read them, search finds them, and a diff, a download and the editor show them. One in code, or one that never closes, is still shown. The editor's Markdown help lists them.
+
+### Fixed
+
+- **The documented check of a downloaded archive checks that archive** (JD-168): the commands in the README and the deployment guide could pass on an older archive in the same folder, or on an older release's archive under the new name, and then install the one that was never checked. They now work in a new folder, check the archive's own line in `SHA256SUMS`, and require GitHub's attestation for this version's tag. They need `gh` 2.68 or later.
+- **No link is left behind, and no comment deleted, by a rename** (JD-168): with `rewrite_links`, a link whose name has a comment inside, such as `[[Back<!-- x -->log]]`, stayed as it was with no word of it, and a `%%comment%%` inside a quick link's name was deleted. The rename or move is now refused whole. The message names the document with the link: take the comment out of the link, or rename without `rewrite_links`.
+- After Back or Forward, the filters of Search, Documents, Archive, Users and a project's Roles work again (JD-168): their chips were missing and their pickers did not open until the page was reloaded.
+
 ## [0.7.7] - 2026-12-27
 
 Agents that hear of a change, and quick links that go further. An agent can follow a document and sleep until it changes, or ask what changed since it last looked. Quick links reach a heading, work in searches, and follow a file that is renamed or moved. The web interface's search boxes close a quick link for you and bring back your earlier searches. Moving a file to another document now checks your role there too. No migration; the index is rebuilt once at the first start. One new configuration key, `events.extension`. See [upgrading](docs/upgrading.md#076-to-077).
@@ -967,7 +990,8 @@ First release: a central MCP server for multi-project documentation, stored as M
 - **Exit codes.** `1` when `check` finds problems, `65` invalid request, `69` cannot listen or run systemd, `70` store fault, `74` output error, `78` configuration error.
 - **Packaging.** A `Dockerfile` and `compose.yaml` for a local server, and GitHub Actions CI on Linux and macOS.
 
-[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...HEAD
+[Unreleased]: https://github.com/joelee/joedocs-mcp/compare/v0.7.8...HEAD
+[0.7.8]: https://github.com/joelee/joedocs-mcp/compare/v0.7.7...v0.7.8
 [0.7.7]: https://github.com/joelee/joedocs-mcp/compare/v0.7.6...v0.7.7
 [0.7.6]: https://github.com/joelee/joedocs-mcp/compare/v0.7.5...v0.7.6
 [0.7.5]: https://github.com/joelee/joedocs-mcp/compare/v0.7.4...v0.7.5

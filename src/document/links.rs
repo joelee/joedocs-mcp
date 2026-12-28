@@ -3,6 +3,7 @@
 //! code span or a fenced block never is: wiki links, bare document IDs
 //! (`JD-12`) and quick links (`((JD-12))`, JD-138 D-02 and D-12).
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeStream};
@@ -246,15 +247,142 @@ pub fn markdown_options() -> Options {
         | Options::ENABLE_WIKILINKS
 }
 
-/// The events of `body` as the renderer reads them (JD-138 D-03,
-/// AMD01-REQ-03): parsed with its options, each run of text merged, and
-/// `%%comments%%` dropped. The links table and the file headings read the
-/// same events, so the index sees what the page shows.
-#[must_use]
-pub fn visible_events(body: &str) -> Vec<Event<'_>> {
-    let events: Vec<Event<'_>> =
-        TextMergeStream::new(Parser::new_ext(body, markdown_options())).collect();
-    drop_comments(&events)
+/// How much of one body is read again to find the HTML comments that run
+/// over several blocks (JD-168 AMD01-D-06): each one has the body read once
+/// more. Those beyond it are shown as written.
+const READ_AGAIN_BYTES: usize = 16 * 1024 * 1024;
+
+/// A body as the page shows it, and where it is written: without the HTML
+/// comments that run on past their own block, from `<!--` in a sentence to
+/// a `-->` paragraphs later. To Markdown those are text, one paragraph
+/// after another; a browser hides them, and what stands around them closes
+/// up, so they are cut out before the text is read. The comments that stay
+/// within a block, `%%comments%%` too, are dropped from [`Self::events`].
+#[derive(Debug)]
+pub struct ShownText<'a> {
+    text: Cow<'a, str>,
+    /// The parts of the body `text` is made of, in order.
+    kept: Vec<Range<usize>>,
+}
+
+impl<'a> ShownText<'a> {
+    /// `body` without its comments over several blocks.
+    #[must_use]
+    pub fn of(body: &'a str) -> Self {
+        let mut shown = Self {
+            text: Cow::Borrowed(body),
+            kept: vec![Range {
+                start: 0,
+                end: body.len(),
+            }],
+        };
+        let mut read = 0;
+        while read < READ_AGAIN_BYTES {
+            let Some(comment) = comment_over_blocks(&shown.text) else {
+                break;
+            };
+            read += shown.text.len();
+            shown.kept = without(&shown.kept, &comment);
+            shown.text = shown.kept.iter().map(|part| &body[part.clone()]).collect();
+        }
+        shown
+    }
+
+    /// The events of the text as the renderer reads them (JD-138 D-03,
+    /// AMD01-REQ-03): parsed with its options, each run of text merged, and
+    /// the comments left dropped. The links table and the file headings read
+    /// the same events, so the index sees what the page shows.
+    #[must_use]
+    pub fn events(&self) -> Vec<Event<'_>> {
+        let events: Vec<Event<'_>> =
+            TextMergeStream::new(Parser::new_ext(&self.text, markdown_options())).collect();
+        drop_comments(&events)
+    }
+
+    /// Where the body writes `range` of the text; `None` when a comment cut
+    /// it in two.
+    fn source(&self, range: &Range<usize>) -> Option<Range<usize>> {
+        let mut at = 0;
+        for part in &self.kept {
+            let here = at..at + part.len();
+            if range.start >= here.start && range.end <= here.end {
+                let start = part.start + (range.start - here.start);
+                return Some(start..start + range.len());
+            }
+            at = here.end;
+        }
+        None
+    }
+}
+
+/// `parts` of a body without `cut`, a range of the text they make.
+fn without(parts: &[Range<usize>], cut: &Range<usize>) -> Vec<Range<usize>> {
+    let mut left = Vec::with_capacity(parts.len() + 1);
+    let mut at = 0;
+    for part in parts {
+        let here = at..at + part.len();
+        let before = cut.start.clamp(here.start, here.end) - here.start;
+        let after = cut.end.clamp(here.start, here.end) - here.start;
+        left.push(part.start..part.start + before);
+        left.push(part.start + after..part.end);
+        at = here.end;
+    }
+    left.retain(|part| !part.is_empty());
+    left
+}
+
+/// The first HTML comment of `text` that opens in one block and closes in a
+/// later one: a `<!--` the page would show, outside code and not escaped,
+/// up to the first `-->` after it. `None` too when that never comes.
+fn comment_over_blocks(text: &str) -> Option<Range<usize>> {
+    if text.find("<!--")? > text.rfind("-->")? {
+        return None;
+    }
+    let (events, sources) = placed_events(text);
+    let mut in_code = false;
+    for kept in kept_events(&events) {
+        let (i, parts) = match kept {
+            Kept::Whole(i) => (i, None),
+            Kept::Parts(i, parts) => (i, Some(parts)),
+        };
+        let (Event::Text(run) | Event::Html(run)) = &events[i] else {
+            match &events[i] {
+                Event::Start(Tag::CodeBlock(_)) => in_code = true,
+                Event::End(TagEnd::CodeBlock) => in_code = false,
+                _ => {}
+            }
+            continue;
+        };
+        if in_code {
+            continue;
+        }
+        let whole = 0..run.len();
+        for part in parts.as_deref().unwrap_or(&[whole]) {
+            for (at, _) in run[part.clone()].match_indices("<!--") {
+                let Some(open) = opening_at(text, &sources[i], part.start + at) else {
+                    continue;
+                };
+                // `<!-->` is a whole comment, as in `html_comments`.
+                let after = open + "<!".len();
+                let close = text[after..].find("-->")?;
+                return Some(open..after + close + "-->".len());
+            }
+        }
+    }
+    None
+}
+
+/// Where `text` writes the `<!--` at `at` of a run made of `pieces`; `None`
+/// when it is written with an entity or a backslash, to be shown.
+fn opening_at(text: &str, pieces: &[Piece], at: usize) -> Option<usize> {
+    let piece = pieces.get(pieces.partition_point(|p| p.at.end <= at))?;
+    let open = piece.source.start + (at - piece.at.start);
+    let written = piece.verbatim && text[open..].starts_with("<!--");
+    // A backslash that escapes is no part of the run; one that is escaped
+    // itself is.
+    let escaped =
+        text[..open].ends_with('\\') && !pieces.iter().any(|p| p.source.contains(&(open - 1)));
+    (written && !escaped).then_some(open)
 }
 
 /// A run of text cut at its `==highlights==`, as the renderer reads it:
@@ -303,8 +431,10 @@ pub fn tag_at(text: &str) -> Option<&str> {
 }
 
 /// Removes `%%comments%%` that open and close within one paragraph (or
-/// heading, list item or table cell), outside code. A comment that does not
-/// close there, or would cut formatting in half, stays as written.
+/// heading, list item or table cell), and HTML comments (`<!-- ... -->`),
+/// which may also run over several lines and blank ones, both outside code.
+/// A comment that does not close, or a `%%` one that would cut formatting in
+/// half, stays as written.
 #[must_use]
 pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
     kept_events(events)
@@ -312,14 +442,17 @@ pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
         .map(|kept| match kept {
             Kept::Whole(i) => events[i].clone(),
             Kept::Parts(i, parts) => {
-                let Event::Text(text) = &events[i] else {
+                let (Event::Text(text) | Event::Html(text)) = &events[i] else {
                     return events[i].clone();
                 };
                 let mut left = String::new();
                 for part in parts {
                     left.push_str(&text[part]);
                 }
-                Event::Text(left.into())
+                match &events[i] {
+                    Event::Html(_) => Event::Html(left.into()),
+                    _ => Event::Text(left.into()),
+                }
             }
         })
         .collect()
@@ -329,7 +462,7 @@ pub fn drop_comments<'a>(events: &[Event<'a>]) -> Vec<Event<'a>> {
 enum Kept {
     /// The event as it is.
     Whole(usize),
-    /// These parts of a run of text.
+    /// These parts of a run of text or a line of raw HTML.
     Parts(usize, Vec<Range<usize>>),
 }
 
@@ -346,12 +479,89 @@ fn kept_events(events: &[Event<'_>]) -> Vec<Kept> {
                 i = keep_outside_comments(events, i, text, &mut out);
                 continue;
             }
+            Event::Start(Tag::HtmlBlock) => {
+                i = keep_outside_html_comments(events, i, &mut out);
+                continue;
+            }
+            // The parser gives a comment within a line as one event, and
+            // only one that closes.
+            Event::InlineHtml(html) if html.starts_with("<!--") => {
+                i += 1;
+                continue;
+            }
             _ => {}
         }
         out.push(Kept::Whole(i));
         i += 1;
     }
     out
+}
+
+/// Adds what is left of the raw HTML block that opens at `events[start]`
+/// without its comments (nothing, when it held no more than those), and
+/// returns the index to go on from.
+fn keep_outside_html_comments(events: &[Event<'_>], start: usize, out: &mut Vec<Kept>) -> usize {
+    let lines = events[start + 1..]
+        .iter()
+        .take_while(|event| !matches!(event, Event::End(TagEnd::HtmlBlock)));
+    // A comment runs over lines, each an event of its own; an indented
+    // line's spaces can come as text.
+    let mut html = String::new();
+    let mut places = Vec::new();
+    for line in lines {
+        let from = html.len();
+        if let Event::Html(raw) | Event::Text(raw) = line {
+            html.push_str(raw);
+        }
+        places.push(from..html.len());
+    }
+    let end = start + 1 + places.len();
+    let left = outside(html.len(), &html_comments(&html));
+    if left.iter().all(|part| html[part.clone()].trim().is_empty()) {
+        return end + 1;
+    }
+    out.push(Kept::Whole(start));
+    for (i, place) in (start + 1..end).zip(places) {
+        let first = left.partition_point(|part| part.end <= place.start);
+        let parts = left[first..]
+            .iter()
+            .take_while(|part| part.start < place.end)
+            .map(|part| part.start.max(place.start)..part.end.min(place.end))
+            .map(|part| part.start - place.start..part.end - place.start)
+            .collect();
+        out.push(Kept::Parts(i, parts));
+    }
+    end
+}
+
+/// Where the comments are in `html`, in order. One that does not close is
+/// not one.
+fn html_comments(html: &str) -> Vec<Range<usize>> {
+    let mut comments = Vec::new();
+    let mut at = 0;
+    while let Some(open) = html[at..].find("<!--").map(|n| at + n) {
+        // `<!-->` and `<!--->` are whole comments, so the end may share the
+        // opening's dashes.
+        let after = open + "<!".len();
+        let Some(close) = html[after..].find("-->") else {
+            break;
+        };
+        at = after + close + "-->".len();
+        comments.push(open..at);
+    }
+    comments
+}
+
+/// The parts of `0..len` outside `cut`, which is in order.
+fn outside(len: usize, cut: &[Range<usize>]) -> Vec<Range<usize>> {
+    let mut parts = Vec::with_capacity(cut.len() + 1);
+    let mut at = 0;
+    for range in cut {
+        parts.push(at..range.start);
+        at = range.end;
+    }
+    parts.push(at..len);
+    parts
 }
 
 /// Adds what is left of `text`, the text at `events[i]`, without its
@@ -416,15 +626,54 @@ fn closing_in_run(events: &[Event<'_>], start: usize) -> Option<(usize, Range<us
     None
 }
 
-/// Where each wiki link and embed in `body` names its page: the byte range
-/// of `Page` in `[[Page]]`, `[[Page|label]]`, `[[Page#heading]]`,
-/// `[[Page#heading|label]]` and `![[Page]]`, without the spaces around it.
-/// A link to a heading of the same page (`[[#heading]]`) has an empty
-/// range. In order.
+/// `body` as written, without the HTML comments the page hides.
 #[must_use]
-pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
+pub fn without_html_comments(body: &str) -> Cow<'_, str> {
+    if !body.contains("<!--") {
+        return Cow::Borrowed(body);
+    }
+    let shown = ShownText::of(body);
+    let text = &*shown.text;
+    let mut comments = Vec::new();
+    for (event, source) in Parser::new_ext(text, markdown_options()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::HtmlBlock) => comments.extend(
+                html_comments(&text[source.clone()])
+                    .into_iter()
+                    .map(|c| source.start + c.start..source.start + c.end),
+            ),
+            Event::InlineHtml(html) if html.starts_with("<!--") => comments.push(source),
+            _ => {}
+        }
+    }
+    outside(text.len(), &comments)
+        .into_iter()
+        .map(|part| &text[part])
+        .collect()
+}
+
+/// A wiki link or embed, and where a body names its page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WikiPage {
+    /// The byte range of `Page` in `[[Page]]`, `[[Page|label]]`,
+    /// `[[Page#heading]]`, `[[Page#heading|label]]` and `![[Page]]`, without
+    /// the spaces around it; `None` when a comment stands inside it.
+    pub at: Option<Range<usize>>,
+    /// The page's name, as the page shows it; empty for a link to a heading
+    /// of the same page (`[[#heading]]`).
+    pub page: String,
+}
+
+/// The wiki links and embeds in `body`, in order. One in an HTML comment is
+/// not a link; one in a `%%comment%%` is given while it has a place, so that
+/// it follows its page as the links the page shows do.
+#[must_use]
+pub fn wiki_pages(body: &str) -> Vec<WikiPage> {
+    let shown = ShownText::of(body);
+    let text = &*shown.text;
+    let (events, sources) = placed_events(text);
     let mut pages = Vec::new();
-    for (event, range) in Parser::new_ext(body, markdown_options()).into_offset_iter() {
+    for (i, event) in events.iter().enumerate() {
         let Event::Start(
             Tag::Link {
                 link_type: LinkType::WikiLink { .. },
@@ -438,7 +687,10 @@ pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
         else {
             continue;
         };
-        let Some(raw) = body.get(range.clone()) else {
+        let Some(range) = sources[i].first().map(|piece| &piece.source) else {
+            continue;
+        };
+        let Some(raw) = text.get(range.clone()) else {
             continue;
         };
         let open = if raw.starts_with("![[") {
@@ -453,17 +705,32 @@ pub fn wiki_pages(body: &str) -> Vec<Range<usize>> {
         };
         let page = &inner[..inner.find(['#', '|']).unwrap_or(inner.len())];
         let start = range.start + open + (page.len() - page.trim_start().len());
-        pages.push(start..start + page.trim().len());
+        let page = page.trim();
+        let found = WikiPage {
+            at: shown.source(&(start..start + page.len())),
+            page: page.to_owned(),
+        };
+        pages.push((i, found));
     }
-    pages
+    if pages.iter().any(|(_, link)| link.at.is_none()) {
+        let mut seen = vec![false; events.len()];
+        for kept in kept_events(&events) {
+            if let Kept::Whole(i) = kept {
+                seen[i] = true;
+            }
+        }
+        pages.retain(|(i, link)| link.at.is_some() || seen[*i]);
+    }
+    pages.into_iter().map(|(_, link)| link).collect()
 }
 
 /// A quick link to a sub-file at its document's latest revision, and where
 /// a body writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileLink {
-    /// The byte range of `JD-1/items/x` in `((JD-1/items/x#Heading))`.
-    pub at: Range<usize>,
+    /// The byte range of `JD-1/items/x` in `((JD-1/items/x#Heading))`;
+    /// `None` when a comment stands inside it.
+    pub at: Option<Range<usize>>,
     /// The document's ID.
     pub id: String,
     /// The file's path or short form, without `.md`.
@@ -475,7 +742,8 @@ pub struct FileLink {
 /// of the file rewrites (JD-164 D-19).
 #[must_use]
 pub fn file_links(body: &str) -> Vec<FileLink> {
-    let (events, sources) = placed_events(body);
+    let shown = ShownText::of(body);
+    let (events, sources) = placed_events(&shown.text);
     let mut place = Place::default();
     let mut links = Vec::new();
     for kept in kept_events(&events) {
@@ -509,17 +777,17 @@ pub fn file_links(body: &str) -> Vec<FileLink> {
             let written = &run.text[range.start + 2..range.end - 2];
             let start = range.start + 2;
             let end = start + written.find('#').unwrap_or(written.len());
-            if let Some(at) = run.source(start..end) {
-                links.push(FileLink { at, id, path });
-            }
+            let at = run.source(start..end).and_then(|at| shown.source(&at));
+            links.push(FileLink { at, id, path });
         });
     }
     links
 }
 
 /// The events of `body` with each run of text merged, as
-/// [`visible_events`] reads them before it drops comments, and for each
-/// where the body writes its text (nothing for another event).
+/// [`ShownText::events`] reads them before it drops comments, and for each
+/// where the body writes its text or raw HTML, or all of the link or embed it
+/// starts (nothing for another event).
 fn placed_events(body: &str) -> (Vec<Event<'_>>, Vec<Vec<Piece>>) {
     let mut events: Vec<Event<'_>> = Vec::new();
     let mut sources: Vec<Vec<Piece>> = Vec::new();
@@ -540,8 +808,20 @@ fn placed_events(body: &str) -> (Vec<Event<'_>>, Vec<Vec<Piece>>) {
             events.push(Event::Text(std::mem::take(&mut run).into()));
             sources.push(std::mem::take(&mut pieces));
         }
+        sources.push(match &event {
+            Event::Html(html) => vec![Piece {
+                at: 0..html.len(),
+                verbatim: body.get(source.clone()) == Some(&**html),
+                source,
+            }],
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => vec![Piece {
+                at: 0..0,
+                verbatim: false,
+                source,
+            }],
+            _ => Vec::new(),
+        });
         events.push(event);
-        sources.push(Vec::new());
     }
     if !pieces.is_empty() {
         events.push(Event::Text(run.into()));
@@ -565,6 +845,9 @@ struct Piece {
 struct Run {
     text: String,
     pieces: Vec<Piece>,
+    /// Where in `text` each part starts, in order: a comment was taken out
+    /// before it.
+    cuts: Vec<usize>,
 }
 
 impl Run {
@@ -573,8 +856,10 @@ impl Run {
         let mut run = Self {
             text: String::new(),
             pieces: Vec::new(),
+            cuts: Vec::new(),
         };
         for part in parts {
+            run.cuts.push(run.text.len());
             let first = pieces.partition_point(|p| p.at.end <= part.start);
             for piece in pieces[first..].iter().take_while(|p| p.at.start < part.end) {
                 let from = piece.at.start.max(part.start);
@@ -598,8 +883,13 @@ impl Run {
     }
 
     /// Where the body writes `range` of the run's text, which is not empty;
-    /// `None` when an end of it is inside an entity.
+    /// `None` when a comment stands inside it, or an end of it is inside an
+    /// entity.
     fn source(&self, range: Range<usize>) -> Option<Range<usize>> {
+        let next = self.cuts.partition_point(|cut| *cut <= range.start);
+        if self.cuts.get(next).is_some_and(|cut| *cut < range.end) {
+            return None;
+        }
         // The pieces are in order and touch, so the first that ends after
         // a position holds it.
         let holding = |at: usize| {
@@ -695,7 +985,8 @@ pub struct BodyLink {
 pub fn body_links(body: &str) -> Vec<BodyLink> {
     let mut links = Vec::new();
     let mut place = Place::default();
-    for event in visible_events(body) {
+    let shown = ShownText::of(body);
+    for event in shown.events() {
         place.pass(&event);
         match event {
             Event::Start(
@@ -815,7 +1106,8 @@ pub const MAX_HEADING_CHARS: usize = 200;
 pub fn first_heading(body: &str) -> Option<String> {
     let mut text = String::new();
     let mut inside = false;
-    for event in visible_events(body) {
+    let shown = ShownText::of(body);
+    for event in shown.events() {
         match event {
             Event::Start(Tag::Heading {
                 level: pulldown_cmark::HeadingLevel::H1,
@@ -857,8 +1149,14 @@ pub fn replace_ranges(text: &str, ranges: &[Range<usize>], with: &str) -> String
 mod tests {
     use super::*;
 
+    /// What `body` writes for each wiki link's page.
     fn pages(body: &str) -> Vec<&str> {
-        wiki_pages(body).into_iter().map(|r| &body[r]).collect()
+        let written = |link: WikiPage| {
+            let written = &body[link.at?];
+            assert_eq!(written, link.page);
+            Some(written)
+        };
+        wiki_pages(body).into_iter().filter_map(written).collect()
     }
 
     #[test]
@@ -876,8 +1174,16 @@ mod tests {
         let body = "`[[Old]]` and\n\n```\n[[Old]]\n```\n\n    [[Old]]\n\n[[Old]]\n";
         let found = wiki_pages(body);
         assert_eq!(found.len(), 1);
-        assert_eq!(&body[found[0].clone()], "Old");
-        assert!(body[..found[0].start].ends_with("\n\n[["));
+        let at = found[0].at.clone().unwrap();
+        assert_eq!(&body[at.clone()], "Old");
+        assert!(body[..at.start].ends_with("\n\n[["));
+    }
+
+    #[test]
+    fn wiki_links_in_html_comments_are_not_links() {
+        let body =
+            "é <!-- [[One]] --> [[Two]] <!-- [[Three]]\n\n[[Four]] --> [[ Five ]]\n\n[[Six]]\n";
+        assert_eq!(pages(body), ["Two", "Five", "Six"]);
     }
 
     /// Bodies with quick links to sub-files, each with what its links write.
@@ -918,6 +1224,10 @@ mod tests {
             &["JD-1/b", "JD-1/c", "JD-1/d"],
         ),
         (
+            "é <!-- ((JD-1/a)) --> ((JD-1/b)) <!-- ((JD-1/c))\n\n((JD-1/d)) --> ((JD-1/e))\n\n<!-- é\n\n--> ((JD-1/f))\n",
+            &["JD-1/b", "JD-1/e"],
+        ),
+        (
             "((JD-1/a)) %%x `y` **((JD-1/b))** z%% ((JD-1/c))\n",
             &["JD-1/a", "JD-1/c"],
         ),
@@ -932,10 +1242,58 @@ mod tests {
         for (body, written) in FILE_LINKS {
             let found: Vec<&str> = file_links(body)
                 .into_iter()
-                .map(|link| &body[link.at])
+                .map(|link| &body[link.at.unwrap()])
                 .collect();
             assert_eq!(found, *written, "{body}");
         }
+    }
+
+    #[test]
+    fn a_link_with_a_comment_in_it_is_found_without_a_place() {
+        // On the page each reads `((JD-1/ab))`; a new name would take the
+        // comment with it.
+        for link in [
+            "((JD-1/a<!-- x\n\ny -->b))",
+            "((JD-1/a%%x%%b))",
+            "((JD-1%%x%%/ab#c))",
+            "((JD-1/%%x%%a%%%%b))",
+        ] {
+            let body = format!("{link} ((JD-1/c))\n");
+            let found: Vec<(String, Option<&str>)> = file_links(&body)
+                .into_iter()
+                .map(|link| (link.path, link.at.map(|at| &body[at])))
+                .collect();
+            let expected = [("ab".into(), None), ("c".into(), Some("JD-1/c"))];
+            assert_eq!(found, expected, "{body}");
+            assert_eq!(body_links(&body).len(), 2, "{body}");
+        }
+        // A comment beside the name leaves it its place.
+        for link in ["((JD-1/ab%%x%%))", "((%%x%%JD-1/ab#a%%x%%b))"] {
+            let found = file_links(link);
+            assert_eq!(&link[found[0].at.clone().unwrap()], "JD-1/ab", "{link}");
+        }
+    }
+
+    #[test]
+    fn a_wiki_link_with_a_comment_in_its_page_is_found_without_a_place() {
+        for (body, page) in [
+            ("[[A<!-- x -->b]]\n", "Ab"),
+            ("![[A <!-- x\n\ny -->b#c]]\n", "A b"),
+        ] {
+            let split = WikiPage {
+                at: None,
+                page: page.into(),
+            };
+            assert_eq!(wiki_pages(body), [split], "{body}");
+            assert_eq!(body_links(body)[0].target, page, "{body}");
+        }
+        // One the page hides is none; without a comment in it, it is read,
+        // as before.
+        let hidden = "%%[[A]] [[A<!-- x\n\ny -->b]]%% [[A]]\n";
+        assert_eq!(wiki_pages(hidden).len(), 2);
+        assert_eq!(pages(hidden), ["A", "A"]);
+        let beside = "[[<!-- x -->A<!-- x -->#b<!-- x -->c]] [[A|b<!-- x -->c]]\n";
+        assert_eq!(pages(beside), ["A", "A"]);
     }
 
     #[test]
@@ -1213,6 +1571,8 @@ mod tests {
             "#JD-2",
             "x #JD-2",
             "x ==#JD-2==",
+            "a <!-- JD-2 ((JD-2)) --> b",
+            "<!--\nJD-2\n\n[[JD-2]]\n-->",
         ] {
             assert_eq!(found(body), [], "{body}");
         }
@@ -1234,6 +1594,31 @@ mod tests {
             first_heading("# %%all hidden%%\n\n# Next\n"),
             Some("Next".to_owned())
         );
+        assert_eq!(
+            first_heading("One <!-- x\n\n# Hidden\n\n--> two\n\n# Next <!-- x\n\n# y -->\n"),
+            Some("Next".to_owned())
+        );
+        assert_eq!(
+            first_heading("# <!-- hidden -->\n\n<!--\n# Hidden\n-->\n\n# Next<!-- x -->\n"),
+            Some("Next".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_body_reads_without_its_html_comments() {
+        for (body, left) in [
+            ("No comment.", "No comment."),
+            ("a <!-- x -->b", "a b"),
+            ("a\n\n<!-- x\n\ny -->\n\nb", "a\n\n\n\nb"),
+            ("> <!-- x\n> y -->\n> b", "> \n> b"),
+            ("é <!-- é -->`<!-- kept -->`", "é `<!-- kept -->`"),
+            ("```\n<!-- kept -->\n```", "```\n<!-- kept -->\n```"),
+            ("a\n\n<!-- kept\n\nb", "a\n\n<!-- kept\n\nb"),
+            ("a <!-- x\n\ny --> b <!-- z -->c", "a  b c"),
+            ("a <!-- x\n\ny --> `<!-- kept` b", "a  `<!-- kept` b"),
+        ] {
+            assert_eq!(without_html_comments(body), left, "{body}");
+        }
     }
 
     #[test]
@@ -1260,7 +1645,7 @@ mod tests {
     #[test]
     fn ranges_are_replaced_in_place() {
         let body = "[[Old|x]] and [[Old#h]] but not Old";
-        let ranges = wiki_pages(body);
+        let ranges: Vec<_> = wiki_pages(body).into_iter().filter_map(|l| l.at).collect();
         assert_eq!(
             replace_ranges(body, &ranges, "New name"),
             "[[New name|x]] and [[New name#h]] but not Old"

@@ -59,6 +59,7 @@ mod settings;
 mod sign_in;
 mod suggest;
 mod summary;
+mod text_filters;
 mod throttle;
 mod users;
 mod variables;
@@ -127,8 +128,11 @@ pub use sign_in::{
     NewDevice, NewTotp, SETUP_MINUTES, SetupBegin, SetupView, SignInBegin, SignInRequest, SignedIn,
     UserSession,
 };
-pub use suggest::{MAX_TEXT_ROWS, MAX_TITLE_ROWS, MIN_QUERY_CHARS, Suggestion, Suggestions};
+pub use suggest::{
+    MAX_NEWEST_ROWS, MAX_TEXT_ROWS, MAX_TITLE_ROWS, MIN_QUERY_CHARS, Suggestion, Suggestions,
+};
 pub use summary::{ProjectCount, Summary};
+pub use text_filters::{FilterValues, TextFilters};
 pub use users::{CreatedUser, INITIAL_PASSWORD_HOURS, UserListing, UserState};
 
 use crate::AppId;

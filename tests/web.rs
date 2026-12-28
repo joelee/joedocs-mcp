@@ -6064,6 +6064,12 @@ async fn filters_apply_on_change_and_htmx_gets_only_the_results() -> TestResult<
     server.stop().await
 }
 
+/// `body` from its main part on: the page without its top bar, whose
+/// search tips have a table and codes of their own.
+fn main_part(body: &str) -> &str {
+    body.find("<main").map_or(body, |at| &body[at..])
+}
+
 /// The titles of the Documents rows, in order.
 fn titles(body: &str) -> Vec<String> {
     body.split("<td><a href=\"/admin/documents/")
@@ -6128,8 +6134,7 @@ async fn documents_sort_by_their_column_headers_across_pages() -> TestResult<()>
         ["Second doc", "Rollout plan", "Backlog"]
     );
     assert!(descending.body.contains("aria-sort=\"descending\""));
-    let title_header = descending
-        .body
+    let title_header = main_part(&descending.body)
         .split("<th")
         .skip(1)
         .find(|th| th.contains(">Title<"))
@@ -7230,7 +7235,7 @@ async fn renamed_keys_show_their_current_names_only_with_the_option() -> TestRes
             .get("/admin/documents?q=Keyed", Some(&cookie))
             .await?
             .body;
-        let keyed_id = keyed
+        let keyed_id = main_part(&keyed)
             .split("<code>")
             .nth(1)
             .and_then(|rest| rest.split("</code>").next())
@@ -7350,7 +7355,7 @@ async fn a_sub_file_write_is_credited_to_its_own_writer() -> TestResult<()> {
             .get("/admin/documents?q=Shared", Some(&cookie))
             .await?
             .body;
-        let id = list
+        let id = main_part(&list)
             .split("<code>")
             .nth(1)
             .and_then(|rest| rest.split("</code>").next())
@@ -7394,7 +7399,7 @@ async fn the_header_and_updated_by_agree_on_a_renamed_key() -> TestResult<()> {
         .get("/admin/documents?q=Keyed", Some(&cookie))
         .await?
         .body;
-    let id = keyed
+    let id = main_part(&keyed)
         .split("<code>")
         .nth(1)
         .and_then(|rest| rest.split("</code>").next())
@@ -12961,6 +12966,7 @@ async fn the_overview_under_all_projects_is_as_before() -> TestResult<()> {
 
 /// The Documents rows' IDs (`<code>` in the results' table body).
 fn document_rows(body: &str) -> Vec<String> {
+    let body = main_part(body);
     let Some(at) = body.find("<tbody") else {
         return Vec::new();
     };
@@ -13323,6 +13329,284 @@ async fn search_has_the_filter_parts_and_chips() -> TestResult<()> {
     assert_eq!(chipped, ["filter", "filter", "filters"], "{body}");
     // No View menu: Search sorts by relevance.
     assert!(!body.contains("data-view-menu"));
+    server.stop().await
+}
+
+// --- JD-168 STEP-04: filters in the text on the Search page ----------------------
+
+/// The Search page's results region for the query string `query`, as the
+/// browser asks for it while someone types.
+async fn typed_search(server: &Server, cookie: &str, query: &str) -> TestResult<Reply> {
+    server
+        .send("GET", &format!("/admin/search?{query}"), &htmx(cookie), "")
+        .await
+}
+
+#[tokio::test]
+async fn search_says_what_the_text_narrowed() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, line, want) in [
+        (
+            "q=type:plans+walrus",
+            "type plans",
+            &["AL-1", "BE-1", "GA-1"][..],
+        ),
+        (
+            "q=status:approved+type:plans,Notes",
+            "type plans or notes, status approved",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+        (
+            "q=-status:draft+type:plans+type:notes+-project:gamma",
+            "type plans or notes, not status draft, not project gamma",
+            &["AL-2", "BE-2"],
+        ),
+        ("q=TAGS:Web", "tag Web", &[]),
+        // Beside the page's own filters, both hold.
+        ("q=type:notes+walrus&project=alpha", "type notes", &["AL-2"]),
+        (
+            "q=type:notes&type=notes,plans",
+            "type notes",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+    ] {
+        let page = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert_eq!(sorted_hits(&page.body), want, "{query}");
+        let line = format!("<p class=\"hint from-text\">From your text: {line}</p>");
+        assert!(page.body.contains(&line), "{query}: {}", page.body);
+        // The page's own controls do not move.
+        let types = tags(&page.body)
+            .iter()
+            .filter(|t| t.get("name") == Some("type") && t.get("checked").is_some())
+            .count();
+        assert_eq!(types, usize::from(query.contains("&type=")) * 2, "{query}");
+    }
+    // The words themselves narrow nothing.
+    for query in [
+        "q=walrus",
+        "q=%22type:plans%22",
+        "q=type:+plans",
+        "type=plans",
+    ] {
+        let page = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert!(!page.body.contains("From your text"), "{query}");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_says_which_filters_leave_nothing() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, reason) in [
+        (
+            "q=type:plans&type=ideas",
+            "Your text asks for plans and the Types filter for ideas.",
+        ),
+        (
+            "q=type:plans,notes+walrus&type=ideas,issues",
+            "Your text asks for plans or notes and the Types filter for ideas or issues.",
+        ),
+        (
+            "q=status:done&status=draft",
+            "Your text asks for done and the Statuses filter for draft.",
+        ),
+        (
+            "q=project:beta&project=alpha",
+            "Your text asks for beta and the Projects filter for alpha.",
+        ),
+        (
+            "q=type:plans+-type:plans",
+            "Your text asks for plans and leaves plans out.",
+        ),
+        (
+            "q=tag:web,mcp+-tag:MCP,web",
+            "Your text asks for web or mcp and leaves MCP and web out.",
+        ),
+        (
+            "q=-type:plans,notes&type=plans",
+            "Your text leaves plans out and the Types filter asks for plans.",
+        ),
+    ] {
+        for reply in [
+            server
+                .get(&format!("/admin/search?{query}"), Some(&cookie))
+                .await?,
+            typed_search(&server, &cookie, query).await?,
+        ] {
+            assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+            assert_eq!(page_hits(&reply.body), Vec::<String>::new(), "{query}");
+            let shown = format!("<p class=\"empty\">{reason}</p>");
+            assert!(reply.body.contains(&shown), "{query}: {}", reply.body);
+            assert!(!reply.body.contains("Nothing matches"), "{query}");
+        }
+    }
+    // Filters that agree, with words nothing has.
+    for query in ["q=type:plans+wombat&type=plans", "q=tag:nobody"] {
+        let page = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert!(page.body.contains("Nothing matches"), "{query}");
+    }
+    server.stop().await
+}
+
+/// Typed, an unfinished or unknown value is a hint, which is no refusal;
+/// opened, its address is refused (JD-168 D-16).
+#[tokio::test]
+async fn search_hints_while_a_filter_is_typed_and_refuses_its_address() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    let hint_of = |body: &str| -> Option<String> {
+        let (_, rest) = body.split_once("<p class=\"empty\" data-announcement>")?;
+        rest.split_once("</p>").map(|(hint, _)| hint.to_owned())
+    };
+    let mut hints = 0;
+    for text in [
+        "type:plans walrus",
+        "-status:done walrus",
+        "-tags:web",
+        "walrus -project:alpha,beta",
+        "type:plans OR type:notes",
+        "status:in-progress",
+        "tag:v0.7",
+    ] {
+        for (end, _) in text.char_indices().skip(1).chain([(text.len(), ' ')]) {
+            let typed = &text[..end];
+            let query = form_urlencoded::Serializer::new(String::new())
+                .append_pair("q", typed)
+                .finish();
+            let before = server.audit()?.len();
+            let reply = typed_search(&server, &cookie, &query).await?;
+            assert_eq!(reply.status, 200, "{typed}: {}", reply.body);
+            if hint_of(&reply.body).is_some() {
+                hints += 1;
+                assert_eq!(server.audit()?.len(), before, "{typed}: audited");
+            } else {
+                assert_eq!(only_row_since(&server, before)?.1, "ok", "{typed}");
+            }
+            assert!(
+                !reply.body.contains("role=\"alert\"") && !reply.body.contains("error"),
+                "{typed}: {}",
+                reply.body
+            );
+        }
+    }
+    assert!(hints > 20, "{hints} hints");
+
+    for (query, message) in [
+        (
+            "q=type:pla",
+            "o type &#34;pla&#34;; did you mean plans? Types: home, plans, ",
+        ),
+        (
+            "q=project:nope",
+            "o project &#34;nope&#34;. Projects: alpha, beta, gamma. To search for the words, put \
+             &#34;project:nope&#34; in quotes",
+        ),
+        ("q=tag:v0.7", "o tag can be &#34;v0.7&#34;: tags "),
+        ("q=walrus+OR+type:plans", "OR cannot join type:plans with"),
+    ] {
+        // Each message without its first letter, which the hint writes large.
+        let before = server.audit()?.len();
+        let typed = typed_search(&server, &cookie, query).await?;
+        let hint = hint_of(&typed.body).unwrap_or_default();
+        assert!(hint.contains(message), "{query}: {}", typed.body);
+        assert!(!hint.contains("invalid query"), "{query}: {hint}");
+        assert!(hint.starts_with(char::is_uppercase), "{query}: {hint}");
+        assert_eq!(server.audit()?.len(), before, "{query}");
+
+        let opened = server
+            .get(&format!("/admin/search?{query}"), Some(&cookie))
+            .await?;
+        assert_eq!(opened.status, 400, "{query}: {}", opened.body);
+        assert!(opened.body.contains(message), "{query}: {}", opened.body);
+        assert!(opened.body.contains("role=\"alert\""), "{query}");
+        assert_eq!(only_row_since(&server, before)?.1, "invalid_argument");
+    }
+    server.stop().await
+}
+
+#[tokio::test]
+async fn search_lists_the_values_of_a_prefix_with_none_yet() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, values) in [
+        ("q=type:", Some("Types: home, plans, ideas, ")),
+        ("q=walrus+-Status:", Some("Statuses: draft, review, ")),
+        ("q=-status:", Some("Statuses: draft, review, ")),
+        ("q=project:", Some("Projects: alpha, beta, gamma<")),
+        ("q=project:,", Some("Projects: alpha, beta, gamma<")),
+        // Any tag may be one; and these are words.
+        ("q=tag:", None),
+        ("q=type:+walrus", None),
+        ("q=%22type:", None),
+        ("q=type:plans", None),
+    ] {
+        let typed = typed_search(&server, &cookie, query).await?;
+        assert_eq!(typed.status, 200, "{query}: {}", typed.body);
+        match values {
+            Some(values) => assert!(
+                typed
+                    .body
+                    .contains(&format!("<p class=\"hint filter-values\">{values}")),
+                "{query}: {}",
+                typed.body
+            ),
+            None => assert!(!typed.body.contains("filter-values"), "{query}"),
+        }
+    }
+    server.stop().await
+}
+
+/// A project outside the set is named only when it was typed whole, and
+/// then said to be outside; it is never offered.
+#[tokio::test]
+async fn search_filters_in_the_text_keep_to_the_project_set() -> TestResult<()> {
+    let (server, initial) = start_leak(&[IN_NAME]).await?;
+    let (cookie, _, _) = signed_in_user(&server, &initial).await?;
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let token = page_set(&page.body)?;
+    for query in [
+        "q=project:",
+        "q=project:zz-",
+        "q=project:zz-outsid",
+        "q=-project:nope",
+    ] {
+        let typed = typed_search(&server, &cookie, &format!("{query}&set={token}")).await?;
+        assert_eq!(typed.status, 200, "{query}: {}", typed.body);
+        assert!(typed.body.contains("Projects: aa-inside"), "{query}");
+        for word in [OUT_KEY, OUT_PROJECT_TITLE, OUT_TITLE] {
+            assert!(!typed.body.contains(word), "{query}: {}", typed.body);
+        }
+        assert!(!typed.body.contains("mean zz"), "{query}: {}", typed.body);
+    }
+    for (query, hits) in [
+        (format!("project:{OUT_NAME}"), 0),
+        (format!("one+project:{OUT_NAME}"), 0),
+        (format!("one+project:{OUT_NAME},{IN_NAME}"), 3),
+        (format!("one+-project:{OUT_NAME}"), 3),
+    ] {
+        let page = server
+            .get(&format!("/admin/search?q={query}"), Some(&cookie))
+            .await?;
+        assert_eq!(page.status, 200, "{query}: {}", page.body);
+        assert_eq!(page_hits(&page.body).len(), hits, "{query}");
+        assert_eq!(
+            page.body
+                .contains("<p class=\"empty\">zz-outside is not in your project set.</p>"),
+            hits == 0,
+            "{query}: {}",
+            page.body
+        );
+    }
     server.stop().await
 }
 
@@ -13939,6 +14223,65 @@ async fn suggestions_hold_only_the_sets_projects_and_live_documents() -> TestRes
     server.stop().await
 }
 
+/// Filters typed in the top bar (JD-168 D-17): the suggestions keep to
+/// them, alone they list the newest documents, and an unfinished one is
+/// never "no match".
+#[tokio::test]
+async fn suggestions_keep_to_the_filters_in_the_text() -> TestResult<()> {
+    let server = start_full(|_| {}, search_filters_fixture).await?;
+    let cookie = server.login().await?;
+    for (query, label, want) in [
+        ("type:plans alpha", "Titles", &["AL-1"][..]),
+        (
+            "type:notes walrus ",
+            "In the text",
+            &["AL-2", "BE-2", "GA-2"],
+        ),
+        ("type:plans", "Newest", &["AL-1", "BE-1", "GA-1"]),
+        (
+            "-project:gamma status:approved",
+            "Newest",
+            &["AL-2", "BE-2"],
+        ),
+    ] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        let (mut rows, labels) = suggest_rows(&reply.body);
+        assert_eq!(labels, [label], "{query}");
+        assert_eq!(rows.pop().as_deref(), Some("search"), "{query}");
+        rows.sort();
+        assert_eq!(rows, want, "{query}");
+        // The Search page finds the same.
+        let address = form_urlencoded::Serializer::new(String::new())
+            .append_pair("q", query)
+            .finish();
+        let page = server
+            .get(&format!("/admin/search?{address}"), Some(&cookie))
+            .await?;
+        assert_eq!(sorted_hits(&page.body), want, "{query}");
+    }
+    let none = suggest(&server, Some(&cookie), "type:ideas").await?;
+    assert!(none.body.contains("No documents match ‘type:ideas’"));
+
+    for query in ["type:", "type:pla", "-ty", "project:nope alpha"] {
+        let reply = suggest(&server, Some(&cookie), query).await?;
+        assert_eq!(reply.status, 200, "{query}: {}", reply.body);
+        assert_eq!(
+            suggest_rows(&reply.body),
+            (vec!["search".to_owned()], Vec::new()),
+            "{query}"
+        );
+        assert!(
+            !reply.body.contains("No documents match"),
+            "{query}: {}",
+            reply.body
+        );
+        let search = format!("Search for ‘{query}’");
+        assert!(reply.body.contains(&search), "{query}: {}", reply.body);
+    }
+    server.stop().await
+}
+
 #[tokio::test]
 async fn suggestions_get_the_reload_notice_when_the_set_changed() -> TestResult<()> {
     let (server, initial) = start_leak(&[IN_NAME]).await?;
@@ -14137,6 +14480,94 @@ async fn the_top_bar_search_box_is_a_combobox_over_the_suggestion_list() -> Test
             .and_then(|rest| rest.split("</form>").next())
             .ok_or("no search form")?;
         assert!(form.contains("id=\"suggest-list\""), "{path}");
+    }
+    server.stop().await
+}
+
+/// The top bar's search tips (JD-168 amendment 01, D-05): in the page from
+/// the start, hidden, in the search form but outside the listbox, which may
+/// hold options only.
+#[tokio::test]
+async fn the_search_tips_wait_hidden_beside_the_suggestions() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    for path in ["/admin/", "/admin/search?q=plan", "/admin/documents"] {
+        let page = server.get(path, Some(&cookie)).await?;
+        let form = page
+            .body
+            .split("class=\"topbar-search\"")
+            .nth(1)
+            .and_then(|rest| rest.split("</form>").next())
+            .ok_or("no search form")?;
+        assert_eq!(page.body.matches("id=\"search-tips\"").count(), 1, "{path}");
+        let (before, after) = form
+            .split_once("id=\"suggest-list\"")
+            .ok_or("no suggestion list")?;
+        assert!(before.contains("id=\"search-tips\""), "{path}");
+        assert!(
+            after.trim_end().ends_with("hidden></div>"),
+            "{path}: {after}"
+        );
+        let all = tags(form);
+        let tips = all
+            .iter()
+            .find(|t| t.get("id") == Some("search-tips"))
+            .ok_or("no tips")?;
+        assert!(tips.get("hidden").is_some(), "{path}: closed until asked");
+        assert_eq!(tips.get("role"), Some("group"), "{path}");
+        assert_eq!(tips.get("aria-labelledby"), Some("search-tips-title"));
+        assert!(
+            all.iter()
+                .any(|t| t.get("href") == Some("/admin/search#search-syntax")),
+            "{path}: the link to all search syntax"
+        );
+    }
+    // Where that link goes.
+    let page = server.get("/admin/search", Some(&cookie)).await?;
+    let syntax = tags(&page.body)
+        .into_iter()
+        .find(|t| t.get("id") == Some("search-syntax"))
+        .ok_or("no syntax section")?;
+    assert_eq!(syntax.name, "details");
+    server.stop().await
+}
+
+/// Every example in the tips is a search the server takes, so a tip never
+/// leads to an error (JD-168 AMD01-REQ-03).
+#[tokio::test]
+async fn every_example_in_the_search_tips_is_a_search() -> TestResult<()> {
+    let server = start().await?;
+    let cookie = server.login().await?;
+    let page = server.get("/admin/", Some(&cookie)).await?;
+    let tips = page
+        .body
+        .split("id=\"search-tips\"")
+        .nth(1)
+        .and_then(|rest| rest.split("</table>").next())
+        .ok_or("no tips")?;
+    let examples: Vec<String> = tips
+        .split("<th scope=\"row\"><code>")
+        .skip(1)
+        .filter_map(|rest| rest.split("</code>").next())
+        .map(unescaped)
+        .collect();
+    assert_eq!(
+        examples,
+        [
+            "rate limit",
+            "\"rate limit\"",
+            "redis OR valkey",
+            "cache -redis",
+            "type:plans cache",
+            "cache -status:done",
+            "JD-42",
+            "((JD-42))",
+        ]
+    );
+    for example in examples {
+        let reply = search_for(&server, &cookie, &example, "&start=1", false).await?;
+        assert_eq!(reply.status, 200, "{example}: {}", reply.body);
+        assert!(!reply.body.contains("role=\"alert\""), "{example}");
     }
     server.stop().await
 }
@@ -18855,6 +19286,82 @@ async fn the_preview_renders_text_as_its_page_does() -> TestResult<()> {
     server.stop().await
 }
 
+/// A comment that runs on over several paragraphs from the middle of a
+/// sentence is hidden wherever a text is shown, as a browser hides it, and
+/// stays in the text (JD-168 AMD01-REQ-06).
+#[tokio::test]
+async fn a_comment_over_several_paragraphs_is_hidden_on_every_page() -> TestResult<()> {
+    const TEXT: &str = "Mid-sentence <!-- secret plan\n\nsecret ((JD-1))\n\nsecret --> comments\n";
+    const SHOWN: &str = "<p>Mid-sentence  comments</p>";
+    let (server, alice_initial, _) = start_with_two_users_configured(
+        |_| {},
+        |store| {
+            use joedocs::store::{Actor, NewDocument};
+            comments_fixture(store)?;
+            store.create(
+                &Actor::new("laptop-key", "claude-code").with_key("key-1"),
+                NewDocument {
+                    project: "joedocs".into(),
+                    doc_type: Some("notes".into()),
+                    title: "Commented".into(),
+                    content: TEXT.into(),
+                    multifile: true,
+                    ..NewDocument::default()
+                },
+            )?;
+            Ok(())
+        },
+    )
+    .await?;
+    let (alice, csrf, _) = signed_in_as(&server, "alice", &alice_initial).await?;
+    let list = server
+        .get("/admin/documents?q=Commented", Some(&alice))
+        .await?;
+    let id = document_rows(&list.body)
+        .into_iter()
+        .next()
+        .ok_or("no document")?;
+    let comments = format!("/admin/documents/{id}/comments");
+    let added = server
+        .post_form(&comments, &alice, Some(&csrf), &[("content", TEXT)])
+        .await?;
+    assert_eq!(added.status, 303, "{}", added.body);
+    let preview = server
+        .post_form(
+            "/admin/preview",
+            &alice,
+            Some(&csrf),
+            &[("project", "joedocs"), ("content", TEXT)],
+        )
+        .await?;
+    assert_eq!(preview.body.trim(), SHOWN);
+    for path in [
+        format!("/admin/documents/{id}"),
+        comments,
+        format!("/admin/documents/{id}/print"),
+    ] {
+        let page = server.get(&path, Some(&alice)).await?;
+        assert_eq!(page.status, 200, "{path}: {}", page.body);
+        assert!(page.body.contains(SHOWN), "{path}: {}", page.body);
+        assert!(!page.body.contains("secret"), "{path}: {}", page.body);
+    }
+    // The card's pop-up, in a session without a project set.
+    let cookie = server.login().await?;
+    let card = server
+        .get(&format!("/admin/board/preview/{id}"), Some(&cookie))
+        .await?;
+    assert!(card.body.contains(SHOWN), "{}", card.body);
+    assert!(!card.body.contains("secret"), "{}", card.body);
+    // The words are still found, and the source still has them.
+    let found = server.get("/admin/search?q=secret", Some(&alice)).await?;
+    assert!(
+        found.body.contains(&format!("/admin/documents/{id}")),
+        "{}",
+        found.body
+    );
+    server.stop().await
+}
+
 #[tokio::test]
 async fn the_preview_refuses_what_a_form_would() -> TestResult<()> {
     let (server, alice_initial, _) = start_with_two_users_configured(
@@ -21013,6 +21520,19 @@ async fn a_hidden_project_is_left_out_of_every_list_and_search() -> TestResult<(
             named.body
         );
         assert!(!named.body.contains("archived"), "{path}: {}", named.body);
+    }
+    // Naming it in a filter of the text is naming no project (JD-168 D-13).
+    for name in ["hideaway", "nowhere"] {
+        let path = format!("/admin/search?q=project:{name}");
+        let page = server.get(&path, Some(&alice)).await?;
+        assert_eq!(page.status, 400, "{path}: {}", page.body);
+        let refused = format!("no project &#34;{name}&#34;. Projects: ");
+        assert!(page.body.contains(&refused), "{path}: {}", page.body);
+        assert_eq!(
+            page.body.matches("hideaway").count(),
+            page.body.matches(name).count() * usize::from(name == "hideaway"),
+            "{path}: it is never offered"
+        );
     }
     // Naming it in an address is naming no project.
     for path in [
