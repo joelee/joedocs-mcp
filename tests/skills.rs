@@ -222,6 +222,33 @@ const INLINE: &[(&str, &str, Place)] = &[
         r#"front_matter: {"status": "approved", "build_ready": true, "approved_by": "<the user's name, as they give it>"}"#,
         ("plans", None),
     ),
+    // After an approval in the web interface, and again after a withdrawn
+    // one (JD-173 D-18).
+    (
+        "joedocs-planner",
+        r#"set: {"status": "approved", "build_ready": true, "approved_by": "<the approval's author>"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"status": "approved", "build_ready": true, "approved_by": "<that approval's author>"}"#,
+        ("plans", Some("amendments/01-fixes")),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"build_ready": false, "approval_requested": "Approve this plan"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"build_ready": true, "approved_by": "<the user's name>"}"#,
+        ("plans", None),
+    ),
+    (
+        "joedocs-planner",
+        r#"set: {"approval_requested": "Sign off this plan"}"#,
+        ("plans", None),
+    ),
     (
         "joedocs-planner",
         r#"set: {"reviews": [<every review ID recorded so far, plus the new ones>], "implementation_status": "in-review"}"#,
@@ -541,16 +568,17 @@ fn every_skill_always_credits_its_model() -> TestResult<()> {
 }
 
 /// The server version each skill needs: 0.7.4 for every skill, which the
-/// server serves (JD-153 REQ-08). Before it, the skills that used comments
+/// server serves (JD-153 REQ-08), and 0.7.9 for the two that read and ask
+/// for approvals (JD-173 REQ-10). Before 0.7.4, the skills that used comments
 /// needed 0.7.2 (JD-137 D-18), the idea architect and the planner 0.7.3
 /// (JD-141 REQ-15), the others 0.7.1.
 const VERSIONS: &[(&str, &str)] = &[
-    ("joedocs-builder", "0.7.4"),
+    ("joedocs-builder", "0.7.9"),
     ("joedocs-code-review", "0.7.4"),
     ("joedocs-idea-architect", "0.7.4"),
     ("joedocs-idea-critic", "0.7.4"),
     ("joedocs-issue-log", "0.7.4"),
-    ("joedocs-planner", "0.7.4"),
+    ("joedocs-planner", "0.7.9"),
     ("joedocs-research-coordinator", "0.7.4"),
     ("joedocs-research-critic", "0.7.4"),
     ("joedocs-research-scout", "0.7.4"),
@@ -748,6 +776,113 @@ fn the_skills_that_follow_a_document_say_how_and_when_to_stop() -> TestResult<()
     ] {
         assert!(guide.contains(needed), "the host guide leaves out {needed}");
     }
+    Ok(())
+}
+
+/// What each text that acts on approvals says about them (JD-173 REQ-10,
+/// AC-14), in its section of that name.
+const APPROVAL_RULES: &[(&str, &str)] = &[
+    ("the tool", "`list_approvals`"),
+    ("the user's kind (D-03)", "`user_approval`"),
+    ("the key's kind (D-16)", "`recorded_by_key`"),
+    ("what the key's kind proves", "only that a key wrote a name"),
+    (
+        "the rule on comments",
+        "A comment never counts as the user's approval",
+    ),
+    (
+        "a project's own rule",
+        "only approvals given in the web interface count",
+    ),
+    (
+        "who uses the approval pages",
+        "Never use the approval pages in a browser",
+    ),
+];
+
+#[test]
+fn the_skills_that_act_on_approvals_know_both_kinds() -> TestResult<()> {
+    let planner = skill("joedocs-planner")?;
+    let builder = skill("joedocs-builder")?;
+    let agents = fs::read_to_string(skills_dir().join("joedocs-AGENTS.md"))?;
+    let mut missing = Vec::new();
+    for (name, heading, text) in [
+        ("joedocs-planner", "## Approvals", &planner),
+        ("joedocs-builder", "## Approvals", &builder),
+        ("joedocs-AGENTS.md", "### Approvals", &agents),
+    ] {
+        let Some(section) = section(text, heading) else {
+            missing.push(format!("{name} has no section {heading}"));
+            continue;
+        };
+        let section = collapse_whitespace(&section);
+        for (what, phrase) in APPROVAL_RULES {
+            if !section.contains(phrase) {
+                missing.push(format!("{name} does not say {what}: {phrase}"));
+            }
+        }
+    }
+    for (what, text, phrase) in [
+        // The planner asks on the file to be approved (D-09), with the
+        // words the check of an approval compares.
+        ("asking for a plan", &planner, "`Approve this plan`"),
+        (
+            "asking for an amendment",
+            &planner,
+            "`Approve amendment NN`",
+        ),
+        ("asking for a sign-off", &planner, "`Sign off this plan`"),
+        // After an approval in the web interface: front matter only (D-18).
+        (
+            "the text after a user's approval",
+            &planner,
+            "the text stays exactly as the user approved it",
+        ),
+        ("feedback on a request", &planner, "`answered_request`"),
+        // The builder's check, and its stop (D-20).
+        (
+            "the request among the lines that may change",
+            &builder,
+            "the `attention` and `approval_requested` keys",
+        ),
+        (
+            "when it looks",
+            &builder,
+            "at the start, on resuming, and before each commit",
+        ),
+        ("what it stops on", &builder, "`stands: false`"),
+        ("asking lights the card", &agents, "`approval_requested`"),
+    ] {
+        if !collapse_whitespace(text).contains(phrase) {
+            missing.push(format!("nothing says {what}: {phrase}"));
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    Ok(())
+}
+
+/// D-18: a plan's text stays as it was approved, so its box names no
+/// status, and a draft asks with the request, not with the flag (D-09).
+#[test]
+fn a_new_plan_asks_for_its_approval_and_names_no_status_in_its_text() -> TestResult<()> {
+    let planner = skill("joedocs-planner")?;
+    assert!(!planner.contains("[!abstract] Plan status"));
+    assert!(!planner.contains("[!abstract] Amendment status"));
+    assert_eq!(planner.matches("\n> [!abstract] In short\n").count(), 2);
+    let blocks = yaml_blocks(&planner);
+    assert_eq!(blocks.len(), 2);
+    for (block, request) in blocks
+        .iter()
+        .zip(["Approve this plan", "Approve amendment 01"])
+    {
+        let asks = format!("approval_requested: \"{request}\"");
+        assert!(
+            block.iter().any(|line| line.starts_with(&asks)),
+            "no {asks} in {block:?}"
+        );
+        assert!(!block.iter().any(|line| line.starts_with("attention:")));
+    }
+    assert!(!planner.contains("waiting for your approval"));
     Ok(())
 }
 
