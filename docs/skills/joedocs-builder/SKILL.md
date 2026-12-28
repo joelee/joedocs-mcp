@@ -299,7 +299,19 @@ withdrawal shows on the older record it ends). Check the plan's main file
 and, when you build an amendment, the amendment's file as well. Of the
 records of that file (`file`, or `file_now` after a rename; neither means the
 main file), leave out withdrawals and sign-offs (`stated_in: signed_off_by`,
-or the `request` `Sign off this plan`), and take the newest:
+or the `request` `Sign off this plan`), and take the newest.
+
+**The project's rule comes first.** Where the project's `AGENTS.md`, or the
+repository's, says that only approvals given in the web interface count, that
+newest record must be a `user_approval`, or one that `follows` it. This holds
+for every plan, one approved before JoeDocs 0.7.9, with no record at all,
+included. If it is not, stop (see Stop conditions), with
+`implementation_status: waiting-for-user` and
+`attention: "Approve this plan in the web interface"` (or the amendment),
+and tell the user: `joedocs-planner` sets the request that the approval page
+needs.
+
+Then go by that newest record:
 
 - **None:** the file was approved before JoeDocs 0.7.9, which kept no
   records. The approval revision (Validation) is the proof, as before.
@@ -316,13 +328,19 @@ or the `request` `Sign off this plan`), and take the newest:
   `Approve amendment NN`. If not, stop.
 - **A `recorded_by_key` with no `follows`:** the user approved in a
   conversation. The record proves only that a key wrote a name, so the
-  approval revision is the proof, as before 0.7.9. Where the project's
-  `AGENTS.md`, or the repository's, says that only approvals given in the web
-  interface count, it is not enough: stop, and ask the user to approve there.
-  When an earlier `user_approval` of the file still stands but its `text_now`
-  is `changed`, the text was changed after the user approved it: show the
-  user that difference and ask, once, before you build on it, and note the
-  answer in the execution log.
+  approval revision is the proof, as before 0.7.9. In two cases stop and ask
+  the user before you build on it (`implementation_status: waiting-for-user`,
+  with `attention`):
+  - the newest `user_approval` of the file was withdrawn: ask whether they
+    have approved it again since, because the agent that wrote the name may
+    not have seen the withdrawal. If they have not, the approval is withdrawn,
+    as above;
+  - an earlier `user_approval` of the file still stands but its `text_now` is
+    `changed`: the text was changed after the user approved it. Show them the
+    difference and ask whether they approved that too.
+
+  Note the answer and the record's ID in the execution log. Never ask twice
+  about the same record.
 
 Say in the start event of the execution log which record you build on, and of
 which kind. A comment never counts as the user's approval, and neither does an

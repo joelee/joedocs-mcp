@@ -861,6 +861,114 @@ fn the_skills_that_act_on_approvals_know_both_kinds() -> TestResult<()> {
     Ok(())
 }
 
+/// JD-173 AMD01-REQ-01: the planner names the approval of the web interface
+/// that each write records, so that one withdrawn meanwhile changes
+/// nothing; one given in the conversation has no such ID.
+#[test]
+fn the_planner_names_the_approval_it_records() -> TestResult<()> {
+    let planner = skill("joedocs-planner")?;
+    let mut missing = Vec::new();
+    for (heading, phrase) in [
+        ("## Approvals", "`approval: \"JD-31-A1\"`"),
+        (
+            "## Approvals",
+            "Never pass it for an approval given in the conversation",
+        ),
+        (
+            "## Approvals",
+            "read `list_approvals` again, write nothing, and tell the user",
+        ),
+        ("## Approving a plan", "`approval: \"JD-31-A1\"`"),
+        ("## Amendments", "`approval: \"JD-31-A2\"`"),
+        ("## Closing and parking a plan", "`approval: \"JD-31-A3\"`"),
+    ] {
+        let section = section(&planner, heading).ok_or(format!("no section {heading}"))?;
+        if !collapse_whitespace(&section).contains(phrase) {
+            missing.push(format!("{heading}: {phrase}"));
+        }
+    }
+    let agents = fs::read_to_string(skills_dir().join("joedocs-AGENTS.md"))?;
+    let approvals = section(&agents, "### Approvals").ok_or("no approvals")?;
+    if !approvals.contains("`approval`") {
+        missing.push("joedocs-AGENTS.md: `approval`".to_owned());
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    // A sign-off that is refused has closed nothing: the plan goes first.
+    let closing = section(&planner, "## Closing and parking a plan").ok_or("no closing")?;
+    let sign_off = closing.find("Sign off: implemented");
+    let amendments = closing.find("Close amendment NN with the plan");
+    assert!(sign_off.is_some() && sign_off < amendments, "{closing}");
+    Ok(())
+}
+
+/// JD-173 AMD01-REQ-07: whose feedback is enough to revise a draft, wherever
+/// a text says what may change one.
+#[test]
+fn feedback_is_acted_on_by_the_role_of_its_sender() -> TestResult<()> {
+    let planner = skill("joedocs-planner")?;
+    let agents = fs::read_to_string(skills_dir().join("joedocs-AGENTS.md"))?;
+    let mut missing = Vec::new();
+    for (name, text, heading, phrase) in [
+        ("planner", &planner, "## Comments", "`answered_role`"),
+        ("planner", &planner, "## Comments", "**`admin`:**"),
+        (
+            "planner",
+            &planner,
+            "## Comments",
+            "**`writer`, or no role:**",
+        ),
+        (
+            "planner",
+            &planner,
+            "## Following a document",
+            "an admin's feedback",
+        ),
+        (
+            "planner",
+            &planner,
+            "## Revising a draft",
+            "an admin's feedback",
+        ),
+        ("planner", &planner, "## Amendments", "an admin's feedback"),
+        ("agents", &agents, "### Comments", "`answered_role`"),
+    ] {
+        let section = section(text, heading).ok_or(format!("{name}: no section {heading}"))?;
+        if !collapse_whitespace(&section).contains(phrase) {
+            missing.push(format!("{name}, {heading}: {phrase}"));
+        }
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    Ok(())
+}
+
+/// JD-173 AMD01-REQ-02 and AMD01-REQ-03: a project's stricter rule is
+/// checked before the exception for plans from before 0.7.9, and a key's
+/// record after a withdrawal is asked about, once.
+#[test]
+fn the_builder_checks_the_projects_rule_first_and_asks_after_a_withdrawal() -> TestResult<()> {
+    let builder = skill("joedocs-builder")?;
+    let approvals = section(&builder, "## Approvals").ok_or("no approvals")?;
+    let approvals = collapse_whitespace(&approvals);
+    let mut last = 0;
+    for phrase in [
+        "**Check the approval record**",
+        "only approvals given in the web interface count",
+        "one approved before JoeDocs 0.7.9, with no record at all, included",
+        "- **None:**",
+        "- **`stands: false`:**",
+        "- **A `recorded_by_key` with no `follows`:**",
+        "the newest `user_approval` of the file was withdrawn",
+        "Never ask twice about the same record",
+    ] {
+        let at = approvals
+            .find(phrase)
+            .ok_or(format!("the builder does not say: {phrase}"))?;
+        assert!(at > last, "too early: {phrase}");
+        last = at;
+    }
+    Ok(())
+}
+
 /// D-18: a plan's text stays as it was approved, so its box names no
 /// status, and a draft asks with the request, not with the flag (D-09).
 #[test]

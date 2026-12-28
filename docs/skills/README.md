@@ -260,9 +260,11 @@ From 0.7.9 you can approve a plan or an amendment, and sign a plan off, in the w
 | **The plan's text** | stays word for word as you approved it; the planner changes front matter only | the planner adds a row to its change log |
 | **Next** | the planner marks the plan approved when it looks: when you tell it, or by itself while it follows the plan | the planner marks it at once |
 
-Either way the build starts when you ask for it. The builder checks the approval at the start, on resuming, and before each commit. **Withdraw** an approval, on the same tab, and it stops at its next check; what it has committed stays.
+Either way the build starts when you ask for it. The builder checks the approval at the start, on resuming, and before each commit. **Withdraw** an approval, on the same tab, and it stops at its next check; what it has committed stays. When an agent then writes your name again without an approval of yours in the web interface, the builder asks you once whether you did approve it again.
 
-To accept only approvals given in the web interface, add this line to the JoeDocs project's `AGENTS.md` (its page in the web interface, or `update_project`): *"Only approvals given in the web interface count."* The planner then writes no approval on a word in the chat, and the builder refuses a plan approved that way. The server does not enforce it: it is a rule for the agents. Agents never use the approval pages themselves.
+The planner names your approval in the change that it makes for it, and the server refuses that change when you have withdrawn the approval meanwhile. **Feedback** changes the draft at once when a project admin sent it: the planner revises the plan and asks again. For a writer's feedback it asks you first.
+
+To accept only approvals given in the web interface, add this line to the JoeDocs project's `AGENTS.md` (its page in the web interface, or `update_project`): *"Only approvals given in the web interface count."* The planner then writes no approval on a word in the chat, and the builder refuses a plan approved that way, one from before 0.7.9 included, until you approve it in the web interface. The server does not enforce it: it is a rule for the agents. Agents never use the approval pages themselves.
 
 ## Following a document
 
