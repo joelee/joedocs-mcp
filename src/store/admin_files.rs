@@ -18,6 +18,7 @@ use super::file_changes::{
 };
 use super::files::{files_at, main_stem, read_verified_file, vault_path};
 use super::folders::clean_after_move;
+use super::identity::FileHistory;
 use super::journal::Journal;
 use super::relink::{self, Plan, Relinked, RenamedFile, Written};
 use super::{Actor, Capability, Error, Roles, Settings, Store, begin_write};
@@ -353,7 +354,7 @@ impl Store {
     /// Brings back one sub-file as it was at document revision `version`
     /// (named by its path then), as one new revision: its content then, at
     /// its path then. It works whether the file has since changed, been
-    /// renamed or been archived.
+    /// renamed, been archived, or been archived and brought back.
     ///
     /// # Errors
     ///
@@ -502,7 +503,8 @@ fn plan_restore(
     let mut draft = draft_then(history, row, &then, &path_then)?;
     let rules = list.rules_for(&row.doc_type, Some(&path_then));
     draft.extra = super::legacy_keys::restored_file(&rules, draft.extra)?;
-    let current = current_name(&changes, version, &path_then)
+    let files = FileHistory::of(conn, &row.id)?;
+    let current = current_name(&files, &changes, version, &path_then)
         .and_then(|name| {
             live.iter()
                 .find(|f| f.path.to_lowercase() == name.to_lowercase())
@@ -578,8 +580,16 @@ fn draft_then(
 }
 
 /// The path, now, of the sub-file that was `path` at revision `since`,
-/// following its renames; `None` when it was archived since.
-fn current_name(changes: &[RevisionFileRow], since: u64, path: &str) -> Option<String> {
+/// following its renames; `None` when it was archived since. One that came
+/// back to `path` itself is still that file, unless another one was made
+/// there (`files` tells them apart); one that came back elsewhere is not
+/// followed, so a restore adds a copy at `path`.
+fn current_name(
+    files: &FileHistory,
+    changes: &[RevisionFileRow],
+    since: u64,
+    path: &str,
+) -> Option<String> {
     let mut name = path.to_lowercase();
     let mut current = path.to_owned();
     for change in changes.iter().filter(|c| c.revision > since && !c.main) {
@@ -595,7 +605,10 @@ fn current_name(changes: &[RevisionFileRow], since: u64, path: &str) -> Option<S
                 change.path.clone_into(&mut current);
                 name = change.path.to_lowercase();
             }
-            FileChange::Removed if change.path.to_lowercase() == name => return None,
+            FileChange::Removed if change.path.to_lowercase() == name => {
+                let now = files.now(path, since).ok()?;
+                return (now.to_lowercase() == path.to_lowercase()).then(|| now.to_owned());
+            }
             _ => {}
         }
     }

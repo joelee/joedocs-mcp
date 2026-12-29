@@ -1133,6 +1133,40 @@ async fn a_restored_files_changes_open_from_its_approval_and_its_history() -> Te
         let page = server.get(&href, Some(&alice)).await?;
         assert_eq!(page.status, 200, "{href}: {}", page.body);
     }
+    // Restore works there too, from before the archive (R2-MED-02).
+    let first = archived.revision - 1;
+    let form = row(first);
+    has(
+        &form,
+        &["Restore</button>", "/admin/documents/JD-1/restore-file"],
+    );
+    let field = |name: &str| {
+        let from = format!("name=\"{name}\" value=\"");
+        let rest = form.split_once(&from).map_or("", |(_, rest)| rest);
+        rest.split('"').next().unwrap_or_default().to_owned()
+    };
+    let (file, version) = (field("file"), field("version"));
+    assert_eq!((file.as_str(), &version), (AMENDMENT, &first.to_string()));
+    let csrf = server.csrf(&alice).await?;
+    let now = beside(&server)?.document_info("JD-1")?.revision;
+    let restored = server
+        .post_form(
+            "/admin/documents/JD-1/restore-file",
+            &alice,
+            Some(&csrf),
+            &[("file", &file), ("version", &version)],
+        )
+        .await?;
+    assert_eq!(restored.status, 303, "{}", restored.body);
+    assert_eq!(beside(&server)?.document_info("JD-1")?.revision, now + 1);
+    let page = format!(
+        "/admin/documents/JD-1?file={}",
+        AMENDMENT.replace('/', "%2F")
+    );
+    let page = server.get(&page, Some(&alice)).await?;
+    lacks(&page.body, &["More, and more."]);
+    let tab = server.get(TAB, Some(&alice)).await?;
+    lacks(&card(&tab, 1), &["Changed since:"]);
     server.stop().await
 }
 

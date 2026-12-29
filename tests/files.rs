@@ -2020,6 +2020,101 @@ fn one_file_is_restored_as_it_was_even_after_archiving_or_renaming() {
     assert_rebuilds_identically(dir.path(), &mut store).unwrap();
 }
 
+/// JD-174 R2-MED-02: a file that was archived and came back is still itself,
+/// so a revision from before that is restored over it, as its history
+/// offers. It comes back by itself, or with the whole document.
+#[test]
+fn a_revision_from_before_an_archive_is_restored() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    roadmap_with_files(&mut store).unwrap();
+    let edited = |store: &mut Store, text: &str| {
+        let summary = None;
+        store
+            .append_file(&actor(), "JD-1", "backlog/item-1", text, None, summary)
+            .unwrap()
+            .revision
+    };
+    let before = edited(&mut store, "before\n");
+    store
+        .archive_file(&actor(), "JD-1", "backlog/item-1", None, None)
+        .unwrap();
+    store
+        .restore_file(&actor(), "JD-1", "backlog/item-1", before)
+        .unwrap();
+    let after = edited(&mut store, "after\n");
+    let item = || read(dir.path(), "joedocs/plans/Roadmap/backlog/item-1.md");
+    let first = store
+        .restore_file(&actor(), "JD-1", "backlog/item-1", 2)
+        .unwrap();
+    assert_eq!(first.revision, after + 1);
+    assert!(item().contains("x_status: planned"), "{}", item());
+    assert!(!item().contains("before") && !item().contains("after"));
+    let history = store
+        .history_file("JD-1", "backlog/item-1", 1, 50)
+        .unwrap()
+        .revisions;
+    assert_eq!(history[0].action, "restore_file");
+    let revisions: Vec<u64> = history.iter().map(|r| r.revision).collect();
+    assert_eq!(revisions, [8, 7, 6, 5, 4, 2]);
+    let same = store
+        .restore_file(&actor(), "JD-1", "backlog/item-1", 2)
+        .unwrap_err();
+    assert!(same.to_string().contains("already as it was"), "{same}");
+
+    // With the whole document archived and brought back, the same.
+    store.archive(&actor(), "JD-1", "done").unwrap();
+    store.unarchive(&actor(), "JD-1").unwrap();
+    let kept = edited(&mut store, "kept\n");
+    let back = store
+        .restore_file(&actor(), "JD-1", "backlog/item-1", before)
+        .unwrap();
+    assert_eq!(back.revision, kept + 1);
+    assert!(item().contains("before") && !item().contains("kept"));
+    assert_eq!(legacy_problems(&store.check().unwrap()), 0);
+    assert_rebuilds_identically(dir.path(), &mut store).unwrap();
+}
+
+/// JD-174 R2-MED-02, the other half: a file made at the path since is never
+/// written over, whichever file the revision is of.
+#[test]
+fn a_restore_never_writes_over_another_file() {
+    let dir = TempDir::new().unwrap();
+    let mut store = open(dir.path()).unwrap();
+    roadmap_with_files(&mut store).unwrap();
+    let archive = |store: &mut Store| {
+        store
+            .archive_file(&actor(), "JD-1", "notes", None, None)
+            .unwrap()
+    };
+    let refused = |store: &mut Store, version: u64| {
+        let (tree, before) = (vault_tree(dir.path()), snapshot(dir.path()).unwrap());
+        let error = store
+            .restore_file(&actor(), "JD-1", "notes", version)
+            .unwrap_err();
+        assert!(matches!(error, Error::AlreadyExists(_)), "{error:?}");
+        assert!(error.to_string().contains("another file"), "{error}");
+        assert_eq!(vault_tree(dir.path()), tree);
+        assert_eq!(snapshot(dir.path()).unwrap(), before);
+    };
+    archive(&mut store);
+    let other = store
+        .create_file(&actor(), &new_file("notes", "another\n", None))
+        .unwrap()
+        .revision;
+    refused(&mut store, 3);
+    // The first one is back at its path, and the other one's text is not
+    // put over it.
+    archive(&mut store);
+    store.restore_file(&actor(), "JD-1", "notes", 3).unwrap();
+    store
+        .append_file(&actor(), "JD-1", "notes", "later\n", None, None)
+        .unwrap();
+    refused(&mut store, other);
+    store.restore_file(&actor(), "JD-1", "notes", 3).unwrap();
+    assert!(read(dir.path(), "joedocs/plans/Roadmap/notes.md").ends_with("---\nnotes\n"));
+}
+
 // --- JD-14: the main file and other files never collide (MAJ-01) -------------
 
 #[test]
