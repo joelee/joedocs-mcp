@@ -3,7 +3,8 @@
 ```text
 .
 ├── .github/
-│   ├── workflows/ci.yml    just ci on Linux and macOS, just ci result (macOS may lack a runner), just docker-test and just docker-first-run-test
+│   ├── workflows/ci.yml    just ci on Linux, just docker-test and just docker-first-run-test, just test-browser; the README's badge
+│   ├── workflows/macos.yml  just ci on macOS for main's newest commit, daily until it has passed and by hand; nothing waits for it
 │   ├── workflows/release.yml  Signed vX.Y.Z tag: checks, CI and binaries, the Release gate, approval, crates.io, tap, GitHub release with binaries, container images
 │   ├── workflows/release-macos-archive.yml  Run on a release's tag: builds the macOS archive a release went out without and adds it, after approval
 │   ├── workflows/advisories.yml  just advisories (RustSec and npm) on pushes to main, pull requests and daily
@@ -36,7 +37,7 @@
 ├── scripts/licence-notices.sh  just licence-notices and the release workflow: the Rust crates' licence notices with cargo-about, NOTICE files added
 ├── scripts/image-smoke-test.sh  The release workflow's smoke test of a built image: version, licence notices, health, banner (image, image-publish)
 ├── scripts/image-layers-match.sh  image-publish: the pushed amd64 layers are the smoke-tested ones
-├── scripts/runner-gate.sh     just ci result and the Release gate: a run's named jobs passed, or got no runner where that is allowed (a warning)
+├── scripts/runner-gate.sh     The Release gate: a run's named jobs passed, or got no runner where that is allowed (a warning)
 ├── scripts/release-archive.sh  The release workflows: builds, checks and packages one target's archive
 ├── scripts/release.sh         just release vX.Y.Z: checks, asks for the version typed back once, waits for CI, signs and pushes the tag, watches the Release run and approves it on that answer (--dry-run changes nothing)
 ├── scripts/sign-release.sh  just sign-release vX.Y.Z: checks a published release, signs its SHA256SUMS and uploads the signature (--dry-run changes nothing)
@@ -245,6 +246,7 @@
     ├── files.rs            Multi-file documents: files, conflicts, folders, history, search, reindex
     ├── fixtures/events-extension/  The MCP Events extension's example messages (README.md names the spec commit)
     ├── fixtures/skills-extension/  Replies of the MCP Skills extension under both protocol versions, and the two skills they serve (README.md names the spec commit)
+    ├── ci_workflows.rs     ci.yml has no macOS job (its run is the README's badge), and macos.yml pins the tools ci.yml pins
     ├── cli.rs              End-to-end tests of the binary
     ├── config_example.rs   config.example.toml matches the schema
     ├── history.rs          History, diff, restore, move, edit, append, archive, check

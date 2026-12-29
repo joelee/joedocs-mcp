@@ -5,7 +5,8 @@
 # 1. verify: the tag matches Cargo.toml, CHANGELOG.md has its section, the
 #    tagged commit is on main, and GitHub reports the tag signature verified.
 #    It says whether the version is a pre-release.
-# 2. ci: the full CI gate (ci.yml) on the tagged commit.
+# 2. ci: the CI gate (ci.yml, on Linux) on the tagged commit. The macOS tests
+#    (macos.yml) run on main once a day, and no release waits for them.
 # 3. binaries (alongside ci): builds the release binaries, Linux x86_64 and
 #    aarch64 (static, musl) and macOS Apple silicon, checks each, and keeps
 #    them as workflow artifacts. Nothing is published here.
@@ -14,14 +15,14 @@
 #    packages. An active RustSec or npm advisory fails a production release
 #    here, so nothing is published; a pre-release goes on and lists the
 #    advisories in its notes. A check that could not run fails either way.
-# 4b. gate (after the above): everything must have passed, but macOS is
-#    optional (the maintainer, 2026-12-23): GitHub's macOS arm64 runners are
-#    often short, and a job no runner takes is cancelled after about 15
-#    minutes, with no step run. macOS CI and the macOS binary may lack a
-#    runner, each with a warning; a macOS job that ran and failed still
-#    fails the gate. Without the binary the release goes out without its
-#    archive, saying so in its notes, for release-macos-archive.yml to add
-#    later. Every job below needs the gate.
+# 4b. gate (after the above): everything must have passed, but the macOS
+#    binary is optional (the maintainer, 2026-12-23): GitHub's macOS arm64
+#    runners are often short, and a job no runner takes is cancelled after
+#    about 15 minutes, with no step run. That binary may lack a runner, with
+#    a warning; one that was built and failed still fails the gate. Without
+#    it the release goes out without its archive, saying so in its notes,
+#    for release-macos-archive.yml to add later. Every job below needs the
+#    gate.
 # 5. Production: publish waits for approval in the `release` environment,
 #    publishes to crates.io with Trusted Publishing (no stored token), then
 #    asks the Homebrew tap to bump the formula.
@@ -119,10 +120,6 @@ jobs:
     name: CI
     needs: verify
     uses: ./.github/workflows/ci.yml
-    # ci.yml's `just ci result` reads the run's jobs.
-    permissions:
-      contents: read
-      actions: read
 
   # Release builds use no cache, so a poisoned cache cannot reach them.
   binaries:
@@ -266,7 +263,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Everything passed, but macOS may have had no runner
+      - name: Everything passed, but the macOS binary may have had no runner
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
@@ -283,7 +280,6 @@ jobs:
             --require "RustSec and npm advisories" \
             --require "Binary (x86_64-unknown-linux-musl)" \
             --require "Binary (aarch64-unknown-linux-musl)" \
-            --may-lack-runner "just ci (macos-15)" \
             --may-lack-runner "Binary (aarch64-apple-darwin)"
           if grep -qxF "Binary (aarch64-apple-darwin)" "$GITHUB_OUTPUT"; then
             echo "macos_archive=false" >> "$GITHUB_OUTPUT"

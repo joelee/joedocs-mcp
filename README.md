@@ -301,5 +301,5 @@ See the [developer guide](https://github.com/joelee/joedocs-mcp/blob/main/docs/d
 | Item | Value |
 | --- | --- |
 | MSRV profile | application (see `AGENTS.md`) |
-| CI platform | GitHub Actions ([`ci.yml`](https://github.com/joelee/joedocs-mcp/blob/main/.github/workflows/ci.yml): `just ci` on Linux and macOS, `just docker-test` and `just docker-first-run-test`) |
+| CI platform | GitHub Actions ([`ci.yml`](https://github.com/joelee/joedocs-mcp/blob/main/.github/workflows/ci.yml): `just ci` on Linux, `just docker-test`, `just docker-first-run-test` and `just test-browser`; [`macos.yml`](https://github.com/joelee/joedocs-mcp/blob/main/.github/workflows/macos.yml): `just ci` on macOS, daily) |
 | Licence | [Apache-2.0](https://github.com/joelee/joedocs-mcp/blob/main/LICENSE) |
